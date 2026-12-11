@@ -103,12 +103,12 @@ flowchart TB
 
 ## Decisions taken
 
-The decisions this plan first left open were taken on 11 Dec 2026 and are recorded in the [design](design.md#decisions). One part of the toolchain decision is still open and has moved to the scaffold.
+The decisions this plan first left open were taken on 11 Dec 2026 and are recorded in the [design](design.md#decisions). The one part of the toolchain decision left open was settled by an experiment in the scaffold.
 
 - **The MCP surface is not in the minimum version** ([#20](https://github.com/politburo/politburo/issues/20)). It is the first package after it, ahead of wake.
 - **A person is identified by one owner token** in the minimum version ([#21](https://github.com/politburo/politburo/issues/21)).
 - **Two message kinds, "direct" and "inform"** ([#22](https://github.com/politburo/politburo/issues/22)).
-- **Toolchain: pnpm, Zod, Biome and `node:sqlite`** ([#23](https://github.com/politburo/politburo/issues/23)). Not decided: where the core gets its web-standard types. That needs an experiment and is now part of the scaffold ([#2](https://github.com/politburo/politburo/issues/2)).
+- **Toolchain: pnpm, Zod, Biome and `node:sqlite`** ([#23](https://github.com/politburo/politburo/issues/23)). The core's web-standard types come from TypeScript's `webworker` library, with lint banning the globals it adds that the core must not use; the experiment ran in the scaffold ([#2](https://github.com/politburo/politburo/issues/2)).
 - **enola is pinned by version and hash; ripgrep comes through a development dependency** ([#24](https://github.com/politburo/politburo/issues/24)). Build sessions are allowed the network access to fetch them.
 
 ## Open questions
