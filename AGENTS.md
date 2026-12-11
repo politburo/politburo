@@ -79,7 +79,7 @@ Each event says who asserts it. Conclusions drawn from events are state, not eve
 - **Unions instead of boolean parameters,** and an object parameter once a function takes more than two arguments.
 - **Tokens and credentials are wrapped in a `Secret` type** that prints as "redacted" when logged or serialised.
 - **ESM only, named exports only, no barrel files** except each package's single entry point. A package's `exports` map is its public surface; nothing imports another package's internals.
-- **No ambient time, randomness or ids in the core.** Lint bans `Date.now`, `new Date()`, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `performance`, timers and the worker-only globals there. The ban is a deny list in `biome.json`, and it is the guard: a global it does not name gets through. The core's plain-Node tests catch only the globals Node lacks, such as `self` and `caches`; Node has timers, `performance`, `navigator` and `WebSocket`, so lint alone stops those.
+- **No ambient time, randomness or ids in the core.** Lint bans `Date.now`, `new Date()`, a bare `Date()` call, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `performance`, timers and the worker-only globals there. The ban is a deny list in `biome.json`, and it is the guard: a global it does not name gets through. The core's plain-Node tests catch only the globals Node lacks, such as `self` and `caches`; Node has timers, `performance`, `navigator` and `WebSocket`, so lint alone stops those.
 - **The core has as few runtime dependencies as possible.** Versions are pinned exactly, pnpm's minimum release age delays brand-new versions, and CI actions are pinned by commit hash. The check command verifies all three.
 
 ## Events and storage
