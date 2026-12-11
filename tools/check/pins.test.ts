@@ -43,11 +43,23 @@ describe("dependency pins", () => {
       ]);
     },
   );
+
+  it("reports a manifest that is not valid JSON, so the other checks still run", () => {
+    given({ "package.json": "{ not json" });
+    expect(checkDependencyPins(root, ["package.json"])).toEqual([
+      { file: "package.json", problem: expect.stringContaining("is not valid JSON") },
+    ]);
+  });
 });
 
 describe("minimum release age", () => {
   it("accepts the bound, 4320 minutes", () => {
     given({ "pnpm-workspace.yaml": "minimumReleaseAge: 4320\n" });
+    expect(checkReleaseAge(root)).toEqual([]);
+  });
+
+  it("reads the value past a trailing comment", () => {
+    given({ "pnpm-workspace.yaml": "minimumReleaseAge: 4320 # three days\n" });
     expect(checkReleaseAge(root)).toEqual([]);
   });
 
@@ -83,4 +95,16 @@ describe("CI action pins", () => {
       ]);
     },
   );
+
+  it.each([
+    ['  - "uses": actions/checkout@main', "a quoted key"],
+    ["  - 'uses': 'actions/checkout@main'", "a single-quoted key"],
+    ["  - { name: get, uses: actions/checkout@main }", "a flow mapping"],
+    ["  - name: get\n    uses: actions/checkout@main # latest", "a key under a step, with a comment"],
+  ])("refuses an unpinned action written as %s (%s)", (step) => {
+    given({ ".github/workflows/ci.yml": `steps:\n${step}\n` });
+    expect(checkActionPins(root)).toEqual([
+      { file: ".github/workflows/ci.yml", problem: expect.stringContaining("actions/checkout@main is not pinned") },
+    ]);
+  });
 });

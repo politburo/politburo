@@ -14,11 +14,16 @@ const MINIMUM_RELEASE_AGE = 4320;
 export function checkDependencyPins(root: string, manifests: readonly string[]): readonly PinProblem[] {
   const problems: PinProblem[] = [];
   for (const manifest of manifests) {
-    const parsed: unknown = JSON.parse(readFileSync(join(root, manifest), "utf8"));
-    if (typeof parsed !== "object" || parsed === null) throw new Error(`${manifest} is not a JSON object`);
+    const parsed = parseJson(readFileSync(join(root, manifest), "utf8"));
+    if ("problem" in parsed) {
+      problems.push({ file: manifest, problem: `is not valid JSON: ${parsed.problem}` });
+      continue;
+    }
+    const json = parsed.value;
+    if (typeof json !== "object" || json === null) throw new Error(`${manifest} is not a JSON object`);
     const isCore = manifest === "packages/core/package.json";
     for (const field of DEPENDENCY_FIELDS) {
-      const section: unknown = Reflect.get(parsed, field);
+      const section: unknown = Reflect.get(json, field);
       if (section === undefined) continue;
       if (typeof section !== "object" || section === null) throw new Error(`${manifest}: ${field} is not an object`);
       for (const [name, spec] of Object.entries(section)) {
@@ -37,10 +42,20 @@ export function checkDependencyPins(root: string, manifests: readonly string[]):
   return problems;
 }
 
+// A malformed manifest is a finding to report, not a crash: the check command
+// must still run its other steps and print its summary.
+function parseJson(text: string): { readonly value: unknown } | { readonly problem: string } {
+  try {
+    return { value: JSON.parse(text) };
+  } catch (error) {
+    return { problem: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /** pnpm delays brand-new versions by at least the agreed minimum release age. */
 export function checkReleaseAge(root: string): readonly PinProblem[] {
   const file = "pnpm-workspace.yaml";
-  const match = /^minimumReleaseAge:\s*(\d+)\s*$/m.exec(readFileSync(join(root, file), "utf8"));
+  const match = /^minimumReleaseAge:\s*(\d+)\s*(?:#.*)?$/m.exec(readFileSync(join(root, file), "utf8"));
   const minutes = match?.[1] === undefined ? undefined : Number(match[1]);
   if (minutes === undefined) return [{ file, problem: "minimumReleaseAge is not set" }];
   if (minutes < MINIMUM_RELEASE_AGE)
@@ -48,14 +63,20 @@ export function checkReleaseAge(root: string): readonly PinProblem[] {
   return [];
 }
 
-/** Every action a workflow uses is pinned by commit hash. */
+/**
+ * Every action a workflow uses is pinned by commit hash. This reads lines, not
+ * the YAML structure: it finds a `uses` key in plain, quoted and flow style, but
+ * YAML can still spell one it misses (an anchor, a multi-line scalar). The guard
+ * that cannot be spelled around is GitHub's own policy requiring actions pinned
+ * to a full commit hash, which also refuses before an action runs.
+ */
 export function checkActionPins(root: string): readonly PinProblem[] {
   const directory = join(root, ".github", "workflows");
   const problems: PinProblem[] = [];
   for (const name of readdirSync(directory).filter((entry) => /\.ya?ml$/.test(entry))) {
     const file = `.github/workflows/${name}`;
     for (const [index, line] of readFileSync(join(directory, name), "utf8").split("\n").entries()) {
-      const uses = /^\s*(?:-\s*)?uses:\s*["']?([^"'\s#]+)/.exec(line)?.[1];
+      const uses = /(?:^|[\s{,-])["']?uses["']?\s*:\s*["']?([^"'\s#,}]+)/.exec(line)?.[1];
       if (uses === undefined || uses.startsWith("./")) continue;
       const ref = uses.split("@")[1];
       if (ref === undefined || !COMMIT_SHA.test(ref)) {

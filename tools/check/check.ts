@@ -3,7 +3,7 @@
 // Every step runs even when an earlier one fails, and each prints its whole
 // output, so one run shows every problem. Exits non-zero if any step failed.
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pinnedEnola } from "./enola.ts";
 import { checkActionPins, checkDependencyPins, checkReleaseAge, type PinProblem } from "./pins.ts";
@@ -22,6 +22,19 @@ function run(step: string, command: string, args: readonly string[]): void {
   outcomes.push({ step, passed: result.status === 0 });
 }
 
+// A step that throws is recorded as failed, with its error printed in full,
+// and the run goes on: one run must show every problem and end in the summary.
+function guarded<T>(step: string, work: () => T): T | undefined {
+  try {
+    return work();
+  } catch (error) {
+    heading(step);
+    process.stdout.write(`${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
+    outcomes.push({ step, passed: false });
+    return undefined;
+  }
+}
+
 function report(step: string, problems: readonly PinProblem[]): void {
   heading(step);
   for (const { file, problem } of problems) process.stdout.write(`${file}: ${problem}\n`);
@@ -33,34 +46,42 @@ function manifests(): readonly string[] {
   const nested = ["packages", "tools"].flatMap((folder) =>
     readdirSync(join(root, folder), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
-      .map((entry) => `${folder}/${entry.name}/package.json`),
+      .map((entry) => `${folder}/${entry.name}/package.json`)
+      // pnpm treats only folders with a manifest as packages, and so does this.
+      .filter((manifest) => existsSync(join(root, manifest))),
   );
   return ["package.json", ...nested];
 }
 
-report("dependency pins", checkDependencyPins(root, manifests()));
-report("minimum release age", checkReleaseAge(root));
-report("CI action pins", checkActionPins(root));
+guarded("dependency pins", () => report("dependency pins", checkDependencyPins(root, manifests())));
+guarded("minimum release age", () => report("minimum release age", checkReleaseAge(root)));
+guarded("CI action pins", () => report("CI action pins", checkActionPins(root)));
 
-heading("enola pin");
-const enola = pinnedEnola(root);
-if ("problem" in enola) {
-  process.stdout.write(`${enola.problem}\n`);
-  outcomes.push({ step: "enola pin", passed: false });
-} else {
-  process.stdout.write(`ok: ${enola.path}\n`);
-  outcomes.push({ step: "enola pin", passed: true });
-}
+guarded("enola pin", () => {
+  const enola = pinnedEnola(root);
+  heading("enola pin");
+  process.stdout.write("problem" in enola ? `${enola.problem}\n` : `ok: ${enola.path}\n`);
+  outcomes.push({ step: "enola pin", passed: "path" in enola });
+});
 
 run("types", "pnpm", ["typecheck"]);
 run("lint", "pnpm", ["lint"]);
 run("tests", "pnpm", ["test"]);
+
+// The binary is verified and extracted again here, right before it runs, so
+// nothing the steps above ran (scripts and tests from the checkout) can swap
+// the file between its check and its use.
 // Compared with HEAD, so the verdict covers the whole graph however the branch
 // relates to main. Every rule is strict, so a breach already committed fails too.
-if ("path" in enola) {
-  run("enola", enola.path, ["check", "--base=HEAD", "--fail-on=constraints,cycles", "."]);
-} else {
-  outcomes.push({ step: "enola", passed: false });
+const enola = guarded("enola", () => pinnedEnola(root));
+if (enola !== undefined) {
+  if ("path" in enola) {
+    run("enola", enola.path, ["check", "--base=HEAD", "--fail-on=constraints,cycles", "."]);
+  } else {
+    heading("enola");
+    process.stdout.write(`${enola.problem}\n`);
+    outcomes.push({ step: "enola", passed: false });
+  }
 }
 
 heading("summary");
