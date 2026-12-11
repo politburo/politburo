@@ -26,7 +26,7 @@ Design stage, with the repository scaffold being built. The design is in [docs/d
 | [tools](tools) | The check command and ripgrep, for development only |
 | [enola-intent.yaml](enola-intent.yaml) | Architecture rules checked by enola |
 | [docs/design.md](docs/design.md) | The design document |
-| [AGENTS.md](AGENTS.md) | Rules for people and agents changing this repository. Run `pnpm install`, then `pnpm check` |
+| [AGENTS.md](AGENTS.md) | Rules for people and agents changing this repository. Use the Node version in `.nvmrc`, run `pnpm install`, then `pnpm check` |
 | [LICENSE](LICENSE) | Apache License 2.0 |
 
 ## On the name

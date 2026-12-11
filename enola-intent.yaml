@@ -13,7 +13,7 @@ components:
     match: ["packages/cli/**"]
   # By package name: the core may not declare a package of this workspace.
   # An alias (a different name pointing at one) is caught by the pin check
-  # in scripts/check.ts, which allows no workspace: dependency in the core.
+  # in tools/check/pins.ts, which allows no workspace: dependency in the core.
   - name: core-politburo-dependencies
     kind: dependency
     match: ["packages/core/package.json"]
