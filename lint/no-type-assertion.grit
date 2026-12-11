@@ -1,0 +1,17 @@
+// No `as` or angle-bracket type assertions. `as const` is not an assertion and
+// is expected. Brand constructors and boundary parsers are the only places an
+// assertion is allowed; they are listed in this plugin's `includes` in
+// biome.json, which is the one allow-list. Keep it short: each entry is a
+// place a reviewer should look.
+language js
+
+or {
+  `$value as $type` as $assertion where {
+    // A regex, because a code snippet `const` does not match the type node.
+    not $type <: r"const",
+    register_diagnostic(span=$assertion, message="Type assertion. Use `satisfies`, narrow with a check, or parse at the boundary. Only brand constructors and boundary parsers may assert; they are allow-listed in biome.json.")
+  },
+  TsTypeAssertionExpression() as $assertion where {
+    register_diagnostic(span=$assertion, message="Type assertion. Use `satisfies`, narrow with a check, or parse at the boundary.")
+  }
+}

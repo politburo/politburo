@@ -77,7 +77,7 @@ Each event says who asserts it. Conclusions drawn from events are state, not eve
 - **Unions instead of boolean parameters,** and an object parameter once a function takes more than two arguments.
 - **Tokens and credentials are wrapped in a `Secret` type** that prints as "redacted" when logged or serialised.
 - **ESM only, named exports only, no barrel files** except each package's single entry point. A package's `exports` map is its public surface; nothing imports another package's internals.
-- **No ambient time, randomness or ids in the core.** Lint bans `Date.now`, `Math.random` and `crypto.randomUUID` there.
+- **No ambient time, randomness or ids in the core.** Lint bans `Date.now`, `new Date()`, a bare `Date()` call, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `crypto.subtle.generateKey`, `AbortSignal.timeout`, `performance`, timers and the worker-only globals there. The bans catch direct use, and one more rule catches `Date`, `Math` or `crypto` assigned to a variable. Any other way of aliasing a banned global to get round a ban, such as passing `Date` as an argument, is a review finding, not a lint finding. The ban is a deny list in `biome.json`, and it is the guard: a global it does not name gets through. The core's plain-Node tests catch only the globals Node lacks, such as `self` and `caches`; Node has timers, `performance`, `navigator` and `WebSocket`, so lint alone stops those.
 - **The core has as few runtime dependencies as possible.** Versions are pinned exactly, pnpm's minimum release age delays brand-new versions, and CI actions are pinned by commit hash. The check command verifies all three.
 
 ## Events and storage
@@ -149,7 +149,7 @@ Pull requests are reviewed by CodeRabbit, which reads this file as its review st
 ## Tooling
 
 - **pnpm is the package manager.** A package can import only what it declares, which is what stops the core from reaching the host's dependencies.
-- **Biome lints and formats.**
+- **Biome lints and formats.** `pnpm lint` checks, `pnpm format` rewrites. Rules Biome lacks are GritQL plugins in `lint/`: one bans type assertions everywhere, with its allow-list as the plugin's `includes` in `biome.json`, and one bans `new Date()` in the core. A plugin rule that matches nothing reports success, so each was proved with a breach. In GritQL, match `as const` with the regex `r"const"`; the snippet `` `const` `` does not match the type node and would flag every `as const`.
 - **Node runs the TypeScript directly** (22.18 or later in the 22 line, and 23.6 or later, strip types by default; `engines` in `package.json` admits only those). Relative imports carry the `.ts` extension, and each package's `exports` map points at its source entry: `src/index.ts` for the core and the host, `src/main.ts` for the CLI. This works across workspace links, because Node resolves the link to a path outside `node_modules`.
 - **pnpm refuses versions younger than three days** (`minimumReleaseAge` in `pnpm-workspace.yaml`). If an add fails with a version "published too recently", pick an older version; do not add an exclusion. The same rule applies to the enola pin.
 - **pnpm blocks dependency install scripts.** A tool that needs one is named in `onlyBuiltDependencies`, one entry per package.
