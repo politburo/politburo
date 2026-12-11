@@ -1,0 +1,110 @@
+# Implementation plan
+
+This plan orders the work described in [design.md](design.md). Its first goal is a minimum version that the sessions building Politburo can use to coordinate with each other. Status: proposed, not yet agreed.
+
+This file holds the order of work and the reasons for it. Status and detail live in the issue tracker: each work package below is an issue, and sub-issues are added to it when its work is planned.
+
+## The minimum version: mail with authority
+
+The setting is a lead session and a few worker sessions, on one or two accounts, working in this repository. The minimum version lets them:
+
+- **Enrol and report in.** A session trades an enrolment code for a position and receives its charter.
+- **Send, receive and ack.** Grants are checked on every send, so a directive is refused unless the sender's role allows it.
+- **Stay reachable.** A listener runs under a monitor and is re-armed at session start. A test on 11 Dec 2026 showed that a pending monitor keeps a cloud session's VM running.
+- **Include people.** A person sends and reads through the CLI, using a single owner token.
+
+It leaves out the following. Each has a workaround that is acceptable while the team is small.
+
+| Left out | Workaround until built |
+| --- | --- |
+| Wake by routine fire | If a listener dies, a person restarts that session |
+| Assignments and exclusive claims | The lead names the work item in a directive; the system of record shows who has it |
+| Re-applying a topology over a running one | First apply and additive changes only |
+| MCP surface | Agents call the CLI through their shell, run from the repository checkout, so nothing needs publishing to npm |
+| Web view and sign-in | The CLI with the owner token |
+
+## Dependency graph
+
+An arrow means "must exist before". Packages 0 to 9 make up the minimum version.
+
+```mermaid
+flowchart TB
+  S["0 Repo scaffold<br/>strict TypeScript, lint bans, Node test harness, CI"]
+  K["1 Core kernel<br/>ids, Result, event envelope, store and load, fake host"]
+  T["2 Topology<br/>parse file, compute grants, first apply"]
+  P["3 Position<br/>enrolment code, report-in, session binding, tokens"]
+  A["4 Authority check on send"]
+  D["5 Delivery and mailbox<br/>send, receive, ack, body store"]
+  O["6 Operations layer and HTTP API"]
+  H["7 Cloudflare host<br/>Worker, Durable Object, SQLite, alarm, long poll"]
+  C["8 CLI<br/>enrol, send, inbox, ack, listen, owner mode"]
+  Kit["9 Session kit<br/>hooks, charter, this project's topology file"]
+  MVP{{"Minimum version: the team coordinates through Politburo from here"}}
+  M["10 MCP surface"]
+  As["11 Assignments and claims"]
+  W["12 Wake<br/>ack timeout, routine fire, fire budget"]
+  R["13 Topology re-apply<br/>plan, drain, the four rules"]
+  V["14 Web view and sign-in"]
+  Dir["15 Directory, descriptors, usage"]
+  X["16 Search, timed delivery, briefs, bridges"]
+
+  S --> K
+  K --> T --> P
+  T --> A
+  P --> A
+  K --> D
+  P --> D
+  A --> D
+  D --> O
+  K --> H
+  O --> H
+  O --> C
+  H --> Kit
+  C --> Kit
+  Kit --> MVP
+  MVP --> M
+  MVP --> As
+  MVP --> W
+  MVP --> R
+  MVP --> V
+  MVP --> Dir
+  As --> X
+  W --> X
+```
+
+## Work packages
+
+| # | Issue | Package | What it delivers | Design section |
+| --- | --- | --- | --- | --- |
+| 0 | [#2](https://github.com/politburo/politburo/issues/2) | Repo scaffold | Workspace layout with separate core, host and CLI packages; strict compiler flags; the lint rule that bans platform imports in the core; a Vitest harness that runs the core's tests in plain Node; enola rules for layer order and cycles; ripgrep for agents; CI | Coding style; Cloudflare first, portable by construction |
+| 1 | [#3](https://github.com/politburo/politburo/issues/3) | Core kernel | Branded ids, `Result`, the event envelope (version, who asserts it, two times), the event store and shared load function, the host interfaces, and a fake host over a local SQLite file | The event log; The write model |
+| 2 | [#4](https://github.com/politburo/politburo/issues/4) | Topology | Parsing and normalising a topology file, computing the grant set, and a first apply that records both in the log | Topology as code; Workspaces, topologies and positions |
+| 3 | [#5](https://github.com/politburo/politburo/issues/5) | Position | Positions created by an apply, enrolment codes, report-in, session binding with a generation, and tokens | Report-in and the role charter |
+| 4 | [#6](https://github.com/politburo/politburo/issues/6) | Authority check | Deciding whether a send is allowed, and stamping the message with the membership used | Authority: an example policy |
+| 5 | [#7](https://github.com/politburo/politburo/issues/7) | Delivery and mailbox | Send, pull-based receive with a cursor and a wait, ack, the inbox query model, and message bodies stored outside the log | Delivery and wake; MCP tool surface |
+| 6 | [#8](https://github.com/politburo/politburo/issues/8) | Operations layer and HTTP API | One set of operations with parsed inputs and stable error codes, exposed over HTTP | One set of operations, three surfaces |
+| 7 | [#9](https://github.com/politburo/politburo/issues/9) | Cloudflare host | The Worker, one Durable Object per workspace, the storage adapter over its SQLite, the alarm, and a receive call that waits | Runtime and deployment |
+| 8 | [#10](https://github.com/politburo/politburo/issues/10) | CLI | Commands for enrol, send, inbox, ack and listen, plus a person's mode using the owner token | One set of operations, three surfaces |
+| 9 | [#11](https://github.com/politburo/politburo/issues/11) | Session kit | The hooks and standing instructions that make a session report in and arm its listener, the charter text, and the topology file for this project | Report-in and the role charter; Cloud session constraints |
+| 10 | [#12](https://github.com/politburo/politburo/issues/12) | MCP surface | The same operations as MCP tools | MCP tool surface |
+| 11 | [#13](https://github.com/politburo/politburo/issues/13) | Assignments and claims | Conditional send, the Assignment model, advisory and exclusive claims, and the index of open assignments by holder | Assigning work: conditional send |
+| 12 | [#14](https://github.com/politburo/politburo/issues/14) | Wake | Presence, the ack timeout, ordered wake methods, routine fire through a provider adapter, the fire budget, coalescing, and a CLI command that lists positions waiting on a person. Until briefs exist (package 16), a woken session resumes from its threads and unacked mail | Delivery and wake; Wake methods and the credentials they use |
+| 13 | [#15](https://github.com/politburo/politburo/issues/15) | Topology re-apply | Plan as a pure diff, refusal of a stale apply, and the four rules for changing a running instance | Applying a topology over a running instance |
+| 14 | [#16](https://github.com/politburo/politburo/issues/16) | Web view and sign-in | A person's inbox and the workspace state in a browser, with real identity in place of the owner token | People's mailboxes |
+| 15 | [#17](https://github.com/politburo/politburo/issues/17) | Directory, descriptors, usage | Session descriptors, the directory query model, and subscription usage read from the transcript | Session descriptors and the directory |
+| 16 | [#18](https://github.com/politburo/politburo/issues/18) | Search, timed delivery, briefs, bridges | Full-text search, deliver-at messages, private briefs, and messages across topologies | Searching past messages; Common workflows |
+
+## Order of work
+
+1. **Build a thin slice first, not one layer at a time** ([#19](https://github.com/politburo/politburo/issues/19)). Get one message from one session to another through a deployed Worker, with hard-coded positions and no grants. This answers the transport test the design deferred: whether a waiting receive call passes the cloud sessions' proxy. Everything after depends on that answer.
+2. **Fill in behind the slice.** Replace the hard-coded parts with the real event log, topology, grants and enrolment.
+3. **Run packages in parallel once the kernel's interfaces exist.** Topology (2), Position (3), Delivery (5), the Cloudflare host (7) and the CLI (8) can each be built against those interfaces by a different session. That is roughly the team the minimum version will then coordinate.
+4. **After the minimum version, build wake (12) first.** Restarting a session by hand when its listener dies is the workaround that costs a person the most attention. Assignments (11) come second.
+
+## Open decisions
+
+- **Whether the MCP surface belongs in the minimum version** ([#20](https://github.com/politburo/politburo/issues/20)). It is left out here because the CLI is needed anyway for the listener. It is a thin layer over the same operations, but it is a second surface to keep working while those operations are still changing.
+- **How a person is identified in the minimum version** ([#21](https://github.com/politburo/politburo/issues/21)). This plan assumes one owner token held as a secret, with real sign-in arriving with the web view.
+- **Message kinds** ([#22](https://github.com/politburo/politburo/issues/22)). Grants need at least "direct" and "inform" to mean anything. The full set is not settled in the design.
+- **Remaining toolchain choices** ([#23](https://github.com/politburo/politburo/issues/23)): the package manager, the schema library, the linter, the SQLite binding used by the fake host in Node, and where the core gets its web-standard types.
+- **How enola and ripgrep reach every agent** ([#24](https://github.com/politburo/politburo/issues/24)).
