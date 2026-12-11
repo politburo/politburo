@@ -9,10 +9,12 @@
   "scripts": {
     "typecheck": "pnpm -r --no-bail typecheck",
     "lint": "biome check .",
-    "format": "biome check --write ."
+    "format": "biome check --write .",
+    "test": "vitest run"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
-    "typescript": "7.1.1-rc"
+    "typescript": "7.1.1-rc",
+    "vitest": "5.1.2"
   }
 }

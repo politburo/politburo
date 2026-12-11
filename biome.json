@@ -66,6 +66,16 @@
   },
   "overrides": [
     {
+      "includes": ["**/vitest.config.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noDefaultExport": "off"
+          }
+        }
+      }
+    },
+    {
       "includes": ["packages/*/src/index.ts"],
       "linter": {
         "rules": {
@@ -139,10 +149,6 @@
                     "message": "The core cannot import a platform module."
                   },
                   {
-                    "group": ["**/test-support", "**/test-support/**"],
-                    "message": "The core's source cannot import its test support."
-                  },
-                  {
                     "group": ["**/host-cloudflare", "**/host-cloudflare/**", "**/packages/**"],
                     "message": "The core cannot reach another package by path."
                   }
@@ -174,6 +180,42 @@
                     "object": "crypto",
                     "property": "getRandomValues",
                     "message": "The core has no ambient randomness. Take random values as arguments."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/core/src/**", "!packages/core/src/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@politburo/host-cloudflare": "The core cannot see a host. The host depends on the core, never the reverse.",
+                  "@politburo/cli": "The core cannot see the CLI."
+                },
+                "patterns": [
+                  {
+                    "group": ["@politburo/host-*", "@politburo/host-*/**", "@politburo/cli/**", "@politburo/core/**"],
+                    "message": "The core imports no other package's internals and no host."
+                  },
+                  {
+                    "group": ["cloudflare:*", "node:*", "bun:*", "deno:*", "@cloudflare/**", "wrangler", "wrangler/**"],
+                    "message": "The core cannot import a platform module."
+                  },
+                  {
+                    "group": ["**/test-support", "**/test-support/**"],
+                    "message": "The core's source cannot import its test support."
+                  },
+                  {
+                    "group": ["**/host-cloudflare", "**/host-cloudflare/**", "**/packages/**"],
+                    "message": "The core cannot reach another package by path."
                   }
                 ]
               }

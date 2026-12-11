@@ -67,6 +67,8 @@ Each event says who asserts it. Conclusions drawn from events are state, not eve
 - **Exhaustiveness is checked by the compiler, not by lint.** Every `switch` over a union ends in a `default` that passes the value to a function taking `never`, so a missed case fails the build.
 - **Erasable syntax only:** no enums, namespaces or constructor parameter properties, so Node can run the TypeScript directly, for example the CLI from a checkout with no build step.
 - **Tests use Vitest.** Core tests run in its Node environment against the fake host, which uses `node:sqlite`. Host tests run in Cloudflare's Workers pool, against a real Durable Object.
+- **The core's test support lives in `packages/core/test-support/`:** the fake host, the harness and contract tests. It is outside the package's `exports` map and has its own compiler settings with Node's types (`tsconfig.test.json`). The core's source may not import it; the core's `*.test.ts` files may. `pnpm test` runs Vitest with `allowOnly: false`, so a focused test fails the run.
+- **The harness gives every call freshly loaded modules and a fresh connection** to one SQLite file, so only committed storage carries between calls. A contract test takes the store under test as an argument, so the same test can later run against a real Durable Object.
 - **Tests read as given events, when command, then events or error.**
 - **Classes are fine outside the domain where they fit,** such as the Durable Object and host adapters.
 

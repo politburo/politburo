@@ -1,0 +1,10 @@
+{
+  // Tests and their support run in Node, so they see Node's types. The core's
+  // own source is checked without them by tsconfig.json.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["es2024"],
+    "types": ["node"]
+  },
+  "include": ["src/**/*.test.ts", "test-support", "vitest.config.ts"]
+}

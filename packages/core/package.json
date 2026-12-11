@@ -9,6 +9,10 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p . && tsc -p tsconfig.test.json"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "vitest": "5.1.2"
   }
 }

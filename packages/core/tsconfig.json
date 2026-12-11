@@ -9,5 +9,6 @@
     "lib": ["es2024", "webworker"],
     "types": []
   },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts"]
 }
