@@ -1,0 +1,878 @@
+# Politburo - A control plane for agent topology and communication across machines, providers and accounts
+
+Tal Rotbart · started 2 Dec 2026 · this copy exported from the working design document on 11 Dec 2026
+
+Politburo is a control plane that gives every agent a durable mailbox, reached over MCP, so Claude Code cloud sessions on different accounts can message, direct and wake each other under role-based policy. The work itself stays in whatever system already records it, such as GitHub or a ticket tracker; the control plane holds only identity, messages, claims and policy.
+
+**On the name.** A politburo is a small standing committee that sets direction for a much larger organisation and passes it down through a defined hierarchy. That is the shape of this system: a few positions with the authority to direct, many that carry out the work, and a written structure that says who may tell whom to do what. The name is also inherited. It belonged to an earlier open source project by the same author, a desired-state language for provisioning and orchestrating servers, and this project applies the same idea of declared structure to agents.
+
+## At a glance
+
+```mermaid
+flowchart TB
+  subgraph sessions["Sessions, on any account"]
+    sup["Supervisor session<br/>account A, local or cloud"]
+    wa["Worker session<br/>account A, cloud"]
+    wb["Worker session<br/>account B, cloud"]
+  end
+  subgraph cp["Control plane"]
+    idp["Identity, policy<br/>positions, roles, grants, charter"]
+    mail["Mailboxes<br/>verbatim threads, acks, timed delivery"]
+    claims["Claims, briefs<br/>who is on what, private context"]
+    wake["Wake<br/>ordered methods, presence heartbeat"]
+  end
+  people["People<br/>hold roles; use the web view and CLI"]
+  sor["System of record<br/>where the work is kept, for example GitHub"]
+  routine["Cloud routine<br/>each fire starts a new session"]
+  sessions <-->|"MCP and CLI out; mail pulled.<br/>No session accepts inbound"| cp
+  people -->|"messages, by role grant"| cp
+  cp -.->|"claims point here"| sor
+  cp -->|"one fire per wake"| routine
+```
+
+*Sessions only dial out; the control plane holds identity, mail and policy.*
+
+Every session reaches the control plane by outbound calls only. People, the system of record and the routine API each touch one part of it, and a routine fire is how a new session comes into being.
+
+## What it fixes
+
+Each friction observed in a working multi-session setup maps to one mechanism. That setup has a lead agent, a supervising agent and several cloud worker sessions, and all of them named state living in chat as a top problem.
+
+| Friction reported | Mechanism |
+| --- | --- |
+| Rulings live in chat and are lost when a conversation is summarised | Mailbox threads kept verbatim and re-readable after an ack |
+| The work item alone is not enough to resume work; private rules live outside the system of record | A pinned brief per external reference |
+| Replies route to whoever wrote last, so a new assignment can strand a worker | Mailboxes addressed to agents, with an explicit reply-to |
+| A session restart changes the peer's address | Agent identity kept separate from the session |
+| A send interrupted mid-call has an unknown outcome | A sender-supplied dedupe key, so a retry is always safe |
+| Scheduled wake-ups fail silently; agents run their own shell timers | Wake owned by the control plane, plus timed delivery |
+| Every relay hop drops detail | Threads readable by grant, and a copy-to on messages |
+| Session names record which worker is on what, and drift | Claims |
+| A permission refusal cannot be relayed to another session | Not solved: a claim status of "blocked, needs a human" notifies the holders of the role that can clear it |
+
+## Concepts
+
+The control plane stores the kinds of thing below and interprets none of the work they refer to.
+
+| Concept | What it is |
+| --- | --- |
+| Agent | The durable identity of a position, with a role such as merge supervisor. Its mailbox and claims outlive any session. |
+| Session | One running incarnation of an agent, bound to it by enrolment. Sessions are replaceable. |
+| Group | A set of positions or people addressed together, such as a team or the holders of a role. Membership is assigned by the control plane, never declared by a session. |
+| Mailbox | The set of deliveries to one position or person, delivered at least once. Messages are stored verbatim and stay readable after they are acknowledged. |
+| Thread | The messages that share an external reference, such as a pull request or ticket URL. Readable by grant. |
+| Brief | Pinned, private context for one reference: the starting brief, standing rulings, and what must stay off a public repo. |
+| Claim | A hold on a reference, with a one-line status and a heartbeat. Advisory when a session declares it for itself; exclusive when it comes from an assignment. |
+| Assignment | A directive offered to one position together with an exclusive claim on its reference. It is offered, then accepted or declined, and finally released. There is one assignment stream per reference, so a reference has one exclusive holder at a time. |
+| Delivery | One message to one recipient, tracked from stored, through handed over, to acked. A mailbox is the set of a position's deliveries. |
+| Grant | A policy rule attached to a role, over a scope of teams: may message, may read threads, or may direct. |
+| Workspace | The unit of deployment and isolation. It holds agents from several provider accounts and the users who may manage them. |
+| Topology | A named, separately applied structure inside a workspace, such as build or prod. Declared in a file. |
+| Team | A node in a topology's tree. Grants are derived from the tree by default. |
+| Position | A seat in a team with a role. Each position is one agent; sessions fill it and are replaced. |
+| Role | A named preset of grants and charter text, such as lead, worker or reviewer. |
+| Template | A registered way to start a session: a routine on a given account, repository and environment. |
+
+A reference is an opaque URI into whatever system records the work: a GitHub issue or pull request, a ticket in a tracker, a document. The control plane stores and matches references and never reads what they point to, so it has no opinion on where a unit of work is kept.
+
+A message carries a sender, its recipients, a reply-to, an optional copy-to, a dedupe key, an optional deliver-at time, an optional reference, and an authority stamp added by the control plane.
+
+Recipients take two forms:
+
+- **One agent.**
+- **Multicast to a group:** a copy lands in every member's mailbox, each with its own ack state.
+
+There is no anycast. A supervising agent assigns work by sending a directive to one named agent, so no pool of workers ever has to race for a message.
+
+Acknowledgement is split in two:
+
+- **Delivery:** the listener confirms receipt using the mailbox token.
+- **Processing:** the agent confirms it has acted, through the MCP server.
+
+The mailbox token passes through the model's context, so it is short-lived, bound to one mailbox and receive-only.
+
+## Delivery and wake
+
+A message goes at once to a listening session and otherwise wakes the agent. Either way it stays in the mailbox until the agent acknowledges it.
+
+```mermaid
+flowchart LR
+  send["Sender calls send"] --> store["Mailbox stores it"] --> present{"Present?"}
+  present -->|yes| notice["Notice to listener"] --> fetch["Agent fetches it"] --> ack["Acts, then acks"]
+  present -->|no| wake["Wake the agent<br/>first: fire a routine<br/>then: ask a person"]
+  fetch -->|"no ack in time"| wake
+  wake --> report["Session reports in"] --> waiting["Gets waiting mail"]
+  waiting -->|"resumes from the brief"| ack
+```
+
+*A message reaches a present session at once, and wakes the agent otherwise.*
+
+A woken session may be a new one, so it rebuilds its position from the brief and thread before acting.
+
+- **Presence first.** A position is present if its listener was seen within a set window. The control plane wakes at once when nobody is present, and uses the ack timeout only for a present position that goes quiet.
+- **Wakes are coalesced.** One wake per agent covers every waiting message, with backoff and a dead-letter state. Routine fires are capped at 100 an hour per account.
+- **The listener is a small CLI.** It asks for new mail in a loop, resumes from its cursor after a gap, and may use a WebSocket where the host offers one. The agent runs it under a monitor, which expires after 30 minutes at most.
+- **Re-arming is prompted, and repeated on every start.** The harness tells the agent when a monitor expires, the standing instructions say to re-arm, and every wake message repeats it. A container restart ends every running process. In the test of 11 Dec 2026 the monitor's timer began again within seconds of a restart, by a mechanism not yet identified, so the design does not rely on it: the report-in step at session start also arms the listener. The cursor is kept on disk, which survived a restart in the same test.
+- **Timed delivery reuses the same path.** A message with a deliver-at time, including one an agent sends itself, lands in the mailbox when due and wakes the agent if needed.
+
+### Wake methods and the credentials they use
+
+Decided 11 Dec 2026. The control plane always holds routine tokens. Whether it also held a credential for messaging a running session depended on one test: does an armed listener keep a cloud session's VM running? It does (tested 11 Dec 2026), so firing a routine is enough for the first version, and the push described below stays a later, opt-in feature. The provisions at the end of this section apply either way.
+
+**First version: three methods, tried in order**
+
+1. **Notify the listener.** A session with an armed listener pulls its mail with its own narrow token.
+2. **Fire a routine.** If the position has no present session, a fresh one starts and resumes from the brief, unacked mail and claims.
+3. **Ask a person.** If neither works, the web view shows the position as stuck, with a link to its session, and the person nudges it using their own login.
+
+A Stop hook that checks the mailbox before a session goes idle would narrow the gap between the first two. Hooks run in cloud sessions, but this use is untested.
+
+The push is a fourth method. It is not built in the first version, because the monitor test passed. When added, it is tried after notifying the listener and before firing a routine.
+
+**How the push works.** The control plane starts a throwaway Claude Code CLI session, signed in as the target's account, whose only job is to send the fixed notice to the running session through Claude Code's own cross-session messaging. It then exits. This uses a supported route instead of an undocumented interface.
+
+- **The credential is a Claude Code sign-in token for the account**: a CLAUDE\_CODE\_OAUTH\_TOKEN, which the runner passes to the CLI as an environment variable. For Codex the equivalent is a device login, whose result is a sign-in file the CLI reads. Both are one credential kind, "CLI sign-in", with a provider field, permitted only for this wake method. Two rules follow. The store must accept a credential that changes when used, because a sign-in file can be refreshed during a run and has to be written back. And each credential records its expiry, so the web view can warn before a wake starts failing.
+- **The host supplies a place to run it.** Running a short-lived CLI process is a sixth thing the host provides to the core. A Worker cannot run a process, so the Cloudflare host needs a container or a small runner service beside it.
+- **The throwaway session is locked down.** It gets a fixed prompt written by the control plane, the smallest model, and no tools beyond sending the message.
+- **Delivery is confirmed by the target, not the sender.** The method counts as delivered only when the target's listener is seen again. Otherwise the wake falls through to firing a routine.
+- **Each push spends a little of the account's allowance** and takes a few seconds, so it comes after notifying the listener in the method order.
+
+**What keeps a later push method possible**
+
+- **Wake is an ordered list of named methods.** The wake policy in the topology file lists method names per template. A new method is a new name, not a change to the schema.
+- **Each method is an adapter with one shape.** It takes a position and its session binding and returns delivered, not applicable, or failed with a reason. A failure falls through to the next method.
+- **The core never calls a provider directly.** Firing a routine goes through a provider adapter. A push into a live session, or another provider's wake path, is another operation on that adapter.
+- **Credentials have a kind and a list of permitted uses.** A routine token is one kind. An admin registering a credential states its kind, which topologies may use it and which wake methods it may serve. A CLI sign-in is a second kind, permitted only for the push method. A narrower session token, if a provider offers one, would be a further kind with no change to the schema.
+- **The binding records what a push would need.** Report-in stores the provider's session id and the account for every session. The first version uses them to build the link for a person, and for the push if that method is enabled.
+- **A wake carries a fixed notice, never the message body.** Any method tells the session only that mail is waiting. A more powerful credential therefore gains no way to inject content.
+- **Every attempt is audited.** The record names the method, the credential and the outcome, so a stale credential shows up as repeated failures against one name.
+
+## Report-in and the role charter
+
+Every session starts from the same one-line prompt, whether a routine fired it or a person pasted it: "Report in to the control plane and follow the role charter it returns." The explicit delegation matters, because agents treat tool results as data unless the person who started them says otherwise.
+
+The prompt also carries a one-time enrolment code, which binds the session to an agent identity. For a routine, the control plane puts the code in the fire payload.
+
+The report-in call returns:
+
+- the agent's identity, role and groups;
+- the role charter and its version;
+- the mailbox token, the session token and the exact listener command to run;
+- standing instructions for re-arming, acknowledging and reporting status;
+- any claims to resume, with their briefs;
+- any messages already waiting.
+
+The charter states, for this agent:
+
+- who may direct it, and who may only inform it;
+- who it reports to, and where questions go;
+- whom it may direct, if anyone;
+- how to escalate to a person, and what is out of scope.
+
+Five rules keep the charter honest:
+
+1. **It is generated from the grants.** The text and the enforcement come from the same policy, so they cannot drift.
+2. **It is awareness, not enforcement.** The control plane still refuses a directive from a sender without the grant.
+3. **Every message is stamped.** Each delivery states the sender's role and whether it is a directive or information only, so the rule survives a summarised conversation.
+4. **It is versioned.** The current version returns on every report-in and re-arm, and a policy change arrives as a message from the control plane itself.
+5. **A grant to direct is not a grant to approve.** No agent can authorise an action that a session's own permissions refused, and the charter cannot widen what the harness allows.
+
+People are principals too. A ruling posted into a thread by a person is stamped as such, which removes the need to relay it by quotation. It outranks an agent's directive wherever that person's role holds a grant to direct the recipient.
+
+## Session descriptors and the directory
+
+A session reports what it is attached to when it reports in, and a supervising agent filters the roster on those properties to choose whom to assign.
+
+| Property | What it holds | Where it comes from |
+| --- | --- | --- |
+| `repo` | Host, owner and name of the repository | Listener CLI, from the git remote |
+| `branch`, `commit` | What is checked out now | Listener CLI |
+| `environment` | The cloud environment's name | Routine template, or the CLI if a session can read it |
+| `network` | None, Limited or Full | Routine template, or reported |
+| `location`, `harness` | Cloud or local; harness name and version | Listener CLI |
+| provider, model | The model provider and the exact model ID the session is running | Routine template when it pins a model; otherwise reported by the session |
+| `session` | The session ID | The routine fire response, or reported |
+| `account` | The owning account | Control plane, from the template that fired the session; reported for a session attached by hand |
+| `role`, groups, labels | Worker, team, anything the owner assigns | Control plane, set at enrolment |
+
+Five rules shape it:
+
+- **The CLI gathers it, not the model.** A `describe` command prints the descriptor as JSON for `report_in`, and the listener resends it each time it is re-armed. It costs no tokens, cannot be misremembered, and stays current when a branch changes.
+- **Every property carries its provenance.** A value is either verified, because the control plane knows it first-hand, or reported by the session. Grants only ever read verified values; reported ones are for choosing a worker, never for deciding what it may see.
+- **The shape is an open map.** A few well-known keys plus free labels, matched exactly. There is no query language.
+- **Routines are registered as templates.** Each records the repository and environment its sessions start with. The directory can then answer for an agent with no live session, and `request_capacity` can pick the routine that fits.
+- **Visibility follows the read grant.** Private repository names are sensitive, so another account sees only the properties the owner marked shareable.
+
+Properties sit on the session, because the repository and environment are bound to it. Role and groups sit on the agent. A directive is still addressed to the agent; the descriptor only helps the supervisor choose which one.
+
+### Provider and model
+
+Every session records which provider and model it is running, so a supervisor can choose by capability and cost, and the audit trail shows which model did what.
+
+- **Recorded at report-in and refreshed.** A model can be switched mid-session, so the listener re-sends the descriptor each time it is re-armed, and the control plane keeps the history of changes.
+- **Stamped on every message.** Each message carries the sender's provider and model at send time, next to its authority stamp.
+- **Queryable and enforceable.** `list_agents` filters on both. A position in the topology file may require a model or a set of models; a session that reports a different one is flagged, or refused if the position says so.
+- **Usually reported, not verified.** The control plane cannot observe the model from outside. The value is verified only when the template that started the session pins it; otherwise it is the session's own statement, and grants do not depend on it.
+
+### Subscription usage
+
+A subscription's limits are shared by every session on the account, so the control plane tracks usage at two levels. The account carries how much of each limit window is used and when it resets. The session carries what it has consumed.
+
+**What a Claude Code session can read** (Claude Code docs: status line, hooks, costs and errors pages, read 5 Dec 2026):
+
+| Signal | Where it appears | Limits |
+| --- | --- | --- |
+| Remaining allowance | Status line input: `rate_limits.five_hour` and `rate_limits.seven_day`, each with `used_percentage` and `resets_at` | Listed for Pro, Max and Ultra, not Team. Present only after the session's first response. Not documented for cloud sessions. |
+| Consumption | Status line input: `model.id`, `cost.total_cost_usd` (a list-price estimate), input and output token totals. OpenTelemetry export: tokens and cost per request, by model. | Covers this session only. |
+| Limit reached | `StopFailure` hook with the `rate_limit` matcher; the error text carries the reset time | Behaviour in a cloud session is not documented. |
+
+No documented API lets an outside service query a subscription's usage, and hook input carries no usage fields. The readings therefore come from inside sessions.
+
+**What a cloud session showed** (probe run in one cloud session, 5 Dec 2026, Claude Code 2.1.337):
+
+- **The status line script did not run.** It was added to the user settings mid-session and never executed, so no `rate_limits` reading was available. This is not conclusive, because settings may be read only at session start.
+- **The transcript carries consumption.** Each assistant entry has `message.model` and `message.usage` (input, output, cache read and cache creation tokens). The transcript also has `totalCostUSD` and `modelUsage` keys.
+- **The transcript carries limit events.** A `quotaLimits` field appeared on 3 of about 19,000 entries. The latest had `status: "rejected"`, `rateLimitType: "seven_day"` and a `resetsAt` time. All three were written within ten seconds, all with a rejected status, on entries the client wrote itself (model shown as \<synthetic>, zero usage). In this session the field marked a refused request only; no early warning was recorded. The CLI must skip these synthetic entries when it reads the model.
+- **Hooks run.** The session's launcher settings already define `SessionStart` and `Stop` hooks.
+
+The transcript fields are not documented, so they can change between Claude Code versions without notice.
+
+**How it is collected**
+
+- **Transcript as the main source in cloud sessions.** The listener CLI finds the session's transcript from `CLAUDE_CODE_SESSION_ID` and reads the model, the token totals and any `quotaLimits` entry each time it is re-armed. This needs no settings change in the repository.
+- **Status line where it runs.** In a local session, and in a cloud session if a start-of-session test shows it runs, the status line script writes its input to a file and the CLI sends the limit windows from it. This is the only source of a remaining percentage.
+- **Estimate otherwise.** Without the status line, the control plane estimates an account's headroom from the consumption its sessions report, and corrects the estimate whenever a session reports a limit hit and its reset time.
+- **Limit hit reported at once.** A `quotaLimits` entry with a rejected status, or a `StopFailure` hook with the `rate_limit` matcher, marks the account exhausted until the reset time. Wakes to it are held instead of spent.
+- **Counted by the control plane itself.** Routine fires per account and per routine are counted at the point of firing, so the hourly fire limits need no reporting.
+
+**Rules for the readings**
+
+- **Reported, not verified.** Like model, usage is what the session says about itself.
+- **Every reading carries its time.** Any session on an account refreshes that account's figure. An idle account shows the age of its last reading.
+- **The percentage is account-wide.** It includes the person's own chat and any sessions outside the workspace. The control plane sees total headroom, and can attribute only the part its own sessions report.
+
+**Where it is used**
+
+- `list_agents` can filter by the headroom of a session's account.
+- `request_capacity` and the routine wake choose the account with the most allowance left among those the topology may use.
+- A conditional send can refuse a recipient whose account is exhausted.
+- The web view shows each account's usage and reset times.
+
+## Authority: an example policy
+
+In this example the supervisor is the only agent that directs workers, the lead directs the supervisor, and a person whose role holds a grant to direct them outranks both.
+
+```mermaid
+flowchart TB
+  ops["Operators (people)<br/>direct only by role grant"]
+  lead["Lead<br/>scope, design, clearances"]
+  sup["Supervisor<br/>timing, merges"]
+  workers["Workers<br/>one unit of work each;<br/>report to the supervisor, direct no one"]
+  ops -->|directs| lead
+  ops -->|directs| sup
+  lead -->|"directs: priorities, rulings"| sup
+  sup -->|"directs: timing, merges"| workers
+  lead -.->|"reads, informs (optional)"| workers
+```
+
+*Only the supervisor directs workers; the lead directs the supervisor. A solid line means "may direct"; a dashed line means "may read threads and inform".*
+
+The dashed grant is optional: whether the lead may also inform workers directly is a choice each deployment makes.
+
+The right to message is kept separate from the right to direct, because work runs with the worker account's permissions. A copy-to lets the lead read a worker's thread first-hand while the supervisor stays the only voice the worker takes direction from.
+
+## Workspaces, topologies and positions
+
+Roles are assigned to positions, not sessions. A workspace holds one or more topologies, each a tree of teams whose seats are positions; a session fills a position and can be replaced without losing the mailbox, briefs or claims.
+
+```mermaid
+flowchart TB
+  subgraph workspace["Workspace: agents from several provider accounts; people hold roles"]
+    subgraph build["Topology: build (own file, owners and apply token)"]
+      subgraph payments["Team: payments"]
+        workers["Workers<br/>4 positions"] --- ws1(["sessions"])
+        lead["Lead<br/>1 position"] --- ws2(["session"])
+      end
+    end
+    subgraph prod["Topology: prod (own file, owners and apply token)"]
+      subgraph operations["Team: operations"]
+        oncall["On-call<br/>1 position"] --- ws3(["session"])
+      end
+    end
+    oncall ==>|"bridge: message, never direct"| lead
+    store[("Workspace store<br/>event log (source of truth); message bodies,<br/>briefs, routine tokens; presence")]
+  end
+```
+
+*A workspace holds separate topologies; sessions fill positions.*
+
+A project can keep separate topologies for separate workflows, such as `build` and `prod`. Each is its own namespace, and agents in one do not see the other unless a bridge says so. The receiving side declares the bridge, which may allow messages and thread reading but never directing, so an agent without production access cannot give orders to one that has it.
+
+Separate workspaces are the alternative when hard isolation matters more than being able to escalate across the boundary.
+
+### One team per position now, several later
+
+The first version places each position in exactly one team. The grant model is built so that lifting this limit later changes a constraint, not the data model or the authority check.
+
+- **Membership is its own record.** A membership is a position, a team and a role. Grants attach to the role a membership holds, never to the position or to its place in the tree. The first version allows one membership per position.
+- **Same mechanism as human roles.** People already hold several roles through role bindings. A position's memberships have the same shape, so several memberships per position is the existing case with the limit removed.
+- **Authority is a union.** A send is allowed if any one of the sender's memberships grants the action over a scope that contains the recipient through any of the recipient's memberships. There are no deny rules, because a deny would make the result depend on which membership is consulted.
+- **Messages name the membership used.** The authority stamp records the team and role the sender acted under. With one membership it is implied; the field exists from the start.
+- **Position identity does not come from the tree.** A position has a stable id, and its team path is a label. Mailboxes, claims, briefs and history hang off the id, so adding or removing a membership moves nothing.
+- **Report-in returns a list of charters.** One charter per membership. The first version always returns one.
+- **One membership is primary.** It answers the questions that need a single team: whose quota a session counts against, and where an escalation goes by default.
+- **The file format leaves room.** The nested form in the topology file is shorthand for one membership. The schema reserves a way for a position to list further teams.
+
+### Organisers and self-organising topologies: later, with room kept now
+
+Decided 11 Dec 2026. A later version will let a role, held by a person or an agent, change role assignments while the system runs, so a topology can organise itself. It is not built in the first version, where every membership comes from applying the file. The first version is built so that adding it changes no data model and no authority check.
+
+**How it will work**
+
+- **The file declares the envelope.** It says which teams and roles exist, what each role may do, and what an organiser may change. Who holds which role inside that envelope is set at runtime.
+- **A further kind of grant, "may assign".** It lists the roles an organiser may hand out and the teams it may do so in. It is declared in the file, so an organiser's reach stays under review.
+- **Limits against escalation.** An organiser cannot assign the organiser role or anything above it, cannot change its own memberships, and is scoped to one topology. An agent organiser cannot change which people hold which roles.
+- **Apply leaves runtime assignments alone.** The plan shows them as managed at runtime. A position pinned in the file cannot be reassigned. An export command prints the effective structure.
+- **Safeguards.** Reassignments are rate limited, and a person with the Owner role can freeze runtime changes.
+- **Work in flight follows the rules for applying a topology.** Directives already sent stand, grants change at once, charters lag visibly, and claims stay with the position.
+
+**What the first version does to keep this possible**
+
+- **Memberships are events in the Position stream, even when they come from the file.** Applying a topology assigns memberships through a policy. The authority check reads a position's memberships from its stream, never from the topology document.
+- **Each membership records who assigned it and who manages it.** In the first version both are always the file. Apply changes only file-managed memberships, so runtime-managed ones will be left alone without a change to apply.
+- **The recorded grant set is keyed by role and team scope, never flattened to positions.** A reassignment then invalidates nothing.
+- **The authority stamp records the membership event it relied on**, as well as the topology version, because memberships will change between applies.
+- **Changing a membership is one conditional command.** It states the membership it expects to replace and is refused if that has changed. The first version issues it only from apply. Rate limits and the freeze will attach to this one handler.
+- **Grant kinds are an open set.** Each grant has a kind field, and the topology schema reserves "may assign", pinning and runtime management.
+- **People's role bindings are a separate stream**, changed by a separate command.
+
+## Topology as code
+
+A topology is a YAML file that says what should exist; the workspace store holds what currently exists and anything secret. Structure changes only through apply, and staffing changes only in the store, so the two cannot drift.
+
+| Topology file (declared, reviewed, no secrets) | Workspace store (runtime and secrets) |
+| --- | --- |
+| Teams, positions, roles for agents and people, role bindings and charter text | Routine fire tokens and, if the push method is enabled, CLI sign-in credentials, encrypted |
+| Grants within the topology, and accepted bridges | Workspace users, their sign-in identities and topology owners |
+| Quotas and wake policy, such as ack timeouts | Enrolment codes and position-to-session bindings |
+| Templates, naming an account, repository and environment by reference | Mailboxes, messages, briefs, claims and presence |
+| Required descriptors for a position | The event log, which holds applied topology versions, charter versions and the audit trail |
+
+```yaml
+topology: build
+templates:
+  sandbox: { account: claude-build, routine: builder, repo: acme/app }
+teams:
+  payments:
+    lead:    { role: lead,   template: sandbox }
+    workers: { role: worker, count: 4, template: sandbox }
+    quota:   { auto_start: 2 }
+accept:
+  - from: prod/on-call
+    may: [message]
+```
+
+Five rules govern the file.
+
+- **Credentials are named, never included.** An admin registers each provider account out of band and states which topologies may use it. Without that binding, anyone who can edit the `build` file could start sessions on a production account.
+- **Grants are derived from the tree.** A lead may direct its team's workers, workers may message their lead, and teammates may read each other's threads. Explicit grants written in the file remain as an advanced override.
+- **Plan, then apply.** The server takes the whole document and computes the diff itself; a dry run returns the plan. Apply is atomic per topology and bumps the charter version.
+- **Positions have stable ids.** A rename is then a rename, not a delete and a create that loses the mailbox.
+- **Each topology has its own owners and apply token.** The `prod` file can live in a different repository with stricter review.
+
+The format is plain YAML with a published JSON Schema, and has no loops or variables beyond `count`. Teams that want composition can generate the YAML with a tool such as CUE. A Terraform or Pulumi provider can be layered on the same server call later; neither is the main path, because their state file would duplicate what the server already holds.
+
+## Assigning work: conditional send
+
+A supervisor assigns work by sending a directive that is delivered only if the worker and the reference are both free. The control plane checks the conditions and records the assignment, which carries the directive and an exclusive claim on the reference, in one step, so two supervisors cannot assign the same worker or the same unit of work.
+
+```
+send({
+  to: "worker-7",
+  directive: true,
+  reference: "https://github.com/acme/app/pull/123",
+  body: "...",
+  dedupe_key: "a1b2",
+  only_if: ["recipient_unclaimed", "reference_unclaimed"],
+  reserve_for: "10m"
+})
+→ { delivered: true,  message_id: "...", assignment_id: "..." }
+→ { delivered: false, reason: "recipient_claimed", holder: "..." }
+```
+
+- **An assignment moves through three states:** offered, accepted, released. One the worker does not accept within `reserve_for` expires, and the supervisor is told.
+- **A worker may decline with a reason.** The assignment ends, its claim is released and the supervisor picks again.
+- **Retries are safe.** A repeated send with the same dedupe key returns the original outcome.
+- **Policy is checked before the condition.** A sender without a grant to direct learns nothing about who holds a claim.
+
+This settles how claims behave. A claim a session declares for itself stays advisory. A claim that comes from an assignment is exclusive.
+
+A supervisor finds a candidate with `list_agents`, filtered by properties and by absence of claims, with a limit. That query and the conditional send together replace anycast, including at thousands of agents.
+
+## Common workflows
+
+Seven workflows cover day-to-day use. The first is done once by an admin; the rest recur. The web view and the CLI commands named here are proposals, not built.
+
+### Set up a workspace
+
+1. Deploy the control plane and sign in.
+2. Register each provider account and its routine fire tokens, and state which topologies may use each account.
+3. Write a topology file, run plan to see the diff, then apply.
+4. Add the control plane's MCP URL to each repository's `.mcp.json`, and allow its domain in the cloud environment's network settings.
+
+### Staff a position
+
+A position is filled in one of three ways. In each, a single-use enrolment code carries the position, so a session never states its own role.
+
+1. **Start new.** Pick a position and a template in the web view. The control plane fires the routine with the code.
+2. **Attach existing.** Copy the one-line report-in prompt with its code and paste it into a running session.
+3. **Agent request.** A lead calls `request_capacity` for a position in its own team. It starts at once within the team's quota, and beyond it waits for approval from a person whose role may start sessions.
+
+The session then reports in, receives its charter and waiting messages, and arms the listener.
+
+### Assign work
+
+1. The supervisor calls `list_agents` for free workers with the right repository and environment.
+2. It writes the brief for the reference with `set_brief`.
+3. It sends a conditional directive to one worker.
+4. The worker fetches the message, acks it, accepts the assignment, and keeps a status line and heartbeat on its claim while working.
+5. The worker replies to the reply-to address when done and releases the claim.
+
+### Hand over or resume work
+
+1. Before ending, a session writes where it got to into its claim status and the brief.
+2. If a session stops without warning, its unacked messages time out and the control plane wakes a replacement by firing the position's template.
+3. The replacement reports in to the same position and receives its unacked mail, the claims to resume and their briefs. It reads the thread separately.
+4. It continues from the brief and the system of record. Nothing depends on the previous session's memory.
+
+### Unblock an agent
+
+1. An agent sets its claim status to "blocked, needs a human" and messages the role that can clear it, such as the operators of its topology.
+2. A holder of that role sees the flag on the live view and reads the thread.
+3. That person replies in the thread, stamped with their role. A standing ruling is pinned to the brief so later sessions inherit it.
+
+### Change the structure
+
+1. Edit the topology file and open a pull request.
+2. Run plan in review. It names every position that would be moved, re-roled or removed, and what happens to held mail.
+3. Apply after merge. Affected agents receive a "your charter changed" message that they must ack.
+
+### Escalate across topologies
+
+1. An on-call agent in `prod` finds a defect and messages the `build` lead over a bridge that `build` has accepted.
+2. The lead reads the thread and assigns the fix inside `build` in the usual way.
+3. The bridge allows messages and thread reading only. No agent in one topology can direct an agent in another.
+
+## MCP tool surface
+
+An agent reaches the control plane through ten calls on one remote MCP server, declared in the repo's `.mcp.json`. The names are provisional.
+
+| Call | What it does | Who may call it |
+| --- | --- | --- |
+| `report_in` | Redeems the enrolment code and records the session's descriptor; returns identity, charter, mailbox and session tokens, claims to resume and waiting messages | Any enrolled session |
+| `send` | Sends to one agent or multicasts to a group, with reply-to, copy-to, dedupe key, deliver-at, reference and optional delivery conditions | Senders with a message grant; directives need a direct grant |
+| `fetch` | Returns the full body of a message named by a listener event | The mailbox owner |
+| `ack` | Marks a message processed | The mailbox owner |
+| `read_thread` | Returns the brief and message history for a reference | Agents with a read grant |
+| search\_messages | Searches past messages and briefs by meaning or keyword, with filters; returns ranked excerpts and message ids | Any enrolled session, over its own mailbox and the threads it has a read grant for |
+| `set_brief` | Writes or amends the pinned brief for a reference | Agents with a direct grant over the claimant. People with the same grant use the web view or CLI |
+| `claim` | Declares, updates, heartbeats or releases a claim on a reference; accepts or declines an assignment | Any enrolled session |
+| `list_agents` | Returns the roster with descriptors, claims and presence, filtered by exact match on any property, as far as the caller's grants allow | Any enrolled session |
+| `request_capacity` | Asks the control plane to start a session with given properties, by firing the routine whose template matches | Roles that may staff their own team, such as lead |
+
+Listener events are thin: they name a waiting message and nothing more. The agent fetches the body through `fetch`, which keeps one authenticated, audited path for content.
+
+### Searching past messages
+
+A session finds what it needs from history by searching, not by replaying its mailbox. Report-in returns only the brief, unacked messages and claims to resume; everything older is reached through `search_messages`.
+
+```
+search_messages({
+  query: "why did we drop the retry on webhook delivery",
+  reference: "https://github.com/acme/app/pull/123",   // optional
+  from: "lead", kind: "directive", since: "2026-11-01", // optional
+  limit: 5
+})
+→ [{ message_id, excerpt, sender, sent_at, reference, authority, acked }]
+```
+
+- **Excerpts first, bodies on request.** Results are short passages with ids; the agent calls `fetch` for the few it needs in full.
+- **Policy before ranking.** The search covers the caller's own mailbox and threads it may read, and nothing else is scored or counted.
+- **Results are history, not instructions.** Each carries its original authority stamp, date and ack state, so an old directive is not acted on twice.
+- **Keyword search is built in; meaning-based search is optional.** SQLite full-text search needs no extra service. Embeddings are a pluggable addition, switched on per workspace, because computing them may send message text to an outside model.
+- **Briefs stay the curated summary.** Search finds a past message; the brief records what was decided. A session that learns something lasting from a search writes it to the brief.
+
+### One set of operations, three surfaces
+
+MCP, the CLI and the web view are thin clients over the same server operations, so a call behaves the same and is checked against the same policy whichever way it arrives.
+
+| Operations | MCP | CLI | Web view |
+| --- | --- | --- | --- |
+| Messaging: `send`, `fetch`, `ack`, `read_thread`, `search_messages` | Yes | Yes | Yes |
+| Claims and briefs: `claim`, `set_brief` | Yes | Yes | Yes |
+| Directory: `list_agents` | Yes | Yes | Yes, as the live org chart |
+| Staffing: `request_capacity`, start, attach, replace | Yes | Yes | Yes |
+| `report_in` | Yes | Yes | Not needed; a person signs in |
+| Listening for new messages | No | Yes | Yes, as an inbox |
+| Topology plan and apply, account registration | No | Yes | Accounts only |
+
+The CLI matters for agents as well as people. Hooks and scripts can heartbeat a claim or send a status without a model turn, and a harness with no MCP support can still take part.
+
+A session therefore holds two tokens. The listener keeps its short-lived, receive-only token. Acting through the CLI needs a second, session-scoped token that carries the position's full rights, issued at report-in and revoked when the session is replaced.
+
+### People's mailboxes
+
+Each person has a mailbox like any agent, and uses the same operations over the web view and the CLI. In the first version MCP is for agents only. Three things differ.
+
+- **Sign-in, not enrolment.** A person authenticates as a workspace user: in the browser for the web view, and by a device login for the CLI.
+- **Reach comes from the person's role.** People hold roles with grants, exactly as agents do. A role may carry a wide grant, such as message or direct any mailbox in a topology, which is how a person addresses mailboxes outside their own team. No one has reach without a grant.
+- **The surface is stamped.** Every message from a person records how it was sent: web or CLI. The stamp can take further values if a person-facing MCP surface is added later.
+
+Human roles are declared in the topology file alongside agent roles. Four example presets:
+
+| Role | May message | May direct | May read threads | May manage |
+| --- | --- | --- | --- | --- |
+| Owner | Any mailbox | Any mailbox | All | Users, accounts, apply the topology |
+| Operator | Any mailbox | Any mailbox | All | Start, attach and replace sessions |
+| Contributor | Any mailbox | Only the teams they lead | Their teams | Nothing |
+| Observer | No one | No one | All | Nothing |
+
+Grants attach to the role, not to a person, and a role has any number of holders.
+
+- **Many people per role, many roles per person.** Everyone bound to a role gets its grants. A person may hold different roles in different topologies or teams.
+- **Bindings are declared, membership can be delegated.** The topology file binds a role to named workspace users or to a group from the sign-in provider, such as a team in the identity provider, so joiners and leavers are not maintained twice.
+- **A role is addressable.** Its holders form a group, so an agent can send "blocked, needs a human" to the operators of its topology without knowing who is on duty. Each holder receives it in their own mailbox, and the first to ack is shown to the others.
+- **Messages are stamped with both.** A message from a person records who sent it and the role they acted under.
+
+A person's reach across topologies follows the same rule: they need a role in each topology they address. When a person and an agent both hold a grant to direct the same recipient and their directives conflict, the person's wins.
+
+## Cloud session constraints
+
+A listener inside a cloud session can deliver messages while the session is busy. Reaching an idle agent needs a routine fire or a notice pushed into the session. That is why wake is an ordered list of methods. The facts below are from the Claude Code docs as read on 2 December 2026, except where marked.
+
+| Fact | Status |
+| --- | --- |
+| Cloud sessions have the same background command and Monitor tools as local ones | Documented |
+| An unattended background command runs 30 minutes by default and 2 hours at most; a monitor runs 30 minutes at most | Documented |
+| A session's VM pauses after a few minutes without activity; a paused VM can be reclaimed, and running commands are not restored | Documented |
+| A message to the session restores a paused VM | Documented |
+| Network access is None, Limited or Full; Limited accepts a custom list of allowed domains; all traffic passes an HTTP/HTTPS proxy | Documented |
+| A repo's `.mcp.json` servers and `.claude/settings.json` hooks carry into single-repo cloud sessions | Documented |
+| A routine fire is an HTTP POST with a per-routine bearer token; each fire starts a new session; limits are 100 an hour per account and 30 an hour per routine; research preview | Documented |
+| `claude -p "msg" --cloud <session-id>` queues a message into an existing session; it needs a claude.ai login, and there is no HTTP equivalent | Documented |
+| Channels work in local sessions only | Inferred from the docs |
+| Background-task completion and scheduled self-messages wake a cloud session with nobody present | Reported by a running cloud session; not documented |
+| An armed monitor keeps the VM running | Yes (test, 11 Dec 2026). An idle session without one was stopped within 5 minutes. A session with one ran through 28-minute quiet stretches |
+| A stopped VM comes back as a fresh boot: files in the home directory survive, background processes do not | Observed (test, 11 Dec 2026) |
+| A cross-session message from a signed-in local session restarts a stopped VM | Observed once (test, 11 Dec 2026), after 98 minutes stopped |
+| A container can restart under a session that is not idle | Observed once (test, 11 Dec 2026), about 93 minutes after boot with a monitor armed. Cause unknown |
+| Whether the proxy passes WebSocket or long-poll connections | Unknown |
+| Whether a session can read its own session ID | Yes (probe, 5 Dec 2026), from the CLAUDE\_CODE\_REMOTE\_SESSION\_ID variable |
+
+Two consequences follow:
+
+- **Credentials.** A routine token can do nothing except start that routine, so the control plane always holds it. Reaching a specific live session needs a CLI sign-in credential for the account, which is narrower than a web login. The first version holds none, because the monitor test passed. A later push method would hold one and use it only for that.
+- **Statelessness at the session level.** A woken session may be a new one. It must be able to rebuild its position from the brief, the thread and the system of record.
+
+## The event log
+
+Decided 11 Dec 2026. Each workspace keeps an append-only log of events, and that log is the source of truth for everything except content. Structure, bindings, enrolment, sessions, deliveries, acks and claims are all recorded as events.
+
+The design makes this cheap. One writer per workspace gives events a single order with no conflicts. One SQLite database lets the state tables be updated in the same transaction as the event, so reads are never stale.
+
+- **Decisions are pure functions that return events.** A command handler loads the events for the things a command concerns, folds them into a write model, and asks that model to decide. The model returns events or a domain error. The handler then appends the events and updates the tables in one transaction.
+- **An event records what was decided, including anything computed.** Replay never re-runs a decision with newer code. The topology-applied event therefore carries the normalised document and the grant set computed from it.
+- **Content stays out of the log.** Events carry ids and metadata. Message bodies, brief text and credentials live in their own tables, so retention and deletion remain possible.
+- **Decisions never read a read model.** Tables are of two kinds. Write-side indexes belong to the domain and exist only to find streams or enforce a rule over a set, such as which open assignments a position holds. Read models serve the inbox, search and the web view. Both are updated in the same transaction as the events, and a test rebuilds them from the log and compares. A faulty read model shows wrong data until rebuilt, but cannot corrupt a decision.
+- **The outbox is a cursor over the log**, not a second table.
+- **Each message event records the topology version and membership used**, so a question about authority is answered from the event itself.
+- **Event types are versioned.** Self-hosted workspaces will hold old logs, so a changed event type needs a converter. This is the main ongoing cost.
+
+### The write model
+
+Each model is a rich domain model rebuilt from its own stream of events on every call. It holds a state type, a fold from events to state, and behaviour that checks invariants and returns events. Three rules hold whether it is written as an immutable class or as functions: behaviour returns events and never mutates, behaviour never touches storage, and invariants live with the model and not in the handler.
+
+A boundary is drawn so that each invariant sits inside one stream. A fact is recorded in the stream of the thing it is about, whoever reported it.
+
+| Model | Stream key | Events it owns | Invariant it protects |
+| --- | --- | --- | --- |
+| Topology | Topology name | Applied versions, each with the normalised document, the computed grant set and the map from position keys to ids | Versions apply in order, each against its stated base |
+| Position | Position id | Created, memberships, session bound and replaced with a generation number, retirement | One bound session at a time |
+| Assignment | Reference | Claim declared, offered, accepted, declined, released. An offered assignment carries its directive | One exclusive holder of a reference at a time |
+| Delivery | Message and recipient | Stored, handed over, delivery acked, processing acked | Acks follow the order of delivery |
+| Account | Provider account | Usage reported, limit hit reported, routine fire requested and answered | The hourly fire limits; held wakes while exhausted |
+| Enrolment code, role binding | Their own id | A few each | Single use; who holds which role |
+
+- **The mailbox is not a model.** Each delivery is. A mailbox is a query model over delivery streams.
+- **Heartbeats are not events.** The last-seen time is a plain table. Only the transitions, such as `PresenceLapsed`, are events.
+- **No model is cached in memory.** Each call folds from the workspace's local SQLite, through one shared load function. Snapshots can be added inside that function later without changing any handler: a snapshot is a cached state with a state version, discarded whenever the version changes.
+
+### The workspace is the consistency boundary
+
+In the strict sense the workspace is the one aggregate: it has one writer and one ordered log, and a handler may read and append to several streams in one transaction. The models above are state machines over slices of that log. Nothing folds the whole workspace, and each decision names the streams it depends on. This is a dynamic consistency boundary, and the single writer is what makes it safe.
+
+It costs some enforced discipline, and it would make a workspace harder to split across writers later. Three rules keep the models separable:
+
+- **Each stream keeps its own id and version number.**
+- **Each handler declares which streams it reads and writes.** Reading another model for reference, such as the topology's grants, is ordinary. Writing two streams to protect one invariant is the exception.
+- **Multi-stream writes are a short, named list.** There are two kinds.
+
+**Policies.** One model's event leads to commands on another, and each model still decides for itself. Applying a topology creates and retires positions. Retiring a position releases its claims and returns its undelivered mail. A projection never produces events; when one fact must cause another, it goes through a policy. An immediate reaction runs in the same transaction, and one that waits on time goes through the due-at table.
+
+**One real exception.** A conditional send with `recipient_unclaimed` pairs a reference with a position and needs uniqueness on both sides: one holder per reference, and no other open assignment for that holder. No single stream can own both, so the handler checks an index of open assignments by holder in the same transaction as the reference's stream. This is the one decision that depends on the workspace-wide boundary.
+
+### Query models
+
+A model can have any number of query models. Each is a projector with its own tables, version and cursor into the log.
+
+| Model | Query models |
+| --- | --- |
+| Assignment | Open claims by reference; open claims by holder; a reference's history |
+| Delivery | Inbox by recipient; thread by reference; full-text search; audit view by authority used |
+| Position | Directory with descriptors; staffing gaps |
+| Topology | Team tree; version history |
+| Account | Usage and reset times |
+
+- **A query model is built from one kind of stream.** A view that needs two, such as the directory showing each position's account headroom and claims, joins their tables at read time. They share one SQLite database, so the join is cheap.
+- **Events carry what their projections need.** If the inbox shows the sender's role, the delivery event records it.
+- **A projector reads only the event and its own tables.** It never reads another projection or loads a model, so rebuild order never matters.
+- **Adding a query model does not touch the write side.** A new projector replays the log from the start. Bumping a projector's version rebuilds it alone.
+- **A large rebuild runs in chunks.** Until it catches up, a query model serves with a rebuilding flag, and commands that depend on a write-side index are refused.
+- **Views outside the workspace lag.** The layer above workspaces and any SaaS layer build their views from the outbox cursor, at least once and idempotently by workspace id and sequence number. No decision inside a workspace depends on them.
+
+### Applying a topology over a running instance
+
+Planning is a pure function of the current document and the new one. It writes no events and returns the diff, the consequences read from current state (claims held, sessions bound, unacked mail, sessions holding an old charter), the base version and a hash. Apply names that base version and hash, and is refused if the topology has moved on. Because there is one writer, every send is judged entirely under the old version or entirely under the new one.
+
+Four rules cover work in flight:
+
+1. **A removed position drains.** It stops accepting new mail except from its supervisor. Its session's token is narrowed to updating the brief, releasing claims and acking. At its next contact the session is told to hand over. When it releases its claims, or a grace period ends, the claims are released with the reason "position retired", unacked mail is returned to its senders, the supervisor is told, and the session is unbound.
+2. **When a count drops, the plan chooses which position goes.** It prefers a position with no claims and no session, shows its choice, and lets the person override it.
+3. **Directives sent under grants the new version removes still stand.** They were valid when sent, and the event records that. The plan lists them so the person can recall them.
+4. **Grants change at once; charters lag visibly.** The server enforces the new grants on the next send. Each session's report-in recorded the charter version it was given, and its messages carry that version until it re-reads.
+
+### Naming events
+
+The control plane sees the outside world late and partially, through requests it sends and reports it receives. An event name must claim only what the control plane itself did or witnessed. The test for a name: would it still be true if the next packet was lost, the session was paused, or the reporter was wrong?
+
+| Kind of fact | Verbs | Example | What it does not claim |
+| --- | --- | --- | --- |
+| A decision about the control plane's own records | Applied, Created, Issued, Offered, Released, Bound, Unbound, Revoked, Retired | `SessionTokenRevoked` | That the session stopped |
+| A request sent outward | Requested, then Accepted or Rejected by the reply | `RoutineFireRequested`, `RoutineFireAccepted` | That a session started |
+| Something a party said | Reported, Acked, Declared | `ModelReported`, `ProcessingAcked` | That the report is true, or the work was done |
+| Something handed over | Stored, HandedOver | `MessageStored`, `MessageHandedToListener` | That it was received or read |
+| Time passing with nothing seen | Elapsed, Lapsed, Expired | `AckDeadlineElapsed`, `PresenceLapsed` | That the session is dead or delivery failed |
+
+- **Words that assert remote state are not used:** Started, Stopped, Died, Woke, Delivered, Read, Completed, Failed.
+- **Each event says who asserts it.** The source is the control plane, a session, a person or a provider's reply, marked verified or reported as session descriptors are.
+- **Two times are kept apart.** The control plane's clock orders the log. A time claimed by a reporter is stored beside it and never used for ordering.
+- **Conclusions are state, not events.** "Presumed gone" is computed from `PresenceLapsed` and can be revised. If the control plane acts on it, the event is the action with its reason, such as `SessionReplaced` with reason "presence lapsed".
+- **Late facts are recorded when seen, and nothing is retracted.** An ack that arrives after `AckDeadlineElapsed` is still recorded. Both events remain true because each claimed little.
+- **One fact per event, in the past tense.** No Updated or Changed, which hide what happened.
+
+## Coding style
+
+Decided 11 Dec 2026. The server and the CLI are TypeScript and follow one style. Its aim is that the compiler rejects as many rule violations as possible, and that the domain rules can be tested with no database and no host.
+
+**Domain models**
+
+- **A model is rebuilt from its events and never mutated.** It may be an immutable class with a private constructor, so its state can only come from events, or a set of functions over a state type. Behaviour returns events.
+- **State is a discriminated union.** Each status carries only the fields that exist in that status, so an illegal state cannot be written down.
+- **Folding events into state is exhaustive.** A new event type that is not handled fails to compile.
+- **Handlers are thin.** A handler loads models through the shared load function, asks them to decide, and appends the result. Rules live in the model.
+
+**Types**
+
+- **Ids are branded.** A position id cannot be passed where an assignment id is expected, though both are strings.
+- **Expected failures are values.** Behaviour returns a `Result` of events or a domain error. Throwing is for bugs and infrastructure faults only.
+- **Error codes are part of the protocol.** They are stable strings in a discriminated union, so the CLI can switch on them.
+- **`interface` for contracts, `type` for data.** The host interfaces are contracts; events, commands and state are data.
+- **`as const` unions, not enums.**
+- **Readonly throughout.** Fields and arrays are readonly, with no exceptions, since nothing mutates.
+
+**Boundaries**
+
+- **Parse at the boundary.** One schema library defines every wire type, every event and the topology file. TypeScript types, runtime validation and the published JSON Schema come from that one source, and ids are branded when parsed. Stored events and snapshots are parsed on load as well.
+- **Time and id generation are passed in.** Domain code never reads the clock or generates an id itself.
+- **Dependencies are plain arguments.** No decorators and no dependency-injection container.
+
+**Compiler and tooling**
+
+- **Strict flags:** `strict`, `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`, with exhaustive `switch` checking in lint.
+- **Erasable syntax only.** No enums, namespaces or constructor parameter properties, so Node can run the TypeScript directly in tests.
+- **Tests read as given events, when command, then events or error.**
+- **Classes outside the domain where they fit.** The Durable Object must be a class, and host adapters may be.
+
+## Runtime and deployment
+
+The workspace is the unit of deployment and isolation: one writer and one SQLite database per workspace, holding everything that must change together. The first version runs on Cloudflare only, and is built so that a second host can be added without changing the core.
+
+### Cloudflare first, portable by construction
+
+Decided 10 Dec 2026. The server is TypeScript, split into a core and a host. The core holds every rule in this document: grants, mailboxes, acks, claims, conditional send, topology plan and apply, tokens, the outbox and migrations. The host supplies what the platform provides. Only the Cloudflare host is built. Vercel and other function platforms are not a target.
+
+**What the host supplies to the core**
+
+| Interface | Cloudflare host |
+| --- | --- |
+| Storage: async, one transaction per operation, SQLite dialect | The Durable Object's built-in SQLite |
+| Wake: "call me at time T" | The object's alarm |
+| Notify: "tell position X it has mail" | Answers a waiting receive call; hibernating WebSockets where the transport allows |
+| Identity: a verified person or account for each request | Cloudflare's sign-in and OAuth pieces |
+| Secrets: a named secret | Worker secrets |
+| Runner: run a short-lived CLI process | A container or small runner service beside the Worker; needed only if the push method is enabled |
+
+One writer per workspace and routing by workspace id belong to the host. The layer above workspaces (users, membership, registry) is one more Durable Object on the same storage interface, not D1.
+
+**Guardrails, each enforced by the build or the tests**
+
+- **The core cannot see Cloudflare.** It is a separate package compiled without the Workers types, and a lint rule bans platform imports. A stray platform call fails the build.
+- **The core's tests run in plain Node.** They use a fake host of a few dozen lines over a local SQLite file. This proves on every commit that the core runs off Cloudflare, without building a second deployable host.
+- **No state in memory between calls.** The test harness builds a fresh core for every call, as a hibernated object would, so anything kept in memory fails a test.
+- **Web-standard APIs only.** The core uses `fetch`, `Request`, `Response` and WebCrypto, and nothing else from its environment.
+- **Receiving is pull-based.** The listener calls `receive(cursor, wait)`. A WebSocket is something a host may offer, not something the protocol requires.
+- **Presence is a heartbeat.** A position is present if it was seen within a set window, not because a socket is open.
+- **Timers tolerate being late or repeated.** Running due work twice, or a minute late, changes nothing.
+- **Sign-in stays outside the core.** The core receives a verified identity and applies role grants to it. Enrolment codes and session tokens for agents are core.
+- **Optional features sit behind an interface with a plain default.** Keyword search and a webhook sink are the defaults. Embeddings and queues may be Cloudflare-only at first.
+- **SQL stays within what stock SQLite offers.** The core owns the schema and its migrations.
+
+**Not built in the first version:** an HTTP server for Node, a container image, Litestream backups, and deploy templates for Render or Railway. Those are the second host, and the guardrails cover the core only: the host-side pieces will be new work when that host is written.
+
+Six points hold whatever the host.
+
+- **Open source.** The workspace runtime and the CLI are published as open source under Apache 2.0, as the Politburo project.
+- **Small-team deployment.** One deploy, two secrets (an encryption key and an OAuth app for sign-in), then the setup workflow above.
+- **A thin layer above workspaces.** Users and membership, routing by the workspace id carried in every token and URL, and a registry of workspaces for migration sweeps.
+- **Credentials are encrypted** with a key held outside the workspace's storage.
+- **Schema migrations run when a workspace is opened,** in one transaction, with every step kept and changes made expand-then-contract.
+- **Hosted management is a separate problem.** Billing, plans, abuse controls and cross-workspace reporting would be a separate application reading the outbound event stream. There is no messaging between workspaces.
+
+The CLI is TypeScript (decided 10 Dec 2026). It shares the server's message types and topology schema, so a protocol change fails to compile in both places. Cloud sessions already have Node 22, and the limited network level allows the npm registry, so a session runs a pinned version with npx and no download step. The CLI keeps its dependencies near zero, and can also be compiled to a single file for machines without Node. It runs the listener and gathers the session descriptor.
+
+## Out of scope
+
+The control plane is a transport with identity and policy, and it stays that way by refusing six jobs.
+
+- **Task management.** The unit of work lives in an external system of record, such as GitHub issues and pull requests or a ticket tracker. A claim points at one item; it does not replace it.
+- **Workflow decisions.** The control plane never reassigns work, orders a queue or decides what a stalled claim means. It reports to whoever holds the direct grant.
+- **Permission approvals.** An action refused in one session needs a person's own word in that session. The control plane can flag the block, never carry the approval.
+- **Scheduling shared resources.** Review slots and similar rate limits stay with the agent that owns them. Timed delivery is the only help offered.
+- **Making inbound content safe.** Policy decides who may send. A message from another account is still untrusted text, and a woken session should run with a tight permission profile of its own.
+- **A2A interoperability.** Every agent here speaks MCP to the control plane, and no outside A2A caller exists yet. A front door for one can be added at the edge later without changing anything inside.
+
+## Open questions
+
+Five things still need a test in a real cloud session, one of them only for a later feature. The decisions taken so far, and the options that were considered and set aside, are listed after them.
+
+To test:
+
+- [x] Does an armed monitor keep a cloud session's VM from pausing?
+
+  Yes (test, 11 Dec 2026). Two cloud sessions started together, each logging the time and the machine's uptime every 20 seconds. The one with nothing else running was stopped after 280 seconds of logging: its uptime had reset and its process was gone when it was next reached. The one with a monitor armed on a 28-minute timer logged for 89 minutes with no gap over 60 seconds, and every tick fired within 5 seconds of its time. So a pending monitor holds the VM, and the push is not needed in the first version. One caveat: the armed session's container restarted once, about 93 minutes after boot, which ended the logging process. The monitor's timer began again within seconds. One run of each kind; the restart's cause is unknown.
+- [ ] Does the sandbox proxy pass a WebSocket or long-poll connection to an allowed domain?
+
+  Deferred (11 Dec 2026) until the server exists, so the transport is validated against the real machinery and not a throwaway. Receiving is pull-based, so the answer changes only the transport.
+- [x] Can a cloud session read its own session ID, so a hand-started session can report it?
+
+  Yes (probe, 5 Dec 2026). `CLAUDE_CODE_REMOTE_SESSION_ID` holds the cloud session ID and `CLAUDE_CODE_SESSION_ID` holds the local transcript ID. `CLAUDE_CODE_CONTAINER_ID` identifies the container.
+- [ ] Can a cloud session read its own environment name and network level, or must those come from the routine template?
+
+  Partly answered (probe, 5 Dec 2026). `CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE` gave the type (`cloud_default`), but no variable gave the environment's display name. Network level was not tested.
+- [x] Can the CLI read the session's model ID from its environment, or must the agent state it when it reports in?
+
+  Not from the environment, but the CLI can read it (probe, 5 Dec 2026). No variable carries the model ID. The transcript's latest assistant entry has it in `message.model`, so the agent need not state it.
+- [ ] Whether the status line script runs in a cloud session and receives `rate_limits`. If it does not, usage falls back to estimates from reported consumption.
+
+  First run (5 Dec 2026): the script did not run when added mid-session. Still to test with the setting committed to the repository before the session starts.
+- [ ] Whether a Stop hook in a cloud session can check the mailbox and keep the session working when mail is waiting.
+- [ ] Not needed for the first version, since the monitor test passed. For a later push method: can a throwaway headless Claude Code session, signed in with a long-lived token for the account, message a running cloud session through cross-session messaging, and does that restart a stopped VM? Three parts to confirm: the feature works in headless mode, the long-lived token is allowed to use it, and a stopped target wakes. The third part was seen once on 11 Dec 2026, when a message from a signed-in local session restarted a VM that had been stopped for 98 minutes.
+
+### Decisions
+
+| Question | Decision | Date |
+| --- | --- | --- |
+| Name and licence | Politburo, under Apache 2.0 | 10 Dec 2026 |
+| Runtime | Cloudflare only in the first version, with a TypeScript core that cannot depend on Cloudflare | 10 Dec 2026 |
+| CLI language | TypeScript, sharing types with the server | 10 Dec 2026 |
+| Team structure | A strict tree in the first version, with grants built so a position can later belong to several teams | 10 Dec 2026 |
+| How people send messages | Through the web view and the CLI only. MCP is for agents | 10 Dec 2026 |
+| Messaging a running session | Routine tokens always. No session credential in the first version, because the monitor test passed (11 Dec 2026). A later push method would use a throwaway CLI session with a CLI sign-in credential | 11 Dec 2026 |
+| Transport | Validated once the server exists, since receiving is pull-based either way | 11 Dec 2026 |
+| State | An event log is the source of truth. Models are rebuilt from events, and the workspace is the consistency boundary | 11 Dec 2026 |
+| Coding style | As set out under "Coding style" | 11 Dec 2026 |
+| Organisers | A later version. The first version keeps room for them | 11 Dec 2026 |
+
+One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
+
+### Considered and set aside
+
+| Option | Why it was set aside |
+| --- | --- |
+| A single Go binary with embedded SQLite, holding the server and the CLI | Go does not run on Cloudflare Workers, and one language lets the server and CLI share types. Self-hosting is covered by a second TypeScript host later |
+| A Rails application with an event store | It suits audit and policy history, but self-hosting it needs an app server, a database and a job runner. The event log was kept, inside each workspace's SQLite |
+| Vercel and other function platforms | They have no local disk and no long-lived process, so they would need a remote database and polling |
+| D1 or Postgres for storage | D1 would add a second storage interface, and Postgres a second SQL dialect |
+| An MCP surface for people, with step-up approval for directing | On a shared account a person's assistant cannot be told apart from an autonomous agent. It can be revisited |
+| The control plane holding an account's web login | A login reaches the whole account. A CLI sign-in token is narrower and is a supported route |
+| A relay session on each account to forward wakes | The relay would have to stay awake. A throwaway CLI session needs nothing running |
+| Anycast delivery to a pool of workers | Conditional send and a filtered directory give the same result without a race |
+
+## Prior art
+
+No existing project meets the requirements, so this is a small service to build, borrowing from the closest ones. The survey was run on 2 December 2026; figures come from that pass and were not re-checked.
+
+| Project | What it offers | Why it does not fit as is |
+| --- | --- | --- |
+| [peerbus](https://github.com/nnemirovsky/peerbus) | A Go message bus for agents with a remote MCP endpoint and signed webhooks | Very early, with no group policy, charter or wake path for cloud sessions |
+| [MCP Agent Mail, Rust rewrite](https://github.com/Dicklesworthstone/mcp_agent_mail_rust) | Rich mailbox and lease semantics | One shared token for all agents, and a non-standard licence |
+| AgentMail | Hosted email inboxes for agents, with an MCP server, idempotency keys, timed sends and allow lists | Hosted only, and not a place for private briefs; usable as a prototype transport |
+| agentgateway | A proxy that applies access rules to MCP and A2A traffic | A front door, not a mailbox; an optional addition |
+| Warp Oz | A per-agent inbox | Covers only runs started inside its own product |
+| Gas Town | A handoff-by-mail pattern between coding agents | A local pattern, not a cross-account service |
+| Zulip, Matrix, NATS JetStream | Mature messaging substrates | Each would still need the policy, enrolment, claims and wake layers built on top |
+
+### Feature comparison
+
+The table compares each project on the things Politburo is built around. Cells come from each project's README, docs and licence file as read on 11 Dec 2026. The Politburo row describes the design in this document, which is not built yet.
+
+| Project | Mailbox with acks | Across machines and accounts | Per-agent identity | Authority policy | Wakes an idle agent | Claims on work | People take part | Structure as a file | Self-host and licence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Politburo** (design) | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes, Apache-2.0 |
+| [peerbus](https://github.com/nnemirovsky/peerbus) | Yes | Yes | Yes | No | Partial | No | Partial | No | Yes, MIT |
+| [MCP Agent Mail, Rust](https://github.com/Dicklesworthstone/mcp_agent_mail_rust) | Yes | Partial | Partial | Partial | No | Yes | Yes | No | Yes, MIT with a rider |
+| [AgentMail](https://docs.agentmail.to/welcome) | Partial | Yes | Yes | Partial | Partial | No | Yes | Unknown | No, hosted |
+| [agentgateway](https://github.com/agentgateway/agentgateway) | No | Yes | Partial | Partial | No | No | No | Yes | Yes, Apache-2.0 |
+| [Warp Oz](https://docs.warp.dev/agent-platform/cloud-agents/orchestration.md) | Partial | Partial | Unknown | Partial | Yes | Unknown | Partial | No | Partial, licence unknown |
+| [Gas Town](https://github.com/steveyegge/gastown) | Yes | No | No | Partial | Partial | Partial | Partial | Partial | Yes, MIT |
+| [hcom](https://github.com/aannoo/hcom) | Partial | Yes | Partial | Partial | Yes | Partial | Yes | Partial | Yes, MIT |
+| [Claude Code agent teams](https://code.claude.com/docs/en/agent-teams) | Partial | No | No | Partial | Yes | Yes | Yes | Partial | No |
+| [Claude Code cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging.md) | Partial | Partial | No | Partial | Yes | No | No | Partial | No |
+| Zulip, Matrix, NATS JetStream | Yes | Yes | Yes | Partial | Partial | Unknown | Yes, except NATS | Partial | Yes |
+
+What the partial and unknown cells mean, where it matters:
+
+- **No existing project combines an authority policy with waking an idle agent across accounts.** The projects that wake agents well (Warp Oz, hcom, the two Claude Code features) work within one machine, one product or one account. The projects that cross accounts (peerbus, AgentMail) leave the wake to the user and have little or no policy.
+- **Authority policy is "Partial" everywhere it exists.** It means allow and block lists, contact approval, a fixed lead-and-teammates shape, or rules kept by convention. None has roles with grants over who may direct whom.
+- **Wake "Partial"** means a webhook or a push into a running session. The user still has to build the step that starts a stopped agent.
+- **Per-agent identity "Partial"** means names or per-agent tokens exist, but access to the server rests on a shared token.
+- **Claude Code cross-session messaging** reaches a person's own machines and cloud sessions under one claude.ai account. It is the closest built-in feature, and stops at the account boundary.
+- **MCP Agent Mail's licence** is MIT with a rider that withholds rights from OpenAI, Anthropic and their affiliates. It needs a legal reading before any reuse.
+- **"No" for agentgateway and AgentMail** means the pages read describe nothing of the kind, not that the project rules it out.
+- **Less certain rows.** Warp Oz rests on one docs page. The hcom row was read from a fork's README that says upstream behaves the same. The messaging substrates were not assessed in detail, and are rated without the glue code an agent bus would need.
+
+The A2A protocol defines how agents authenticate to each other but has no model for which groups may talk to which, and no way to wake an idle cloud session.
+
+## Sources
+
+The cloud session facts come from these Claude Code documentation pages:
+
+- [Cloud environments](https://code.claude.com/docs/en/cloud-environments)
+- [Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web)
+- [Routines](https://code.claude.com/docs/en/routines)
+- [Tools reference](https://code.claude.com/docs/en/tools-reference)
+- [Headless mode](https://code.claude.com/docs/en/headless)
+- [Channels](https://code.claude.com/docs/en/channels)
+- [MCP](https://code.claude.com/docs/en/mcp)
+
+The frictions, and the wake behaviour marked as reported, come from direct accounts by sessions in a working multi-session setup.
