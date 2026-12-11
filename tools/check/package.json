@@ -1,0 +1,14 @@
+{
+  "name": "@politburo/check",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The one command that checks everything: pins, types, lint, tests and enola. Development only.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7"
+  }
+}

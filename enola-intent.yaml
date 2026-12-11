@@ -1,0 +1,55 @@
+# Architecture rules that lint cannot express, checked by enola.
+# Each rule is written by path and, where enola sees the edge, by package
+# name, and each was proved with a deliberate breach before it was trusted.
+
+components:
+  - name: core
+    match: ["packages/core/src/**"]
+  - name: core-test-support
+    match: ["packages/core/test-support/**"]
+  - name: host-cloudflare
+    match: ["packages/host-cloudflare/**"]
+  - name: cli
+    match: ["packages/cli/**"]
+  # By package name: the core may not declare a package of this workspace.
+  # An alias (a different name pointing at one) is caught by the pin check
+  # in scripts/check.ts, which allows no workspace: dependency in the core.
+  - name: core-politburo-dependencies
+    kind: dependency
+    match: ["packages/core/package.json"]
+    name_pattern: "pkg:npm/@politburo/*"
+
+rules:
+  - id: core-sees-no-host
+    forbid: core
+    to: host-cloudflare
+    via: imports
+    mode: strict
+    because: "the core runs on any host; the host depends on the core, never the reverse"
+
+  - id: core-sees-no-cli
+    forbid: core
+    to: cli
+    via: imports
+    mode: strict
+    because: "the CLI is a surface over the core, never a dependency of it"
+
+  - id: test-support-is-for-tests
+    protect: core-test-support
+    owners: [core-test-support]
+    via: imports
+    mode: strict
+    # enola leaves *.test.ts files out of its graph, so a test in the core's
+    # src may import test-support, matching the lint rule; source may not.
+    because: "the fake host uses Node; the core's source must stay free of it, and only tests may reach it"
+
+  - id: packages-never-cycle
+    forbid_cycles: core
+    among: [host-cloudflare, cli]
+    mode: strict
+    because: "packages that reach each other in a circle cannot be built, tested or published apart"
+
+  - id: core-declares-no-politburo-package
+    forbid_fact: core-politburo-dependencies
+    mode: strict
+    because: "the core depends on no other package in this workspace"

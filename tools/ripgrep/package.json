@@ -1,0 +1,20 @@
+{
+  "name": "@politburo/ripgrep",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Puts rg in node_modules/.bin for every agent, whatever its machine carries. Development only.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "rg": "./rg.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@vscode/ripgrep": "1.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7"
+  }
+}
