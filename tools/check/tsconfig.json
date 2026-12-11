@@ -4,5 +4,6 @@
     "types": ["node"],
     "resolveJsonModule": true
   },
-  "include": ["*.ts"]
+  // The root Vitest config is checked here, as no package owns it.
+  "include": ["*.ts", "../../vitest.config.ts"]
 }

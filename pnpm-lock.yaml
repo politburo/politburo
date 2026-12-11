@@ -55,6 +55,9 @@ importers:
       '@types/node':
         specifier: 22.20.7
         version: 22.20.7
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7))
 
   tools/ripgrep:
     dependencies:

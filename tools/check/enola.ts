@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import manifest from "./enola.json" with { type: "json" };
 
@@ -32,9 +32,16 @@ export function pinnedEnola(root: string): EnolaBinary {
   if (!existsSync(archive)) {
     mkdirSync(directory, { recursive: true });
     const url = `https://github.com/enola-labs/enola/releases/download/v${manifest.version}/${asset.file}`;
+    // Downloaded under another name and renamed when complete, so an interrupted
+    // download is never mistaken for a changed release on the next run.
+    const partial = `${archive}.partial`;
     // curl, not fetch: Node 22's fetch ignores the HTTPS proxy a cloud session sets.
-    const download = spawnSync("curl", ["-fsSL", "--retry", "3", "-o", archive, url], { stdio: "inherit" });
-    if (download.status !== 0) return { problem: `could not download ${url}` };
+    const download = spawnSync("curl", ["-fsSL", "--retry", "3", "-o", partial, url], { stdio: "inherit" });
+    if (download.status !== 0) {
+      rmSync(partial, { force: true });
+      return { problem: `could not download ${url}` };
+    }
+    renameSync(partial, archive);
   }
 
   const actual = sha256(archive);
@@ -44,10 +51,11 @@ export function pinnedEnola(root: string): EnolaBinary {
     };
   }
 
+  // Extracted afresh from the verified archive on every run, so the binary that
+  // runs is always the one the pin vouches for, never a stale or damaged copy.
   const binary = join(directory, asset.binary);
-  if (!existsSync(binary)) {
-    const extract = spawnSync("tar", ["xzf", archive, "-C", directory, asset.binary], { stdio: "inherit" });
-    if (extract.status !== 0) return { problem: `could not extract ${asset.binary} from ${asset.file}` };
-  }
+  rmSync(binary, { force: true });
+  const extract = spawnSync("tar", ["xzf", archive, "-C", directory, asset.binary], { stdio: "inherit" });
+  if (extract.status !== 0) return { problem: `could not extract ${asset.binary} from ${asset.file}` };
   return { path: binary };
 }
