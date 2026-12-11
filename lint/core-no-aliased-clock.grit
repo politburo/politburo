@@ -6,17 +6,12 @@
 // are a review finding, not a lint finding.
 language js
 
+// Matching the declarator's initializer, not a snippet, so a type annotation
+// (`const D: DateConstructor = Date`) does not hide the alias.
 or {
-  `$name = Date`,
-  `$name = Math`,
-  `$name = crypto`,
-  JsAssignmentExpression(right=$value) where {
-    $value <: or {
-      `Date`,
-      `Math`,
-      `crypto`
-    }
-  }
+  JsVariableDeclarator(initializer=JsInitializerClause(expression=$value)),
+  JsAssignmentExpression(right=$value)
 } as $alias where {
+  $value <: or { `Date`, `Math`, `crypto` },
   register_diagnostic(span=$alias, message="An alias of Date, Math or crypto gets round the core's bans on reading the clock and randomness. Use the member directly, or take the value as an argument.")
 }
