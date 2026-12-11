@@ -42,7 +42,7 @@ flowchart TB
   MVP{{"Minimum version: the team coordinates through Politburo from here"}}
   M["10 MCP surface"]
   As["11 Assignments and claims"]
-  W["12 Wake<br/>ack timeout, routine fire, fire budget"]
+  W["12 Wake<br/>receipt timeout, routine fire, fire budget"]
   R["13 Topology re-apply<br/>plan, drain, the four rules"]
   V["14 Web view and sign-in"]
   Dir["15 Directory, descriptors, usage"]
@@ -81,14 +81,14 @@ flowchart TB
 | 2 | [#4](https://github.com/politburo/politburo/issues/4) | Topology | Parsing and normalising a topology file, computing the grant set, and a first apply that records both in the log | Topology as code; Workspaces, topologies and positions |
 | 3 | [#5](https://github.com/politburo/politburo/issues/5) | Position | Positions created by an apply, enrolment codes, report-in, session binding with a generation, and tokens | Report-in and the role charter |
 | 4 | [#6](https://github.com/politburo/politburo/issues/6) | Authority check | Deciding whether a send is allowed, and stamping the message with the membership used | Authority: an example policy |
-| 5 | [#7](https://github.com/politburo/politburo/issues/7) | Delivery and mailbox | Send, pull-based receive with a cursor and a wait, ack, the inbox query model, and message bodies stored outside the log | Delivery and wake; MCP tool surface |
+| 5 | [#7](https://github.com/politburo/politburo/issues/7) | Delivery and mailbox | Send, pull-based receive with a cursor and a wait, the receipt and processing acks, the inbox query model, and message bodies stored outside the log | Delivery and wake; MCP tool surface |
 | 6 | [#8](https://github.com/politburo/politburo/issues/8) | Operations layer and HTTP API | One set of operations with parsed inputs and stable error codes, exposed over HTTP | One set of operations, three surfaces |
 | 7 | [#9](https://github.com/politburo/politburo/issues/9) | Cloudflare host | The Worker, one Durable Object per workspace, the storage adapter over its SQLite, the alarm, and a receive call that waits | Runtime and deployment |
 | 8 | [#10](https://github.com/politburo/politburo/issues/10) | CLI | Commands for enrol, send, inbox, ack and listen, plus a person's mode using the owner token | One set of operations, three surfaces |
 | 9 | [#11](https://github.com/politburo/politburo/issues/11) | Session kit | The hooks and standing instructions that make a session report in and arm its listener, the charter text, and the topology file for this project | Report-in and the role charter; Cloud session constraints |
 | 10 | [#12](https://github.com/politburo/politburo/issues/12) | MCP surface | The minimum version's operations as MCP tools. Later packages add their own tools as they add operations | MCP tool surface |
 | 11 | [#13](https://github.com/politburo/politburo/issues/13) | Assignments and claims | Conditional send, the Assignment model, advisory and exclusive claims, and the index of open assignments by holder | Assigning work: conditional send |
-| 12 | [#14](https://github.com/politburo/politburo/issues/14) | Wake | Presence, the ack timeout, ordered wake methods, routine fire through a provider adapter, the fire budget, coalescing, and a CLI command that lists positions waiting on a person. Until briefs exist (package 16), a woken session resumes from its threads and unacked mail | Delivery and wake; Wake methods and the credentials they use |
+| 12 | [#14](https://github.com/politburo/politburo/issues/14) | Wake | Presence, the receipt timeout, ordered wake methods, routine fire through a provider adapter, the fire budget, coalescing, and a CLI command that lists positions waiting on a person. Until briefs exist (package 16), a woken session resumes from its threads and unacked mail | Delivery and wake; Wake methods and the credentials they use |
 | 13 | [#15](https://github.com/politburo/politburo/issues/15) | Topology re-apply | Plan as a pure diff, refusal of a stale apply, and the four rules for changing a running instance | Applying a topology over a running instance |
 | 14 | [#16](https://github.com/politburo/politburo/issues/16) | Web view and sign-in | A person's inbox and the workspace state in a browser, with real identity in place of the owner token | People's mailboxes |
 | 15 | [#17](https://github.com/politburo/politburo/issues/17) | Directory, descriptors, usage | Session descriptors, the directory query model, and subscription usage read from the transcript | Session descriptors and the directory |
