@@ -2,7 +2,7 @@ import { defineConfig, type ViteUserConfig } from "vitest/config";
 
 const config: ViteUserConfig = defineConfig({
   test: {
-    projects: ["packages/core"],
+    projects: ["packages/core", "tools/check"],
     allowOnly: false,
   },
 });

@@ -10,10 +10,12 @@
     "typecheck": "pnpm -r --no-bail typecheck",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check": "node tools/check/check.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "@politburo/ripgrep": "workspace:*",
     "typescript": "7.1.1-rc",
     "vitest": "5.1.2"
   }

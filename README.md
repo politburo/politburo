@@ -23,8 +23,10 @@ Design stage, with the repository scaffold being built. The design is in [docs/d
 | [packages/core](packages/core) | Every domain rule, with no knowledge of the platform |
 | [packages/host-cloudflare](packages/host-cloudflare) | The Cloudflare host |
 | [packages/cli](packages/cli) | The command line |
+| [tools](tools) | The check command and ripgrep, for development only |
+| [enola-intent.yaml](enola-intent.yaml) | Architecture rules checked by enola |
 | [docs/design.md](docs/design.md) | The design document |
-| [AGENTS.md](AGENTS.md) | Rules for people and agents changing this repository |
+| [AGENTS.md](AGENTS.md) | Rules for people and agents changing this repository. Use the Node version in `.nvmrc`, run `pnpm install`, then `pnpm check` |
 | [LICENSE](LICENSE) | Apache License 2.0 |
 
 ## On the name

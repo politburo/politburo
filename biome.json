@@ -25,7 +25,7 @@
   "plugins": [
     {
       "path": "./lint/no-type-assertion.grit",
-      "includes": ["packages/**/*.ts"]
+      "includes": ["packages/**/*.ts", "tools/**/*.ts", "vitest.config.ts"]
     },
     {
       "path": "./lint/core-no-ambient-time.grit",

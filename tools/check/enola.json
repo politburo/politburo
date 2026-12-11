@@ -1,0 +1,27 @@
+{
+  "$comment": "enola is pinned by version and by the sha256 of each release archive. It is a standalone binary from github.com/enola-labs/enola, not an npm package: the npm package named enola is an unrelated tool that deletes files. Pin a release at least three days old, as pnpm's minimumReleaseAge does for npm.",
+  "version": "0.5.6",
+  "released": "2026-12-03",
+  "assets": {
+    "linux-x64": {
+      "file": "enola-0.5.6-linux-amd64.tar.gz",
+      "binary": "enola-0.5.6-linux-amd64",
+      "sha256": "63d3e76a2a573abb46dfa1ff00e546d8facd6437474d48378c1b74b76df06a83"
+    },
+    "linux-arm64": {
+      "file": "enola-0.5.6-linux-arm64.tar.gz",
+      "binary": "enola-0.5.6-linux-arm64",
+      "sha256": "7db58ad31d5f9b291f208e21a9ab7867f8c1ac5c7b5750f525695f0cd40a9c16"
+    },
+    "darwin-x64": {
+      "file": "enola-0.5.6-darwin-amd64.tar.gz",
+      "binary": "enola-0.5.6-darwin-amd64",
+      "sha256": "8cdc69cb04348a2b984c1915e1e7f0ff48aa7575df7f805c978bbb25492aa618"
+    },
+    "darwin-arm64": {
+      "file": "enola-0.5.6-darwin-arm64.tar.gz",
+      "binary": "enola-0.5.6-darwin-arm64",
+      "sha256": "1a6e0fc2d829a23fd1e9da759dc87e35837ca7977976f3223a4a8b325d7fd4cd"
+    }
+  }
+}
