@@ -1,0 +1,22 @@
+// The core's bans on Date.now, Math.random and crypto.randomUUID match direct
+// use, so `const D = Date; D.now()` would get round them. This flags the alias
+// itself: Date, Math or crypto assigned, as a bare value, to a variable.
+// Member use (Date.parse, Math.max, crypto.subtle) and new Date(x) stay legal.
+// Other ways to smuggle a banned global (passing Date as an argument, for one)
+// are a review finding, not a lint finding.
+language js
+
+or {
+  `$name = Date`,
+  `$name = Math`,
+  `$name = crypto`,
+  JsAssignmentExpression(right=$value) where {
+    $value <: or {
+      `Date`,
+      `Math`,
+      `crypto`
+    }
+  }
+} as $alias where {
+  register_diagnostic(span=$alias, message="An alias of Date, Math or crypto gets round the core's bans on reading the clock and randomness. Use the member directly, or take the value as an argument.")
+}
