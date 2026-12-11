@@ -99,16 +99,16 @@ flowchart TB
 1. **Build a thin slice first, not one layer at a time** ([#19](https://github.com/politburo/politburo/issues/19)). Get one message from one session to another through a deployed Worker, with hard-coded positions and no grants. This answers the transport test the design deferred: whether a waiting receive call passes the cloud sessions' proxy. Everything after depends on that answer.
 2. **Fill in behind the slice.** Replace the hard-coded parts with the real event log, topology, grants and enrolment.
 3. **Run packages in parallel once the kernel's interfaces exist.** Topology (2), Position (3), Delivery (5), the Cloudflare host (7) and the CLI (8) can each be built against those interfaces by a different session. That is roughly the team the minimum version will then coordinate.
-4. **After the minimum version, build wake (12) first.** Restarting a session by hand when its listener dies is the workaround that costs a person the most attention. Assignments (11) come second.
+4. **After the minimum version, the order is the MCP surface (10), then wake (12), then assignments (11).** The MCP surface is a thin layer over operations that already exist, so it is quick. Wake is the first large package, because restarting a session by hand when its listener dies is the workaround that costs a person the most attention.
 
 ## Decisions taken
 
-All five decisions this plan first left open were taken on 11 Dec 2026 and are recorded in the [design](design.md#decisions).
+The decisions this plan first left open were taken on 11 Dec 2026 and are recorded in the [design](design.md#decisions). One part of the toolchain decision is still open and has moved to the scaffold.
 
-- **The MCP surface is not in the minimum version** ([#20](https://github.com/politburo/politburo/issues/20)). It is the first package after it.
+- **The MCP surface is not in the minimum version** ([#20](https://github.com/politburo/politburo/issues/20)). It is the first package after it, ahead of wake.
 - **A person is identified by one owner token** in the minimum version ([#21](https://github.com/politburo/politburo/issues/21)).
 - **Two message kinds, "direct" and "inform"** ([#22](https://github.com/politburo/politburo/issues/22)).
-- **Toolchain: pnpm, Zod, Biome and `node:sqlite`** ([#23](https://github.com/politburo/politburo/issues/23)). Where the core gets its web-standard types is settled by an experiment in the scaffold.
+- **Toolchain: pnpm, Zod, Biome and `node:sqlite`** ([#23](https://github.com/politburo/politburo/issues/23)). Not decided: where the core gets its web-standard types. That needs an experiment and is now part of the scaffold ([#2](https://github.com/politburo/politburo/issues/2)).
 - **enola is pinned by version and hash; ripgrep comes through a development dependency** ([#24](https://github.com/politburo/politburo/issues/24)). Build sessions are allowed the network access to fetch them.
 
 ## Open questions
