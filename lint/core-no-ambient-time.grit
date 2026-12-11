@@ -9,7 +9,6 @@ or {
     register_diagnostic(span=$call, message="The core never reads the clock. Take the time as an argument.")
   },
   `Date($args)` as $call where {
-    not $call <: within `new Date($_)`,
     register_diagnostic(span=$call, message="Date() without new returns the current time. The core never reads the clock; take the time as an argument.")
   }
 }
