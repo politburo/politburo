@@ -76,7 +76,10 @@ export function checkActionPins(root: string): readonly PinProblem[] {
   for (const name of readdirSync(directory).filter((entry) => /\.ya?ml$/.test(entry))) {
     const file = `.github/workflows/${name}`;
     for (const [index, line] of readFileSync(join(directory, name), "utf8").split("\n").entries()) {
-      const uses = /(?:^|[\s{,-])["']?uses["']?\s*:\s*["']?([^"'\s#,}]+)/.exec(line)?.[1];
+      // In YAML a # at the start of a line or after a space begins a comment,
+      // so a reference there is not a step GitHub runs.
+      const code = line.replace(/(?:^|\s)#.*$/, "");
+      const uses = /(?:^|[\s{,-])["']?uses["']?\s*:\s*["']?([^"'\s#,}]+)/.exec(code)?.[1];
       if (uses === undefined || uses.startsWith("./")) continue;
       const ref = uses.split("@")[1];
       if (ref === undefined || !COMMIT_SHA.test(ref)) {

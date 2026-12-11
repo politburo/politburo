@@ -96,6 +96,14 @@ describe("CI action pins", () => {
     },
   );
 
+  it.each(["  # - uses: actions/checkout@v4", "  - uses: ./.github/actions/local # was uses: actions/checkout@v4"])(
+    "ignores an action reference inside a comment: %s",
+    (line) => {
+      given({ ".github/workflows/ci.yml": `steps:\n${line}\n` });
+      expect(checkActionPins(root)).toEqual([]);
+    },
+  );
+
   it.each([
     ['  - "uses": actions/checkout@main', "a quoted key"],
     ["  - 'uses': 'actions/checkout@main'", "a single-quoted key"],
