@@ -1,6 +1,6 @@
 # Implementation plan
 
-This plan orders the work described in [design.md](design.md). Its first goal is a minimum version that the sessions building Politburo can use to coordinate with each other. Status: proposed, not yet agreed.
+This plan orders the work described in [design.md](design.md). Its first goal is a minimum version that the sessions building Politburo can use to coordinate with each other. Status: agreed on 11 Dec 2026.
 
 This file holds the order of work and the reasons for it. Status and detail live in the issue tracker: each work package below is an issue, and sub-issues are added to it when its work is planned.
 
@@ -86,7 +86,7 @@ flowchart TB
 | 7 | [#9](https://github.com/politburo/politburo/issues/9) | Cloudflare host | The Worker, one Durable Object per workspace, the storage adapter over its SQLite, the alarm, and a receive call that waits | Runtime and deployment |
 | 8 | [#10](https://github.com/politburo/politburo/issues/10) | CLI | Commands for enrol, send, inbox, ack and listen, plus a person's mode using the owner token | One set of operations, three surfaces |
 | 9 | [#11](https://github.com/politburo/politburo/issues/11) | Session kit | The hooks and standing instructions that make a session report in and arm its listener, the charter text, and the topology file for this project | Report-in and the role charter; Cloud session constraints |
-| 10 | [#12](https://github.com/politburo/politburo/issues/12) | MCP surface | The same operations as MCP tools | MCP tool surface |
+| 10 | [#12](https://github.com/politburo/politburo/issues/12) | MCP surface | The minimum version's operations as MCP tools. Later packages add their own tools as they add operations | MCP tool surface |
 | 11 | [#13](https://github.com/politburo/politburo/issues/13) | Assignments and claims | Conditional send, the Assignment model, advisory and exclusive claims, and the index of open assignments by holder | Assigning work: conditional send |
 | 12 | [#14](https://github.com/politburo/politburo/issues/14) | Wake | Presence, the ack timeout, ordered wake methods, routine fire through a provider adapter, the fire budget, coalescing, and a CLI command that lists positions waiting on a person. Until briefs exist (package 16), a woken session resumes from its threads and unacked mail | Delivery and wake; Wake methods and the credentials they use |
 | 13 | [#15](https://github.com/politburo/politburo/issues/15) | Topology re-apply | Plan as a pure diff, refusal of a stale apply, and the four rules for changing a running instance | Applying a topology over a running instance |
@@ -99,12 +99,25 @@ flowchart TB
 1. **Build a thin slice first, not one layer at a time** ([#19](https://github.com/politburo/politburo/issues/19)). Get one message from one session to another through a deployed Worker, with hard-coded positions and no grants. This answers the transport test the design deferred: whether a waiting receive call passes the cloud sessions' proxy. Everything after depends on that answer.
 2. **Fill in behind the slice.** Replace the hard-coded parts with the real event log, topology, grants and enrolment.
 3. **Run packages in parallel once the kernel's interfaces exist.** Topology (2), Position (3), Delivery (5), the Cloudflare host (7) and the CLI (8) can each be built against those interfaces by a different session. That is roughly the team the minimum version will then coordinate.
-4. **After the minimum version, build wake (12) first.** Restarting a session by hand when its listener dies is the workaround that costs a person the most attention. Assignments (11) come second.
+4. **After the minimum version, the order is the MCP surface (10), then wake (12), then assignments (11).** The MCP surface is a thin layer over the operations that exist at that point, so it is quick. From then on, each package adds its own operations to both surfaces: `claim` arrives with assignments and `request_capacity` with wake. Wake is the first large package, because restarting a session by hand when its listener dies is the workaround that costs a person the most attention.
 
-## Open decisions
+## Decisions taken
 
-- **Whether the MCP surface belongs in the minimum version** ([#20](https://github.com/politburo/politburo/issues/20)). It is left out here because the CLI is needed anyway for the listener. It is a thin layer over the same operations, but it is a second surface to keep working while those operations are still changing.
-- **How a person is identified in the minimum version** ([#21](https://github.com/politburo/politburo/issues/21)). This plan assumes one owner token held as a secret, with real sign-in arriving with the web view.
-- **Message kinds** ([#22](https://github.com/politburo/politburo/issues/22)). Grants need at least "direct" and "inform" to mean anything. The full set is not settled in the design.
-- **Remaining toolchain choices** ([#23](https://github.com/politburo/politburo/issues/23)): the package manager, the schema library, the linter, the SQLite binding used by the fake host in Node, and where the core gets its web-standard types.
-- **How enola and ripgrep reach every agent** ([#24](https://github.com/politburo/politburo/issues/24)).
+The decisions this plan first left open were taken on 11 Dec 2026 and are recorded in the [design](design.md#decisions). One part of the toolchain decision is still open and has moved to the scaffold.
+
+- **The MCP surface is not in the minimum version** ([#20](https://github.com/politburo/politburo/issues/20)). It is the first package after it, ahead of wake.
+- **A person is identified by one owner token** in the minimum version ([#21](https://github.com/politburo/politburo/issues/21)).
+- **Two message kinds, "direct" and "inform"** ([#22](https://github.com/politburo/politburo/issues/22)).
+- **Toolchain: pnpm, Zod, Biome and `node:sqlite`** ([#23](https://github.com/politburo/politburo/issues/23)). Not decided: where the core gets its web-standard types. That needs an experiment and is now part of the scaffold ([#2](https://github.com/politburo/politburo/issues/2)).
+- **enola is pinned by version and hash; ripgrep comes through a development dependency** ([#24](https://github.com/politburo/politburo/issues/24)). Build sessions are allowed the network access to fetch them.
+
+## Open questions
+
+These do not block the minimum version, but will surface while it is built.
+
+- **Loops and floods:** limits on sending, so two agents cannot message each other without end. Tracked in the issue tracker, since the minimum version is where this first becomes possible.
+- **Cancelling or recalling a directive,** and what the recipient sees.
+- **Conflicting directives** from two positions with authority over the same worker.
+- **Ending a session and scaling down.**
+- **Notifying a person outside the CLI and web view.**
+- **Retention** of message bodies and the log.
