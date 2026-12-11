@@ -142,6 +142,7 @@ Pull requests are reviewed by CodeRabbit, which reads this file as its review st
 - **Resolve by hand only what is left,** after confirming the fix is in the latest commit. A thread GitHub marks "outdated" is not resolved.
 - **Replies teach the reviewer.** CodeRabbit stores a learning from a reply and applies it to later reviews of this repository. Write replies that are true in general, not only for this pull request.
 - **When CodeRabbit is rate limited, review locally instead.** Use your agent's own code review skill on the branch against `main`; in Claude Code that is `/code-review`. Say on the pull request that the review was local and why, and treat its findings by the same rules. Do not wait out the limit or retry in a loop.
+- **`@coderabbitai resolve` closes its open threads, and is allowed only when three things hold:** CodeRabbit is rate limited, the local review covered the whole change, and every issue raised by either reviewer has been fixed or answered. Then comment `@coderabbitai resolve` on the pull request. It is never a way to clear findings that were not dealt with.
 
 ## Tooling
 
