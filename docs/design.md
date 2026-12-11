@@ -713,7 +713,7 @@ The rules in the next five subsections were decided on 11 Dec 2026.
 
 ### Types and modules
 
-- **No `any`, no non-null `!`, and no `as`** outside brand constructors and boundary parsers. Use `satisfies` where a check is wanted.
+- **No `any`, no non-null `!`, and no `as` type assertions** outside brand constructors and boundary parsers. `as const` is not a type assertion and is expected. Use `satisfies` where a check is wanted.
 - **No unawaited promises.** In a Durable Object a dropped promise can lose a write.
 - **Unions instead of boolean parameters,** and an object parameter once a function takes more than two arguments.
 - **Tokens and credentials are wrapped in a `Secret` type** that prints as "redacted" when logged or serialised.
