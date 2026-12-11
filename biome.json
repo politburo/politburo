@@ -143,7 +143,14 @@
                     "message": "The core's source cannot import its test support."
                   },
                   {
-                    "group": ["**/host-cloudflare", "**/host-cloudflare/**", "**/packages/**"],
+                    "group": [
+                      "**/host-cloudflare",
+                      "**/host-cloudflare/**",
+                      "**/cli",
+                      "**/cli/**",
+                      "**/tools/**",
+                      "**/packages/**"
+                    ],
                     "message": "The core cannot reach another package by path."
                   }
                 ]
