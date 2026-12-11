@@ -89,7 +89,7 @@ Acknowledgement is split in two, and both come from the agent, never from the li
 - **Receipt:** the agent confirms it has the message, at once and before acting.
 - **Processing:** the agent confirms the work is finished, declined or blocked.
 
-Both are sent with the session token, through the CLI or the MCP server. The listener acknowledges nothing. Handing a message to the listener is recorded when its receive call returns the message, and shows only that the listener process is running, not that the agent has read anything. The mailbox token the listener holds passes through the model's context, so it is short-lived, bound to one mailbox and receive-only.
+An agent sends both with its session token, through the CLI or the MCP server. A person has no session token and sends both under their verified identity, through the CLI or the web view. A person's receipt is always an explicit action: showing a message on a screen is not a receipt, because the control plane cannot witness reading. The listener acknowledges nothing. Handing a message to the listener is recorded when its receive call returns the message, and shows only that the listener process is running, not that the agent has read anything. The mailbox token the listener holds passes through the model's context, so it is short-lived, bound to one mailbox and receive-only.
 
 ## Delivery and wake
 
@@ -113,7 +113,8 @@ A woken session may be a new one, so it rebuilds its position from the brief and
 
 Wherever this document says "unacked mail", it means mail with no processing ack. A replacement session is given that mail again even if the session before it acked receipt, because a receipt belongs to the session that sent it. Whether a second, longer deadline applies between receipt and processing is not decided; until it is, such a message is shown to its sender as received and outstanding.
 
-- **Presence first.** A position is present if its listener was seen within a set window. The control plane wakes at once when nobody is present, and uses the receipt timeout only for a present position that goes quiet.
+- **Presence first.** A position is present if its listener was seen within a set window. The control plane wakes at once when nobody is present, and uses the receipt timeout only for a present position that goes quiet. Wake is for positions only: a person's mailbox has no receipt timeout and is never woken.
+- **A lapse in presence wakes a position that has outstanding work.** Outstanding work is mail with no processing ack, or an open assignment. This is what recovers a session that acked receipt and then stopped: the receipt timeout no longer applies to that mail, but the lapse does. A position with nothing outstanding is left alone until mail arrives.
 - **Wakes are coalesced.** One wake per agent covers every waiting message, with backoff and a dead-letter state. Routine fires are capped at 100 an hour per account.
 - **The listener is a small CLI.** It asks for new mail in a loop, resumes from its cursor after a gap, and may use a WebSocket where the host offers one. The agent runs it under a monitor, which expires after 30 minutes at most.
 - **Re-arming is prompted, and repeated on every start.** The harness tells the agent when a monitor expires, the standing instructions say to re-arm, and every wake message repeats it. A container restart ends every running process. In the test of 11 Dec 2026 the monitor's timer began again within seconds of a restart, by a mechanism not yet identified, so the design does not rely on it: the report-in step at session start also arms the listener. The cursor is kept on disk, which survived a restart in the same test.
@@ -445,7 +446,7 @@ The session then reports in, receives its charter and waiting messages, and arms
 ### Hand over or resume work
 
 1. Before ending, a session writes where it got to into its claim status and the brief.
-2. If a session stops without warning, its unacked messages time out and the control plane wakes a replacement by firing the position's template.
+2. If a session stops without warning, its presence lapses. Because the position still has outstanding work, the control plane wakes a replacement by firing the position's template, whether or not the stopped session had acked receipt and whether or not any new message arrives.
 3. The replacement reports in to the same position and receives its unacked mail, the claims to resume and their briefs. It reads the thread separately.
 4. It continues from the brief and the system of record. Nothing depends on the previous session's memory.
 
@@ -603,7 +604,7 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 | Topology | Topology name | Applied versions, each with the normalised document, the computed grant set and the map from position keys to ids | Versions apply in order, each against its stated base |
 | Position | Position id | Created, memberships, session bound and replaced with a generation number, retirement | One bound session at a time |
 | Assignment | Reference | Claim declared, offered, accepted, declined, released. An offered assignment carries its directive | One exclusive holder of a reference at a time |
-| Delivery | Message and recipient | Stored, handed over, receipt acked, processing acked | Acks follow the order of delivery; a processing ack needs a receipt ack from the same session |
+| Delivery | Message and recipient | Stored, handed over, receipt acked, processing acked | Acks follow the order of delivery; a processing ack needs a receipt ack from the same session, or for a person's mailbox from the same person |
 | Account | Provider account | Usage reported, limit hit reported, routine fire requested and answered | The hourly fire limits; held wakes while exhausted |
 | Enrolment code, role binding | Their own id | A few each | Single use; who holds which role |
 
