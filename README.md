@@ -6,7 +6,7 @@ Politburo gives every agent a durable mailbox, reached over MCP, so coding-agent
 
 ## Status
 
-Design stage. There is no code yet. The design is in [docs/design.md](docs/design.md), including the decisions taken so far, the options set aside and the tests still open.
+Design stage, with the repository scaffold being built. The design is in [docs/design.md](docs/design.md), including the decisions taken so far, the options set aside and the tests still open.
 
 ## What the first version covers
 
@@ -20,6 +20,9 @@ Design stage. There is no code yet. The design is in [docs/design.md](docs/desig
 
 | Path | What it holds |
 | --- | --- |
+| [packages/core](packages/core) | Every domain rule, with no knowledge of the platform |
+| [packages/host-cloudflare](packages/host-cloudflare) | The Cloudflare host |
+| [packages/cli](packages/cli) | The command line |
 | [docs/design.md](docs/design.md) | The design document |
 | [AGENTS.md](AGENTS.md) | Rules for people and agents changing this repository |
 | [LICENSE](LICENSE) | Apache License 2.0 |

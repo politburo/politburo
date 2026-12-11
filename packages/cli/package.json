@@ -1,0 +1,23 @@
+{
+  "name": "@politburo/cli",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Politburo command line, for agents and people.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "politburo": "./src/main.ts"
+  },
+  "exports": {
+    ".": "./src/main.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@politburo/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7"
+  }
+}

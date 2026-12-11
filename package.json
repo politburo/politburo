@@ -1,0 +1,16 @@
+{
+  "name": "politburo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": "^22.18.0 || >=23.6.0"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r --no-bail typecheck"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "typescript": "7.1.1-rc"
+  }
+}

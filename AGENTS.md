@@ -6,10 +6,10 @@ When you learn something non-obvious while working here (a trap, a subtle contra
 
 ## Layout
 
-The server is TypeScript, split into two parts. The CLI is TypeScript as well and shares types with the server.
+The server is TypeScript, split into two parts. The CLI is TypeScript as well and shares types with the server. Each is a pnpm workspace package under `packages/`, with a folder named after the package: `@politburo/core`, `@politburo/host-cloudflare` and `@politburo/cli`.
 
-- **Core.** Every domain rule: grants, mailboxes, acks, claims, assignments, topology plan and apply. It knows nothing about the platform it runs on.
-- **Host.** Supplies the core with six things: storage, wake, notify, identity, secrets and a runner. The first and only host is Cloudflare (Workers, one Durable Object per workspace with its built-in SQLite).
+- **Core** (`@politburo/core`). Every domain rule: grants, mailboxes, acks, claims, assignments, topology plan and apply. It knows nothing about the platform it runs on.
+- **Host** (`@politburo/host-cloudflare`). Supplies the core with six things: storage, wake, notify, identity, secrets and a runner. The first and only host is Cloudflare (Workers, one Durable Object per workspace with its built-in SQLite).
 
 ## Portability guardrails
 
@@ -18,7 +18,7 @@ These keep the core able to run off Cloudflare. Each is meant to be enforced by 
 - **The core cannot see Cloudflare.** It is a separate package compiled without the Workers types, and lint bans platform imports.
 - **The core's tests run in plain Node**, against a fake host over a local SQLite file.
 - **No state in memory between calls.** The test harness builds a fresh core for every call.
-- **Web-standard APIs only** in the core.
+- **Web-standard APIs only** in the core. Their types come from TypeScript's `webworker` library, and lint bans the globals in it that the core must not use.
 - **Receiving is pull-based:** `receive(cursor, wait)`. Presence is a heartbeat, not an open connection.
 - **Timers tolerate firing late or more than once.**
 - **Optional platform features sit behind an interface with a plain default.**
@@ -150,6 +150,9 @@ Pull requests are reviewed by CodeRabbit, which reads this file as its review st
 
 - **pnpm is the package manager.** A package can import only what it declares, which is what stops the core from reaching the host's dependencies.
 - **Biome lints and formats.**
+- **Node runs the TypeScript directly** (22.18 or later in the 22 line, and 23.6 or later, strip types by default; `engines` in `package.json` admits only those). Relative imports carry the `.ts` extension, and each package's `exports` map points at its source entry: `src/index.ts` for the core and the host, `src/main.ts` for the CLI. This works across workspace links, because Node resolves the link to a path outside `node_modules`.
+- **pnpm refuses versions younger than three days** (`minimumReleaseAge` in `pnpm-workspace.yaml`). If an add fails with a version "published too recently", pick an older version; do not add an exclusion. The same rule applies to the enola pin.
+- **pnpm blocks dependency install scripts.** A tool that needs one is named in `onlyBuiltDependencies`, one entry per package.
 - **Architecture rules that lint cannot express are checked by [enola](https://enola.tech) ([source](https://github.com/enola-labs/enola)):** layer order between packages, dependency cycles, and what a change did to the structure. The rules live in the repository and are checked by agents during a session and in CI.
 - **enola is pinned by version and hash** in a manifest in the repository, and the check command verifies the pin.
 - **Each layer rule is written twice, by package name and by path.** A path-only rule lets an aliased workspace import through.

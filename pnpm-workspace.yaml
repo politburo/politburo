@@ -1,0 +1,9 @@
+packages:
+  - packages/*
+
+# A version must be public this long (minutes) before pnpm will install it.
+# Brand-new releases are where supply-chain attacks land.
+minimumReleaseAge: 4320
+
+# Dependency install scripts are blocked unless named here.
+onlyBuiltDependencies: []
