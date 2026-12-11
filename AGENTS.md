@@ -57,7 +57,7 @@ Each event says who asserts it. Conclusions drawn from events are state, not eve
 - **Expected failures return a `Result`** with a stable error code. Exceptions are for bugs.
 - **`interface` for contracts, `type` for data.** Unions of `as const` values instead of enums.
 - **`readonly` throughout.**
-- **Parse at the boundary** with the one schema library; inside, types are trusted.
+- **Parse at the boundary** with Zod, the one schema library; inside, types are trusted.
 - **Time and ids are passed in,** never read from a global.
 - **No decorators and no dependency-injection container.**
 - **TypeScript 7.1,** the native compiler, taken from the release candidate while the project is experimental. It is used to type-check only; Vitest, the bundler and Wrangler strip types themselves.
@@ -66,7 +66,7 @@ Each event says who asserts it. Conclusions drawn from events are state, not eve
 - **`types: []` in every package's compiler settings,** with each package naming the global types it needs. Otherwise the core could see Node or Workers globals without importing anything.
 - **Exhaustiveness is checked by the compiler, not by lint.** Every `switch` over a union ends in a `default` that passes the value to a function taking `never`, so a missed case fails the build.
 - **Erasable syntax only:** no enums, namespaces or constructor parameter properties, so Node can run the TypeScript directly, for example the CLI from a checkout with no build step.
-- **Tests use Vitest.** Core tests run in its Node environment against the fake host.
+- **Tests use Vitest.** Core tests run in its Node environment against the fake host, which uses `node:sqlite`. Host tests run in Cloudflare's Workers pool, against a real Durable Object.
 - **Tests read as given events, when command, then events or error.**
 - **Classes are fine outside the domain where they fit,** such as the Durable Object and host adapters.
 
@@ -146,13 +146,16 @@ Pull requests are reviewed by CodeRabbit, which reads this file as its review st
 
 ## Tooling
 
+- **pnpm is the package manager.** A package can import only what it declares, which is what stops the core from reaching the host's dependencies.
+- **Biome lints and formats.**
 - **Architecture rules that lint cannot express are checked by [enola](https://enola.tech) ([source](https://github.com/enola-labs/enola)):** layer order between packages, dependency cycles, and what a change did to the structure. The rules live in the repository and are checked by agents during a session and in CI.
 - **enola is pinned by version and hash** in a manifest in the repository, and the check command verifies the pin.
 - **Each layer rule is written twice, by package name and by path.** A path-only rule lets an aliased workspace import through.
 - **Each enola rule is proved with a deliberate breach** before it is trusted. A rule that matches nothing reports success.
 - **enola does not replace the lint import ban;** both stay. Rely on enola for imports, layers and cycles. It is pre-1.0, and its call-level analysis is not yet complete enough to carry a rule.
 - **enola is a standalone binary, not an npm package.** Install it with its install script, or from PyPI as `enola-cli`. The npm package named `enola` is an unrelated tool that deletes files and directories. Never install it.
-- **ripgrep is provided in the repository** so every agent has `rg`, whatever its machine or cloud image carries. Use it for text search.
+- **ripgrep is provided in the repository** through a development dependency that carries the binary, so every agent has `rg`, whatever its machine or cloud image carries. Use it for text search.
+- **Sessions that build Politburo are allowed the network access these tools need to download.** That is a property of this project's build sessions only. Nothing a user of Politburo installs depends on enola or ripgrep.
 
 ## Documentation
 

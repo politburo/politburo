@@ -702,10 +702,11 @@ Decided 11 Dec 2026. The server and the CLI are TypeScript and follow one style.
 - **Strict flags:** `strict`, `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`.
 - **Exhaustiveness is checked by the compiler, not by lint** (decided 11 Dec 2026). Every `switch` over a union ends in a `default` that passes the value to a function taking `never`, so a missed case fails the build.
 - **Erasable syntax only.** No enums, namespaces or constructor parameter properties, so Node can run the TypeScript directly, for example the CLI from a checkout with no build step.
-- **Tests use Vitest** (decided 11 Dec 2026). Core tests run in its Node environment against the fake host.
+- **Tests use Vitest** (decided 11 Dec 2026). Core tests run in its Node environment against the fake host, which uses `node:sqlite`. Host tests run in Cloudflare's Workers pool, against a real Durable Object.
+- **Toolchain** (decided 11 Dec 2026): pnpm as the package manager, Zod as the one schema library, Biome for lint and format. Where the core gets its types for `fetch`, `Request` and WebCrypto is settled by an experiment in the scaffold.
 - **Tests read as given events, when command, then events or error.**
 - **Architecture rules that lint cannot express are checked by enola** (decided 11 Dec 2026): layer order between packages, dependency cycles, and what a change did to the structure. It runs in agents' sessions and in CI. The binary is pinned by version and hash. Each layer rule is written by package name and by path, and is proved with a deliberate breach before it is trusted. The lint import ban stays alongside it.
-- **ripgrep is provided in the repository** (decided 11 Dec 2026), so every agent has the same search tool.
+- **ripgrep is provided in the repository** (decided 11 Dec 2026) through a development dependency that carries the binary, so every agent has the same search tool. enola is pinned by version and hash in a manifest that the check command verifies. Sessions that build Politburo are allowed the network access to download both; users of Politburo need neither.
 - **More compiler settings** (decided 11 Dec 2026): `erasableSyntaxOnly`, `verbatimModuleSyntax`, `isolatedDeclarations`, `noImplicitOverride`, `noFallthroughCasesInSwitch` and `noImplicitReturns`.
 - **`types: []` in every package's compiler settings,** with each package naming the global types it needs. Otherwise the core could see Node or Workers globals without importing anything. Open point: the core uses `fetch`, `Request` and WebCrypto, and needs their types from somewhere other than the DOM library or the Workers types.
 
@@ -867,6 +868,11 @@ To test:
 | State | An event log is the source of truth. Models are rebuilt from events, and the workspace is the consistency boundary | 11 Dec 2026 |
 | Coding style | As set out under "Coding style" | 11 Dec 2026 |
 | Organisers | A later version. The first version keeps room for them | 11 Dec 2026 |
+| Toolchain | pnpm, TypeScript 7.1, Vitest, Zod, Biome, and enola for architecture rules | 11 Dec 2026 |
+| Message kinds | Two in the minimum version, "direct" and "inform", as a closed set that can grow. A question or a status report is an "inform" | 11 Dec 2026 |
+| Person identity in the minimum version | One owner token held as a secret, behind the host's identity interface. Sign-in arrives with the web view | 11 Dec 2026 |
+| MCP surface | Not in the minimum version; first after it. Until then agents use the CLI | 11 Dec 2026 |
+| Source of the design | This file. The earlier working document is retired | 11 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 

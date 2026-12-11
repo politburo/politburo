@@ -1,6 +1,6 @@
 # Implementation plan
 
-This plan orders the work described in [design.md](design.md). Its first goal is a minimum version that the sessions building Politburo can use to coordinate with each other. Status: proposed, not yet agreed.
+This plan orders the work described in [design.md](design.md). Its first goal is a minimum version that the sessions building Politburo can use to coordinate with each other. Status: agreed on 11 Dec 2026.
 
 This file holds the order of work and the reasons for it. Status and detail live in the issue tracker: each work package below is an issue, and sub-issues are added to it when its work is planned.
 
@@ -101,10 +101,23 @@ flowchart TB
 3. **Run packages in parallel once the kernel's interfaces exist.** Topology (2), Position (3), Delivery (5), the Cloudflare host (7) and the CLI (8) can each be built against those interfaces by a different session. That is roughly the team the minimum version will then coordinate.
 4. **After the minimum version, build wake (12) first.** Restarting a session by hand when its listener dies is the workaround that costs a person the most attention. Assignments (11) come second.
 
-## Open decisions
+## Decisions taken
 
-- **Whether the MCP surface belongs in the minimum version** ([#20](https://github.com/politburo/politburo/issues/20)). It is left out here because the CLI is needed anyway for the listener. It is a thin layer over the same operations, but it is a second surface to keep working while those operations are still changing.
-- **How a person is identified in the minimum version** ([#21](https://github.com/politburo/politburo/issues/21)). This plan assumes one owner token held as a secret, with real sign-in arriving with the web view.
-- **Message kinds** ([#22](https://github.com/politburo/politburo/issues/22)). Grants need at least "direct" and "inform" to mean anything. The full set is not settled in the design.
-- **Remaining toolchain choices** ([#23](https://github.com/politburo/politburo/issues/23)): the package manager, the schema library, the linter, the SQLite binding used by the fake host in Node, and where the core gets its web-standard types.
-- **How enola and ripgrep reach every agent** ([#24](https://github.com/politburo/politburo/issues/24)).
+All five decisions this plan first left open were taken on 11 Dec 2026 and are recorded in the [design](design.md#decisions).
+
+- **The MCP surface is not in the minimum version** ([#20](https://github.com/politburo/politburo/issues/20)). It is the first package after it.
+- **A person is identified by one owner token** in the minimum version ([#21](https://github.com/politburo/politburo/issues/21)).
+- **Two message kinds, "direct" and "inform"** ([#22](https://github.com/politburo/politburo/issues/22)).
+- **Toolchain: pnpm, Zod, Biome and `node:sqlite`** ([#23](https://github.com/politburo/politburo/issues/23)). Where the core gets its web-standard types is settled by an experiment in the scaffold.
+- **enola is pinned by version and hash; ripgrep comes through a development dependency** ([#24](https://github.com/politburo/politburo/issues/24)). Build sessions are allowed the network access to fetch them.
+
+## Open questions
+
+These do not block the minimum version, but will surface while it is built.
+
+- **Loops and floods:** limits on sending, so two agents cannot message each other without end. Tracked in the issue tracker, since the minimum version is where this first becomes possible.
+- **Cancelling or recalling a directive,** and what the recipient sees.
+- **Conflicting directives** from two positions with authority over the same worker.
+- **Ending a session and scaling down.**
+- **Notifying a person outside the CLI and web view.**
+- **Retention** of message bodies and the log.
