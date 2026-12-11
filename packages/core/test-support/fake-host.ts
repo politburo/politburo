@@ -13,7 +13,20 @@ export class FakeHostStorage implements ScaffoldStorage {
     this.#db = new DatabaseSync(path);
   }
 
-  async transaction<T>(work: (tx: ScaffoldTransaction) => Promise<T>): Promise<T> {
+  // One connection runs one transaction at a time, as a Durable Object's input
+  // gate does: a transaction started while another awaits waits its turn.
+  #queue: Promise<unknown> = Promise.resolve();
+
+  transaction<T>(work: (tx: ScaffoldTransaction) => Promise<T>): Promise<T> {
+    const next = this.#queue.then(
+      () => this.#run(work),
+      () => this.#run(work),
+    );
+    this.#queue = next;
+    return next;
+  }
+
+  async #run<T>(work: (tx: ScaffoldTransaction) => Promise<T>): Promise<T> {
     const db = this.#db;
     const tx: ScaffoldTransaction = {
       async exec(sql, params) {
@@ -33,7 +46,9 @@ export class FakeHostStorage implements ScaffoldStorage {
       return result;
     } catch (error) {
       // Not catch-and-continue: the transaction is undone and the error goes on.
-      db.exec("ROLLBACK");
+      // SQLite may already have ended it (OR ROLLBACK, some I/O errors), and a
+      // second rollback would replace the real error with its own.
+      if (db.isTransaction) db.exec("ROLLBACK");
       throw error;
     }
   }
