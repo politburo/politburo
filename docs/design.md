@@ -64,7 +64,7 @@ The control plane stores the kinds of thing below and interprets none of the wor
 | Brief | Pinned, private context for one reference: the starting brief, standing rulings, and what must stay off a public repo. |
 | Claim | A hold on a reference, with a one-line status and a heartbeat. Advisory when a session declares it for itself; exclusive when it comes from an assignment. |
 | Assignment | A directive offered to one position together with an exclusive claim on its reference. It is offered, then accepted or declined, and finally released. There is one assignment stream per reference, so a reference has one exclusive holder at a time. |
-| Delivery | One message to one recipient, tracked from stored, through handed over, to acked. A mailbox is the set of a position's deliveries. |
+| Delivery | One message to one recipient, tracked from stored, through handed over and receipt acked, to processing acked. A mailbox is the set of a position's deliveries. |
 | Grant | A policy rule attached to a role, over a scope of teams: may message, may read threads, or may direct. |
 | Workspace | The unit of deployment and isolation. It holds agents from several provider accounts and the users who may manage them. |
 | Topology | A named, separately applied structure inside a workspace, such as build or prod. Declared in a file. |
@@ -84,12 +84,12 @@ Recipients take two forms:
 
 There is no anycast. A supervising agent assigns work by sending a directive to one named agent, so no pool of workers ever has to race for a message.
 
-Acknowledgement is split in two:
+Acknowledgement is split in two, and both come from the agent, never from the listener:
 
-- **Delivery:** the listener confirms receipt using the mailbox token.
-- **Processing:** the agent confirms it has acted, through the MCP server.
+- **Receipt:** the agent confirms it has the message, at once and before acting.
+- **Processing:** the agent confirms the work is finished, declined or blocked.
 
-The mailbox token passes through the model's context, so it is short-lived, bound to one mailbox and receive-only.
+An agent sends both with its session token, through the CLI or the MCP server. A person has no session token and sends both under their verified identity, through the CLI or the web view. A person's receipt is always an explicit action: showing a message on a screen is not a receipt, because the control plane cannot witness reading. The listener acknowledges nothing. Handing over is recorded whenever the control plane returns a message to its recipient, by any path: a listener's receive call, the waiting mail returned by report-in, a fetch, or a person's inbox in the CLI or the web view. Each path satisfies "handed over" in the delivery's lifecycle, and a message returned a second time, such as to a replacement session, is handed over again. A handover shows only that something asked for the message, not that anyone has read it. The mailbox token the listener holds passes through the model's context, so it is short-lived, bound to one mailbox and receive-only.
 
 ## Delivery and wake
 
@@ -98,18 +98,23 @@ A message goes at once to a listening session and otherwise wakes the agent. Eit
 ```mermaid
 flowchart LR
   send["Sender calls send"] --> store["Mailbox stores it"] --> present{"Present?"}
-  present -->|yes| notice["Notice to listener"] --> fetch["Agent fetches it"] --> ack["Acts, then acks"]
+  present -->|yes| notice["Notice to listener"] --> fetch["Agent fetches it"] --> rcpt["Acks receipt"] --> ack["Acts, then acks processing"]
   present -->|no| wake["Wake the agent<br/>first: fire a routine<br/>then: ask a person"]
-  fetch -->|"no ack in time"| wake
+  notice -->|"no receipt ack in time"| wake
   wake --> report["Session reports in"] --> waiting["Gets waiting mail"]
-  waiting -->|"resumes from the brief"| ack
+  waiting -->|"resumes from the brief"| rcpt
 ```
 
 *A message reaches a present session at once, and wakes the agent otherwise.*
 
 A woken session may be a new one, so it rebuilds its position from the brief and thread before acting.
 
-- **Presence first.** A position is present if its listener was seen within a set window. The control plane wakes at once when nobody is present, and uses the ack timeout only for a present position that goes quiet.
+**Why the receipt comes from the agent** (decided 11 Dec 2026). An earlier version of this design had the listener confirm delivery. That proved too little: a listener can be running in a session whose agent is not taking turns. Receipt says "I have this message" and nothing more. The wake timeout runs against receipt, not processing. A session that has acked receipt is alive and working, so a long task never causes a wake. Without the first signal the control plane could not tell a message nobody read from one being worked on.
+
+Wherever this document says "unacked mail", it means mail with no processing ack. A replacement session is given that mail again even if the session before it acked receipt, because a receipt belongs to the session that sent it. Whether a second, longer deadline applies between receipt and processing is not decided; until it is, such a message is shown to its sender as received and outstanding.
+
+- **Presence first.** A position is present if its bound session was heard from within a set window, by any route: the listener's receive call, a heartbeat sent by a hook, or any other call made with its session token. The session kit installs a hook that sends a heartbeat as the agent uses its tools, so a session that is working stays present even when a long task has kept it from re-arming an expired listener. Presence lapses only when the session has made no contact of any kind. The control plane wakes at once when nobody is present, and uses the receipt timeout only for a present position that goes quiet. Wake is for positions only: a person's mailbox has no receipt timeout and is never woken.
+- **A lapse in presence wakes a position that has outstanding work.** Outstanding work is mail with no processing ack, or an open assignment. This is what recovers a session that acked receipt and then stopped: the receipt timeout no longer applies to that mail, but the lapse does. A position with nothing outstanding is left alone until mail arrives. If a session is replaced while it was in fact still running, its token stops working at the replacement's report-in, so it finds out at its next call and stops; two sessions never act for one position for longer than that.
 - **Wakes are coalesced.** One wake per agent covers every waiting message, with backoff and a dead-letter state. Routine fires are capped at 100 an hour per account.
 - **The listener is a small CLI.** It asks for new mail in a loop, resumes from its cursor after a gap, and may use a WebSocket where the host offers one. The agent runs it under a monitor, which expires after 30 minutes at most.
 - **Re-arming is prompted, and repeated on every start.** The harness tells the agent when a monitor expires, the standing instructions say to re-arm, and every wake message repeats it. A container restart ends every running process. In the test of 11 Dec 2026 the monitor's timer began again within seconds of a restart, by a mechanism not yet identified, so the design does not rely on it: the report-in step at session start also arms the listener. The cursor is kept on disk, which survived a restart in the same test.
@@ -354,7 +359,7 @@ A topology is a YAML file that says what should exist; the workspace store holds
 | --- | --- |
 | Teams, positions, roles for agents and people, role bindings and charter text | Routine fire tokens and, if the push method is enabled, CLI sign-in credentials, encrypted |
 | Grants within the topology, and accepted bridges | Workspace users, their sign-in identities and topology owners |
-| Quotas and wake policy, such as ack timeouts | Enrolment codes and position-to-session bindings |
+| Quotas and wake policy, such as receipt timeouts | Enrolment codes and position-to-session bindings |
 | Templates, naming an account, repository and environment by reference | Mailboxes, messages, briefs, claims and presence |
 | Required descriptors for a position | The event log, which holds applied topology versions, charter versions and the audit trail |
 
@@ -435,13 +440,13 @@ The session then reports in, receives its charter and waiting messages, and arms
 1. The supervisor calls `list_agents` for free workers with the right repository and environment.
 2. It writes the brief for the reference with `set_brief`.
 3. It sends a conditional directive to one worker.
-4. The worker fetches the message, acks it, accepts the assignment, and keeps a status line and heartbeat on its claim while working.
-5. The worker replies to the reply-to address when done and releases the claim.
+4. The worker fetches the message, acks receipt, accepts the assignment, and keeps a status line and heartbeat on its claim while working.
+5. The worker replies to the reply-to address when done, acks processing and releases the claim.
 
 ### Hand over or resume work
 
 1. Before ending, a session writes where it got to into its claim status and the brief.
-2. If a session stops without warning, its unacked messages time out and the control plane wakes a replacement by firing the position's template.
+2. If a session stops without warning, its presence lapses. Because the position still has outstanding work, the control plane wakes a replacement by firing the position's template, whether or not the stopped session had acked receipt and whether or not any new message arrives.
 3. The replacement reports in to the same position and receives its unacked mail, the claims to resume and their briefs. It reads the thread separately.
 4. It continues from the brief and the system of record. Nothing depends on the previous session's memory.
 
@@ -472,7 +477,7 @@ An agent reaches the control plane through ten calls on one remote MCP server, d
 | `report_in` | Redeems the enrolment code and records the session's descriptor; returns identity, charter, mailbox and session tokens, claims to resume and waiting messages | Any enrolled session |
 | `send` | Sends to one agent or multicasts to a group, with reply-to, copy-to, dedupe key, deliver-at, reference and optional delivery conditions | Senders with a message grant; directives need a direct grant |
 | `fetch` | Returns the full body of a message named by a listener event | The mailbox owner |
-| `ack` | Marks a message processed | The mailbox owner |
+| `ack` | Acknowledges a message, in one of two forms: receipt, sent at once and before acting, or processing, sent when the work is finished, declined or blocked | The mailbox owner |
 | `read_thread` | Returns the brief and message history for a reference | Agents with a read grant |
 | search\_messages | Searches past messages and briefs by meaning or keyword, with filters; returns ranked excerpts and message ids | Any enrolled session, over its own mailbox and the threads it has a read grant for |
 | `set_brief` | Writes or amends the pinned brief for a reference | Agents with a direct grant over the claimant. People with the same grant use the web view or CLI |
@@ -599,7 +604,7 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 | Topology | Topology name | Applied versions, each with the normalised document, the computed grant set and the map from position keys to ids | Versions apply in order, each against its stated base |
 | Position | Position id | Created, memberships, session bound and replaced with a generation number, retirement | One bound session at a time |
 | Assignment | Reference | Claim declared, offered, accepted, declined, released. An offered assignment carries its directive | One exclusive holder of a reference at a time |
-| Delivery | Message and recipient | Stored, handed over, delivery acked, processing acked | Acks follow the order of delivery |
+| Delivery | Message and recipient | Stored, handed over, receipt acked, processing acked | Acks follow the order of delivery; a processing ack needs a receipt ack from the same session, or for a person's mailbox from the same person |
 | Account | Provider account | Usage reported, limit hit reported, routine fire requested and answered | The hourly fire limits; held wakes while exhausted |
 | Enrolment code, role binding | Their own id | A few each | Single use; who holds which role |
 
@@ -659,15 +664,15 @@ The control plane sees the outside world late and partially, through requests it
 | --- | --- | --- | --- |
 | A decision about the control plane's own records | Applied, Created, Issued, Offered, Released, Bound, Unbound, Revoked, Retired | `SessionTokenRevoked` | That the session stopped |
 | A request sent outward | Requested, then Accepted or Rejected by the reply | `RoutineFireRequested`, `RoutineFireAccepted` | That a session started |
-| Something a party said | Reported, Acked, Declared | `ModelReported`, `ProcessingAcked` | That the report is true, or the work was done |
+| Something a party said | Reported, Acked, Declared | `ModelReported`, `ReceiptAcked`, `ProcessingAcked` | That the report is true, or the work was done |
 | Something handed over | Stored, HandedOver | `MessageStored`, `MessageHandedToListener` | That it was received or read |
-| Time passing with nothing seen | Elapsed, Lapsed, Expired | `AckDeadlineElapsed`, `PresenceLapsed` | That the session is dead or delivery failed |
+| Time passing with nothing seen | Elapsed, Lapsed, Expired | `ReceiptDeadlineElapsed`, `PresenceLapsed` | That the session is dead or delivery failed |
 
 - **Words that assert remote state are not used:** Started, Stopped, Died, Woke, Delivered, Read, Completed, Failed.
 - **Each event says who asserts it.** The source is the control plane, a session, a person or a provider's reply, marked verified or reported as session descriptors are.
 - **Two times are kept apart.** The control plane's clock orders the log. A time claimed by a reporter is stored beside it and never used for ordering.
 - **Conclusions are state, not events.** "Presumed gone" is computed from `PresenceLapsed` and can be revised. If the control plane acts on it, the event is the action with its reason, such as `SessionReplaced` with reason "presence lapsed".
-- **Late facts are recorded when seen, and nothing is retracted.** An ack that arrives after `AckDeadlineElapsed` is still recorded. Both events remain true because each claimed little.
+- **Late facts are recorded when seen, and nothing is retracted.** A receipt ack that arrives after `ReceiptDeadlineElapsed` is still recorded. Both events remain true because each claimed little.
 - **One fact per event, in the past tense.** No Updated or Changed, which hide what happened.
 
 ## Coding style
@@ -874,6 +879,8 @@ To test:
 | Person identity in the minimum version | One owner token held as a secret, behind the host's identity interface. Sign-in arrives with the web view | 11 Dec 2026 |
 | MCP surface | Not in the minimum version. It is the first package built after it, ahead of wake, because it is a thin layer over operations that already exist. Until then agents use the CLI | 11 Dec 2026 |
 | Source of the design | This file. The earlier working document is retired | 11 Dec 2026 |
+| Acknowledgement | Two signals: receipt, sent before acting, and processing, sent when the work ends. The wake timeout runs against receipt | 11 Dec 2026 |
+| Package names | The `@politburo` npm scope, reserved on 11 Dec 2026: `@politburo/core`, `@politburo/host-cloudflare` and `@politburo/cli`. The unscoped name `politburo` belongs to an unrelated package | 11 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 
