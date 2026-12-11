@@ -30,6 +30,10 @@
     {
       "path": "./lint/core-no-ambient-time.grit",
       "includes": ["packages/core/src/**/*.ts"]
+    },
+    {
+      "path": "./lint/core-no-aliased-clock.grit",
+      "includes": ["packages/core/src/**/*.ts"]
     }
   ],
   "linter": {
@@ -181,6 +185,15 @@
                     "object": "crypto",
                     "property": "getRandomValues",
                     "message": "The core has no ambient randomness. Take random values as arguments."
+                  },
+                  {
+                    "object": "AbortSignal",
+                    "property": "timeout",
+                    "message": "A timer. Timeouts belong to the host; the core takes a signal as an argument."
+                  },
+                  {
+                    "property": "generateKey",
+                    "message": "Generating a key is a randomness source. The core takes keys and random values as arguments."
                   }
                 ]
               }
