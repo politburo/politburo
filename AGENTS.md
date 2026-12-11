@@ -148,7 +148,7 @@ Pull requests are reviewed by CodeRabbit, which reads this file as its review st
 
 - **pnpm is the package manager.** A package can import only what it declares, which is what stops the core from reaching the host's dependencies.
 - **Biome lints and formats.**
-- **Node runs the TypeScript directly** (22.18 or later strips types by default). Relative imports carry the `.ts` extension, and each package's `exports` map points at `src/index.ts`. This works across workspace links, because Node resolves the link to a path outside `node_modules`.
+- **Node runs the TypeScript directly** (22.18 or later in the 22 line, and 23.6 or later, strip types by default; `engines` in `package.json` admits only those). Relative imports carry the `.ts` extension, and each package's `exports` map points at `src/index.ts`. This works across workspace links, because Node resolves the link to a path outside `node_modules`.
 - **pnpm refuses versions younger than three days** (`minimumReleaseAge` in `pnpm-workspace.yaml`). If an add fails with a version "published too recently", pick an older version; do not add an exclusion. The same rule applies to the enola pin.
 - **pnpm blocks dependency install scripts.** A tool that needs one is named in `onlyBuiltDependencies`, one entry per package.
 - **Architecture rules that lint cannot express are checked by [enola](https://enola.tech) ([source](https://github.com/enola-labs/enola)):** layer order between packages, dependency cycles, and what a change did to the structure. The rules live in the repository and are checked by agents during a session and in CI.
