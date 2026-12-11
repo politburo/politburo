@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 
 // Runs from source: Node strips the types itself, so there is no build step.
 const manifest: unknown = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-const version = typeof manifest === "object" && manifest !== null && "version" in manifest ? String(manifest.version) : "unknown";
+const version =
+  typeof manifest === "object" && manifest !== null && "version" in manifest ? String(manifest.version) : "unknown";
 
 const [command] = process.argv.slice(2);
 switch (command) {

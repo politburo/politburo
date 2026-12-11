@@ -7,7 +7,9 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "typecheck": "pnpm -r --no-bail typecheck"
+    "typecheck": "pnpm -r --no-bail typecheck",
+    "lint": "biome check .",
+    "format": "biome check --write ."
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",

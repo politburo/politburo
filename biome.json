@@ -1,0 +1,186 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
+  "files": {
+    "includes": ["**", "!**/pnpm-lock.yaml"]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 120,
+    "includes": ["**", "!**/*.md"]
+  },
+  "assist": {
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  },
+  "plugins": [
+    {
+      "path": "./lint/no-type-assertion.grit",
+      "includes": ["packages/**/*.ts"]
+    },
+    {
+      "path": "./lint/core-no-ambient-time.grit",
+      "includes": ["packages/core/src/**/*.ts"]
+    }
+  ],
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "suspicious": {
+        "noExplicitAny": "error",
+        "noFocusedTests": "error",
+        "noImportCycles": "error"
+      },
+      "style": {
+        "noNonNullAssertion": "error",
+        "noEnum": "error",
+        "noNamespace": "error",
+        "noDefaultExport": "error",
+        "noParameterProperties": "error",
+        "useImportType": "error",
+        "useExportType": "error"
+      },
+      "nursery": {
+        "noFloatingPromises": "error",
+        "noMisusedPromises": "error"
+      },
+      "performance": {
+        "noBarrelFile": "error",
+        "noReExportAll": "error"
+      },
+      "correctness": {
+        "noUndeclaredDependencies": "error",
+        "useImportExtensions": "error"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["packages/*/src/index.ts"],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noBarrelFile": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/core/src/**"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error",
+            "noProcessGlobal": "error"
+          },
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "performance": "Ambient time. The core takes the time as an argument.",
+                  "setTimeout": "Timers belong to the host's wake interface.",
+                  "setInterval": "Timers belong to the host's wake interface.",
+                  "clearTimeout": "Timers belong to the host's wake interface.",
+                  "clearInterval": "Timers belong to the host's wake interface.",
+                  "queueMicrotask": "Scheduling belongs to the host.",
+                  "requestAnimationFrame": "Not a web-standard API the core may use.",
+                  "self": "Worker-only global. The core uses fetch, Request, Response and WebCrypto and nothing else from its environment.",
+                  "globalThis": "Reaches every global, banned or not.",
+                  "postMessage": "Worker-only global.",
+                  "close": "Worker-only global.",
+                  "importScripts": "Worker-only global.",
+                  "navigator": "Worker-only global.",
+                  "location": "Worker-only global.",
+                  "caches": "Worker-only global; storage belongs to the host.",
+                  "indexedDB": "Worker-only global; storage belongs to the host.",
+                  "WebSocket": "Transport belongs to the host.",
+                  "EventSource": "Transport belongs to the host.",
+                  "BroadcastChannel": "Transport belongs to the host.",
+                  "MessageChannel": "Transport belongs to the host.",
+                  "Worker": "Not a web-standard API the core may use.",
+                  "XMLHttpRequest": "Use fetch.",
+                  "addEventListener": "Worker-only global.",
+                  "removeEventListener": "Worker-only global.",
+                  "onmessage": "Worker-only global.",
+                  "origin": "Worker-only global.",
+                  "isSecureContext": "Worker-only global.",
+                  "crossOriginIsolated": "Worker-only global.",
+                  "reportError": "Let bugs crash.",
+                  "fonts": "Worker-only global.",
+                  "console": "The core does not log; it returns results."
+                }
+              }
+            },
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@politburo/host-cloudflare": "The core cannot see a host. The host depends on the core, never the reverse.",
+                  "@politburo/cli": "The core cannot see the CLI."
+                },
+                "patterns": [
+                  {
+                    "group": ["@politburo/host-*", "@politburo/host-*/**", "@politburo/cli/**", "@politburo/core/**"],
+                    "message": "The core imports no other package's internals and no host."
+                  },
+                  {
+                    "group": ["cloudflare:*", "node:*", "bun:*", "deno:*", "@cloudflare/**", "wrangler", "wrangler/**"],
+                    "message": "The core cannot import a platform module."
+                  },
+                  {
+                    "group": ["**/test-support", "**/test-support/**"],
+                    "message": "The core's source cannot import its test support."
+                  },
+                  {
+                    "group": ["**/host-cloudflare", "**/host-cloudflare/**", "**/packages/**"],
+                    "message": "The core cannot reach another package by path."
+                  }
+                ]
+              }
+            }
+          },
+          "nursery": {
+            "noJsRestrictedProperties": {
+              "level": "error",
+              "options": {
+                "entries": [
+                  {
+                    "object": "Date",
+                    "property": "now",
+                    "message": "The core never reads the clock. Take the time as an argument."
+                  },
+                  {
+                    "object": "Math",
+                    "property": "random",
+                    "message": "The core has no ambient randomness. Take ids and random values as arguments."
+                  },
+                  {
+                    "object": "crypto",
+                    "property": "randomUUID",
+                    "message": "The core never makes ids. Take them as arguments."
+                  },
+                  {
+                    "object": "crypto",
+                    "property": "getRandomValues",
+                    "message": "The core has no ambient randomness. Take random values as arguments."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

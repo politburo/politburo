@@ -1,0 +1,7 @@
+// The core never reads the clock: time is passed in. `Date.now` is banned by
+// noJsRestrictedProperties; this covers the other way to read it.
+language js
+
+`new Date()` as $call where {
+  register_diagnostic(span=$call, message="The core never reads the clock. Take the time as an argument.")
+}
