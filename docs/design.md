@@ -84,12 +84,12 @@ Recipients take two forms:
 
 There is no anycast. A supervising agent assigns work by sending a directive to one named agent, so no pool of workers ever has to race for a message.
 
-Acknowledgement is split in two:
+Acknowledgement is split in two, and both come from the agent, never from the listener:
 
-- **Delivery:** the listener confirms receipt using the mailbox token.
-- **Processing:** the agent confirms it has acted, through the MCP server.
+- **Receipt:** the agent confirms it has the message, at once and before acting.
+- **Processing:** the agent confirms the work is finished, declined or blocked.
 
-The mailbox token passes through the model's context, so it is short-lived, bound to one mailbox and receive-only.
+Both are sent with the session token, through the CLI or the MCP server. The listener acknowledges nothing. Handing a message to the listener is recorded when its receive call returns the message, and shows only that the listener process is running, not that the agent has read anything. The mailbox token the listener holds passes through the model's context, so it is short-lived, bound to one mailbox and receive-only.
 
 ## Delivery and wake
 
@@ -109,12 +109,7 @@ flowchart LR
 
 A woken session may be a new one, so it rebuilds its position from the brief and thread before acting.
 
-**Two acknowledgements** (decided 11 Dec 2026). A recipient acknowledges a message twice, and the two mean different things.
-
-- **Receipt** is sent at once, before acting. It says "I have this message" and nothing more.
-- **Processing** is sent when the work the message asked for is finished, declined or blocked.
-
-The wake timeout runs against receipt, not processing. A session that has acked receipt is alive and working, so a long task never causes a wake. Without the first signal the control plane could not tell a message nobody read from one being worked on.
+**Why the receipt comes from the agent** (decided 11 Dec 2026). An earlier version of this design had the listener confirm delivery. That proved too little: a listener can be running in a session whose agent is not taking turns. Receipt says "I have this message" and nothing more. The wake timeout runs against receipt, not processing. A session that has acked receipt is alive and working, so a long task never causes a wake. Without the first signal the control plane could not tell a message nobody read from one being worked on.
 
 Wherever this document says "unacked mail", it means mail with no processing ack. A replacement session is given that mail again even if the session before it acked receipt, because a receipt belongs to the session that sent it. Whether a second, longer deadline applies between receipt and processing is not decided; until it is, such a message is shown to its sender as received and outstanding.
 
