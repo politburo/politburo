@@ -62,15 +62,16 @@ function toInput(value: ScaffoldSqlValue): SQLInputValue {
   return value;
 }
 
+// Built with Object.fromEntries, because assigning to a plain object would send
+// a column named __proto__ to the prototype setter instead of keeping it.
 function toRow(record: Readonly<Record<string, unknown>>): ScaffoldRow {
-  const row: Record<string, ScaffoldSqlValue> = {};
-  for (const [column, value] of Object.entries(record)) {
-    if (typeof value === "bigint") throw new Error(`Column ${column} returned a bigint, which the core never stores`);
-    if (value === null || typeof value === "string" || typeof value === "number" || value instanceof Uint8Array) {
-      row[column] = value;
-    } else {
-      throw new Error(`Column ${column} returned an unexpected ${typeof value}`);
-    }
+  return Object.fromEntries(Object.entries(record).map(([column, value]) => [column, toSqlValue(column, value)]));
+}
+
+function toSqlValue(column: string, value: unknown): ScaffoldSqlValue {
+  if (typeof value === "bigint") throw new Error(`Column ${column} returned a bigint, which the core never stores`);
+  if (value === null || typeof value === "string" || typeof value === "number" || value instanceof Uint8Array) {
+    return value;
   }
-  return row;
+  throw new Error(`Column ${column} returned an unexpected ${typeof value}`);
 }

@@ -20,6 +20,19 @@ export function describeStorageContract(name: string, open: () => ScaffoldStorag
       expect(rows).toEqual([{ id: "n1", body: "hello" }]);
     });
 
+    it("returns every column as its own key, whatever its name", async () => {
+      const storage = open();
+
+      const rows = await storage.transaction((tx) => tx.query('SELECT 1 AS "__proto__", 2 AS "constructor"', []));
+
+      expect(rows.map((row) => Object.entries(row))).toEqual([
+        [
+          ["__proto__", 1],
+          ["constructor", 2],
+        ],
+      ]);
+    });
+
     it("keeps nothing from a transaction that throws", async () => {
       const storage = open();
       await storage.transaction((tx) => tx.exec("CREATE TABLE note (id TEXT PRIMARY KEY)", []));
