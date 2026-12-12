@@ -4,3 +4,4 @@ coverage/
 .wrangler/
 .enola/
 .tools/
+.claude/worktrees/

@@ -688,7 +688,7 @@ Decided 11 Dec 2026. The server and the CLI are TypeScript and follow one style.
 
 **Types**
 
-- **Ids are branded.** A position id cannot be passed where an assignment id is expected, though both are strings.
+- **Ids are branded.** A position id cannot be passed where an assignment id is expected, though both are strings. An id is made only by its constructor, which parses a string and returns a `Result`. The syntax (decided 12 Dec 2026) is 1 to 64 characters from ASCII letters, digits, `_` and `-`, starting with a letter or a digit. Case is kept and nothing is trimmed.
 - **Expected failures are values.** Behaviour returns a `Result` of events or a domain error. Throwing is for bugs and infrastructure faults only.
 - **Error codes are part of the protocol.** They are stable strings in a discriminated union, so the CLI can switch on them.
 - **`interface` for contracts, `type` for data.** The host interfaces are contracts; events, commands and state are data.
@@ -726,7 +726,7 @@ The rules in the next five subsections were decided on 11 Dec 2026.
 - **Tokens and credentials are wrapped in a `Secret` type** that prints as "redacted" when logged or serialised.
 - **ESM only, named exports only, no barrel files** except each package's single entry point. A package's `exports` map is its public surface; nothing imports another package's internals.
 - **No ambient time, randomness or ids in the core.** Lint bans `Date.now`, `Math.random` and `crypto.randomUUID` there.
-- **The core has as few runtime dependencies as possible.** Versions are pinned exactly, pnpm's minimum release age delays brand-new versions, and CI actions are pinned by commit hash. The check command verifies all three.
+- **The core has as few runtime dependencies as possible.** Zod is the only one allowed (decided 12 Dec 2026), and it is declared by the first change that parses a boundary with it. Versions are pinned exactly, pnpm's minimum release age delays brand-new versions, and CI actions are pinned by commit hash. The check command verifies all three.
 
 ### Events and storage
 
@@ -734,7 +734,7 @@ Events are permanent, so these rules matter more than the rest.
 
 - **Event payloads are plain JSON.** No `Date`, `Map`, `Set`, `bigint`, `undefined` or class instances. The event envelope's type enforces it.
 - **A released event type is never edited.** A change is a new version plus an upcaster, a pure function from old to new. Each fixture is written by the version it claims to be, never by hand afterwards, and every version bump ships a test that reopens the older fixtures.
-- **Times are branded strings or numbers, never `Date`:** one type for an instant, one for a duration.
+- **Times are branded integers in milliseconds, never `Date`** (decided 12 Dec 2026): `Instant`, milliseconds since the epoch, and `Duration`, zero or more. They are numbers, not strings, so they compare and index without parsing.
 - **SQL is always parameterised,** and every row is parsed on the way out.
 - **Every command is safe to retry.** It carries an id, and handling it twice changes nothing.
 
@@ -884,6 +884,9 @@ To test:
 | A person's receipt | Always an explicit action, under the person's verified identity. Showing a message on a screen is not a receipt | 12 Dec 2026 |
 | Presence | Any contact from the bound session counts: the listener's receive call, a heartbeat sent by a hook, or any other call with its session token | 12 Dec 2026 |
 | Wake on a lapse in presence | Only a position with outstanding work is woken: mail with no processing ack, or an open assignment | 12 Dec 2026 |
+| Time types | Branded integers in milliseconds, not strings, so they compare and index without parsing: `Instant` since the epoch, and `Duration` | 12 Dec 2026 |
+| Runtime dependencies of the core | Zod only, pinned exactly, declared when a boundary is first parsed with it | 12 Dec 2026 |
+| Id syntax | 1 to 64 characters from ASCII letters, digits, `_` and `-`, starting with a letter or a digit | 12 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 
