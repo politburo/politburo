@@ -95,7 +95,18 @@ export function doorWorld(): DoorWorld {
       call((loaded, storage) => loaded.core.handle(storage, { handler: handler(loaded), command, context })),
     load: (id) => call(({ core, door }, storage) => storage.transaction((tx) => core.load(tx, door.Door, id))),
     query: (sql) => call((_, storage) => storage.transaction((tx) => tx.query(sql, []))),
-    log: () => call(({ core }, storage) => storage.transaction((tx) => core.readLog(tx, { after: 0, limit: 1_000 }))),
+    log: () =>
+      call(({ core }, storage) =>
+        storage.transaction(async (tx) => {
+          // Page by page, so no length of log is cut short.
+          const all: StoredEvent[] = [];
+          for (;;) {
+            const page = await core.readLog(tx, { after: all.at(-1)?.sequence ?? 0, limit: 100 });
+            if (page.length === 0) return all;
+            all.push(...page);
+          }
+        }),
+      ),
     dispose: () => harness.dispose(),
   };
 }

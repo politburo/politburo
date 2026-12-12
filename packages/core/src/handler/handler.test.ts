@@ -139,7 +139,8 @@ describe("handle: a throw rolls everything back", () => {
   it("throws on a domain error that is not plain JSON, and keeps nothing", async () => {
     const handler: Handler<Command, { readonly code: "bad"; readonly at: number }> = {
       name: "BadError",
-      error: z.strictObject({ code: z.literal("bad"), at: z.number() }),
+      // Accepts NaN, so the error reaches the plain JSON check.
+      error: z.strictObject({ code: z.literal("bad"), at: z.union([z.number(), z.nan()]) }),
       streams: () => BOTH_DOORS,
       decide: async () => err({ code: "bad", at: Number.NaN }),
     };
@@ -168,6 +169,31 @@ describe("handle: a throw rolls everything back", () => {
     );
 
     expect(await world.log()).toHaveLength(1);
+    expect(await world.query("SELECT * FROM command_outcomes")).toEqual([]);
+  });
+
+  it("throws on a handler name that is not well-formed UTF-16, which storage would change, and keeps nothing", async () => {
+    const handler = testHandler(BOTH_DOORS, async () => ok([]), "Test\ud800");
+
+    await expect(world.when(() => handler, { commandId: command("c") }, at(5_000))).rejects.toThrow(
+      /outcome of command c could not be read back.*not well-formed UTF-16/s,
+    );
+
+    expect(await world.query("SELECT * FROM command_outcomes")).toEqual([]);
+  });
+
+  it("throws on a domain error the handler's own schema refuses, which a retry could not read, and keeps nothing", async () => {
+    const handler: Handler<Command, DoorError> = {
+      name: "Narrow",
+      error: z.strictObject({ code: z.literal("door_not_installed") }),
+      streams: () => BOTH_DOORS,
+      decide: async () => err({ code: "door_already_open" }),
+    };
+
+    await expect(world.when(() => handler, { commandId: command("c") }, at(5_000))).rejects.toThrow(
+      /The returned error of Narrow does not parse/,
+    );
+
     expect(await world.query("SELECT * FROM command_outcomes")).toEqual([]);
   });
 });

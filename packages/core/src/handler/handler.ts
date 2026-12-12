@@ -67,7 +67,12 @@ export function handle<C extends Command, E extends DomainError & JsonObject>(
 
     const streams = new StreamAccess(tx, handler.name, handler.streams(command));
     const decided = await handler.decide(streams, command, context);
-    const result = decided.ok ? ok(await streams.append(decided.value, { command, context })) : decided;
+    // The error is parsed as a retry will parse it, so what is stored and
+    // returned now is what a retry returns, and an error a retry could not
+    // read is never stored.
+    const result = decided.ok
+      ? ok(await streams.append(decided.value, { command, context }))
+      : err(parseError(handler, decided.error, "returned"));
     await recordOutcome(tx, {
       commandId: command.commandId,
       commandName: handler.name,
@@ -157,16 +162,29 @@ async function replay<C extends Command, E extends DomainError & JsonObject>(
       return ok(await readLog(tx, { after: outcome.first - 1, limit: outcome.last - outcome.first + 1 }));
     case "no_events":
       return ok([]);
-    case "error": {
-      const error = handler.error.safeParse(outcome.error);
-      if (!error.success) {
-        throw new Error(`The stored error of ${handler.name} does not parse:\n${z.prettifyError(error.error)}`);
-      }
-      return err(error.data);
-    }
+    case "error":
+      return err(parseError(handler, outcome.error, "stored"));
     default:
       return unreachable(outcome);
   }
+}
+
+/**
+ * A domain error through the handler's own schema. Throws when it does not
+ * parse: a returned error that does not is a bug in the handler, and a stored
+ * one means the handler's error type changed incompatibly. Error codes are
+ * part of the protocol, so a change to them is a new code, not an edited one.
+ */
+function parseError<C extends Command, E extends DomainError & JsonObject>(
+  handler: Handler<C, E>,
+  error: unknown,
+  which: "returned" | "stored",
+): E {
+  const parsed = handler.error.safeParse(error);
+  if (!parsed.success) {
+    throw new Error(`The ${which} error of ${handler.name} does not parse:\n${z.prettifyError(parsed.error)}`);
+  }
+  return parsed.data;
 }
 
 // The events of one command are consecutive in the log: see CommandOutcome.

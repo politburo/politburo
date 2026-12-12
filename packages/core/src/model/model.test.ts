@@ -98,12 +98,10 @@ describe("load, for any history", () => {
         const severalCalls = doorWorld();
         try {
           await oneCall.given(...events);
-          // Each call is a fresh core, and another stream's event between
-          // calls moves the stream's events apart in the log.
+          // Each call is a fresh core, and another stream's events after each
+          // call's share move the stream's events apart in the log.
           for (const some of calls(events, cuts)) {
-            await severalCalls.given(...some);
-            await severalCalls.given(opened(BACK));
-            await severalCalls.given(closed(BACK));
+            await severalCalls.given(...some, opened(BACK), closed(BACK));
           }
 
           const once = await oneCall.load(FRONT);
@@ -117,5 +115,7 @@ describe("load, for any history", () => {
         }
       }),
     );
-  });
+    // A hundred runs of a dozen calls each through the harness take a few
+    // seconds, and several times that on a CI runner: past Vitest's default.
+  }, 60_000);
 });

@@ -36,7 +36,12 @@ const outcome = z.discriminatedUnion("kind", [
 ]) satisfies z.ZodType<CommandOutcome<JsonValue>>;
 
 const outcomeRow = z.object({
-  command_name: z.string().min(1),
+  // SQLite stores a lone surrogate as U+FFFD, so the name read back on a
+  // retry would differ from the handler's, and the retry would throw.
+  command_name: z
+    .string()
+    .min(1)
+    .refine((name) => name.isWellFormed(), "not well-formed UTF-16"),
   outcome: plainJsonObjectText.pipe(outcome),
 });
 
