@@ -1,0 +1,159 @@
+import { z } from "zod";
+import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
+import { parsePlainJsonObject } from "../json/plain-json.ts";
+import { err, ok, type Result } from "../result/result.ts";
+import { migrate } from "../storage/migrations.ts";
+import type { SqlValue, Storage, StorageTransaction } from "../storage/storage.ts";
+import type { Instant } from "../time/time.ts";
+import { EVENT_COLUMNS, type EventRow, eventRowValues, parseEventRow } from "./event-row.ts";
+import { SCHEMA_STEPS } from "./schema.ts";
+
+export type AppendError = {
+  /** The stream is not at the version the caller expected. Nothing was written. */
+  readonly code: "stream_version_conflict";
+  readonly stream: StreamRef;
+  readonly expectedVersion: number;
+  readonly actualVersion: number;
+};
+
+/**
+ * Opens the event store: brings the schema up to date, in one transaction.
+ * Call it when a workspace is opened, before anything reads or appends. `at`
+ * is recorded against each step that runs.
+ */
+export function openEventStore(storage: Storage, options: { readonly at: Instant }): Promise<void> {
+  return migrate(storage, { steps: SCHEMA_STEPS, at: options.at });
+}
+
+/**
+ * Appends events to one stream, inside the caller's transaction, so a handler
+ * can load, decide and append as one unit.
+ *
+ * `expectedVersion` is the stream's version when the caller read it: 0 for a
+ * stream that does not exist yet. If the stream is at any other version the
+ * result is `stream_version_conflict` and nothing is written. The events get
+ * the next stream versions and the next positions in the log, in order, and
+ * `recordedAt`. An empty list is a no-op that returns ok, whatever the
+ * expected version.
+ *
+ * Throws, before writing anything, on an event the compiler could not refuse
+ * and the store could not read back unchanged: one that names another stream,
+ * an empty `type` or stream key, a `v` that is not a positive integer, and a
+ * payload that is not plain JSON at run time (see `parsePlainJson`: `NaN`, an
+ * infinity, negative zero, a `__proto__` key and the rest). Those are bugs in
+ * the caller, not failures to report.
+ */
+export async function appendEvents(
+  tx: StorageTransaction,
+  append: {
+    readonly stream: StreamRef;
+    readonly expectedVersion: number;
+    readonly recordedAt: Instant;
+    readonly events: readonly NewEvent[];
+  },
+): Promise<Result<readonly StoredEvent[], AppendError>> {
+  const { stream, expectedVersion, recordedAt, events } = append;
+  if (events.length === 0) return ok([]);
+
+  const actualVersion = await readCount(
+    tx,
+    "SELECT COALESCE(MAX(stream_version), 0) AS count FROM events WHERE stream_kind = ? AND stream_id = ?",
+    [stream.kind, stream.id],
+  );
+  if (actualVersion !== expectedVersion) {
+    return err({ code: "stream_version_conflict", stream, expectedVersion, actualVersion });
+  }
+  // The store assigns the position, one past the last, so the log has no gaps
+  // and nothing depends on how SQLite picks a rowid. One writer per workspace
+  // and the caller's transaction make the read and the insert one step.
+  const head = await readCount(tx, "SELECT COALESCE(MAX(position), 0) AS count FROM events", []);
+
+  const rows = events.map((event, index) =>
+    toRow(event, { stream, streamVersion: actualVersion + index + 1, position: head + index + 1, recordedAt }),
+  );
+  // Every row is read back through the parser before any is written, so the
+  // store never writes a row it could not read, and returns what it stored.
+  const stored = rows.map(parseEventRow);
+  for (const row of rows) {
+    await tx.exec(
+      `INSERT INTO events (${EVENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      eventRowValues(row),
+    );
+  }
+  return ok(stored);
+}
+
+/** The events of one stream, in stream order. Empty for a stream that does not exist. */
+export async function readStream(tx: StorageTransaction, stream: StreamRef): Promise<readonly StoredEvent[]> {
+  const rows = await tx.query(
+    `SELECT ${EVENT_COLUMNS} FROM events WHERE stream_kind = ? AND stream_id = ? ORDER BY stream_version`,
+    [stream.kind, stream.id],
+  );
+  return rows.map(parseEventRow);
+}
+
+/**
+ * The workspace's log in log order, from a cursor: at most `limit` events
+ * whose position is greater than `after`. Start with `after: 0`, then pass the
+ * position of the last event returned. This is what the outbox reads.
+ *
+ * Throws when `after` is not an integer of zero or more, or `limit` is not an
+ * integer of one or more: SQLite reads a negative limit as no limit.
+ */
+export async function readLog(
+  tx: StorageTransaction,
+  cursor: { readonly after: number; readonly limit: number },
+): Promise<readonly StoredEvent[]> {
+  const { after, limit } = cursor;
+  if (!Number.isSafeInteger(after) || after < 0) throw new RangeError(`Log cursor out of range: after ${after}`);
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError(`Log limit out of range: ${limit}`);
+  const rows = await tx.query(`SELECT ${EVENT_COLUMNS} FROM events WHERE position > ? ORDER BY position LIMIT ?`, [
+    after,
+    limit,
+  ]);
+  return rows.map(parseEventRow);
+}
+
+function toRow(
+  event: NewEvent,
+  assigned: {
+    readonly stream: StreamRef;
+    readonly streamVersion: number;
+    readonly position: number;
+    readonly recordedAt: Instant;
+  },
+): EventRow {
+  const { stream, streamVersion, position, recordedAt } = assigned;
+  if (event.stream.kind !== stream.kind || event.stream.id !== stream.id) {
+    throw new Error(
+      `Event ${event.type} is for stream ${event.stream.kind}/${event.stream.id}, not ${stream.kind}/${stream.id}`,
+    );
+  }
+  // JSON.stringify would hide what this refuses: NaN stored as null, and so on.
+  const payload = parsePlainJsonObject(event.payload);
+  if (!payload.ok) {
+    throw new Error(
+      `Event ${event.type} has a payload that is not plain JSON: ${payload.error.reason} at ${payload.error.path}`,
+    );
+  }
+  return {
+    position,
+    stream_kind: stream.kind,
+    stream_id: stream.id,
+    stream_version: streamVersion,
+    type: event.type,
+    v: event.v,
+    asserted_by: JSON.stringify(event.assertedBy),
+    occurred_at: event.occurredAt,
+    recorded_at: recordedAt,
+    command_id: event.commandId,
+    payload: JSON.stringify(payload.value),
+  };
+}
+
+const countRow = z.object({ count: z.int().min(0) });
+
+async function readCount(tx: StorageTransaction, sql: string, params: readonly SqlValue[]): Promise<number> {
+  const [row] = await tx.query(sql, params);
+  return countRow.parse(row).count;
+}

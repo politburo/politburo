@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { ScaffoldStorage } from "../src/scaffold-storage.ts";
+import type { Storage } from "../src/storage/storage.ts";
 
 /**
- * Tests any implementation of the provisional storage interface. The store
+ * Tests any implementation of the storage interface. The store
  * under test is passed in, so the same tests can later run against a real
  * Durable Object in the host package.
  */
-export function describeStorageContract(name: string, open: () => ScaffoldStorage): void {
+export function describeStorageContract(name: string, open: () => Storage): void {
   describe(`${name}: storage contract`, () => {
     it("keeps a row written in one transaction for the next", async () => {
       const storage = open();

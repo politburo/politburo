@@ -593,6 +593,30 @@ The design makes this cheap. One writer per workspace gives events a single orde
 - **Each message event records the topology version and membership used**, so a question about authority is answered from the event itself.
 - **Event types are versioned.** Self-hosted workspaces will hold old logs, so a changed event type needs a converter. This is the main ongoing cost.
 
+**The envelope and the store** (decided 12 Dec 2026)
+
+Every event is stored in one envelope, whatever its model.
+
+| Field | What it holds |
+| --- | --- |
+| `type`, `v` | The event type and its version, a positive integer |
+| `stream` | The stream's `kind`, which names the model, and its `id` |
+| `streamVersion` | The event's place in its stream: 1 for the first, then consecutive |
+| `position` | The event's place in the workspace's one log. It only grows. This is the log's own word, and is not a position in a topology |
+| `assertedBy` | Who asserts the event: the control plane, or a position, a person or a provider, each with its id |
+| `occurredAt`, `recordedAt` | When the asserter says it happened, and when the control plane recorded it |
+| `commandId` | The command that caused the event |
+| `payload` | A plain JSON object |
+
+- **A new event is the envelope without `streamVersion`, `position` and `recordedAt`.** A decision returns new events; the store assigns those three. `recordedAt` is passed in by the caller, since the core never reads a clock.
+- **A model declares its events as a union with a literal type and version and its own payload.** A payload type that is not plain JSON does not compile.
+- **The store is functions over a storage transaction:** append to one stream, read one stream, and read the log from a cursor with a limit. A handler can then load, decide and append in one transaction. There is no update and no delete.
+- **An append names the stream version it expects,** 0 for a stream that does not exist yet. At any other version the result is the error `stream_version_conflict` and nothing is written. An empty append is a no-op.
+- **The store assigns the log position itself,** one past the last, inside the transaction. The log has no gaps, and nothing depends on how SQLite picks a rowid.
+- **The store checks at run time what the compiler cannot.** A payload that JSON text cannot hold unchanged is refused before anything is written: `NaN`, an infinity, negative zero, a hole in an array, a getter, a class instance, a value that contains itself. So is an own key named `__proto__`, which JSON text keeps but later code mishandles. These are bugs in the caller, so the append throws and does not return an error.
+- **Every row is read back through one Zod parser, and a row that does not parse throws.** The store runs each new row through that parser before writing it, so it never writes a row it could not read. A stored `__proto__` key is therefore corruption, and reading it throws like any other row that does not parse.
+- **The log is append-only in the database itself.** Triggers on the events table refuse UPDATE and DELETE. A third refuses an INSERT that collides with a stored event, because `INSERT OR REPLACE` removes the row it collides with without firing a DELETE trigger. A uniqueness constraint covers stream kind, stream id and stream version.
+
 ### The write model
 
 Each model is a rich domain model rebuilt from its own stream of events on every call. It holds a state type, a fold from events to state, and behaviour that checks invariants and returns events. It is written as an immutable class. Three rules hold: behaviour returns events and never mutates, behaviour never touches storage, and invariants live with the model and not in the handler.
@@ -726,7 +750,7 @@ The rules in the next five subsections were decided on 11 Dec 2026.
 - **Tokens and credentials are wrapped in a `Secret` type** that prints as "redacted" when logged or serialised.
 - **ESM only, named exports only, no barrel files** except each package's single entry point. A package's `exports` map is its public surface; nothing imports another package's internals.
 - **No ambient time, randomness or ids in the core.** Lint bans `Date.now`, `Math.random` and `crypto.randomUUID` there.
-- **The core has as few runtime dependencies as possible.** Zod is the only one allowed (decided 12 Dec 2026), and it is declared by the first change that parses a boundary with it. Versions are pinned exactly, pnpm's minimum release age delays brand-new versions, and CI actions are pinned by commit hash. The check command verifies all three.
+- **The core has as few runtime dependencies as possible.** Zod is the only one allowed (decided 12 Dec 2026). It was declared by the event store, the first change to parse a boundary with it. Versions are pinned exactly, pnpm's minimum release age delays brand-new versions, and CI actions are pinned by commit hash. The check command verifies all three.
 
 ### Events and storage
 
@@ -735,7 +759,9 @@ Events are permanent, so these rules matter more than the rest.
 - **Event payloads are plain JSON.** No `Date`, `Map`, `Set`, `bigint`, `undefined` or class instances. The event envelope's type enforces it.
 - **A released event type is never edited.** A change is a new version plus an upcaster, a pure function from old to new. Each fixture is written by the version it claims to be, never by hand afterwards, and every version bump ships a test that reopens the older fixtures.
 - **Times are branded integers in milliseconds, never `Date`** (decided 12 Dec 2026): `Instant`, milliseconds since the epoch, and `Duration`, zero or more. They are numbers, not strings, so they compare and index without parsing.
-- **SQL is always parameterised,** and every row is parsed on the way out.
+- **SQL is always parameterised,** and every row is parsed on the way out. A row that does not parse throws: it is a bug or corruption, not an expected failure (decided 12 Dec 2026).
+- **Times are stored as integers,** and the payload and the asserter as JSON text (decided 12 Dec 2026).
+- **Plain JSON is checked twice** (decided 12 Dec 2026): by the compiler through the payload's type, and at run time by the core's own parser when an event is appended and when it is read. Zod's `z.json()` is not used for this, because it accepts a value that contains itself and drops an own `__proto__` key without an issue.
 - **Every command is safe to retry.** It carries an id, and handling it twice changes nothing.
 
 ### Design habits
@@ -794,6 +820,8 @@ Decided 10 Dec 2026. The server is TypeScript, split into a core and a host. The
 | Secrets: a named secret | Worker secrets |
 | Runner: run a short-lived CLI process | A container or small runner service beside the Worker; needed only if the push method is enabled |
 
+The storage interface is named `Storage` (decided 12 Dec 2026): a transaction that runs parameterised statements and returns rows of strings, numbers, nulls and bytes. It replaced the provisional interface the core started with, and kept its contract.
+
 One writer per workspace and routing by workspace id belong to the host. The layer above workspaces (users, membership, registry) is one more Durable Object on the same storage interface, not D1.
 
 **Guardrails, each enforced by the build or the tests**
@@ -817,7 +845,7 @@ Six points hold whatever the host.
 - **Small-team deployment.** One deploy, two secrets (an encryption key and an OAuth app for sign-in), then the setup workflow above.
 - **A thin layer above workspaces.** Users and membership, routing by the workspace id carried in every token and URL, and a registry of workspaces for migration sweeps.
 - **Credentials are encrypted** with a key held outside the workspace's storage.
-- **Schema migrations run when a workspace is opened,** in one transaction, with every step kept and changes made expand-then-contract.
+- **Schema migrations run when a workspace is opened,** in one transaction, with every step kept and changes made expand-then-contract Each step that runs is recorded in a table with its statements and the time (decided 12 Dec 2026). Opening again changes nothing. A recorded step that differs from the step the code holds stops the open, and so does a recorded step the code does not hold, since a released step is never edited. Step 1 is the events table.
 - **Hosted management is a separate problem.** Billing, plans, abuse controls and cross-workspace reporting would be a separate application reading the outbound event stream. There is no messaging between workspaces.
 
 The CLI is TypeScript (decided 10 Dec 2026). It shares the server's message types and topology schema, so a protocol change fails to compile in both places. Cloud sessions already have Node 22, and the limited network level allows the npm registry, so a session runs a pinned version with npx and no download step. The CLI keeps its dependencies near zero, and can also be compiled to a single file for machines without Node. It runs the listener and gathers the session descriptor.
@@ -887,6 +915,12 @@ To test:
 | Time types | Branded integers in milliseconds, not strings, so they compare and index without parsing: `Instant` since the epoch, and `Duration` | 12 Dec 2026 |
 | Runtime dependencies of the core | Zod only, pinned exactly, declared when a boundary is first parsed with it | 12 Dec 2026 |
 | Id syntax | 1 to 64 characters from ASCII letters, digits, `_` and `-`, starting with a letter or a digit | 12 Dec 2026 |
+| Storage interface | Named `Storage`, with the contract of the provisional interface it replaced | 12 Dec 2026 |
+| Event envelope | Type, version, stream kind and id, stream version, log position, who asserts it, the time it happened and the time it was recorded, the command id, and a plain JSON payload. A new event lacks the three fields the store assigns | 12 Dec 2026 |
+| Event store | Functions over a storage transaction: append with an expected stream version, read a stream, read the log from a cursor. A wrong expected version returns `stream_version_conflict` and writes nothing. The store assigns the log position, one past the last | 12 Dec 2026 |
+| Schema migrations | Run when the store is opened, in one transaction, each step recorded with its statements. A recorded step that differs from the code stops the open. Step 1 is the events table, append-only by triggers | 12 Dec 2026 |
+| Stored rows | Every row is parsed with Zod on the way out, and the store parses each new row before writing it. A row that does not parse throws | 12 Dec 2026 |
+| Payloads at run time | The core's own parser refuses what JSON text would change or drop (`NaN`, an infinity, negative zero and the rest) and an own `__proto__` key, on append and on read. An append of one throws | 12 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 
