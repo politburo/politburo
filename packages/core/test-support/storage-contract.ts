@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Storage } from "../src/storage/storage.ts";
+import type { Storage, StorageTransaction } from "../src/storage/storage.ts";
 
 /**
  * Tests any implementation of the storage interface. The store
@@ -61,6 +61,48 @@ export function describeStorageContract(name: string, open: () => Storage): void
 
       const rows = await storage.transaction((tx) => tx.query("SELECT id FROM note ORDER BY id", []));
       expect(rows).toEqual([{ id: "n1" }, { id: "n2" }]);
+    });
+
+    it("closes a handle when its transaction commits: a later statement throws and writes nothing", async () => {
+      const storage = open();
+      const handles: StorageTransaction[] = [];
+      await storage.transaction(async (tx) => {
+        await tx.exec("CREATE TABLE note (id TEXT PRIMARY KEY)", []);
+        handles.push(tx);
+      });
+      const [stale] = handles;
+      if (stale === undefined) throw new Error("the transaction did not run");
+
+      await expect(stale.exec("INSERT INTO note (id) VALUES (?)", ["late"])).rejects.toThrow(/transaction has ended/);
+      await expect(stale.query("SELECT id FROM note", [])).rejects.toThrow(/transaction has ended/);
+      // Also while a later transaction is open, which the statement must not join.
+      await storage.transaction(async () => {
+        await expect(stale.exec("INSERT INTO note (id) VALUES (?)", ["later"])).rejects.toThrow(
+          /transaction has ended/,
+        );
+      });
+
+      const rows = await storage.transaction((tx) => tx.query("SELECT id FROM note", []));
+      expect(rows).toEqual([]);
+    });
+
+    it("closes a handle when its transaction rolls back: a later statement throws and writes nothing", async () => {
+      const storage = open();
+      await storage.transaction((tx) => tx.exec("CREATE TABLE note (id TEXT PRIMARY KEY)", []));
+      const handles: StorageTransaction[] = [];
+      const failing = storage.transaction(async (tx) => {
+        handles.push(tx);
+        throw new Error("decision refused");
+      });
+      await expect(failing).rejects.toThrow("decision refused");
+      const [stale] = handles;
+      if (stale === undefined) throw new Error("the transaction did not run");
+
+      await expect(stale.exec("INSERT INTO note (id) VALUES (?)", ["late"])).rejects.toThrow(/transaction has ended/);
+      await expect(stale.query("SELECT id FROM note", [])).rejects.toThrow(/transaction has ended/);
+
+      const rows = await storage.transaction((tx) => tx.query("SELECT id FROM note", []));
+      expect(rows).toEqual([]);
     });
 
     it("reports the error that ended a transaction, not a failed rollback", async () => {

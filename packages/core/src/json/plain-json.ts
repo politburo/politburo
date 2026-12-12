@@ -16,7 +16,7 @@ export type PlainJsonError = {
  *
  * Refused, beyond what the type refuses: `NaN` and the infinities (stringified
  * as `null`), negative zero (stringified as `0`), an array with a hole or an
- * extra property, a property that is not enumerable or sits under a symbol key
+ * extra property, an array of a subclass, a property that is not enumerable or sits under a symbol key
  * (dropped), a getter (run), an object that is not a plain
  * object, and a value that contains itself.
  *
@@ -55,13 +55,17 @@ function parseArray(
   ancestors: readonly object[],
 ): Result<JsonValue, PlainJsonError> {
   if (ancestors.includes(value)) return refuse(path, "a value that contains itself");
+  // A subclass can answer for the array through methods of its own, and
+  // JSON.stringify would not ask them.
+  if (Object.getPrototypeOf(value) !== Array.prototype) return refuse(path, "not a plain array");
   // Every index and "length", and nothing else: no hole, no extra property.
   if (Reflect.ownKeys(value).length !== value.length + 1) return refuse(path, "an array with a hole or a property");
   const within = [...ancestors, value];
   const items: JsonValue[] = [];
-  for (const index of value.keys()) {
-    // Read through the descriptor, as for an object: a getter at an index has
-    // no value here and is refused as undefined, without being run.
+  // No method of the input is called. Each index is read through its
+  // descriptor, as for an object: a getter at an index has no value here and
+  // is refused as undefined, without being run.
+  for (let index = 0; index < value.length; index += 1) {
     const item: unknown = Reflect.getOwnPropertyDescriptor(value, String(index))?.value;
     const parsed = parseValue(item, `${path}[${index}]`, within);
     if (!parsed.ok) return parsed;

@@ -100,6 +100,28 @@ describe("parsePlainJson", () => {
     expect(parsePlainJson(list)).toEqual(refusedAt("$"));
   });
 
+  it("refuses an array of a subclass, which can answer for its items through its own methods", () => {
+    class Quiet extends Array<number> {
+      override keys(): ArrayIterator<number> {
+        return [].keys();
+      }
+      override entries(): ArrayIterator<[number, number]> {
+        return [].entries();
+      }
+    }
+    const quiet = Quiet.from([1, 2]);
+
+    expect(JSON.stringify(quiet)).toBe("[1,2]");
+    expect(parsePlainJson(quiet)).toEqual(refusedAt("$"));
+    expect(parsePlainJson({ list: quiet })).toEqual(refusedAt("$.list"));
+  });
+
+  it("refuses an array with its own keys method, as an array with a property", () => {
+    const list = Object.assign([1, 2], { keys: () => [].keys() });
+
+    expect(parsePlainJson(list)).toEqual(refusedAt("$"));
+  });
+
   it("refuses a symbol key", () => {
     expect(parsePlainJson({ a: 1, [Symbol("s")]: 2 })).toEqual(refusedAt("$"));
   });

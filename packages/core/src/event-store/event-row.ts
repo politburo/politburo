@@ -56,19 +56,24 @@ const time = z.number().transform((milliseconds, ctx) => {
   return z.NEVER;
 });
 
+// SQLite stores a lone surrogate as U+FFFD, so two different names would
+// address one stream and a read would return a name the append never had.
+const wellFormed = (text: string): boolean => text.isWellFormed();
+const NOT_WELL_FORMED = "not well-formed UTF-16";
+
 const assertedBy = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("control_plane") }),
-  z.strictObject({ kind: z.literal("position"), id: z.string().min(1) }),
-  z.strictObject({ kind: z.literal("person"), id: z.string().min(1) }),
-  z.strictObject({ kind: z.literal("provider"), id: z.string().min(1) }),
+  z.strictObject({ kind: z.literal("position"), id: z.string().min(1).refine(wellFormed, NOT_WELL_FORMED) }),
+  z.strictObject({ kind: z.literal("person"), id: z.string().min(1).refine(wellFormed, NOT_WELL_FORMED) }),
+  z.strictObject({ kind: z.literal("provider"), id: z.string().min(1).refine(wellFormed, NOT_WELL_FORMED) }),
 ]);
 
 const eventRow = z.object({
   sequence: z.int().min(1),
-  stream_kind: z.string().min(1),
-  stream_id: z.string().min(1),
+  stream_kind: z.string().min(1).refine(wellFormed, NOT_WELL_FORMED),
+  stream_id: z.string().min(1).refine(wellFormed, NOT_WELL_FORMED),
   stream_version: z.int().min(1),
-  type: z.string().min(1),
+  type: z.string().min(1).refine(wellFormed, NOT_WELL_FORMED),
   v: z.int().min(1),
   asserted_by: jsonText.pipe(assertedBy),
   occurred_at: time,

@@ -36,9 +36,16 @@ export function openEventStore(storage: Storage, options: { readonly at: Instant
  * `recordedAt`. An empty list is a no-op that returns ok, whatever the
  * expected version.
  *
+ * Calls on one transaction are made one after another, each awaited before
+ * the next. Two appends started together in one transaction may both read
+ * the same end of the log; the second then collides on its sequence number,
+ * the table refuses it, and the transaction rolls back.
+ *
  * Throws, before writing anything, on an event the compiler could not refuse
  * and the store could not read back unchanged: one that names another stream,
- * an empty `type` or stream key, a `v` that is not a positive integer, and a
+ * an empty `type` or stream key, a `type`, stream key or asserter id that is
+ * not well-formed UTF-16 (SQLite would store a lone surrogate as U+FFFD), a
+ * `v` that is not a positive integer, and a
  * payload that is not plain JSON at run time (see `parsePlainJson`: `NaN`, an
  * infinity, negative zero, a `__proto__` key and the rest). Those are bugs in
  * the caller, not failures to report.

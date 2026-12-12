@@ -28,11 +28,20 @@ export class FakeHostStorage implements Storage {
 
   async #run<T>(work: (tx: StorageTransaction) => Promise<T>): Promise<T> {
     const db = this.#db;
+    // A flag of this handle, not db.isTransaction: by the time a stale handle
+    // is used, a later transaction may be open, and SQLite would otherwise run
+    // the statement inside it, or commit it by itself.
+    let ended = false;
+    const live = (): void => {
+      if (ended) throw new Error("This transaction has ended; its handle can no longer be used");
+    };
     const tx: StorageTransaction = {
       async exec(sql, params) {
+        live();
         db.prepare(sql).run(...params.map(toInput));
       },
       async query(sql, params) {
+        live();
         return db
           .prepare(sql)
           .all(...params.map(toInput))
@@ -42,12 +51,14 @@ export class FakeHostStorage implements Storage {
     db.exec("BEGIN IMMEDIATE");
     try {
       const result = await work(tx);
+      ended = true;
       db.exec("COMMIT");
       return result;
     } catch (error) {
       // Not catch-and-continue: the transaction is undone and the error goes on.
       // SQLite may already have ended it (OR ROLLBACK, some I/O errors), and a
       // second rollback would replace the real error with its own.
+      ended = true;
       if (db.isTransaction) db.exec("ROLLBACK");
       throw error;
     }

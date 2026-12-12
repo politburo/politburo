@@ -20,6 +20,9 @@ const RECORDED_AT: Instant = made(instant(2_000));
 const LATER: Instant = made(instant(3_000));
 const COMMAND: CommandId = made(commandId("cmd-1"));
 
+// Half of a surrogate pair. SQLite stores it as U+FFFD in a text column.
+const LONE_SURROGATE = "a\ud800b";
+
 const ALPHA: StreamRef = { kind: "position", id: "alpha" };
 const BETA: StreamRef = { kind: "position", id: "beta" };
 
@@ -378,6 +381,49 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       expect(none).toEqual([]);
     });
 
+    // Calls on one transaction are made one after another. This pins what
+    // happens when a caller breaks that: it fails loudly and keeps nothing.
+    it("rejects two appends started together in one transaction, and stores nothing", async () => {
+      const storage = await opened(open);
+
+      const together = storage.transaction((tx) =>
+        Promise.all([
+          appendEvents(tx, { stream: ALPHA, expectedVersion: 0, recordedAt: RECORDED_AT, events: [event(ALPHA, "a")] }),
+          appendEvents(tx, { stream: BETA, expectedVersion: 0, recordedAt: RECORDED_AT, events: [event(BETA, "b")] }),
+        ]),
+      );
+
+      await expect(together).rejects.toThrow(/may not replace a stored event/);
+      expect(await rows(storage, RAW_SQL)).toEqual([]);
+    });
+
+    it("keeps text outside the basic plane, in every text column", async () => {
+      const storage = await opened(open);
+      const stream: StreamRef = { kind: "kind-\u{1F600}", id: "id-\u{1F600}" };
+      const emoji: NewEvent = {
+        ...event(stream, "a", { "key-\u{1F600}": "value-\u{1F600}" }),
+        type: "Type\u{1F600}",
+        assertedBy: { kind: "person", id: "person-\u{1F600}" },
+      };
+
+      const appended = await append(storage, stream, 0, [emoji]);
+
+      const read = await storage.transaction((tx) => readStream(tx, stream));
+      expect(read).toEqual([{ ...emoji, streamVersion: 1, sequence: 1, recordedAt: RECORDED_AT }]);
+      expect(appended).toEqual({ ok: true, value: read });
+    });
+
+    it("reads back a payload string or key that holds a lone surrogate unchanged", async () => {
+      const storage = await opened(open);
+      const payload = { text: LONE_SURROGATE, [LONE_SURROGATE]: [LONE_SURROGATE] };
+
+      await append(storage, ALPHA, 0, [event(ALPHA, "a", payload)]);
+
+      const [read] = await storage.transaction((tx) => readStream(tx, ALPHA));
+      expect(read?.payload).toEqual(payload);
+      expect(Object.keys(read?.payload ?? {})).toEqual(["text", LONE_SURROGATE]);
+    });
+
     it("appends and reads inside one transaction, as a handler will", async () => {
       const storage = await opened(open);
 
@@ -612,6 +658,29 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
           events: [event(ALPHA, "good"), bad],
         });
         await expect(appending).rejects.toThrow(message);
+      });
+
+      expect(await rows(storage, RAW_SQL)).toEqual([]);
+    });
+
+    it.each<[string, StreamRef, Partial<NewEvent>]>([
+      ["stream kind", { kind: LONE_SURROGATE, id: "alpha" }, {}],
+      ["stream id", { kind: "position", id: LONE_SURROGATE }, {}],
+      ["type", ALPHA, { type: LONE_SURROGATE }],
+      ["position asserting it", ALPHA, { assertedBy: { kind: "position", id: LONE_SURROGATE } }],
+      ["person asserting it", ALPHA, { assertedBy: { kind: "person", id: LONE_SURROGATE } }],
+      ["provider asserting it", ALPHA, { assertedBy: { kind: "provider", id: LONE_SURROGATE } }],
+    ])("throws on a %s that is not well-formed UTF-16, and writes nothing", async (_name, stream, change) => {
+      const storage = await opened(open);
+
+      await storage.transaction(async (tx) => {
+        const appending = appendEvents(tx, {
+          stream,
+          expectedVersion: 0,
+          recordedAt: RECORDED_AT,
+          events: [{ ...event(stream, "a"), ...change }],
+        });
+        await expect(appending).rejects.toThrow(/not well-formed UTF-16/);
       });
 
       expect(await rows(storage, RAW_SQL)).toEqual([]);

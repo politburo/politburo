@@ -613,7 +613,7 @@ Every event is stored in one envelope, whatever its model.
 - **The store is functions over a storage transaction:** append to one stream, read one stream, and read the log from a cursor with a limit. A handler can then load, decide and append in one transaction. There is no update and no delete.
 - **An append names the stream version it expects,** 0 for a stream that does not exist yet. At any other version the result is the error `stream_version_conflict` and nothing is written. An empty append is a no-op.
 - **The store assigns the sequence number itself,** one past the last, inside the transaction. The log has no gaps, and nothing depends on how SQLite picks a rowid.
-- **The store checks at run time what the compiler cannot.** A payload that JSON text cannot hold unchanged is refused before anything is written: `NaN`, an infinity, negative zero, a hole in an array, a getter, a class instance, a value that contains itself. So is an own key named `__proto__`, which JSON text keeps but later code mishandles. These are bugs in the caller, so the append throws and does not return an error.
+- **The store checks at run time what the compiler cannot.** A payload that JSON text cannot hold unchanged is refused before anything is written: `NaN`, an infinity, negative zero, a hole in an array, a getter, a class instance, a value that contains itself. So is an own key named `__proto__`, which JSON text keeps but later code mishandles. A stream kind, stream id, event type or asserter id that is not well-formed UTF-16 is refused as well, because SQLite stores a lone surrogate as U+FFFD and two different names would then address one stream. These are bugs in the caller, so the append throws and does not return an error.
 - **Every row is read back through one Zod parser, and a row that does not parse throws.** The store runs each new row through that parser before writing it, so it never writes a row it could not read. A stored `__proto__` key is therefore corruption, and reading it throws like any other row that does not parse.
 - **The log is append-only in the database itself.** Triggers on the events table refuse UPDATE and DELETE. A third refuses an INSERT that collides with a stored event, because `INSERT OR REPLACE` removes the row it collides with without firing a DELETE trigger. A uniqueness constraint covers stream kind, stream id and stream version.
 
@@ -638,7 +638,7 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 
 ### The workspace is the consistency boundary
 
-In the strict sense the workspace is the one aggregate: it has one writer and one ordered log, and a handler may read and append to several streams in one transaction. The models above are state machines over slices of that log. Nothing folds the whole workspace, and each decision names the streams it depends on. This is a dynamic consistency boundary, and the single writer is what makes it safe.
+In the strict sense the workspace is the one aggregate: it has one writer and one ordered log, and a handler may read and append to several streams in one transaction. It does so one call at a time, each awaited before the next (decided 12 Dec 2026): two appends started together may read the same end of the log, and the second is then refused by the table and the transaction rolls back. The models above are state machines over slices of that log. Nothing folds the whole workspace, and each decision names the streams it depends on. This is a dynamic consistency boundary, and the single writer is what makes it safe.
 
 It costs some enforced discipline, and it would make a workspace harder to split across writers later. Three rules keep the models separable:
 
@@ -820,7 +820,7 @@ Decided 10 Dec 2026. The server is TypeScript, split into a core and a host. The
 | Secrets: a named secret | Worker secrets |
 | Runner: run a short-lived CLI process | A container or small runner service beside the Worker; needed only if the push method is enabled |
 
-The storage interface is named `Storage` (decided 12 Dec 2026): a transaction that runs parameterised statements and returns rows of strings, numbers, nulls and bytes. It replaced the provisional interface the core started with, and kept its contract.
+The storage interface is named `Storage` (decided 12 Dec 2026): a transaction that runs parameterised statements and returns rows of strings, numbers, nulls and bytes. It replaced the provisional interface the core started with, and kept its contract. A transaction's handle is closed when the transaction ends, and a statement on a closed handle throws; a host must behave the same.
 
 One writer per workspace and routing by workspace id belong to the host. The layer above workspaces (users, membership, registry) is one more Durable Object on the same storage interface, not D1.
 
