@@ -98,9 +98,8 @@ flowchart TB
 
 1. **Build a thin slice first, not one layer at a time** ([#19](https://github.com/politburo/politburo/issues/19)). Get one message from one session to another through a deployed Worker, with hard-coded positions and no grants. This answers the transport test the design deferred: whether a waiting receive call passes the cloud sessions' proxy. Everything after depends on that answer. The slice needs three things a maintainer supplies: a Cloudflare account with a deploy credential the build session can use, the Worker's domain allowed through the cloud sessions' network, and a second account for the cross-account test.
 2. **Build the core kernel beside the slice.** The two do not depend on each other: the slice runs on the scaffold's provisional storage, and the kernel replaces it.
-3. **Fill in behind the slice.** Replace the hard-coded parts with the real event log, topology, grants and enrolment.
-4. **Run packages in parallel once the kernel's interfaces exist.** Topology (2), Position (3), Delivery (5), the Cloudflare host (7) and the CLI (8) can each be built against those interfaces by a different session. That is roughly the team the minimum version will then coordinate.
-5. **After the minimum version, the order is the MCP surface (10), then wake (12), then assignments (11).** The MCP surface is a thin layer over the operations that exist at that point, so it is quick. From then on, each package adds its own operations to both surfaces: `claim` arrives with assignments and `request_capacity` with wake. Wake is the first large package, because restarting a session by hand when its listener dies is the workaround that costs a person the most attention.
+3. **Fill in behind the slice, in parallel once the kernel's interfaces exist.** The packages below replace the slice's hard-coded parts with the real event log, topology, grants and enrolment. Topology (2), Position (3), Delivery (5), the Cloudflare host (7) and the CLI (8) can each be built against those interfaces by a different session. That is roughly the team the minimum version will then coordinate.
+4. **After the minimum version, the order is the MCP surface (10), then wake (12), then assignments (11).** The MCP surface is a thin layer over the operations that exist at that point, so it is quick. From then on, each package adds its own operations to both surfaces: `claim` arrives with assignments and `request_capacity` with wake. Wake is the first large package, because restarting a session by hand when its listener dies is the workaround that costs a person the most attention.
 
 ## Decisions taken
 
@@ -122,4 +121,4 @@ These do not block the minimum version, but will surface while it is built.
 - **Ending a session and scaling down.**
 - **Notifying a person outside the CLI and web view.**
 - **Retention** of message bodies and the log.
-- **A second deadline between receipt and processing.** Until one is decided, a lapse in presence is what recovers a session that acked receipt and then stopped.
+- **A second deadline between receipt and processing.** Once wake (12) exists, a lapse in presence is what recovers a session that acked receipt and then stopped; in the minimum version a person restarts it.
