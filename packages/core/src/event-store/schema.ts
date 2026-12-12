@@ -13,6 +13,12 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * and DELETE. A third refuses an INSERT that would collide with a stored row,
  * because `INSERT OR REPLACE` removes the row it collides with without firing
  * a DELETE trigger.
+ *
+ * Step 2 holds the outcome of every command handled, keyed by its command id,
+ * so a retried command returns the first outcome and appends nothing. It is
+ * written in the same transaction as the command's events. `outcome` is JSON
+ * text: the sequence numbers of the events the command appended, or the
+ * domain error it returned. See `handle`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -50,6 +56,18 @@ WHEN EXISTS (
 BEGIN
   SELECT RAISE(ABORT, 'events is append-only: an INSERT may not replace a stored event');
 END`,
+    ],
+  },
+  {
+    step: 2,
+    name: "command_outcomes",
+    statements: [
+      `CREATE TABLE command_outcomes (
+  command_id TEXT PRIMARY KEY,
+  command_name TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL
+)`,
     ],
   },
 ];
