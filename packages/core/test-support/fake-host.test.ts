@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { commandId } from "../src/event/event.ts";
 import { appendEvents, openEventStore, readStream } from "../src/event-store/event-store.ts";
+import type { StorageTransaction } from "../src/storage/storage.ts";
 import { instant } from "../src/time/time.ts";
 import { describeEventStoreContract } from "./event-store-contract.ts";
 import { FakeHostStorage } from "./fake-host.ts";
@@ -70,5 +71,44 @@ describe("fake host over a SQLite file: reopened storage", () => {
       [2, 2, "b"],
     ]);
     expect(appended).toEqual({ ok: true, value: read });
+  });
+});
+
+// Calls on one transaction are made one after another. What happens when a
+// caller breaks that depends on how a host schedules the calls, so it is pinned
+// here for the fake host and is not part of the contract: here it fails loudly
+// and keeps nothing.
+describe("fake host over a SQLite file: calls started together in one transaction", () => {
+  it("rejects two appends started together, and stores nothing", async () => {
+    const at = instant(1_000);
+    const command = commandId("cmd-1");
+    if (!at.ok || !command.ok) throw new Error("test values did not parse");
+    const storage = open();
+    await openEventStore(storage, { at: at.value });
+    const appendTo = (tx: StorageTransaction, id: string) => {
+      const stream = { kind: "position", id };
+      return appendEvents(tx, {
+        stream,
+        expectedVersion: 0,
+        recordedAt: at.value,
+        events: [
+          {
+            type: "PositionCreated",
+            v: 1,
+            stream,
+            assertedBy: { kind: "control_plane" },
+            occurredAt: at.value,
+            commandId: command.value,
+            payload: { name: id },
+          },
+        ],
+      });
+    };
+
+    const together = storage.transaction((tx) => Promise.all([appendTo(tx, "alpha"), appendTo(tx, "beta")]));
+
+    await expect(together).rejects.toThrow(/may not replace a stored event/);
+    const stored = await storage.transaction((tx) => tx.query("SELECT sequence FROM events", []));
+    expect(stored).toEqual([]);
   });
 });

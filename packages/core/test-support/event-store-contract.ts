@@ -381,22 +381,6 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       expect(none).toEqual([]);
     });
 
-    // Calls on one transaction are made one after another. This pins what
-    // happens when a caller breaks that: it fails loudly and keeps nothing.
-    it("rejects two appends started together in one transaction, and stores nothing", async () => {
-      const storage = await opened(open);
-
-      const together = storage.transaction((tx) =>
-        Promise.all([
-          appendEvents(tx, { stream: ALPHA, expectedVersion: 0, recordedAt: RECORDED_AT, events: [event(ALPHA, "a")] }),
-          appendEvents(tx, { stream: BETA, expectedVersion: 0, recordedAt: RECORDED_AT, events: [event(BETA, "b")] }),
-        ]),
-      );
-
-      await expect(together).rejects.toThrow(/may not replace a stored event/);
-      expect(await rows(storage, RAW_SQL)).toEqual([]);
-    });
-
     it("keeps text outside the basic plane, in every text column", async () => {
       const storage = await opened(open);
       const stream: StreamRef = { kind: "kind-\u{1F600}", id: "id-\u{1F600}" };
