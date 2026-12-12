@@ -881,6 +881,9 @@ To test:
 | Source of the design | This file. The earlier working document is retired | 11 Dec 2026 |
 | Acknowledgement | Two signals: receipt, sent before acting, and processing, sent when the work ends. The wake timeout runs against receipt | 11 Dec 2026 |
 | Package names | The `@politburo` npm scope, reserved on 11 Dec 2026: `@politburo/core`, `@politburo/host-cloudflare` and `@politburo/cli`. The unscoped name `politburo` belongs to an unrelated package | 11 Dec 2026 |
+| A person's receipt | Always an explicit action, under the person's verified identity. Showing a message on a screen is not a receipt | 12 Dec 2026 |
+| Presence | Any contact from the bound session counts: the listener's receive call, a heartbeat sent by a hook, or any other call with its session token | 12 Dec 2026 |
+| Wake on a lapse in presence | Only a position with outstanding work is woken: mail with no processing ack, or an open assignment | 12 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 
