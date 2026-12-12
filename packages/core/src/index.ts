@@ -1,8 +1,21 @@
 export type { Brand } from "./brand/brand.ts";
+export {
+  type AssertedBy,
+  type CommandId,
+  commandId,
+  type NewEvent,
+  type StoredEvent,
+  type StreamRef,
+} from "./event/event.ts";
+export { type AppendError, appendEvents, openEventStore, readLog, readStream } from "./event-store/event-store.ts";
+export { SCHEMA_STEPS } from "./event-store/schema.ts";
 export { ID_MAX_LENGTH, type Id, type IdConstructor, type IdError, idConstructor } from "./id/id.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
+export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
 export { type DomainError, type Err, err, type Ok, ok, type Result } from "./result/result.ts";
 export { Secret } from "./secret/secret.ts";
+export { type MigrationStep, migrate } from "./storage/migrations.ts";
+export type { SqlValue, Storage, StorageRow, StorageTransaction } from "./storage/storage.ts";
 export {
   addDuration,
   type Duration,

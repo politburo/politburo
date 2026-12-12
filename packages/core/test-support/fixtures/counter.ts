@@ -1,4 +1,4 @@
-import type { ScaffoldStorage } from "../../src/scaffold-storage.ts";
+import type { Storage } from "../../src/storage/storage.ts";
 
 // A deliberately stateful module, used only to prove the harness: the in-memory
 // counter must start again on every call, and the stored one must not.
@@ -10,7 +10,7 @@ export function countInMemory(): number {
   return inMemory;
 }
 
-export function countInStorage(storage: ScaffoldStorage): Promise<number> {
+export function countInStorage(storage: Storage): Promise<number> {
   return storage.transaction(async (tx) => {
     await tx.exec(
       "CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL)",

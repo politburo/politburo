@@ -46,7 +46,7 @@ An event name claims only what the control plane itself did or witnessed.
 - **Time:** Elapsed, Lapsed, Expired.
 - **Never used:** Started, Stopped, Died, Woke, Delivered, Read, Completed, Failed. The control plane cannot witness these.
 
-Each event says who asserts it. Conclusions drawn from events are state, not events. A fact that arrives late is recorded when it arrives; nothing is retracted.
+Each event says who asserts it: the control plane, a position, a person or a provider. A session's report is asserted by the position it is bound to. Conclusions drawn from events are state, not events. A fact that arrives late is recorded when it arrives; nothing is retracted.
 
 ## Coding style
 
@@ -83,7 +83,7 @@ Each event says who asserts it. Conclusions drawn from events are state, not eve
 - **Tokens and credentials are wrapped in a `Secret` type** that prints as "redacted" when logged or serialised.
 - **ESM only, named exports only, no barrel files** except each package's single entry point. A package's `exports` map is its public surface; nothing imports another package's internals.
 - **No ambient time, randomness or ids in the core.** Lint bans `Date.now`, `new Date()`, a bare `Date()` call, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `crypto.subtle.generateKey`, `AbortSignal.timeout`, `performance`, timers and the worker-only globals there. The bans catch direct use, and one more rule catches `Date`, `Math` or `crypto` assigned to a variable. Any other way of aliasing a banned global to get round a ban, such as passing `Date` as an argument, is a review finding, not a lint finding. The ban is a deny list in `biome.json`, and it is the guard: a global it does not name gets through. The core's plain-Node tests catch only the globals Node lacks, such as `self` and `caches`; Node has timers, `performance`, `navigator` and `WebSocket`, so lint alone stops those.
-- **The core has as few runtime dependencies as possible.** Zod is the only one allowed, and it is declared by the first change that parses a boundary with it. Versions are pinned exactly, pnpm's minimum release age delays brand-new versions, and CI actions are pinned by commit hash. The check command verifies all three.
+- **The core has as few runtime dependencies as possible.** Zod is the only one allowed. Versions are pinned exactly, pnpm's minimum release age delays brand-new versions, and CI actions are pinned by commit hash. The check command verifies all three.
 
 ## Events and storage
 
@@ -91,9 +91,19 @@ Events are permanent, so these rules matter more than the rest.
 
 - **Event payloads are plain JSON.** No `Date`, `Map`, `Set`, `bigint`, `undefined` or class instances. The event envelope's type enforces it.
 - **Zod's `z.json()` is not a plain-JSON check to rely on.** In 4.6.7 it accepts a value that contains itself and returns it still cyclic, and it drops an own `__proto__` key without reporting an issue. A parser for stored JSON needs its own tests for both.
+- **Plain JSON is parsed at run time by `parsePlainJson`,** in `src/json/plain-json.ts`, never by `z.json()`. It refuses what JSON text would change or drop (`NaN`, an infinity, negative zero, a hole in an array, a getter, a class instance, a value that contains itself) and an own key named `__proto__`. The event store runs it on append, where a refusal throws, and on read.
+- **The event envelope is `NewEvent` and `StoredEvent`,** in `src/event/event.ts`. A model declares its events as a union of `NewEvent<Type, V, Payload>`. An event's place in the log is its `sequence`.
+- **The event store is functions that take a `StorageTransaction`:** `appendEvents`, `readStream` and `readLog`. The store assigns stream versions, sequence numbers and `recordedAt`; the sequence number is one past the last, never a rowid SQLite picked.
+- **The store never writes a row it could not read.** It runs each new row through the row parser before the first insert. Add a column to the parser and the writer together.
+- **The schema is a list of migration steps,** `SCHEMA_STEPS` in `src/event-store/schema.ts`. A released step is never edited: storage records each step's statements, and a difference stops the open. Change the schema by adding a step.
+- **SQLite stores a lone surrogate in a text column as U+FFFD.** Two different strings then read back as one. The event store refuses a stream kind, stream id, event type or asserter id that fails `isWellFormed()`. A payload is safe, because `JSON.stringify` escapes a lone surrogate.
+- **Calls on one storage transaction are made one after another.** The handle is closed when the transaction ends, and a statement on a closed handle throws. What two appends started together do depends on how the host schedules them, so it is not part of the contract: on the fake host they collide on the sequence number and the transaction rolls back.
+- **Walk untrusted arrays by index and descriptor, never by their own methods.** An `Array` subclass can override `keys()` or `entries()` and hide its items from a check that `JSON.stringify` does not share.
+- **A DELETE trigger does not make a table append-only.** `INSERT OR REPLACE` removes the row it collides with without firing a DELETE trigger, unless recursive triggers are on. A BEFORE INSERT trigger that refuses a colliding row closes the gap.
+- **A trigger that refuses first hides the constraint behind it.** A test that inserts a duplicate passes whether or not the constraint exists. Test such a constraint by reading the schema, as the event store's contract test does with `pragma_index_list`.
 - **A released event type is never edited.** A change is a new version plus an upcaster, a pure function from old to new. Each fixture is written by the version it claims to be, never by hand afterwards, and every version bump ships a test that reopens the older fixtures.
 - **Times are branded integers in milliseconds, never `Date`:** `Instant`, milliseconds since the epoch, and `Duration`, zero or more. They are numbers, so they compare and index without parsing.
-- **SQL is always parameterised,** and every row is parsed on the way out.
+- **SQL is always parameterised,** and every row is parsed on the way out. A row that does not parse throws.
 - **Every command is safe to retry.** It carries an id, and handling it twice changes nothing.
 
 ## Design habits
