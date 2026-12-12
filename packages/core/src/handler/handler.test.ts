@@ -1,0 +1,338 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { Door, type DoorError, type DoorEvent, doorError, type OpenDoor } from "../../test-support/door/door.ts";
+import {
+  at,
+  BACK,
+  closed,
+  command,
+  type DoorWorld,
+  doorWorld,
+  FRONT,
+  GIVEN_AT,
+  installed,
+  opened,
+} from "../../test-support/door/door-world.ts";
+import type { NewEvent } from "../event/event.ts";
+import type { EventBody, ModelClass } from "../model/model.ts";
+import { err, ok } from "../result/result.ts";
+import type { Command, DeclaredStreams, Handler } from "./handler.ts";
+
+let world: DoorWorld;
+beforeEach(() => {
+  world = doorWorld();
+});
+afterEach(() => world.dispose());
+
+const OPEN_FRONT: OpenDoor = { commandId: command("open-front"), doorId: FRONT };
+
+// The envelope the kernel adds to what a decision returns, for a door event
+// appended at `now` as the stream's `streamVersion` and the log's `sequence`.
+function storedAt(now: number, streamVersion: number, sequence: number) {
+  return { streamVersion, sequence, recordedAt: now };
+}
+
+/** A handler for tests of the kernel itself, which decides with `decide` instead of a model. */
+function testHandler(
+  streams: DeclaredStreams,
+  decide: Handler<Command, DoorError>["decide"],
+  name = "TestCommand",
+): Handler<Command, DoorError> {
+  return { name, error: doorError, streams: () => streams, decide };
+}
+
+const BOTH_DOORS: DeclaredStreams = {
+  reads: [Door.stream(FRONT), Door.stream(BACK)],
+  writes: [Door.stream(FRONT), Door.stream(BACK)],
+};
+
+function withCommand<E extends NewEvent>(event: E, id: Command["commandId"]): E {
+  return { ...event, commandId: id };
+}
+
+describe("handle: load, decide, append", () => {
+  it("loads the model and appends the events it decides, in one transaction", async () => {
+    await world.given(installed(FRONT));
+
+    const result = await world.when((m) => m.handlers.openDoor, OPEN_FRONT, at(5_000));
+
+    const event = { ...opened(FRONT, 5_000), commandId: OPEN_FRONT.commandId, ...storedAt(5_000, 2, 2) };
+    expect(result).toEqual(ok([event]));
+    expect(await world.log()).toEqual([{ ...installed(FRONT), ...storedAt(GIVEN_AT, 1, 1) }, event]);
+    expect((await world.load(FRONT)).model.state).toEqual({
+      status: "open",
+      name: "front",
+      keyId: "key-of-front",
+      openedAt: 5_000,
+    });
+  });
+
+  it("takes the time and new ids from the call context", async () => {
+    const install = { commandId: command("install"), doorId: FRONT, name: "front" };
+
+    const result = await world.when((m) => m.handlers.installDoor, install, at(7_000));
+
+    expect(result.ok && result.value.map((event) => [event.occurredAt, event.recordedAt, event.payload])).toEqual([
+      [7_000, 7_000, { name: "front", keyId: "key-1" }],
+    ]);
+  });
+
+  it("returns a domain error and appends nothing", async () => {
+    const result = await world.when((m) => m.handlers.openDoor, OPEN_FRONT, at(5_000));
+
+    expect(result).toEqual(err({ code: "door_not_installed" }));
+    expect(await world.log()).toEqual([]);
+  });
+
+  it("appends the events of several streams in the order decided, each at the version it was loaded at", async () => {
+    await world.given(installed(FRONT), installed(BACK));
+    const id = command("both");
+    const handler = testHandler(BOTH_DOORS, async (models) => {
+      await models.load(Door, FRONT);
+      await models.load(Door, BACK);
+      return ok([opened(FRONT), opened(BACK), closed(FRONT)].map((event) => withCommand(event, id)));
+    });
+
+    const result = await world.when(() => handler, { commandId: id }, at(5_000));
+
+    expect(result.ok && result.value.map((event) => [event.type, event.stream.id, event.streamVersion])).toEqual([
+      ["DoorOpened", "front", 2],
+      ["DoorOpened", "back", 2],
+      ["DoorClosed", "front", 3],
+    ]);
+    expect((await world.log()).map((event) => event.sequence)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("returns success with no events when the decision returns none, and appends nothing", async () => {
+    const handler = testHandler(BOTH_DOORS, async () => ok([]));
+
+    const result = await world.when(() => handler, { commandId: command("nothing") }, at(5_000));
+
+    expect(result).toEqual(ok([]));
+    expect(await world.log()).toEqual([]);
+  });
+});
+
+describe("handle: a throw rolls everything back", () => {
+  it("keeps no event and no outcome when the handler throws after appending", async () => {
+    await world.given(installed(FRONT), installed(BACK));
+    const id = command("half");
+    // The front door's events are appended before the back door's event,
+    // which carries another command's id, makes the handler throw.
+    const handler = testHandler(BOTH_DOORS, async (models) => {
+      await models.load(Door, FRONT);
+      await models.load(Door, BACK);
+      return ok([withCommand(opened(FRONT), id), withCommand(opened(BACK), command("other"))]);
+    });
+
+    await expect(world.when(() => handler, { commandId: id }, at(5_000))).rejects.toThrow(
+      /DoorOpened for command other, not half/,
+    );
+
+    expect(await world.log()).toHaveLength(2);
+    expect(await world.query("SELECT * FROM command_outcomes")).toEqual([]);
+    // Nothing was kept, so the same command id can be handled afresh.
+    const retried = await world.when((m) => m.handlers.openDoor, { commandId: id, doorId: FRONT }, at(6_000));
+    expect(retried.ok).toBe(true);
+  });
+
+  it("throws on a domain error that is not plain JSON, and keeps nothing", async () => {
+    const handler: Handler<Command, { readonly code: "bad"; readonly at: number }> = {
+      name: "BadError",
+      error: z.strictObject({ code: z.literal("bad"), at: z.number() }),
+      streams: () => BOTH_DOORS,
+      decide: async () => err({ code: "bad", at: Number.NaN }),
+    };
+
+    await expect(world.when(() => handler, { commandId: command("bad") }, at(5_000))).rejects.toThrow(
+      /outcome of command bad is not plain JSON: a number that is not finite at \$\.error\.at/,
+    );
+
+    expect(await world.query("SELECT * FROM command_outcomes")).toEqual([]);
+  });
+
+  it("throws on a handler with an empty name, whose outcome a retry could not read, and keeps nothing", async () => {
+    await world.given(installed(FRONT));
+    const id = command("unnamed");
+    const handler = testHandler(
+      BOTH_DOORS,
+      async (models) => {
+        await models.load(Door, FRONT);
+        return ok([withCommand(opened(FRONT), id)]);
+      },
+      "",
+    );
+
+    await expect(world.when(() => handler, { commandId: id }, at(5_000))).rejects.toThrow(
+      /outcome of command unnamed could not be read back.*command_name/s,
+    );
+
+    expect(await world.log()).toHaveLength(1);
+    expect(await world.query("SELECT * FROM command_outcomes")).toEqual([]);
+  });
+});
+
+describe("handle: the streams a handler declares", () => {
+  it("throws when the handler loads a stream it did not declare it reads", async () => {
+    await world.given(installed(FRONT));
+    const handler = testHandler({ reads: [Door.stream(BACK)], writes: [Door.stream(FRONT)] }, async (models) => {
+      await models.load(Door, FRONT);
+      return ok([]);
+    });
+
+    await expect(world.when(() => handler, { commandId: command("c") }, at(5_000))).rejects.toThrow(
+      /TestCommand loaded door\/front, a stream it did not declare it reads/,
+    );
+  });
+
+  it("tells streams of different kinds apart, though their ids are the same", async () => {
+    await world.given(installed(FRONT));
+    // The door's events under another stream kind: a model the handler did not declare.
+    const window: ModelClass<Door, EventBody<DoorEvent>> = {
+      streamKind: "window",
+      events: Door.events,
+      fromEvents: (events) => Door.fromEvents(events),
+    };
+    const handler = testHandler({ reads: [Door.stream(FRONT)], writes: [Door.stream(FRONT)] }, async (models) => {
+      await models.load(window, FRONT);
+      return ok([]);
+    });
+
+    await expect(world.when(() => handler, { commandId: command("c") }, at(5_000))).rejects.toThrow(
+      /TestCommand loaded window\/front, a stream it did not declare it reads/,
+    );
+  });
+
+  it("throws when the handler appends to a stream it did not declare it writes, and appends nothing", async () => {
+    await world.given(installed(FRONT));
+    const id = command("c");
+    const handler = testHandler({ reads: [Door.stream(FRONT)], writes: [Door.stream(BACK)] }, async (models) => {
+      await models.load(Door, FRONT);
+      return ok([withCommand(opened(FRONT), id)]);
+    });
+
+    await expect(world.when(() => handler, { commandId: id }, at(5_000))).rejects.toThrow(
+      /TestCommand appended to door\/front, a stream it did not declare it writes/,
+    );
+    expect(await world.log()).toHaveLength(1);
+  });
+
+  it("throws when the handler appends to a declared stream it did not load", async () => {
+    await world.given(installed(FRONT));
+    const id = command("c");
+    const handler = testHandler(BOTH_DOORS, async () => ok([withCommand(opened(FRONT), id)]));
+
+    await expect(world.when(() => handler, { commandId: id }, at(5_000))).rejects.toThrow(
+      /TestCommand appended to door\/front without loading it/,
+    );
+    expect(await world.log()).toHaveLength(1);
+  });
+});
+
+describe("handle: the same command id twice", () => {
+  it("returns the first success again, and appends nothing the second time", async () => {
+    await world.given(installed(FRONT));
+    const first = await world.when((m) => m.handlers.openDoor, OPEN_FRONT, at(5_000));
+
+    // Deciding again would refuse: the door is open now.
+    const second = await world.when((m) => m.handlers.openDoor, OPEN_FRONT, at(6_000));
+
+    expect(first.ok).toBe(true);
+    expect(second).toEqual(first);
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("returns the first domain error again, even when deciding again would succeed", async () => {
+    const first = await world.when((m) => m.handlers.openDoor, OPEN_FRONT, at(5_000));
+    await world.when(
+      (m) => m.handlers.installDoor,
+      { commandId: command("install"), doorId: FRONT, name: "front" },
+      at(6_000),
+    );
+
+    const second = await world.when((m) => m.handlers.openDoor, OPEN_FRONT, at(7_000));
+
+    expect(first).toEqual(err({ code: "door_not_installed" }));
+    expect(second).toEqual(first);
+    expect((await world.log()).map((event) => event.type)).toEqual(["DoorInstalled"]);
+  });
+
+  it("returns success with no events again, without deciding again", async () => {
+    // An event in the log, so a stored outcome that named a range would read it.
+    await world.given(installed(FRONT));
+    let decided = 0;
+    const handler = testHandler(BOTH_DOORS, async () => {
+      decided += 1;
+      return ok([]);
+    });
+    const id = command("nothing");
+
+    const first = await world.when(() => handler, { commandId: id }, at(5_000));
+    const second = await world.when(() => handler, { commandId: id }, at(6_000));
+
+    expect([first, second]).toEqual([ok([]), ok([])]);
+    expect(decided).toBe(1);
+    expect(await world.query("SELECT outcome FROM command_outcomes")).toEqual([{ outcome: '{"kind":"no_events"}' }]);
+  });
+
+  it("stores each outcome against its command id and the command's name", async () => {
+    await world.given(installed(FRONT));
+    await world.when((m) => m.handlers.openDoor, OPEN_FRONT, at(5_000));
+    await world.when((m) => m.handlers.openDoor, { ...OPEN_FRONT, commandId: command("again") }, at(6_000));
+
+    expect(await world.query("SELECT * FROM command_outcomes ORDER BY recorded_at")).toEqual([
+      {
+        command_id: "open-front",
+        command_name: "OpenDoor",
+        outcome: '{"kind":"events","first":2,"last":2}',
+        recorded_at: 5_000,
+      },
+      {
+        command_id: "again",
+        command_name: "OpenDoor",
+        outcome: '{"kind":"error","error":{"code":"door_already_open"}}',
+        recorded_at: 6_000,
+      },
+    ]);
+  });
+
+  it("throws when a command id is used again by a command of another name", async () => {
+    await world.given(installed(FRONT));
+    await world.when((m) => m.handlers.openDoor, OPEN_FRONT, at(5_000));
+
+    await expect(world.when((m) => m.handlers.closeDoor, OPEN_FRONT, at(6_000))).rejects.toThrow(
+      /Command id open-front was used for OpenDoor and again for CloseDoor/,
+    );
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("throws when the stored error no longer parses for the handler", async () => {
+    const id = command("c");
+    await world.when(
+      () => testHandler(BOTH_DOORS, async () => err({ code: "door_not_installed" })),
+      { commandId: id },
+      at(5_000),
+    );
+    const stricter: Handler<Command, { readonly code: "other" }> = {
+      name: "TestCommand",
+      error: z.strictObject({ code: z.literal("other") }),
+      streams: () => BOTH_DOORS,
+      decide: async () => err({ code: "other" }),
+    };
+
+    await expect(world.when(() => stricter, { commandId: id }, at(6_000))).rejects.toThrow(
+      /The stored error of TestCommand does not parse/,
+    );
+  });
+
+  it("throws when a stored outcome does not parse", async () => {
+    await world.query(
+      `INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at) VALUES ('c', 'TestCommand', '{"kind":"events","first":0,"last":1}', 1)`,
+    );
+    const handler = testHandler(BOTH_DOORS, async () => ok([]));
+
+    await expect(world.when(() => handler, { commandId: command("c") }, at(5_000))).rejects.toThrow(
+      /The outcome of command c does not parse/,
+    );
+  });
+});

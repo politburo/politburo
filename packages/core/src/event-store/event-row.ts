@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { commandId, type StoredEvent } from "../event/event.ts";
-import { parsePlainJsonObject } from "../json/plain-json.ts";
+import { jsonText, plainJsonObjectText } from "../json/json-text.ts";
 import type { SqlValue, StorageRow } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
 
@@ -39,16 +39,6 @@ export function eventRowValues(row: EventRow): readonly SqlValue[] {
   ];
 }
 
-const jsonText = z.string().transform((text, ctx): unknown => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    // Not catch-and-continue: the issue fails the parse, and the caller throws.
-    ctx.issues.push({ code: "custom", message: "not JSON text", input: text });
-    return z.NEVER;
-  }
-});
-
 const time = z.number().transform((milliseconds, ctx) => {
   const parsed = instant(milliseconds);
   if (parsed.ok) return parsed.value;
@@ -84,13 +74,7 @@ const eventRow = z.object({
     ctx.issues.push({ code: "custom", message: parsed.error.code, input: text });
     return z.NEVER;
   }),
-  // Not z.json(): it drops an own `__proto__` key without an issue.
-  payload: jsonText.transform((value, ctx) => {
-    const parsed = parsePlainJsonObject(value);
-    if (parsed.ok) return parsed.value;
-    ctx.issues.push({ code: "custom", message: `${parsed.error.reason} at ${parsed.error.path}`, input: value });
-    return z.NEVER;
-  }),
+  payload: plainJsonObjectText,
 });
 
 /**

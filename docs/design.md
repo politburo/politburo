@@ -636,6 +636,14 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 - **Heartbeats are not events.** The last-seen time is a plain table. Only the transitions, such as `PresenceLapsed`, are events.
 - **No model is cached in memory.** Each call folds from the workspace's local SQLite, through one shared load function. Snapshots can be added inside that function later without changing any handler: a snapshot is a cached state with a state version, discarded whenever the version changes.
 
+**Load and handle** (decided 12 Dec 2026)
+
+- **A model's class gives the load function three things:** the kind of stream that holds its events, a Zod schema for the type, version and payload of each of its events, and a static `fromEvents` that folds them. The load function reads the stream in the caller's transaction, parses each event with the schema, folds them, and returns the model with the stream version it read.
+- **An event the schema refuses throws on load:** an unknown type, an unknown version, or a payload that does not match, including an extra key. Every event in a stream was appended by a decision of its model, so such an event is a bug or corruption.
+- **One helper, `handle`, runs a command:** it loads, decides and appends in one storage transaction. A handler declares the streams it reads and writes for the command, then decides by loading models and asking one of them. The helper appends the events in the order decided, each to the stream it names, at the version that stream was loaded at.
+- **A domain error appends nothing and is returned.** A throw anywhere rolls the transaction back, events and outcome together.
+- **Loading or appending outside the declaration throws,** and so does appending to a stream the handler did not load, or an event that carries another command's id. These are bugs in the handler, not failures to report.
+
 ### The workspace is the consistency boundary
 
 In the strict sense the workspace is the one aggregate: it has one writer and one ordered log, and a handler may read and append to several streams in one transaction. It does so one call at a time, each awaited before the next (decided 12 Dec 2026): two appends started together may read the same end of the log, and the second is then refused by the table and the transaction rolls back. The models above are state machines over slices of that log. Nothing folds the whole workspace, and each decision names the streams it depends on. This is a dynamic consistency boundary, and the single writer is what makes it safe.
@@ -763,6 +771,7 @@ Events are permanent, so these rules matter more than the rest.
 - **Times are stored as integers,** and the payload and the asserter as JSON text (decided 12 Dec 2026).
 - **Plain JSON is checked twice** (decided 12 Dec 2026): by the compiler through the payload's type, and at run time by the core's own parser when an event is appended and when it is read. Zod's `z.json()` is not used for this, because it accepts a value that contains itself and drops an own `__proto__` key without an issue.
 - **Every command is safe to retry.** It carries an id, and handling it twice changes nothing.
+- **A command's outcome is stored against its id** (decided 12 Dec 2026), in a table of its own written in the same transaction as the command's events. A command handled again appends nothing and returns the first outcome, without deciding again: the same stored events, or the same domain error. For a success the table holds the sequence numbers of the first and last events the command appended, which are consecutive, and the events are read back from the log. For a domain error it holds the error as plain JSON, and the handler's own schema parses it back. The command's name is stored with it, and a command id reused by a command of another name throws. A reuse with the same name and other arguments is not detected: it returns the first outcome.
 
 ### Design habits
 
@@ -822,6 +831,8 @@ Decided 10 Dec 2026. The server is TypeScript, split into a core and a host. The
 
 The storage interface is named `Storage` (decided 12 Dec 2026): a transaction that runs parameterised statements and returns rows of strings, numbers, nulls and bytes. It replaced the provisional interface the core started with, and kept its contract. A transaction's handle is closed when the transaction ends, and a statement on a closed handle throws; a host must behave the same.
 
+The time and new ids reach the core through a call context (decided 12 Dec 2026): a value the host passes with every call, holding the current time and a function that returns a new id. It is not a seventh host interface. It holds nothing between calls, and the core reads no clock and no random source of its own, so a test fixes both.
+
 One writer per workspace and routing by workspace id belong to the host. The layer above workspaces (users, membership, registry) is one more Durable Object on the same storage interface, not D1.
 
 **Guardrails, each enforced by the build or the tests**
@@ -845,7 +856,7 @@ Six points hold whatever the host.
 - **Small-team deployment.** One deploy, two secrets (an encryption key and an OAuth app for sign-in), then the setup workflow above.
 - **A thin layer above workspaces.** Users and membership, routing by the workspace id carried in every token and URL, and a registry of workspaces for migration sweeps.
 - **Credentials are encrypted** with a key held outside the workspace's storage.
-- **Schema migrations run when a workspace is opened,** in one transaction, with every step kept and changes made expand-then-contract Each step that runs is recorded in a table with its statements and the time (decided 12 Dec 2026). Opening again changes nothing. A recorded step that differs from the step the code holds stops the open, and so does a recorded step the code does not hold, since a released step is never edited. Step 1 is the events table.
+- **Schema migrations run when a workspace is opened,** in one transaction, with every step kept and changes made expand-then-contract Each step that runs is recorded in a table with its statements and the time (decided 12 Dec 2026). Opening again changes nothing. A recorded step that differs from the step the code holds stops the open, and so does a recorded step the code does not hold, since a released step is never edited. Step 1 is the events table, and step 2 the table of command outcomes.
 - **Hosted management is a separate problem.** Billing, plans, abuse controls and cross-workspace reporting would be a separate application reading the outbound event stream. There is no messaging between workspaces.
 
 The CLI is TypeScript (decided 10 Dec 2026). It shares the server's message types and topology schema, so a protocol change fails to compile in both places. Cloud sessions already have Node 22, and the limited network level allows the npm registry, so a session runs a pinned version with npx and no download step. The CLI keeps its dependencies near zero, and can also be compiled to a single file for machines without Node. It runs the listener and gathers the session descriptor.
@@ -922,6 +933,10 @@ To test:
 | Stored rows | Every row is parsed with Zod on the way out, and the store parses each new row before writing it. A row that does not parse throws | 12 Dec 2026 |
 | Who asserts an event | The control plane, a position, a person or a provider. A session's report is asserted by its position, with the session id in the payload where needed. The kind says whether the event is the control plane's own or a report; there is no separate mark | 12 Dec 2026 |
 | Payloads at run time | The core's own parser refuses what JSON text would change or drop (`NaN`, an infinity, negative zero and the rest) and an own `__proto__` key, on append and on read. An append of one throws | 12 Dec 2026 |
+| Time and new ids | A call context the host passes with every call: the current time and a source of new ids. Not a seventh host interface | 12 Dec 2026 |
+| Load function | A model's class gives its stream kind, a Zod schema for its events and `fromEvents`. Load returns the model and the stream version it read, and throws on an event the schema refuses | 12 Dec 2026 |
+| Handler shape | `handle` loads, decides and appends in one transaction. A handler declares the streams it reads and writes; loading or appending outside them throws, and a stream is appended to at the version it was loaded at | 12 Dec 2026 |
+| Command retries | Each command's outcome is stored against its id, with its name, in the transaction that appended its events: the range of sequence numbers it appended, or its domain error. A retry returns the first outcome and appends nothing | 12 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 

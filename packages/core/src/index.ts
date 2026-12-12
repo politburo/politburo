@@ -9,9 +9,18 @@ export {
 } from "./event/event.ts";
 export { type AppendError, appendEvents, openEventStore, readLog, readStream } from "./event-store/event-store.ts";
 export { SCHEMA_STEPS } from "./event-store/schema.ts";
+export type { CallContext } from "./handler/call-context.ts";
+export {
+  type Command,
+  type DeclaredStreams,
+  type Handler,
+  handle,
+  type ModelLoader,
+} from "./handler/handler.ts";
 export { ID_MAX_LENGTH, type Id, type IdConstructor, type IdError, idConstructor } from "./id/id.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
+export { type EventBody, type Loaded, load, type ModelClass } from "./model/model.ts";
 export { type DomainError, type Err, err, type Ok, ok, type Result } from "./result/result.ts";
 export { Secret } from "./secret/secret.ts";
 export { type MigrationStep, migrate } from "./storage/migrations.ts";
@@ -25,4 +34,4 @@ export {
   type InstantError,
   instant,
 } from "./time/time.ts";
-export { unreachable } from "./unreachable.ts";
+export { unreachable } from "./unreachable/unreachable.ts";

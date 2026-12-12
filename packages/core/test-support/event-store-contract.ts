@@ -66,8 +66,10 @@ const SCHEMA_SQL = "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY
 const RECORDED_SQL = "SELECT step, name, statements, applied_at FROM schema_migrations ORDER BY step";
 const RAW_SQL = "SELECT * FROM events ORDER BY sequence";
 
+// A step after the core's own, as a later change would add.
+const NEXT_STEP = SCHEMA_STEPS.length + 1;
 const NOTE_STEP: MigrationStep = {
-  step: 2,
+  step: NEXT_STEP,
   name: "note",
   statements: ["CREATE TABLE note (id TEXT PRIMARY KEY)", "CREATE INDEX note_id ON note (id)"],
 };
@@ -128,7 +130,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
           applied_at: OPENED_AT,
         })),
       );
-      expect(SCHEMA_STEPS.map((step) => step.step)).toEqual([1]);
+      expect(SCHEMA_STEPS.map((step) => step.step)).toEqual([1, 2]);
     });
 
     it("changes nothing when the store is opened a second time", async () => {
@@ -142,7 +144,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       expect(await rows(storage, RECORDED_SQL)).toEqual(recorded);
     });
 
-    it("opens a store written by step 1 after a second step is added, keeping its events", async () => {
+    it("opens a store written by the core's steps after a step is added, keeping its events", async () => {
       const storage = await opened(open);
       const written = await append(storage, ALPHA, 0, [event(ALPHA, "a"), event(ALPHA, "b")]);
 
@@ -150,7 +152,8 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
 
       expect(await rows(storage, "SELECT step, name, applied_at FROM schema_migrations ORDER BY step")).toEqual([
         { step: 1, name: "events", applied_at: OPENED_AT },
-        { step: 2, name: "note", applied_at: LATER },
+        { step: 2, name: "command_outcomes", applied_at: OPENED_AT },
+        { step: NEXT_STEP, name: "note", applied_at: LATER },
       ]);
       expect(await rows(storage, "SELECT id FROM note")).toEqual([]);
       expect(await wholeLog(storage)).toEqual(written.ok && written.value);
@@ -161,7 +164,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
     it("runs the steps a store is missing in one transaction: when one fails, none is kept", async () => {
       const storage = open();
       const failing: MigrationStep = {
-        step: 2,
+        step: NEXT_STEP,
         name: "broken",
         statements: ["CREATE TABLE note (id TEXT PRIMARY KEY)", "CREATE TABLE note (id TEXT PRIMARY KEY)"],
       };
@@ -200,7 +203,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       const storage = open();
       await migrate(storage, { steps: [...SCHEMA_STEPS, NOTE_STEP], at: OPENED_AT });
 
-      await expect(openEventStore(storage, { at: LATER })).rejects.toThrow(/records 2 migration steps/);
+      await expect(openEventStore(storage, { at: LATER })).rejects.toThrow(/records 3 migration steps/);
     });
 
     it("throws when the steps are not numbered from 1 in order, and runs none", async () => {
@@ -210,7 +213,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
         /numbered from 1/,
       );
       await expect(
-        migrate(storage, { steps: [...SCHEMA_STEPS, { ...NOTE_STEP, step: 3 }], at: OPENED_AT }),
+        migrate(storage, { steps: [...SCHEMA_STEPS, { ...NOTE_STEP, step: NEXT_STEP + 1 }], at: OPENED_AT }),
       ).rejects.toThrow(/numbered from 1/);
       expect(await rows(storage, SCHEMA_SQL)).toEqual([]);
     });

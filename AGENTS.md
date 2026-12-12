@@ -33,6 +33,9 @@ These keep the core able to run off Cloudflare. Each is meant to be enforced by 
 - **Two kinds of tables:** write-side indexes that belong to the domain, and query models. Both are updated in the same transaction as the events.
 - **Each query model reads one kind of stream.** Projectors never read each other; joins happen at read time.
 - **Handlers declare the streams they read and write.** A write across several streams is allowed only in a policy (events to commands) or the one documented exception in conditional send.
+- **A model is loaded through `load`,** in `src/model/model.ts`. Its class supplies `streamKind`, `events` (a Zod schema for the type, version and payload of each of its events) and a static `fromEvents`. An event the schema refuses throws on load. Write `events` as `z.discriminatedUnion("type", ...)` with strict payloads: a plain `z.union` reports only "Invalid input", and a loose object drops an unknown key without an issue.
+- **A command runs through `handle`,** in `src/handler/handler.ts`: load, decide and append in one transaction, the outcome stored against the command id. A handler's `decide` loads through the loader it is given and returns a model's decision. Loading or appending outside the declared streams throws, and so does appending to a stream not loaded. `test-support/door/` is the pattern to copy: a model, its handlers and tests in the given, when, then form.
+- **Time and new ids come in a `CallContext`** the host passes with every call. It is not a host interface.
 - **Event types are versioned.**
 
 ## Naming events
@@ -94,7 +97,7 @@ Events are permanent, so these rules matter more than the rest.
 - **Plain JSON is parsed at run time by `parsePlainJson`,** in `src/json/plain-json.ts`, never by `z.json()`. It refuses what JSON text would change or drop (`NaN`, an infinity, negative zero, a hole in an array, a getter, a class instance, a value that contains itself) and an own key named `__proto__`. The event store runs it on append, where a refusal throws, and on read.
 - **The event envelope is `NewEvent` and `StoredEvent`,** in `src/event/event.ts`. A model declares its events as a union of `NewEvent<Type, V, Payload>`. An event's place in the log is its `sequence`.
 - **The event store is functions that take a `StorageTransaction`:** `appendEvents`, `readStream` and `readLog`. The store assigns stream versions, sequence numbers and `recordedAt`; the sequence number is one past the last, never a rowid SQLite picked.
-- **The store never writes a row it could not read.** It runs each new row through the row parser before the first insert. Add a column to the parser and the writer together.
+- **The store never writes a row it could not read.** It runs each new row through the row parser before the first insert. Add a column to the parser and the writer together. The same holds for every table the core writes, such as `command_outcomes`: a row the reader refuses would otherwise surface only on a retry.
 - **The schema is a list of migration steps,** `SCHEMA_STEPS` in `src/event-store/schema.ts`. A released step is never edited: storage records each step's statements, and a difference stops the open. Change the schema by adding a step.
 - **SQLite stores a lone surrogate in a text column as U+FFFD.** Two different strings then read back as one. The event store refuses a stream kind, stream id, event type or asserter id that fails `isWellFormed()`. A payload is safe, because `JSON.stringify` escapes a lone surrogate.
 - **Calls on one storage transaction are made one after another.** The handle is closed when the transaction ends, and a statement on a closed handle throws. What two appends started together do depends on how the host schedules them, so it is not part of the contract: on the fake host they collide on the sequence number and the transaction rolls back.
@@ -104,7 +107,8 @@ Events are permanent, so these rules matter more than the rest.
 - **A released event type is never edited.** A change is a new version plus an upcaster, a pure function from old to new. Each fixture is written by the version it claims to be, never by hand afterwards, and every version bump ships a test that reopens the older fixtures.
 - **Times are branded integers in milliseconds, never `Date`:** `Instant`, milliseconds since the epoch, and `Duration`, zero or more. They are numbers, so they compare and index without parsing.
 - **SQL is always parameterised,** and every row is parsed on the way out. A row that does not parse throws.
-- **Every command is safe to retry.** It carries an id, and handling it twice changes nothing.
+- **Every command is safe to retry.** It carries an id, and handling it twice changes nothing. `handle` stores each outcome in `command_outcomes`, and a retry returns it without deciding again.
+- **The event store's contract tests count the core's schema steps from `SCHEMA_STEPS`.** A test step goes after the last of them, so adding a step to the core does not break the tests.
 
 ## Design habits
 
@@ -130,6 +134,8 @@ Events are permanent, so these rules matter more than the rest.
 - **Every numeric bound has a test at the bound and one past it:** fire budgets, timeouts, grace periods.
 - **Every projector has two tests.** The same events in two arrival orders give the same answer, and so does a rebuild after the projected tables are deleted.
 - **No `.only`, and a skipped test states its reason.**
+- **Vitest's `toEqual` ignores `#private` fields,** so two instances of a class that keeps its state in one compare equal whatever they hold. A model keeps its state in a public `readonly state` field, which tests compare.
+- **A property-based test uses `fast-check`.** Check that a property can fail: break the code it covers and see a counterexample.
 
 ## How work is done
 
@@ -177,6 +183,7 @@ Pull requests are reviewed by CodeRabbit, which reads this file as its review st
 - **Architecture rules that lint cannot express are checked by [enola](https://enola.tech) ([source](https://github.com/enola-labs/enola)):** layer order between packages, dependency cycles, and what a change did to the structure. The rules live in the repository and are checked by agents during a session and in CI.
 - **enola is pinned by version and hash** in `tools/check/enola.json`, and the check command verifies the pin. It downloads the archive into `.tools/` on first use and checks its sha256 on every run.
 - **enola's rules are in `enola-intent.yaml`, every one `mode: strict`,** and the check compares with `HEAD`, so the verdict covers the whole graph and a breach already committed fails too. Comparing with a base whose snapshot lacks a language gives a "partial verdict" that silently grades nothing in that language.
+- **A source file that other source imports sits in a concept folder, not beside `index.ts`.** enola treats the files directly in a folder as one module, so a file beside `index.ts` shares its module, and importing that file from a concept folder that `index.ts` imports is reported as a cycle. This is why `unreachable` has a folder of its own.
 - **enola leaves `*.test.ts` files out of its graph.** A rule cannot see what a test imports, and a component matching only tests matches nothing.
 - **enola resolves a workspace package name to its path, but not an alias.** An import of `@politburo/host-cloudflare` breaks the path rule; the same package under another name in `package.json` does not. The name rule in `enola-intent.yaml` catches a declared `@politburo/*` package in the core, and the pin check refuses any `workspace:`, `link:` or `file:` dependency there.
 - **Each layer rule is written twice, by package name and by path.** A path-only rule lets an aliased workspace import through.
