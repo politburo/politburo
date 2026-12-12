@@ -61,7 +61,7 @@ function rows(storage: Storage, sql: string): Promise<readonly StorageRow[]> {
 
 const SCHEMA_SQL = "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name";
 const RECORDED_SQL = "SELECT step, name, statements, applied_at FROM schema_migrations ORDER BY step";
-const RAW_SQL = "SELECT * FROM events ORDER BY position";
+const RAW_SQL = "SELECT * FROM events ORDER BY sequence";
 
 const NOTE_STEP: MigrationStep = {
   step: 2,
@@ -72,7 +72,7 @@ const NOTE_STEP: MigrationStep = {
 // A row of the events table as the store would write it, for the tests that
 // write one behind the store's back.
 const VALID_ROW = {
-  position: 1,
+  sequence: 1,
   stream_kind: "position",
   stream_id: "alpha",
   stream_version: 1,
@@ -88,9 +88,9 @@ const VALID_ROW = {
 function insertRaw(storage: Storage, row: Readonly<Record<keyof typeof VALID_ROW, SqlValue>>): Promise<void> {
   return storage.transaction((tx) =>
     tx.exec(
-      "INSERT INTO events (position, stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at, recorded_at, command_id, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO events (sequence, stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at, recorded_at, command_id, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       [
-        row.position,
+        row.sequence,
         row.stream_kind,
         row.stream_id,
         row.stream_version,
@@ -152,7 +152,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       expect(await rows(storage, "SELECT id FROM note")).toEqual([]);
       expect(await wholeLog(storage)).toEqual(written.ok && written.value);
       const more = await append(storage, ALPHA, 2, [event(ALPHA, "c")]);
-      expect(more.ok && more.value.map((stored) => [stored.streamVersion, stored.position])).toEqual([[3, 3]]);
+      expect(more.ok && more.value.map((stored) => [stored.streamVersion, stored.sequence])).toEqual([[3, 3]]);
     });
 
     it("runs the steps a store is missing in one transaction: when one fails, none is kept", async () => {
@@ -214,7 +214,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
   });
 
   describe(`${name}: event store`, () => {
-    it("gives the first events of a stream versions from 1 and the log's next positions", async () => {
+    it("gives the first events of a stream versions from 1 and the log's next sequence numbers", async () => {
       const storage = await opened(open);
 
       const appended = await append(storage, ALPHA, 0, [event(ALPHA, "a"), event(ALPHA, "b")]);
@@ -222,8 +222,8 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       expect(appended).toEqual({
         ok: true,
         value: [
-          { ...event(ALPHA, "a"), streamVersion: 1, position: 1, recordedAt: RECORDED_AT },
-          { ...event(ALPHA, "b"), streamVersion: 2, position: 2, recordedAt: RECORDED_AT },
+          { ...event(ALPHA, "a"), streamVersion: 1, sequence: 1, recordedAt: RECORDED_AT },
+          { ...event(ALPHA, "b"), streamVersion: 2, sequence: 2, recordedAt: RECORDED_AT },
         ],
       });
     });
@@ -234,7 +234,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
 
       const appended = await append(storage, ALPHA, 2, [event(ALPHA, "c"), event(ALPHA, "d")], LATER);
 
-      expect(appended.ok && appended.value.map((stored) => [stored.streamVersion, stored.position])).toEqual([
+      expect(appended.ok && appended.value.map((stored) => [stored.streamVersion, stored.sequence])).toEqual([
         [3, 3],
         [4, 4],
       ]);
@@ -265,7 +265,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
 
       const read = await storage.transaction((tx) => readStream(tx, ALPHA));
       expect(read).toEqual(
-        events.map((e, index) => ({ ...e, streamVersion: index + 1, position: index + 1, recordedAt: RECORDED_AT })),
+        events.map((e, index) => ({ ...e, streamVersion: index + 1, sequence: index + 1, recordedAt: RECORDED_AT })),
       );
       expect(appended).toEqual({ ok: true, value: read });
     });
@@ -330,7 +330,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
 
       const log = await wholeLog(storage);
       expect(
-        log.map((stored) => [stored.position, stored.stream.id, stored.streamVersion, stored.payload.name]),
+        log.map((stored) => [stored.sequence, stored.stream.id, stored.streamVersion, stored.payload.name]),
       ).toEqual([
         [1, "alpha", 1, "a1"],
         [2, "beta", 1, "b1"],
@@ -358,7 +358,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       await append(storage, ALPHA, 0, [event(ALPHA, "position")]);
       const appended = await append(storage, sameIdOtherKind, 0, [event(sameIdOtherKind, "assignment")]);
 
-      expect(appended.ok && appended.value.map((stored) => [stored.streamVersion, stored.position])).toEqual([[1, 2]]);
+      expect(appended.ok && appended.value.map((stored) => [stored.streamVersion, stored.sequence])).toEqual([[1, 2]]);
       const read = await storage.transaction((tx) => readStream(tx, sameIdOtherKind));
       expect(read.map((stored) => stored.payload.name)).toEqual(["assignment"]);
     });
@@ -401,7 +401,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
 
       const page = await storage.transaction((tx) => readLog(tx, { after: 0, limit: 3 }));
 
-      expect(page.map((stored) => stored.position)).toEqual([1, 2, 3]);
+      expect(page.map((stored) => stored.sequence)).toEqual([1, 2, 3]);
     });
 
     it("stops at the limit when the log holds one more, and goes on from the cursor", async () => {
@@ -413,12 +413,12 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       const second = await storage.transaction((tx) => readLog(tx, { after: 3, limit: 3 }));
       const third = await storage.transaction((tx) => readLog(tx, { after: 4, limit: 3 }));
 
-      expect(first.map((stored) => [stored.position, stored.payload.name])).toEqual([
+      expect(first.map((stored) => [stored.sequence, stored.payload.name])).toEqual([
         [1, "a"],
         [2, "b"],
         [3, "c"],
       ]);
-      expect(second.map((stored) => [stored.position, stored.payload.name])).toEqual([[4, "d"]]);
+      expect(second.map((stored) => [stored.sequence, stored.payload.name])).toEqual([[4, "d"]]);
       expect(third).toEqual([]);
     });
 
@@ -428,7 +428,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
 
       const one = await storage.transaction((tx) => readLog(tx, { after: 0, limit: 1 }));
 
-      expect(one.map((stored) => stored.position)).toEqual([1]);
+      expect(one.map((stored) => stored.sequence)).toEqual([1]);
       for (const limit of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
         await expect(storage.transaction((tx) => readLog(tx, { after: 0, limit }))).rejects.toThrow(RangeError);
       }
@@ -440,7 +440,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
 
       const all = await storage.transaction((tx) => readLog(tx, { after: 0, limit: 10 }));
 
-      expect(all.map((stored) => stored.position)).toEqual([1]);
+      expect(all.map((stored) => stored.sequence)).toEqual([1]);
       for (const after of [-1, 0.5, Number.NaN, Number.NEGATIVE_INFINITY]) {
         await expect(storage.transaction((tx) => readLog(tx, { after, limit: 10 }))).rejects.toThrow(RangeError);
       }
@@ -449,19 +449,19 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
 
   describe(`${name}: the events table is append-only`, () => {
     it.each([
-      ["UPDATE", "UPDATE events SET payload = '{}' WHERE position = 1", /UPDATE refused/],
+      ["UPDATE", "UPDATE events SET payload = '{}' WHERE sequence = 1", /UPDATE refused/],
       ["UPDATE of every row", "UPDATE events SET v = 2", /UPDATE refused/],
-      ["DELETE", "DELETE FROM events WHERE position = 1", /DELETE refused/],
+      ["DELETE", "DELETE FROM events WHERE sequence = 1", /DELETE refused/],
       ["DELETE of every row", "DELETE FROM events", /DELETE refused/],
       [
-        "INSERT OR REPLACE over a position",
-        `INSERT OR REPLACE INTO events (position, stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at, recorded_at, command_id, payload)
+        "INSERT OR REPLACE over a sequence number",
+        `INSERT OR REPLACE INTO events (sequence, stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at, recorded_at, command_id, payload)
          VALUES (1, 'position', 'gamma', 1, 'X', 1, '{"kind":"control_plane"}', 0, 0, 'c', '{}')`,
         /may not replace/,
       ],
       [
         "INSERT OR REPLACE over a stream version",
-        `INSERT OR REPLACE INTO events (position, stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at, recorded_at, command_id, payload)
+        `INSERT OR REPLACE INTO events (sequence, stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at, recorded_at, command_id, payload)
          VALUES (9, 'position', 'alpha', 2, 'X', 1, '{"kind":"control_plane"}', 0, 0, 'c', '{}')`,
         /may not replace/,
       ],
@@ -476,11 +476,11 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       expect(before).toHaveLength(2);
     });
 
-    it("refuses a plain INSERT at a stored event's stream version or position", async () => {
+    it("refuses a plain INSERT at a stored event's stream version or sequence number", async () => {
       const storage = await opened(open);
       await insertRaw(storage, VALID_ROW);
 
-      await expect(insertRaw(storage, { ...VALID_ROW, position: 2 })).rejects.toThrow(/may not replace/);
+      await expect(insertRaw(storage, { ...VALID_ROW, sequence: 2 })).rejects.toThrow(/may not replace/);
       await expect(insertRaw(storage, { ...VALID_ROW, stream_version: 2 })).rejects.toThrow(/may not replace/);
       expect(await rows(storage, RAW_SQL)).toEqual([VALID_ROW]);
     });
@@ -512,11 +512,11 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
 
       const read = await storage.transaction((tx) => readStream(tx, ALPHA));
 
-      expect(read).toEqual([{ ...event(ALPHA, "a"), streamVersion: 1, position: 1, recordedAt: RECORDED_AT }]);
+      expect(read).toEqual([{ ...event(ALPHA, "a"), streamVersion: 1, sequence: 1, recordedAt: RECORDED_AT }]);
     });
 
     it.each<[string, Partial<Record<keyof typeof VALID_ROW, SqlValue>>]>([
-      ["a position of zero", { position: 0 }],
+      ["a sequence number of zero", { sequence: 0 }],
       ["a stream version of zero", { stream_version: 0 }],
       ["a stream version that is not an integer", { stream_version: 1.5 }],
       ["an empty type", { type: "" }],
@@ -545,8 +545,8 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       await insertRaw(storage, { ...VALID_ROW, ...corruption });
 
       await expect(storage.transaction((tx) => readStream(tx, ALPHA))).rejects.toThrow(/event row does not parse/);
-      // Position 0 sits before any cursor, so the log is read only when the row is in it.
-      if (corruption.position === undefined) {
+      // Sequence 0 sits before any cursor, so the log is read only when the row is in it.
+      if (corruption.sequence === undefined) {
         await expect(wholeLog(storage)).rejects.toThrow(/event row does not parse/);
       }
     });

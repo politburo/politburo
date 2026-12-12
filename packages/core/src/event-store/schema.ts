@@ -4,7 +4,7 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * The core's schema, as the steps that built it. A released step is never
  * edited: a store that already ran it would refuse to open.
  *
- * Step 1 is the event log. `position` is the event's place in the workspace's
+ * Step 1 is the event log. `sequence` is the event's place in the workspace's
  * one log; the store assigns it, so nothing depends on how SQLite picks a
  * rowid. Times are integers in milliseconds; `asserted_by` and `payload` are
  * JSON text.
@@ -20,7 +20,7 @@ export const SCHEMA_STEPS: readonly MigrationStep[] = [
     name: "events",
     statements: [
       `CREATE TABLE events (
-  position INTEGER PRIMARY KEY,
+  sequence INTEGER PRIMARY KEY,
   stream_kind TEXT NOT NULL,
   stream_id TEXT NOT NULL,
   stream_version INTEGER NOT NULL,
@@ -44,7 +44,7 @@ END`,
       `CREATE TRIGGER events_refuse_replace BEFORE INSERT ON events
 WHEN EXISTS (
   SELECT 1 FROM events
-  WHERE position = NEW.position
+  WHERE sequence = NEW.sequence
      OR (stream_kind = NEW.stream_kind AND stream_id = NEW.stream_id AND stream_version = NEW.stream_version)
 )
 BEGIN

@@ -93,7 +93,7 @@ describe("NewEvent, to the compiler", () => {
 
   it("carries nothing the store assigns", () => {
     expectTypeOf<NewEvent>().not.toHaveProperty("streamVersion");
-    expectTypeOf<NewEvent>().not.toHaveProperty("position");
+    expectTypeOf<NewEvent>().not.toHaveProperty("sequence");
     expectTypeOf<NewEvent>().not.toHaveProperty("recordedAt");
   });
 
@@ -123,7 +123,7 @@ describe("NewEvent, to the compiler", () => {
 describe("StoredEvent, to the compiler", () => {
   it("adds what the store assigns", () => {
     expectTypeOf<StoredEvent["streamVersion"]>().toEqualTypeOf<number>();
-    expectTypeOf<StoredEvent["position"]>().toEqualTypeOf<number>();
+    expectTypeOf<StoredEvent["sequence"]>().toEqualTypeOf<number>();
     expectTypeOf<StoredEvent["recordedAt"]>().toEqualTypeOf<Instant>();
     expectTypeOf<StoredEvent>().toExtend<NewEvent>();
   });
@@ -135,7 +135,7 @@ describe("StoredEvent, to the compiler", () => {
       v: 2,
       payload: { reason: "count dropped" },
       streamVersion: 2,
-      position: 7,
+      sequence: 7,
       recordedAt: at,
     };
 

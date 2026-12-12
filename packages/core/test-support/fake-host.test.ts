@@ -1,7 +1,10 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
+import { commandId } from "../src/event/event.ts";
+import { appendEvents, openEventStore, readStream } from "../src/event-store/event-store.ts";
+import { instant } from "../src/time/time.ts";
 import { describeEventStoreContract } from "./event-store-contract.ts";
 import { FakeHostStorage } from "./fake-host.ts";
 import { describeStorageContract } from "./storage-contract.ts";
@@ -22,3 +25,50 @@ function open(): FakeHostStorage {
 
 describeStorageContract("fake host over a SQLite file", open);
 describeEventStoreContract("fake host over a SQLite file", open);
+
+// The contract's `open` gives empty storage each time, so reopening the same
+// file, as a Durable Object does after hibernating, is tested here.
+describe("fake host over a SQLite file: reopened storage", () => {
+  it("opens a second time over a new connection, changing nothing and keeping the events", async () => {
+    const file = join(directory, "reopened.sqlite");
+    const at = instant(1_000);
+    const later = instant(9_000);
+    const command = commandId("cmd-1");
+    if (!at.ok || !later.ok || !command.ok) throw new Error("test values did not parse");
+    const stream = { kind: "position", id: "alpha" };
+    const recorded = "SELECT step, name, statements, applied_at FROM schema_migrations ORDER BY step";
+
+    const first = new FakeHostStorage(file);
+    await openEventStore(first, { at: at.value });
+    const appended = await first.transaction((tx) =>
+      appendEvents(tx, {
+        stream,
+        expectedVersion: 0,
+        recordedAt: at.value,
+        events: ["a", "b"].map((name) => ({
+          type: "PositionCreated",
+          v: 1,
+          stream,
+          assertedBy: { kind: "control_plane" },
+          occurredAt: at.value,
+          commandId: command.value,
+          payload: { name },
+        })),
+      }),
+    );
+    const steps = await first.transaction((tx) => tx.query(recorded, []));
+    first.close();
+
+    const second = new FakeHostStorage(file);
+    opened.push(second);
+    await openEventStore(second, { at: later.value });
+
+    expect(await second.transaction((tx) => tx.query(recorded, []))).toEqual(steps);
+    const read = await second.transaction((tx) => readStream(tx, stream));
+    expect(read.map((stored) => [stored.sequence, stored.streamVersion, stored.payload.name])).toEqual([
+      [1, 1, "a"],
+      [2, 2, "b"],
+    ]);
+    expect(appended).toEqual({ ok: true, value: read });
+  });
+});

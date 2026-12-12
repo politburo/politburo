@@ -53,12 +53,12 @@ export type NewEvent<
 
 /**
  * An event as the log holds it. The store assigns the three added fields:
- * `streamVersion` counts from 1 within the stream with no gaps, `position` is
+ * `streamVersion` counts from 1 within the stream with no gaps, `sequence` is
  * the event's place in the workspace's one log and only grows, and
  * `recordedAt` is the control plane's time when it recorded the event.
  */
 export type StoredEvent<E extends NewEvent = NewEvent> = E & {
   readonly streamVersion: number;
-  readonly position: number;
+  readonly sequence: number;
   readonly recordedAt: Instant;
 };

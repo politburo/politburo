@@ -46,7 +46,7 @@ An event name claims only what the control plane itself did or witnessed.
 - **Time:** Elapsed, Lapsed, Expired.
 - **Never used:** Started, Stopped, Died, Woke, Delivered, Read, Completed, Failed. The control plane cannot witness these.
 
-Each event says who asserts it. Conclusions drawn from events are state, not events. A fact that arrives late is recorded when it arrives; nothing is retracted.
+Each event says who asserts it: the control plane, a position, a person or a provider. A session's report is asserted by the position it is bound to. Conclusions drawn from events are state, not events. A fact that arrives late is recorded when it arrives; nothing is retracted.
 
 ## Coding style
 
@@ -92,8 +92,8 @@ Events are permanent, so these rules matter more than the rest.
 - **Event payloads are plain JSON.** No `Date`, `Map`, `Set`, `bigint`, `undefined` or class instances. The event envelope's type enforces it.
 - **Zod's `z.json()` is not a plain-JSON check to rely on.** In 4.6.7 it accepts a value that contains itself and returns it still cyclic, and it drops an own `__proto__` key without reporting an issue. A parser for stored JSON needs its own tests for both.
 - **Plain JSON is parsed at run time by `parsePlainJson`,** in `src/json/plain-json.ts`, never by `z.json()`. It refuses what JSON text would change or drop (`NaN`, an infinity, negative zero, a hole in an array, a getter, a class instance, a value that contains itself) and an own key named `__proto__`. The event store runs it on append, where a refusal throws, and on read.
-- **The event envelope is `NewEvent` and `StoredEvent`,** in `src/event/event.ts`. A model declares its events as a union of `NewEvent<Type, V, Payload>`. In the envelope `position` is the event's place in the log, not a position in a topology.
-- **The event store is functions that take a `StorageTransaction`:** `appendEvents`, `readStream` and `readLog`. The store assigns stream versions, log positions and `recordedAt`; the log position is one past the last, never a rowid SQLite picked.
+- **The event envelope is `NewEvent` and `StoredEvent`,** in `src/event/event.ts`. A model declares its events as a union of `NewEvent<Type, V, Payload>`. An event's place in the log is its `sequence`.
+- **The event store is functions that take a `StorageTransaction`:** `appendEvents`, `readStream` and `readLog`. The store assigns stream versions, sequence numbers and `recordedAt`; the sequence number is one past the last, never a rowid SQLite picked.
 - **The store never writes a row it could not read.** It runs each new row through the row parser before the first insert. Add a column to the parser and the writer together.
 - **The schema is a list of migration steps,** `SCHEMA_STEPS` in `src/event-store/schema.ts`. A released step is never edited: storage records each step's statements, and a difference stops the open. Change the schema by adding a step.
 - **A DELETE trigger does not make a table append-only.** `INSERT OR REPLACE` removes the row it collides with without firing a DELETE trigger, unless recursive triggers are on. A BEFORE INSERT trigger that refuses a colliding row closes the gap.

@@ -32,7 +32,7 @@ export function openEventStore(storage: Storage, options: { readonly at: Instant
  * `expectedVersion` is the stream's version when the caller read it: 0 for a
  * stream that does not exist yet. If the stream is at any other version the
  * result is `stream_version_conflict` and nothing is written. The events get
- * the next stream versions and the next positions in the log, in order, and
+ * the next stream versions and the next sequence numbers in the log, in order, and
  * `recordedAt`. An empty list is a no-op that returns ok, whatever the
  * expected version.
  *
@@ -63,13 +63,13 @@ export async function appendEvents(
   if (actualVersion !== expectedVersion) {
     return err({ code: "stream_version_conflict", stream, expectedVersion, actualVersion });
   }
-  // The store assigns the position, one past the last, so the log has no gaps
+  // The store assigns the sequence number, one past the last, so the log has no gaps
   // and nothing depends on how SQLite picks a rowid. One writer per workspace
   // and the caller's transaction make the read and the insert one step.
-  const head = await readCount(tx, "SELECT COALESCE(MAX(position), 0) AS count FROM events", []);
+  const head = await readCount(tx, "SELECT COALESCE(MAX(sequence), 0) AS count FROM events", []);
 
   const rows = events.map((event, index) =>
-    toRow(event, { stream, streamVersion: actualVersion + index + 1, position: head + index + 1, recordedAt }),
+    toRow(event, { stream, streamVersion: actualVersion + index + 1, sequence: head + index + 1, recordedAt }),
   );
   // Every row is read back through the parser before any is written, so the
   // store never writes a row it could not read, and returns what it stored.
@@ -94,8 +94,8 @@ export async function readStream(tx: StorageTransaction, stream: StreamRef): Pro
 
 /**
  * The workspace's log in log order, from a cursor: at most `limit` events
- * whose position is greater than `after`. Start with `after: 0`, then pass the
- * position of the last event returned. This is what the outbox reads.
+ * whose sequence number is greater than `after`. Start with `after: 0`, then pass the
+ * sequence of the last event returned. This is what the outbox reads.
  *
  * Throws when `after` is not an integer of zero or more, or `limit` is not an
  * integer of one or more: SQLite reads a negative limit as no limit.
@@ -107,7 +107,7 @@ export async function readLog(
   const { after, limit } = cursor;
   if (!Number.isSafeInteger(after) || after < 0) throw new RangeError(`Log cursor out of range: after ${after}`);
   if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError(`Log limit out of range: ${limit}`);
-  const rows = await tx.query(`SELECT ${EVENT_COLUMNS} FROM events WHERE position > ? ORDER BY position LIMIT ?`, [
+  const rows = await tx.query(`SELECT ${EVENT_COLUMNS} FROM events WHERE sequence > ? ORDER BY sequence LIMIT ?`, [
     after,
     limit,
   ]);
@@ -119,11 +119,11 @@ function toRow(
   assigned: {
     readonly stream: StreamRef;
     readonly streamVersion: number;
-    readonly position: number;
+    readonly sequence: number;
     readonly recordedAt: Instant;
   },
 ): EventRow {
-  const { stream, streamVersion, position, recordedAt } = assigned;
+  const { stream, streamVersion, sequence, recordedAt } = assigned;
   if (event.stream.kind !== stream.kind || event.stream.id !== stream.id) {
     throw new Error(
       `Event ${event.type} is for stream ${event.stream.kind}/${event.stream.id}, not ${stream.kind}/${stream.id}`,
@@ -137,7 +137,7 @@ function toRow(
     );
   }
   return {
-    position,
+    sequence,
     stream_kind: stream.kind,
     stream_id: stream.id,
     stream_version: streamVersion,

@@ -602,17 +602,17 @@ Every event is stored in one envelope, whatever its model.
 | `type`, `v` | The event type and its version, a positive integer |
 | `stream` | The stream's `kind`, which names the model, and its `id` |
 | `streamVersion` | The event's place in its stream: 1 for the first, then consecutive |
-| `position` | The event's place in the workspace's one log. It only grows. This is the log's own word, and is not a position in a topology |
-| `assertedBy` | Who asserts the event: the control plane, or a position, a person or a provider, each with its id |
+| `sequence` | The event's sequence number: its place in the workspace's one log. It only grows |
+| `assertedBy` | Who asserts the event: the control plane, or a position, a person or a provider, each with its id. See "Naming events" |
 | `occurredAt`, `recordedAt` | When the asserter says it happened, and when the control plane recorded it |
 | `commandId` | The command that caused the event |
 | `payload` | A plain JSON object |
 
-- **A new event is the envelope without `streamVersion`, `position` and `recordedAt`.** A decision returns new events; the store assigns those three. `recordedAt` is passed in by the caller, since the core never reads a clock.
+- **A new event is the envelope without `streamVersion`, `sequence` and `recordedAt`.** A decision returns new events; the store assigns those three. `recordedAt` is passed in by the caller, since the core never reads a clock.
 - **A model declares its events as a union with a literal type and version and its own payload.** A payload type that is not plain JSON does not compile.
 - **The store is functions over a storage transaction:** append to one stream, read one stream, and read the log from a cursor with a limit. A handler can then load, decide and append in one transaction. There is no update and no delete.
 - **An append names the stream version it expects,** 0 for a stream that does not exist yet. At any other version the result is the error `stream_version_conflict` and nothing is written. An empty append is a no-op.
-- **The store assigns the log position itself,** one past the last, inside the transaction. The log has no gaps, and nothing depends on how SQLite picks a rowid.
+- **The store assigns the sequence number itself,** one past the last, inside the transaction. The log has no gaps, and nothing depends on how SQLite picks a rowid.
 - **The store checks at run time what the compiler cannot.** A payload that JSON text cannot hold unchanged is refused before anything is written: `NaN`, an infinity, negative zero, a hole in an array, a getter, a class instance, a value that contains itself. So is an own key named `__proto__`, which JSON text keeps but later code mishandles. These are bugs in the caller, so the append throws and does not return an error.
 - **Every row is read back through one Zod parser, and a row that does not parse throws.** The store runs each new row through that parser before writing it, so it never writes a row it could not read. A stored `__proto__` key is therefore corruption, and reading it throws like any other row that does not parse.
 - **The log is append-only in the database itself.** Triggers on the events table refuse UPDATE and DELETE. A third refuses an INSERT that collides with a stored event, because `INSERT OR REPLACE` removes the row it collides with without firing a DELETE trigger. A uniqueness constraint covers stream kind, stream id and stream version.
@@ -693,7 +693,7 @@ The control plane sees the outside world late and partially, through requests it
 | Time passing with nothing seen | Elapsed, Lapsed, Expired | `ReceiptDeadlineElapsed`, `PresenceLapsed` | That the session is dead or delivery failed |
 
 - **Words that assert remote state are not used:** Started, Stopped, Died, Woke, Delivered, Read, Completed, Failed.
-- **Each event says who asserts it.** The source is the control plane, a session, a person or a provider's reply, marked verified or reported as session descriptors are.
+- **Each event says who asserts it** (decided 12 Dec 2026). The asserter is the control plane, a position, a person or a provider. A session's report is asserted by the position it is bound to, and the session id goes in the payload where a projection needs it. The kind of asserter carries the difference between verified and reported: an event asserted by the control plane is something it decided or witnessed, and one asserted by anyone else is a report. There is no separate mark.
 - **Two times are kept apart.** The control plane's clock orders the log. A time claimed by a reporter is stored beside it and never used for ordering.
 - **Conclusions are state, not events.** "Presumed gone" is computed from `PresenceLapsed` and can be revised. If the control plane acts on it, the event is the action with its reason, such as `SessionReplaced` with reason "presence lapsed".
 - **Late facts are recorded when seen, and nothing is retracted.** A receipt ack that arrives after `ReceiptDeadlineElapsed` is still recorded. Both events remain true because each claimed little.
@@ -916,10 +916,11 @@ To test:
 | Runtime dependencies of the core | Zod only, pinned exactly, declared when a boundary is first parsed with it | 12 Dec 2026 |
 | Id syntax | 1 to 64 characters from ASCII letters, digits, `_` and `-`, starting with a letter or a digit | 12 Dec 2026 |
 | Storage interface | Named `Storage`, with the contract of the provisional interface it replaced | 12 Dec 2026 |
-| Event envelope | Type, version, stream kind and id, stream version, log position, who asserts it, the time it happened and the time it was recorded, the command id, and a plain JSON payload. A new event lacks the three fields the store assigns | 12 Dec 2026 |
-| Event store | Functions over a storage transaction: append with an expected stream version, read a stream, read the log from a cursor. A wrong expected version returns `stream_version_conflict` and writes nothing. The store assigns the log position, one past the last | 12 Dec 2026 |
+| Event envelope | Type, version, stream kind and id, stream version, sequence number in the log, who asserts it, the time it happened and the time it was recorded, the command id, and a plain JSON payload. A new event lacks the three fields the store assigns | 12 Dec 2026 |
+| Event store | Functions over a storage transaction: append with an expected stream version, read a stream, read the log from a cursor. A wrong expected version returns `stream_version_conflict` and writes nothing. The store assigns the sequence number, one past the last | 12 Dec 2026 |
 | Schema migrations | Run when the store is opened, in one transaction, each step recorded with its statements. A recorded step that differs from the code stops the open. Step 1 is the events table, append-only by triggers | 12 Dec 2026 |
 | Stored rows | Every row is parsed with Zod on the way out, and the store parses each new row before writing it. A row that does not parse throws | 12 Dec 2026 |
+| Who asserts an event | The control plane, a position, a person or a provider. A session's report is asserted by its position, with the session id in the payload where needed. The kind says whether the event is the control plane's own or a report; there is no separate mark | 12 Dec 2026 |
 | Payloads at run time | The core's own parser refuses what JSON text would change or drop (`NaN`, an infinity, negative zero and the rest) and an own `__proto__` key, on append and on read. An append of one throws | 12 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.

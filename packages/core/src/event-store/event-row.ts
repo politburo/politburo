@@ -6,11 +6,11 @@ import { instant } from "../time/time.ts";
 
 /** The columns of the events table, in the order {@link eventRowValues} gives them. */
 export const EVENT_COLUMNS: string =
-  "position, stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at, recorded_at, command_id, payload";
+  "sequence, stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at, recorded_at, command_id, payload";
 
 /** An event as the columns of its row. */
 export type EventRow = {
-  readonly position: number;
+  readonly sequence: number;
   readonly stream_kind: string;
   readonly stream_id: string;
   readonly stream_version: number;
@@ -25,7 +25,7 @@ export type EventRow = {
 
 export function eventRowValues(row: EventRow): readonly SqlValue[] {
   return [
-    row.position,
+    row.sequence,
     row.stream_kind,
     row.stream_id,
     row.stream_version,
@@ -64,7 +64,7 @@ const assertedBy = z.discriminatedUnion("kind", [
 ]);
 
 const eventRow = z.object({
-  position: z.int().min(1),
+  sequence: z.int().min(1),
   stream_kind: z.string().min(1),
   stream_id: z.string().min(1),
   stream_version: z.int().min(1),
@@ -102,7 +102,7 @@ export function parseEventRow(row: StorageRow): StoredEvent {
     v: columns.v,
     stream: { kind: columns.stream_kind, id: columns.stream_id },
     streamVersion: columns.stream_version,
-    position: columns.position,
+    sequence: columns.sequence,
     assertedBy: columns.asserted_by,
     occurredAt: columns.occurred_at,
     recordedAt: columns.recorded_at,
