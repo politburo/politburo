@@ -53,7 +53,7 @@ Each event says who asserts it. Conclusions drawn from events are state, not eve
 - **Models are rebuilt from events and never mutated.** Each is an immutable class with a private constructor, so its state can only come from events. Decisions are methods that return events or an error; a function whose first parameter is a model is a method. The fold step is a private method, `evolve`, that takes one event and returns a new instance; it never refuses an event, and it throws on one that should be impossible.
 - **State is a discriminated union,** and the fold over events is exhaustive.
 - **Handlers are thin:** load, decide, append.
-- **Ids are branded types.**
+- **Ids are branded types.** Each model makes its own with `idConstructor`, which parses a string and returns a `Result`. An id is 1 to 64 characters from ASCII letters, digits, `_` and `-`, starting with a letter or a digit.
 - **Expected failures return a `Result`** with a stable error code. Exceptions are for bugs.
 - **`interface` for contracts, `type` for data.** Unions of `as const` values instead of enums.
 - **`readonly` throughout.**
@@ -67,6 +67,7 @@ Each event says who asserts it. Conclusions drawn from events are state, not eve
 - **Exhaustiveness is checked by the compiler, not by lint.** Every `switch` over a union ends in a `default` that passes the value to a function taking `never`, so a missed case fails the build.
 - **Erasable syntax only:** no enums, namespaces or constructor parameter properties, so Node can run the TypeScript directly, for example the CLI from a checkout with no build step.
 - **Tests use Vitest.** Core tests run in its Node environment against the fake host, which uses `node:sqlite`. Host tests run in Cloudflare's Workers pool, against a real Durable Object.
+- **A core test that needs a Node module goes in `test-support/`,** not beside its source. Lint bans `node:` imports everywhere under the core's `src`, tests included.
 - **The core's test support lives in `packages/core/test-support/`:** the fake host, the harness and contract tests. It is outside the package's `exports` map and has its own compiler settings with Node's types (`tsconfig.test.json`). The core's source may not import it; the core's `*.test.ts` files may. `pnpm test` runs Vitest with `allowOnly: false`, so a focused test fails the run.
 - **The harness gives every call freshly loaded modules and a fresh connection** to one SQLite file, so only committed storage carries between calls. A contract test takes the store under test as an argument, so the same test can later run against a real Durable Object.
 - **Tests read as given events, when command, then events or error.**
@@ -75,20 +76,23 @@ Each event says who asserts it. Conclusions drawn from events are state, not eve
 ## Types and modules
 
 - **No `any`, no non-null `!`, and no `as` type assertions** outside brand constructors and boundary parsers. `as const` is not a type assertion and is expected. Use `satisfies` where a check is wanted.
+- **A brand is applied with `as` in the one function that checked the value.** Those files are the allow-list: `src/id/id.ts` and `src/time/time.ts` in the core, excluded in the assertion plugin's `includes`. Add a file there only for a new brand constructor or boundary parser.
+- **A class cannot declare a member named by a computed symbol under `isolatedDeclarations`** (error TS9038), even when the symbol is a `unique symbol` constant. Define it in a `static` block with `Object.defineProperty`, as `Secret` does.
 - **No unawaited promises.** In a Durable Object a dropped promise can lose a write.
 - **Unions instead of boolean parameters,** and an object parameter once a function takes more than two arguments.
 - **Tokens and credentials are wrapped in a `Secret` type** that prints as "redacted" when logged or serialised.
 - **ESM only, named exports only, no barrel files** except each package's single entry point. A package's `exports` map is its public surface; nothing imports another package's internals.
 - **No ambient time, randomness or ids in the core.** Lint bans `Date.now`, `new Date()`, a bare `Date()` call, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `crypto.subtle.generateKey`, `AbortSignal.timeout`, `performance`, timers and the worker-only globals there. The bans catch direct use, and one more rule catches `Date`, `Math` or `crypto` assigned to a variable. Any other way of aliasing a banned global to get round a ban, such as passing `Date` as an argument, is a review finding, not a lint finding. The ban is a deny list in `biome.json`, and it is the guard: a global it does not name gets through. The core's plain-Node tests catch only the globals Node lacks, such as `self` and `caches`; Node has timers, `performance`, `navigator` and `WebSocket`, so lint alone stops those.
-- **The core has as few runtime dependencies as possible.** Versions are pinned exactly, pnpm's minimum release age delays brand-new versions, and CI actions are pinned by commit hash. The check command verifies all three.
+- **The core has as few runtime dependencies as possible.** Zod is the only one. Versions are pinned exactly, pnpm's minimum release age delays brand-new versions, and CI actions are pinned by commit hash. The check command verifies all three.
 
 ## Events and storage
 
 Events are permanent, so these rules matter more than the rest.
 
 - **Event payloads are plain JSON.** No `Date`, `Map`, `Set`, `bigint`, `undefined` or class instances. The event envelope's type enforces it.
+- **Zod's `z.json()` is not a plain-JSON check to rely on.** In 4.6.7 it accepts a value that contains itself and returns it still cyclic, and it drops an own `__proto__` key without reporting an issue. A parser for stored JSON needs its own tests for both.
 - **A released event type is never edited.** A change is a new version plus an upcaster, a pure function from old to new. Each fixture is written by the version it claims to be, never by hand afterwards, and every version bump ships a test that reopens the older fixtures.
-- **Times are branded strings or numbers, never `Date`:** one type for an instant, one for a duration.
+- **Times are branded integers in milliseconds, never `Date`:** `Instant`, milliseconds since the epoch, and `Duration`, zero or more. They are numbers, so they compare and index without parsing.
 - **SQL is always parameterised,** and every row is parsed on the way out.
 - **Every command is safe to retry.** It carries an id, and handling it twice changes nothing.
 
