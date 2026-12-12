@@ -726,7 +726,7 @@ The rules in the next five subsections were decided on 11 Dec 2026.
 - **Tokens and credentials are wrapped in a `Secret` type** that prints as "redacted" when logged or serialised.
 - **ESM only, named exports only, no barrel files** except each package's single entry point. A package's `exports` map is its public surface; nothing imports another package's internals.
 - **No ambient time, randomness or ids in the core.** Lint bans `Date.now`, `Math.random` and `crypto.randomUUID` there.
-- **The core has as few runtime dependencies as possible.** Zod is the only one (decided 12 Dec 2026). Versions are pinned exactly, pnpm's minimum release age delays brand-new versions, and CI actions are pinned by commit hash. The check command verifies all three.
+- **The core has as few runtime dependencies as possible.** Zod is the only one allowed (decided 12 Dec 2026), and it is declared by the first change that parses a boundary with it. Versions are pinned exactly, pnpm's minimum release age delays brand-new versions, and CI actions are pinned by commit hash. The check command verifies all three.
 
 ### Events and storage
 
@@ -885,7 +885,7 @@ To test:
 | Presence | Any contact from the bound session counts: the listener's receive call, a heartbeat sent by a hook, or any other call with its session token | 12 Dec 2026 |
 | Wake on a lapse in presence | Only a position with outstanding work is woken: mail with no processing ack, or an open assignment | 12 Dec 2026 |
 | Time types | Branded integers in milliseconds, not strings, so they compare and index without parsing: `Instant` since the epoch, and `Duration` | 12 Dec 2026 |
-| Runtime dependencies of the core | Zod only, pinned exactly | 12 Dec 2026 |
+| Runtime dependencies of the core | Zod only, pinned exactly, declared when a boundary is first parsed with it | 12 Dec 2026 |
 | Id syntax | 1 to 64 characters from ASCII letters, digits, `_` and `-`, starting with a letter or a digit | 12 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
