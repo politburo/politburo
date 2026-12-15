@@ -365,6 +365,18 @@ A topology is a YAML file that says what should exist; the workspace store holds
 
 ```yaml
 topology: build
+teams:
+  payments:
+    lead:    { role: lead }
+    workers: { role: worker, count: 4 }
+    teams:
+      api:
+        reviewer: { role: worker }
+```
+
+The first version accepts the keys in this example and `roles`, which arrives with the grant set. Each later key arrives with the package that gives it a meaning, and the schema refuses it until then: `templates` and a position's `template` (an account, routine and repository by reference) and a team's `quota` with wake, and `accept` with bridges. When they arrive, the file above grows like this:
+
+```yaml
 templates:
   sandbox: { account: claude-build, routine: builder, repo: acme/app }
 teams:
@@ -376,6 +388,10 @@ accept:
   - from: prod/on-call
     may: [message]
 ```
+
+Inside a team, an entry with a `role` key is a position, and `teams` holds the sub-teams; `teams` and `quota` never name a position. A team is known by its path, the names from the root joined by `/`, such as `payments/api`. A position's key is its team's path, `/` and its name, so the example gives `payments/lead`, `payments/workers-1` to `payments/workers-4` and `payments/api/reviewer`. An entry with a `count` is numbered even when the count is 1, so raising a count renames nothing. Every object is strict: an unknown key is reported, never dropped.
+
+The core never reads YAML. The CLI reads the file and sends the whole document as JSON, and the core normalises it: teams by path with their parent, positions by key with their team, name and role, in an order that does not depend on the order of keys in the file. A document with faults is refused with every fault listed, each with a stable code and the path to it.
 
 Five rules govern the file.
 
@@ -952,6 +968,13 @@ To test:
 | Identity | A request gives a caller: a person, by workspace user id, or none. The host checks the credential, including the minimum version's owner token, and the core never reads it | 15 Dec 2026 |
 | Secrets and runner errors | A missing secret is `secret_absent` with its name. A host with no runner answers `runner_not_available`. A runner's environment values are all secrets | 15 Dec 2026 |
 | Fake host between calls | Storage carries through the SQLite file only. The fake host's other parts outlive the calls, as a real host's do, and none of them returns the core's own state | 15 Dec 2026 |
+| Topology input | The core takes a topology document as a parsed JSON value, never as YAML text. Zod is the core's one runtime dependency, so YAML is read at the edge (the CLI) and the server receives the whole document as JSON | 15 Dec 2026 |
+| Topology file keys | Three top-level keys: `topology` (the name, an id), `teams` and `roles`. `roles` is optional and arrives with the grant set; until then the schema refuses it rather than carry it through unparsed. Every object is strict: an unknown key is an issue, never dropped. `templates`, `template`, `quota` and `accept` are refused as unknown keys until the packages that give them a meaning (wake, bridges) add them | 15 Dec 2026 |
+| Teams and positions in the file | Inside a team, an entry with a `role` key is a position and `teams` holds its sub-teams. `teams` and `quota` are reserved and cannot name a position. A team is identified by its path, the names from the root joined by `/`, such as `payments/api`. Team and position names follow the id syntax | 15 Dec 2026 |
+| Position keys | A position's key is its team's path, `/` and its name. With `count` the keys are `name-1` to `name-N`, even when the count is 1, so raising a count renames nothing; without it the key has no suffix. Two entries that give the same key are an issue, and so is a position whose key is also a sub-team's path, so a key never reads as a team | 15 Dec 2026 |
+| Topology bounds | `count` 1 to 100; teams at most 8 deep, a team at the root being at depth 1; at most 200 teams and 1000 positions in one topology, each numbered position counting once | 15 Dec 2026 |
+| An invalid topology | One error, `topology_invalid`, carrying every issue found, sorted by path. Each issue has a stable code and the path to the offending value, as a list of keys. A tree deeper than the bound is not parsed further, so it reports the depth and the faults in its keys, but not the faults in its values | 15 Dec 2026 |
+| Normalised topology | Teams listed by path with their parent, positions by key with their team's path, name and role, each list sorted by code units, so the order does not depend on the key order in the file and a parent comes before its sub-teams. Plain JSON, since it will be an event payload | 15 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 

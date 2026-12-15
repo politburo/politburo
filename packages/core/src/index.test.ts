@@ -19,6 +19,7 @@ const VALUES = [
   "instant",
   "load",
   "migrate",
+  "normaliseTopology",
   "ok",
   "openEventStore",
   "parsePlainJson",
