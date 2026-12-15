@@ -17,7 +17,10 @@ export type Caller = { readonly kind: "person"; readonly id: string } | { readon
  *
  * A request with no credential, or with one the host does not accept, gives
  * none: that is an answer, not an error. The core then decides what nobody may
- * do. Asking twice about one request gives the same answer. It throws only
+ * do. The answer is the host's at the time it is asked: asking twice about
+ * one request gives the same answer unless the host changed in between, and a
+ * sign-in the host revokes or reassigns counts from the next request it
+ * identifies. The core asks once per request and keeps nothing. It throws only
  * when the host cannot check at all, such as when a key it needs cannot be
  * fetched.
  */

@@ -9,7 +9,7 @@ describeIdentityContract("fake identity", () => {
   identity.signIn(OWNER_TOKEN, "owner");
   return {
     identity,
-    signedIn: { request: () => requestWith(OWNER_TOKEN), credential: OWNER_TOKEN, personId: "owner" },
+    signedIn: { request: () => requestWith(OWNER_TOKEN), personId: "owner" },
     refused: () => requestWith("not-the-owner-token"),
   };
 });
@@ -22,6 +22,20 @@ describe("fake identity", () => {
     identity.signOut(OWNER_TOKEN);
 
     expect(await identity.identify(requestWith(OWNER_TOKEN))).toEqual({ kind: "none" });
+  });
+
+  it("gives the new person for one request once its credential is signed in as someone else", async () => {
+    const identity = new FakeIdentity();
+    identity.signIn(OWNER_TOKEN, "owner");
+    const request = requestWith(OWNER_TOKEN);
+    const before = await identity.identify(request);
+
+    identity.signIn(OWNER_TOKEN, "successor");
+
+    expect([before, await identity.identify(request)]).toEqual([
+      { kind: "person", id: "owner" },
+      { kind: "person", id: "successor" },
+    ]);
   });
 
   it("tells two people apart by their credentials", async () => {

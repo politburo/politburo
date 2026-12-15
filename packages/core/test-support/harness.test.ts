@@ -41,14 +41,15 @@ describe("the harness", () => {
     const second = await harness.call(load, async (_, host) => host);
 
     expect(second.storage).not.toBe(first.storage);
-    expect([second.wake, second.notify, second.identity, second.secrets, second.runner]).toEqual([
-      first.wake,
-      first.notify,
-      first.identity,
-      first.secrets,
-      first.runner,
-    ]);
-    expect(second.wake).toBe(harness.host.wake);
+    // toBe, not toEqual: the fakes keep their state in #private fields, which
+    // toEqual ignores, so two separate fakes would compare equal.
+    for (const host of [first, second]) {
+      expect(host.wake).toBe(harness.host.wake);
+      expect(host.notify).toBe(harness.host.notify);
+      expect(host.identity).toBe(harness.host.identity);
+      expect(host.secrets).toBe(harness.host.secrets);
+      expect(host.runner).toBe(harness.host.runner);
+    }
   });
 
   it("keeps the time a call asked to be called at, and lets the test fire it late and twice", async () => {

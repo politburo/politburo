@@ -10,8 +10,8 @@ import { parsePlainJsonObject } from "../src/json/plain-json.ts";
  */
 export type IdentityUnderTest = {
   readonly identity: Identity;
-  /** A request signed in as `personId`, and the credential it carries. */
-  readonly signedIn: { readonly request: () => Request; readonly credential: string; readonly personId: string };
+  /** A request signed in as `personId`. */
+  readonly signedIn: { readonly request: () => Request; readonly personId: string };
   /** A request carrying a credential the host does not accept. */
   readonly refused: () => Request;
 };
@@ -43,7 +43,7 @@ export function describeIdentityContract(name: string, open: () => IdentityUnder
       expect(caller).toEqual({ kind: "none" } satisfies Caller);
     });
 
-    it("gives the same caller when asked twice about one request", async () => {
+    it("gives the same caller when asked twice about one request, with nothing changed at the host", async () => {
       const { identity, signedIn } = open();
       const request = signedIn.request();
 
@@ -53,13 +53,14 @@ export function describeIdentityContract(name: string, open: () => IdentityUnder
       expect(second).toEqual(first);
     });
 
-    it("gives a caller that is plain JSON and does not hold the credential", async () => {
+    // Exactly the documented shape, so no field can carry the credential.
+    it("gives a caller that is plain JSON with no field beyond its kind and id", async () => {
       const { identity, signedIn } = open();
 
       const caller = await identity.identify(signedIn.request());
 
       expect(parsePlainJsonObject(caller)).toEqual({ ok: true, value: caller });
-      expect(JSON.stringify(caller)).not.toContain(signedIn.credential);
+      expect(Object.keys(caller).sort()).toEqual(["id", "kind"]);
     });
   });
 }
