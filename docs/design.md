@@ -158,6 +158,13 @@ Every session starts from the same one-line prompt, whether a routine fired it o
 
 The prompt also carries a one-time enrolment code, which binds the session to an agent identity. For a routine, the control plane puts the code in the fire payload.
 
+**Enrolment codes** (built 16 Dec 2026). A person issues a code for a position that an apply created. It lasts an hour unless the command says otherwise, from one minute to seven days. The code has a stream of its own, opened by `EnrolmentCodeIssued`, which the person who issued it asserts and which records the position, the expiry and the issuer.
+
+- **The code's text is computed, never stored.** It is the code's id, a dot, and an HMAC-SHA-256 code in lowercase hex over the kind of credential and the id, under a key the host holds outside storage. The text is worked out again whenever it is needed, so a retry of the command returns the same text, and neither the log, nor the table of command outcomes, nor any other table holds it or a hash of it. A copy of the database reveals no code. Session tokens will be made the same way, under the same key with another kind, so a code is never read as a token.
+- **Checking a presented text** gives the code's id when its authentication code is right and the code was issued. Every other text, whether malformed, naming an unknown id or carrying a wrong code, gets one error, `enrolment_code_invalid`, so a caller learns nothing about which.
+- **Expiry and single use are judged when the code is redeemed,** at report-in, against the call's time. That a code has expired is a conclusion from its expiry instant; no event records it.
+- **A host with no credential key is a fault in its set-up,** and issuing or checking a code throws, as a runner that cannot start a program does. The key is fetched before anything is stored, so the fault leaves nothing behind.
+
 The report-in call returns:
 
 - the agent's identity, role and groups;
@@ -381,7 +388,7 @@ A topology is a YAML file that says what should exist; the workspace store holds
 | --- | --- |
 | Teams, positions, roles for agents and people, role bindings and charter text | Routine fire tokens and, if the push method is enabled, CLI sign-in credentials, encrypted |
 | Grants within the topology, and accepted bridges | Workspace users, their sign-in identities and topology owners |
-| Quotas and wake policy, such as receipt timeouts | Enrolment codes and position-to-session bindings |
+| Quotas and wake policy, such as receipt timeouts | Enrolment codes (who issued each, for which position and until when, never its text) and position-to-session bindings |
 | Templates, naming an account, repository and environment by reference | Mailboxes, messages, briefs, claims and presence |
 | Required descriptors for a position | The event log, which holds applied topology versions, charter versions and the audit trail |
 
@@ -483,7 +490,7 @@ Seven workflows cover day-to-day use. The first is done once by an admin; the re
 
 ### Staff a position
 
-A position is filled in one of three ways. In each, a single-use enrolment code carries the position, so a session never states its own role.
+A position is filled in one of three ways. In each, a single-use enrolment code carries the position, so a session never states its own role. A person issues the code; who may is for the authority check and the operations layer to decide, and in the minimum version it is the owner.
 
 1. **Start new.** Pick a position and a template in the web view. The control plane fires the routine with the code.
 2. **Attach existing.** Copy the one-line report-in prompt with its code and paste it into a running session.
@@ -643,7 +650,7 @@ The design makes this cheap. One writer per workspace gives events a single orde
 
 - **Decisions are pure functions that return events.** A command handler loads the events for the things a command concerns, folds them into a write model, and asks that model to decide. The model returns events or a domain error. The handler then appends the events and updates the tables in one transaction.
 - **An event records what was decided, including anything computed.** Replay never re-runs a decision with newer code. The topology-applied event therefore carries the normalised document, the grant set computed from it and the ids made for its positions.
-- **Content stays out of the log.** Events carry ids and metadata. Message bodies, brief text and credentials live in their own tables, so retention and deletion remain possible.
+- **Content stays out of the log.** Events carry ids and metadata. Message bodies, brief text and the credentials the control plane holds live in their own tables, so retention and deletion remain possible. Credentials it issues to agents, such as enrolment codes, are computed from a key the host holds and stored nowhere (decided 16 Dec 2026).
 - **Decisions never read a read model.** Tables are of two kinds. Write-side indexes belong to the domain and exist only to find streams or enforce a rule over a set, such as which open assignments a position holds. Read models serve the inbox, search and the web view. Both are updated in the same transaction as the events, and a test rebuilds them from the log and compares. A faulty read model shows wrong data until rebuilt, but cannot corrupt a decision.
 - **The outbox is a cursor over the log**, not a second table.
 - **Each message event records the topology version and membership used**, so a question about authority is answered from the event itself.
@@ -686,7 +693,8 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 | Assignment | Reference | Claim declared, offered, accepted, declined, released. An offered assignment carries its directive | One exclusive holder of a reference at a time |
 | Delivery | Message and recipient | Stored, handed over, receipt acked, processing acked | Acks follow the order of delivery; a processing ack needs a receipt ack from the same session, or for a person's mailbox from the same person |
 | Account | Provider account | Usage reported, limit hit reported, routine fire requested and answered | The hourly fire limits; held wakes while exhausted |
-| Enrolment code, role binding | Their own id | A few each | Single use; who holds which role |
+| Enrolment code | Code id | Issued by a person, with the position, the expiry and the issuer; redeemed at report-in. Never the code's text | Single use |
+| Role binding | Its own id | A few | Who holds which role |
 
 - **The mailbox is not a model.** Each delivery is. A mailbox is a query model over delivery streams.
 - **Heartbeats are not events.** The last-seen time is a plain table. Only the transitions, such as `PresenceLapsed`, are events.
@@ -900,6 +908,7 @@ The other five interfaces were decided on 15 Dec 2026. Each is a contract in the
 - **Notify is a hint, and its plain default does nothing.** It tells a position that it has mail, after the transaction that stored the mail commits. Receiving is pull-based, so a lost notice loses nothing: the listener's next receive call finds the mail. The position is a plain string at this level, as ids in the event envelope are.
 - **Identity gives a caller: a person or none.** The host reads whatever credential a request carries and returns only the person, named by the id of the workspace user they signed in as, or none for a request with no credential or one it refuses. The core passes the request and never reads a sign-in credential. The minimum version's owner token is one such credential: the host compares it with a secret it holds and answers with the owner. The design's "person or account" is read as the person behind a sign-in account; agents are identified by their session tokens, which the core checks itself. Another kind of caller would be a new variant of the union.
 - **Secrets returns a named secret wrapped in `Secret`,** or `secret_absent` with the name when the host holds none by that name. Names are compared exactly.
+- **The core asks Secrets for one key by a fixed name, `credential_key`** (decided 16 Dec 2026). Its text, as UTF-8 and at least 32 bytes, is the HMAC-SHA-256 key that enrolment codes, and later session tokens, are computed with. The host gives each workspace its own key under that name, for instance by deriving it from one deployment secret and the workspace id. Changing a workspace's key ends every code and token it issued, which is how all of them are revoked at once. A missing key, or a shorter one, makes issuing and checking throw: it is a fault in the host's set-up, not an answer for a caller.
 - **Runner is optional, and its plain default refuses with `runner_not_available`.** A request is the program and its arguments with no shell, an environment whose every value is a `Secret`, and a timeout. The outcome is plain JSON: exited with a code and the text written, or timed out. A non-zero exit is an outcome, not an error, and a runner that cannot start the program throws, as a fault in the host's set-up.
 - **The plain defaults are exported by the core,** `silentNotify` and `unavailableRunner`, so a host without the feature passes them.
 - **The fake host keeps its parts other than storage between calls,** as a real host does. The harness gives every call a fresh storage connection and the same fakes for the rest: the time wake is waiting for, the secrets and sign-ins the test set up, and the notices and runs recorded for the test. None of them carries the core's own state, since wake and notify return nothing and the other three return only what the test gave them. The fake wake records every time asked for, refuses to fire early, and lets a test fire late and deliver a call again.
@@ -924,9 +933,9 @@ One writer per workspace and routing by workspace id belong to the host. The lay
 Six points hold whatever the host.
 
 - **Open source.** The workspace runtime and the CLI are published as open source under Apache 2.0, as the Politburo project.
-- **Small-team deployment.** One deploy, two secrets (an encryption key and an OAuth app for sign-in), then the setup workflow above.
+- **Small-team deployment.** One deploy, three secrets (an encryption key, a credential key and an OAuth app for sign-in), then the setup workflow above.
 - **A thin layer above workspaces.** Users and membership, routing by the workspace id carried in every token and URL, and a registry of workspaces for migration sweeps.
-- **Credentials are encrypted** with a key held outside the workspace's storage.
+- **Credentials the control plane holds are encrypted** with a key held outside the workspace's storage. Credentials it issues to agents are computed with the credential key, also held outside it, and never stored.
 - **Schema migrations run when a workspace is opened,** in one transaction, with every step kept and changes made expand-then-contract Each step that runs is recorded in a table with its statements and the time (decided 12 Dec 2026). Opening again changes nothing. A recorded step that differs from the step the code holds stops the open, and so does a recorded step the code does not hold, since a released step is never edited. Step 1 is the events table, and step 2 the table of command outcomes.
 - **Hosted management is a separate problem.** Billing, plans, abuse controls and cross-workspace reporting would be a separate application reading the outbound event stream. There is no messaging between workspaces.
 
@@ -1045,6 +1054,20 @@ To test:
 | Policies follow decisions only | A policy's own events are not passed to policies. Chaining is added when a policy needs it | 16 Dec 2026 |
 | Where a policy lives | Beside the event it reads, in the source model's folder (`topology/topology-policies.ts`), so the model it commands does not import the source model and the folders do not form a cycle | 16 Dec 2026 |
 | Closing a step | A step closes with the design and the plan brought up to date in the same pull request; the plan-step template makes it the first "Done when" condition | 16 Dec 2026 |
+| Credentials issued to agents | Computed, not stored. An enrolment code, and next a session token, is an id and an HMAC under a key the host holds outside storage. The log, the table of command outcomes and every other table hold no credential and no hash of one, so a retry returns the same credential and a copy of the database reveals none | 16 Dec 2026 |
+| The credential key | One key, asked of the host's Secrets by a name fixed in the core, `credential_key`. The host gives each workspace its own key. Changing it ends every code and token, which is the way to revoke all of them at once | 16 Dec 2026 |
+| Kinds of credential | The authentication code covers a label for the kind of credential as well as the id, so a code can never be read as a token | 16 Dec 2026 |
+| Crypto in the core | Web Crypto only: `crypto.subtle.importKey`, `sign` and `verify`. `verify` compares the codes, so the core never compares secrets itself. The lint bans on random sources stay as they are | 16 Dec 2026 |
+| Who may issue a code | Not decided by the model. The command records the issuer, a person the host identified; the authority check (package 4) and the operations layer (package 6) decide who is allowed, the owner in the minimum version | 16 Dec 2026 |
+| Expiry of a code | Checked when the code is redeemed, against the call's time. No `Expired` event: that a code has expired is a conclusion from its expiry instant | 16 Dec 2026 |
+| The issued event | `EnrolmentCodeIssued` version 1, in the stream of kind `enrolment-code` whose id is the code's id, asserted by the person who issued it. Its payload carries the position's id, the expiry instant and the issuer, and no secret | 16 Dec 2026 |
+| A code's lifetime | An hour unless the command gives one, from one minute to seven days inclusive. Outside that range the command is refused with `enrolment_code_lifetime_out_of_range`. A position never created is refused first, with `position_unknown` | 16 Dec 2026 |
+| A credential's text | The id, a dot and the 64 lowercase hex digits of HMAC-SHA-256 over the kind, a colon and the id, such as `enrolment_code:<id>`. Neither a kind nor an id holds a dot or a colon, so each text has one reading, and lowercase alone gives one text per credential. The text is a `Secret` wherever the core holds it | 16 Dec 2026 |
+| Key material | The secret's text as UTF-8 is the HMAC key, and it must be 32 bytes or more, the size of the code it makes | 16 Dec 2026 |
+| A missing or short key | Throws, naming the secret, as a fault in the host's set-up, like a runner that cannot start a program. Issuing fetches the key before anything is stored, so the fault stores nothing. Checking throws too, rather than answer `enrolment_code_invalid`, so a set-up fault is never taken for a wrong code | 16 Dec 2026 |
+| Issuing as an operation | `issueEnrolmentCode` fetches the key, runs the command through `handle`, then computes the text from the stored event, outside what is stored. The handler alone is not exported, since it gives no text. The code's id comes from the call context before `handle` runs, because a handler declares its streams before it loads; a retry takes an id and leaves it unused, and the stored event's id is the one returned | 16 Dec 2026 |
+| Checking a code | `checkEnrolmentCode` verifies the authentication code first, then loads the code's stream, and returns only the id. It judges neither expiry nor use, which belong to redeeming | 16 Dec 2026 |
+| Where signing lives | A `credential` concept folder with one class, `CredentialKey`: fetch, sign and verify for a kind. Session tokens add a kind to its union; nothing else is abstracted | 16 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 
