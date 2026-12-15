@@ -32,13 +32,13 @@ flowchart TB
   S["0 Repo scaffold<br/>strict TypeScript, lint bans, Node test harness, CI"]
   K["1 Core kernel<br/>ids, Result, event envelope, store and load, host interfaces"]
   T["2 Topology<br/>parse file, compute grants, first apply"]
-  P["3 Position<br/>enrolment code, report-in, session binding, tokens"]
+  P["3 Position<br/>positions created by apply, enrolment code, report-in, session binding, tokens"]
   A["4 Authority check on send"]
   D["5 Delivery and mailbox<br/>send, receive, ack, body store"]
   O["6 Operations layer and HTTP API"]
   H["7 Cloudflare host<br/>Worker, Durable Object, SQLite, alarm, long poll"]
   C["8 CLI<br/>enrol, send, inbox, ack, listen, owner mode"]
-  Kit["9 Session kit<br/>hooks, charter, this project's topology file"]
+  Kit["9 Session kit<br/>hooks, heartbeat, charter"]
   MVP{{"Minimum version: the team coordinates through Politburo from here"}}
   M["10 MCP surface"]
   As["11 Assignments and claims"]
@@ -77,15 +77,15 @@ flowchart TB
 | # | Issue | Package | What it delivers | Design section |
 | --- | --- | --- | --- | --- |
 | 0 | [#2](https://github.com/politburo/politburo/issues/2) | Repo scaffold | Workspace layout with separate core, host and CLI packages; strict compiler flags; the lint rule that bans platform imports in the core; a Vitest harness that runs the core's tests in plain Node, with a fake host over a local SQLite file and a storage contract test; enola rules for layer order and cycles; ripgrep for agents; one check command that also verifies the dependency, action and enola pins; CI. Done on 12 Dec 2026 | Coding style; Cloudflare first, portable by construction |
-| 1 | [#3](https://github.com/politburo/politburo/issues/3) | Core kernel | Branded ids, `Result`, the event envelope (version, who asserts it, two times), the event store and shared load function, and the host interfaces. The event store replaces the provisional storage interface the scaffold left in the core, and the scaffold's fake host and harness grow to cover the new interfaces | The event log; The write model |
-| 2 | [#4](https://github.com/politburo/politburo/issues/4) | Topology | Parsing and normalising a topology file, computing the grant set, and a first apply that records both in the log | Topology as code; Workspaces, topologies and positions |
+| 1 | [#3](https://github.com/politburo/politburo/issues/3) | Core kernel | Branded ids, `Result`, the event envelope (version, who asserts it, two times), the event store and shared load function, and the host interfaces. The event store replaces the provisional storage interface the scaffold left in the core, and the scaffold's fake host and harness grow to cover the new interfaces. Done on 15 Dec 2026 | The event log; The write model |
+| 2 | [#4](https://github.com/politburo/politburo/issues/4) | Topology | Parsing and normalising a topology file, computing the grant set, and a first apply that records both in the log, with this project's topology file, `topology/build.yaml`. Done on 15 Dec 2026 | Topology as code; Workspaces, topologies and positions |
 | 3 | [#5](https://github.com/politburo/politburo/issues/5) | Position | Positions created by an apply, enrolment codes, report-in, session binding with a generation, and tokens | Report-in and the role charter |
 | 4 | [#6](https://github.com/politburo/politburo/issues/6) | Authority check | Deciding whether a send is allowed, and stamping the message with the membership used | Authority: an example policy |
 | 5 | [#7](https://github.com/politburo/politburo/issues/7) | Delivery and mailbox | Send, pull-based receive with a cursor and a wait, the receipt and processing acks, the inbox query model, and message bodies stored outside the log | Delivery and wake; MCP tool surface |
 | 6 | [#8](https://github.com/politburo/politburo/issues/8) | Operations layer and HTTP API | One set of operations with parsed inputs and stable error codes, exposed over HTTP | One set of operations, three surfaces |
 | 7 | [#9](https://github.com/politburo/politburo/issues/9) | Cloudflare host | The Worker, one Durable Object per workspace, the storage adapter over its SQLite, the alarm, and a receive call that waits | Runtime and deployment |
 | 8 | [#10](https://github.com/politburo/politburo/issues/10) | CLI | Commands for enrol, send, inbox, ack and listen, plus a person's mode using the owner token | One set of operations, three surfaces |
-| 9 | [#11](https://github.com/politburo/politburo/issues/11) | Session kit | The hooks and standing instructions that make a session report in and arm its listener, a hook that sends a heartbeat while the agent works, the charter text, and the topology file for this project | Report-in and the role charter; Cloud session constraints |
+| 9 | [#11](https://github.com/politburo/politburo/issues/11) | Session kit | The hooks and standing instructions that make a session report in and arm its listener, a hook that sends a heartbeat while the agent works, and the charter text. This project's topology file came with package 2 | Report-in and the role charter; Cloud session constraints |
 | 10 | [#12](https://github.com/politburo/politburo/issues/12) | MCP surface | The minimum version's operations as MCP tools. Later packages add their own tools as they add operations | MCP tool surface |
 | 11 | [#13](https://github.com/politburo/politburo/issues/13) | Assignments and claims | Conditional send, the Assignment model, advisory and exclusive claims, and the index of open assignments by holder | Assigning work: conditional send |
 | 12 | [#14](https://github.com/politburo/politburo/issues/14) | Wake | Presence, the receipt timeout, ordered wake methods, routine fire through a provider adapter, the fire budget, coalescing, and a CLI command that lists positions waiting on a person. Until briefs exist (package 16), a woken session resumes from its threads and unacked mail | Delivery and wake; Wake methods and the credentials they use |
