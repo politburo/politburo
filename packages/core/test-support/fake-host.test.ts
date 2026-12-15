@@ -4,10 +4,12 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { commandId } from "../src/event/event.ts";
 import { appendEvents, openEventStore, readStream } from "../src/event-store/event-store.ts";
+import type { Host } from "../src/host/host.ts";
 import type { StorageTransaction } from "../src/storage/storage.ts";
-import { instant } from "../src/time/time.ts";
+import { duration, instant } from "../src/time/time.ts";
 import { describeEventStoreContract } from "./event-store-contract.ts";
-import { FakeHostStorage } from "./fake-host.ts";
+import { FakeHostStorage, fakeHost } from "./fake-host.ts";
+import { FakeWake } from "./fake-wake.ts";
 import { describeStorageContract } from "./storage-contract.ts";
 
 const directory = mkdtempSync(join(tmpdir(), "politburo-fake-host-"));
@@ -26,6 +28,30 @@ function open(): FakeHostStorage {
 
 describeStorageContract("fake host over a SQLite file", open);
 describeEventStoreContract("fake host over a SQLite file", open);
+
+describe("fakeHost", () => {
+  it("builds every part the core needs, and refuses every run by default", async () => {
+    const host: Host = fakeHost(open());
+    const timeout = duration(1_000);
+    if (!timeout.ok) throw new Error("test values did not parse");
+
+    const run = await host.runner.run({ argv: ["true"], env: {}, timeout: timeout.value });
+    const key = await host.secrets.get("credential_key");
+    const caller = await host.identity.identify(new Request("https://workspace.invalid/"));
+
+    expect([run, key, caller]).toEqual([
+      { ok: false, error: { code: "runner_not_available" } },
+      { ok: false, error: { code: "secret_absent", name: "credential_key" } },
+      { kind: "none" },
+    ]);
+  });
+
+  it("uses a part it is given in place of a fresh one", () => {
+    const wake = new FakeWake();
+
+    expect(fakeHost(open(), { wake }).wake).toBe(wake);
+  });
+});
 
 // The contract's `open` gives empty storage each time, so reopening the same
 // file, as a Durable Object does after hibernating, is tested here.
