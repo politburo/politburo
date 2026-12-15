@@ -54,7 +54,14 @@ export async function load<M, Body extends EventBody>(
   return { model: model.fromEvents(events), version: stored.at(-1)?.streamVersion ?? 0 };
 }
 
-function parseEvent<M, Body extends EventBody>(model: ModelClass<M, Body>, event: StoredEvent): StoredEvent & Body {
+/**
+ * One stored event read as one of a model's own events, through the model's
+ * schema. Throws when the schema refuses it, as load does.
+ */
+export function parseEvent<M, Body extends EventBody>(
+  model: ModelClass<M, Body>,
+  event: StoredEvent,
+): StoredEvent & Body {
   const body = model.events.safeParse({ type: event.type, v: event.v, payload: event.payload });
   if (!body.success) {
     const at = `${event.stream.kind}/${event.stream.id} at stream version ${event.streamVersion}`;

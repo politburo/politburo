@@ -13,8 +13,9 @@ labels: []
 
 ## Done when
 
-<!-- Each condition is one a test or a recorded run can show. -->
+<!-- Each condition is one a test or a recorded run can show. The first stays: a step closes with the design and the plan brought up to date in the same pull request. -->
 
+- [ ] The design and the plan are up to date with this step, in the same pull request: every decision it takes is a dated row in the design's Decisions table, the design sections it touches say what the code now does, and the plan's package table, graph and open questions show what it finished, changed or answered
 - [ ] 
 
 ## Out of scope

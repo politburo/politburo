@@ -7,6 +7,7 @@ import * as core from "./index.ts";
 // listed; the compiler checks their uses.
 const VALUES = [
   "ID_MAX_LENGTH",
+  "Position",
   "SCHEMA_STEPS",
   "Secret",
   "Topology",

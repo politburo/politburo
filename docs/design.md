@@ -335,6 +335,8 @@ A project can keep separate topologies for separate workflows, such as `build` a
 
 Separate workspaces are the alternative when hard isolation matters more than being able to escalate across the boundary.
 
+Applying a topology creates its positions (decided 16 Dec 2026). Each position has a stream of its own, of kind `position`, whose id is the id the apply made for the position's key. One event opens it, `PositionCreated` version 1, asserted by the control plane and appended in the same transaction as the `TopologyApplied` that named the key, through a policy (see "The workspace is the consistency boundary"). The topology decides the apply and each position decides its own creation. The event repeats the topology's name, the topology version that created the position, its key, its team's path and its role, so the Position model never reads the topology's stream. A position whose stream has no events loads as `absent`, and one opened by `PositionCreated` as `created`; later steps add the states for a bound session and for retirement.
+
 ### One team per position now, several later
 
 The first version places each position in exactly one team. The grant model is built so that lifting this limit later changes a constraint, not the data model or the authority check.
@@ -363,8 +365,8 @@ Decided 11 Dec 2026. A later version will let a role, held by a person or an age
 
 **What the first version does to keep this possible**
 
-- **Memberships are events in the Position stream, even when they come from the file.** Applying a topology assigns memberships through a policy. The authority check reads a position's memberships from its stream, never from the topology document.
-- **Each membership records who assigned it and who manages it.** In the first version both are always the file. Apply changes only file-managed memberships, so runtime-managed ones will be left alone without a change to apply.
+- **Memberships are events in the Position stream, even when they come from the file.** Applying a topology assigns memberships through a policy. The authority check reads a position's memberships from its stream, never from the topology document. In the first version a position's one membership is the team and role its `PositionCreated` records; memberships as a list, with events of their own, arrive with re-apply (package 13 of the plan).
+- **Each membership records who assigned it and who manages it.** In the first version both are always the file, which `PositionCreated` implies without a field; the membership events of package 13 record both. Apply changes only file-managed memberships, so runtime-managed ones will be left alone without a change to apply.
 - **The recorded grant set is keyed by role and team scope, never flattened to positions.** A reassignment then invalidates nothing.
 - **The authority stamp records the membership event it relied on**, as well as the topology version, because memberships will change between applies.
 - **Changing a membership is one conditional command.** It states the membership it expects to replace and is refused if that has changed. The first version issues it only from apply. Rate limits and the freeze will attach to this one handler.
@@ -427,7 +429,7 @@ Two roles are built in and need no declaration. `lead` may direct, message and r
 
 Applying a topology records the grant set: for each role held in each team, one grant per grant of the role, with its scope resolved to team paths. A grant that reaches no team, such as the root lead's grant over `parent`, is left out. The set is keyed by role and team, never by position, and the authority check reads only this recorded set.
 
-An apply is one event, `TopologyApplied`, in the topology's own stream, whose id is the topology's name. The control plane asserts it. It records the version the apply made, the normalised document, the grant set, a new id for each position key, in the document's order of keys, and the person who applied it. The ids come from the call context when the apply is decided, so replay reads them and never makes new ones. The command names the topology it applies and the version it expects to replace, 0 for a first apply. A document that names another topology is refused, so a caller allowed to apply one topology cannot reach another through the document's own name. Until plan and re-apply are built, only a first apply is accepted: a stale base is `topology_version_conflict`, carrying the current version, and a current base of 1 or more is `topology_reapply_not_supported`. Creating the positions an apply names is the Position model's policy, which reads the key-to-id map from the event.
+An apply is one event, `TopologyApplied`, in the topology's own stream, whose id is the topology's name. The control plane asserts it. It records the version the apply made, the normalised document, the grant set, a new id for each position key, in the document's order of keys, and the person who applied it. The ids come from the call context when the apply is decided, so replay reads them and never makes new ones. The command names the topology it applies and the version it expects to replace, 0 for a first apply. A document that names another topology is refused, so a caller allowed to apply one topology cannot reach another through the document's own name. Until plan and re-apply are built, only a first apply is accepted: a stale base is `topology_version_conflict`, carrying the current version, and a current base of 1 or more is `topology_reapply_not_supported`. In the same transaction a policy reads the key-to-id map from the event and creates each position it names, as "Workspaces, topologies and positions" describes; a refused apply creates none.
 
 This project's own topology is `topology/build.yaml`. The core's test support applies it, reading the YAML with a parser that is a development dependency of the core and that lint bans from the core's source.
 
@@ -680,7 +682,7 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 | Model | Stream key | Events it owns | Invariant it protects |
 | --- | --- | --- | --- |
 | Topology | Topology name | Applied versions, each with the normalised document, the computed grant set and the map from position keys to ids | Versions apply in order, each against its stated base |
-| Position | Position id | Created, memberships, session bound and replaced with a generation number, retirement | One bound session at a time |
+| Position | Position id | Created by an apply, with the topology, its version, the key, the team and the role; memberships, session bound and replaced with a generation number, retirement | Created once; one bound session at a time |
 | Assignment | Reference | Claim declared, offered, accepted, declined, released. An offered assignment carries its directive | One exclusive holder of a reference at a time |
 | Delivery | Message and recipient | Stored, handed over, receipt acked, processing acked | Acks follow the order of delivery; a processing ack needs a receipt ack from the same session, or for a person's mailbox from the same person |
 | Account | Provider account | Usage reported, limit hit reported, routine fire requested and answered | The hourly fire limits; held wakes while exhausted |
@@ -697,6 +699,8 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 - **One helper, `handle`, runs a command:** it loads, decides and appends in one storage transaction. A handler declares the streams it reads and writes for the command, then decides by loading models and asking one of them. The helper appends the events in the order decided, each to the stream it names, at the version that stream was loaded at.
 - **A domain error appends nothing and is returned.** A throw anywhere rolls the transaction back, events and outcome together.
 - **Loading or appending outside the declaration throws,** and so does appending to a stream the handler did not load, or an event that carries another command's id. These are bugs in the handler, not failures to report.
+- **A handler names its policies** (decided 16 Dec 2026). After appending the decision's events, `handle` passes each policy every one of those events whose stream is of the policy's source model, read through that model's schema, in the order appended. For each event the policy declares the streams it reads and writes, then loads models and asks them to decide, under the same checks as a handler. Its events are appended after the decision's own, carry the causing command's id and fall in that command's stored outcome, so a retry returns them and runs no policy again. A policy's events are not passed to policies; chaining waits for a policy that needs it.
+- **A policy's refusal throws.** The event it follows has been decided, so a model that refuses what follows from it disagrees with the model that decided it. That is a bug, and the whole command rolls back, its own events included.
 
 ### The workspace is the consistency boundary
 
@@ -709,6 +713,8 @@ It costs some enforced discipline, and it would make a workspace harder to split
 - **Multi-stream writes are a short, named list.** There are two kinds.
 
 **Policies.** One model's event leads to commands on another, and each model still decides for itself. Applying a topology creates and retires positions. Retiring a position releases its claims and returns its undelivered mail. A projection never produces events; when one fact must cause another, it goes through a policy. An immediate reaction runs in the same transaction, and one that waits on time goes through the due-at table.
+
+The first policy is built (16 Dec 2026): `CreatePositions` follows `TopologyApplied` and asks the Position model to create each position the apply names, declaring each position's stream before it loads any. The handler that decides an event names the policies that follow it, and `handle` runs them in the command's transaction ("Load and handle" gives the rules). A policy sits beside the event it reads, in the source model's folder, so the model it commands never depends on the model whose event it follows: the Position model does not import the Topology model.
 
 **One real exception.** A conditional send with `recipient_unclaimed` pairs a reference with a position and needs uniqueness on both sides: one holder per reference, and no other open assignment for that holder. No single stream can own both, so the handler checks an index of open assignments by holder in the same transaction as the reference's stream. This is the one decision that depends on the workspace-wide boundary.
 
@@ -863,6 +869,7 @@ Events are permanent, so these rules matter more than the rest.
 - **Reviewing an event asks three questions.** Does the name claim only what the control plane did or witnessed? Does the payload carry what its projections need? Is it versioned?
 - **Build in vertical slices.** Each change leaves something runnable end to end.
 - **A decision is recorded in the same change that acts on it,** dated, in the design document.
+- **A step closes with the design and the plan brought up to date in the same pull request** (decided 16 Dec 2026). Every decision the step took is a dated row in the Decisions table, the design sections it touched say what the code now does, and the plan's package table, graph and open questions show what it finished, changed or answered.
 
 ## Runtime and deployment
 
@@ -1028,6 +1035,16 @@ To test:
 | Creating positions | The Position package's policy, not part of apply. Apply records the key-to-id map that policy reads | 15 Dec 2026 |
 | This project's topology | `topology/build.yaml`: one team `politburo` with `lead: { role: lead }` and `builders: { role: worker, count: 3 }`. The core's test support reads it with a YAML parser that is a development dependency only, banned by lint from the core's source | 15 Dec 2026 |
 | Event fixtures | One stored event per released version of each event type, in `packages/core/test-support/fixtures/events/<Type>-v<N>.json`, written by the code of that version and never edited, the formatter included. A test reopens each by appending it to a fresh log and loading its model; while a version is current, a test also checks the code still writes it field for field | 15 Dec 2026 |
+| Creating positions, settled | By a policy on apply, in the apply's transaction. The Topology model decides the apply and the Position model decides each creation; a refused apply creates none | 16 Dec 2026 |
+| The created event | `PositionCreated` version 1, in the stream of kind `position` whose id is the position's id, asserted by the control plane. Its payload repeats the topology's name, the topology version that created the position, its key, its team's path and its role, so the Position model never reads the Topology stream | 16 Dec 2026 |
+| Memberships, retirement and re-apply of positions | Package 13. Until then a position's one membership is the team and role in `PositionCreated`, assigned and managed by the file without a field saying so | 16 Dec 2026 |
+| Position state | A discriminated union: `absent` for a stream with no events, `created` once `PositionCreated` opens it. Creating a created position is `position_already_created`, which inside a policy is a bug and throws | 16 Dec 2026 |
+| Policies in `handle` | A handler names the policies that follow its events. `handle` passes each policy every event the decision appended in a stream of the policy's source model, read through that model's schema; the policy declares its streams for that event, then loads and decides under the handler's checks. Policies run after the decision's own events are appended, event by event and policy by policy, in the same transaction. The contract of `handle` grows by this; nothing a handler without policies sees changes | 16 Dec 2026 |
+| A policy's events and retries | They carry the causing command's id and fall in that command's stored outcome, so a retry returns them without running a policy. A policy's commands have no outcome or id of their own | 16 Dec 2026 |
+| A policy's refusal | Throws and rolls the whole command back, since the event it follows has been decided and a refusal means two models disagree | 16 Dec 2026 |
+| Policies follow decisions only | A policy's own events are not passed to policies. Chaining is added when a policy needs it | 16 Dec 2026 |
+| Where a policy lives | Beside the event it reads, in the source model's folder (`topology/topology-policies.ts`), so the model it commands does not import the source model and the folders do not form a cycle | 16 Dec 2026 |
+| Closing a step | A step closes with the design and the plan brought up to date in the same pull request; the plan-step template makes it the first "Done when" condition | 16 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 

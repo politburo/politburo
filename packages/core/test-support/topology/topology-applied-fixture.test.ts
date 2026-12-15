@@ -47,8 +47,9 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
     },
     at(1_765_756_800_000),
   );
-  const [event, ...rest] = result.ok ? result.value : [];
-  if (event === undefined || rest.length > 0) throw new Error("Expected the apply to record one event");
+  // The apply's own event comes first; the positions it creates follow it.
+  const [event] = result.ok ? result.value : [];
+  if (event?.type !== "TopologyApplied") throw new Error("Expected the apply to record TopologyApplied first");
   return event;
 }
 

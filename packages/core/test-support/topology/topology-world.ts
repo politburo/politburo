@@ -1,6 +1,8 @@
 import { type CommandId, commandId, type NewEvent, type StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
 import type { Loaded } from "../../src/model/model.ts";
+import type { Position } from "../../src/position/position.ts";
+import type { PositionId } from "../../src/position-id/position-id.ts";
 import type { Result } from "../../src/result/result.ts";
 import type { Storage } from "../../src/storage/storage.ts";
 import { type Instant, instant } from "../../src/time/time.ts";
@@ -8,7 +10,8 @@ import type { ApplyTopology, Topology, TopologyError } from "../../src/topology/
 import type { TopologyName } from "../../src/topology-document/topology-names.ts";
 import { createHarness } from "../harness.ts";
 
-// Given events, when a command, then events or an error, for the topology.
+// Given events, when a command, then events or an error, for the topology and
+// the positions its apply creates.
 // Each step is its own call through the harness, so the core is loaded afresh
 // each time, over a connection that sees only what earlier calls committed.
 
@@ -23,6 +26,8 @@ export interface TopologyWorld {
   when(command: ApplyTopology, context: CallContext): Promise<Result<readonly StoredEvent[], TopologyError>>;
   /** Loads one topology through the shared load function. */
   load(name: TopologyName): Promise<Loaded<Topology>>;
+  /** Loads one position through the shared load function. */
+  loadPosition(id: PositionId): Promise<Loaded<Position>>;
   /** The whole log, in log order. */
   log(): Promise<readonly StoredEvent[]>;
   dispose(): void;
@@ -65,6 +70,7 @@ export function topologyWorld(): TopologyWorld {
     when: (command, context) =>
       call((loaded, storage) => loaded.handle(storage, { handler: loaded.applyTopology, command, context })),
     load: (name) => call((loaded, storage) => storage.transaction((tx) => loaded.load(tx, loaded.Topology, name))),
+    loadPosition: (id) => call((loaded, storage) => storage.transaction((tx) => loaded.load(tx, loaded.Position, id))),
     log: () =>
       call((loaded, storage) =>
         storage.transaction(async (tx) => {

@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CommandId, NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import { appendEvents, readLog } from "../event-store/event-store.ts";
 import type { JsonObject } from "../json/json.ts";
-import { type EventBody, type Loaded, load, type ModelClass } from "../model/model.ts";
+import { type EventBody, type Loaded, load, type ModelClass, parseEvent } from "../model/model.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -35,6 +35,43 @@ export interface Handler<C extends Command, E extends DomainError & JsonObject> 
   /** Declared before anything is loaded. Loading or appending to any other stream throws. */
   streams(command: C): DeclaredStreams;
   decide(models: ModelLoader, command: C, context: CallContext): Promise<Result<readonly NewEvent[], E>>;
+  /** Run on the events this handler's decision appends, in the same transaction. None when absent. */
+  readonly policies?: readonly Policy[];
+}
+
+/**
+ * What one model's event leads to on other streams: commands that another
+ * model decides for itself, in the transaction of the command whose decision
+ * appended the event.
+ *
+ * `handle` passes a policy each event the handler's decision appended whose
+ * stream is of the source model's kind, read through that model's schema, in
+ * the order appended. For each, the policy declares the streams it reads and
+ * writes, then loads models and asks them to decide, as a handler does, and
+ * under the same checks. A policy that does nothing about an event declares
+ * no streams and decides no events.
+ *
+ * Its events carry the causing command's id, are appended after the
+ * decision's own events, and are part of that command's outcome, so a retry
+ * returns them and runs no policy again. They are not passed to policies in
+ * turn.
+ *
+ * A refusal is a bug, not an outcome: the event has been decided, so a model
+ * that refuses what follows from it disagrees with the model that decided it.
+ * `handle` throws, and the whole command rolls back.
+ */
+export interface Policy<Body extends EventBody = EventBody> {
+  /** Named in what `handle` throws. */
+  readonly name: string;
+  /** The model whose events it reacts to. */
+  readonly source: ModelClass<unknown, Body>;
+  /** Declared for one event, before anything is loaded. */
+  streams(event: StoredEvent & Body): DeclaredStreams;
+  decide(
+    models: ModelLoader,
+    event: StoredEvent & Body,
+    context: CallContext,
+  ): Promise<Result<readonly NewEvent[], DomainError>>;
 }
 
 /**
@@ -49,12 +86,14 @@ export interface Handler<C extends Command, E extends DomainError & JsonObject> 
  *   does not run again, even if it would now decide differently.
  *
  * Events are appended in the order the decision returned them, each to the
- * stream it names, at the version the stream was loaded at.
+ * stream it names, at the version the stream was loaded at. The handler's
+ * policies then run on them, and their events are appended after: see
+ * {@link Policy}.
  *
- * Throws, as bugs in the handler: a load of a stream not declared as read, an
- * event for a stream not declared as written or not loaded, an event that
- * does not carry the command's id, and a command id already used by a command
- * of another name.
+ * Throws, as bugs in the handler or a policy: a load of a stream not declared
+ * as read, an event for a stream not declared as written or not loaded, an
+ * event that does not carry the command's id, a policy's refusal, and a
+ * command id already used by a command of another name.
  */
 export function handle<C extends Command, E extends DomainError & JsonObject>(
   storage: Storage,
@@ -71,7 +110,7 @@ export function handle<C extends Command, E extends DomainError & JsonObject>(
     // returned now is what a retry returns, and an error a retry could not
     // read is never stored.
     const result = decided.ok
-      ? ok(await streams.append(decided.value, { command, context }))
+      ? ok(await appendAndFollow(tx, { handler, command, context, streams, events: decided.value }))
       : err(parseError(handler, decided.error, "returned"));
     await recordOutcome(tx, {
       commandId: command.commandId,
@@ -81,6 +120,51 @@ export function handle<C extends Command, E extends DomainError & JsonObject>(
     });
     return result;
   });
+}
+
+/** Appends a decision's events, then runs the handler's policies on them and appends theirs. */
+async function appendAndFollow<C extends Command, E extends DomainError & JsonObject>(
+  tx: StorageTransaction,
+  decided: {
+    readonly handler: Handler<C, E>;
+    readonly command: C;
+    readonly context: CallContext;
+    readonly streams: StreamAccess;
+    readonly events: readonly NewEvent[];
+  },
+): Promise<readonly StoredEvent[]> {
+  const { handler, command, context } = decided;
+  const appended = await decided.streams.append(decided.events, { command, context });
+  const followed: StoredEvent[] = [];
+  for (const event of appended) {
+    for (const policy of handler.policies ?? []) {
+      followed.push(...(await follow(tx, { policy, event, command, context })));
+    }
+  }
+  return [...appended, ...followed];
+}
+
+/** One policy on one event: nothing for an event of another model, else what the policy decides, appended. */
+async function follow(
+  tx: StorageTransaction,
+  cause: {
+    readonly policy: Policy;
+    readonly event: StoredEvent;
+    readonly command: Command;
+    readonly context: CallContext;
+  },
+): Promise<readonly StoredEvent[]> {
+  const { policy, command, context } = cause;
+  if (cause.event.stream.kind !== policy.source.streamKind) return [];
+  const event = parseEvent(policy.source, cause.event);
+  const streams = new StreamAccess(tx, `Policy ${policy.name}`, policy.streams(event));
+  const decided = await policy.decide(streams, event, context);
+  if (!decided.ok) {
+    throw new Error(
+      `Policy ${policy.name} was refused ${decided.error.code} on ${event.type} in ${describe(event.stream)}`,
+    );
+  }
+  return streams.append(decided.value, { command, context });
 }
 
 /**
