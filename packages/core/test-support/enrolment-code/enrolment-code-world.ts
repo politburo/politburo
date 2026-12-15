@@ -1,0 +1,145 @@
+import type {
+  EnrolmentCode,
+  EnrolmentCodeError,
+  EnrolmentCodeId,
+  EnrolmentCodeInvalid,
+  IssuedEnrolmentCode,
+  IssueEnrolmentCode,
+} from "../../src/enrolment-code/enrolment-code.ts";
+import type { NewEvent, StoredEvent } from "../../src/event/event.ts";
+import type { CallContext } from "../../src/handler/call-context.ts";
+import type { Loaded } from "../../src/model/model.ts";
+import type { PositionCreated } from "../../src/position/position.ts";
+import type { Result } from "../../src/result/result.ts";
+import type { SqlValue } from "../../src/storage/storage.ts";
+import { instant } from "../../src/time/time.ts";
+import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../../src/topology-document/topology-names.ts";
+import { FakeSecrets } from "../fake-secrets.ts";
+import { createHarness } from "../harness.ts";
+import { command, GIVEN_AT, made } from "../topology/topology-world.ts";
+
+// Given events, when a code is issued or checked, then the result, the log
+// and every table. Each step is its own call through the harness, so the core
+// is loaded afresh each time, and the key is fetched from the host's secrets
+// on every call, as a hibernated object would have to.
+
+type Core = typeof import("../../src/index.ts");
+
+/** The credential key the world's host holds unless told otherwise: 32 bytes. */
+export const KEY = "a-credential-key-of-32-bytes-ok!";
+
+export interface EnrolmentCodeWorld {
+  /** Appends events to their streams, recorded at `GIVEN_AT`, as if earlier commands had decided them. */
+  given(...events: readonly NewEvent[]): Promise<void>;
+  /** Appends events to their streams, recorded at the time given. */
+  record(events: readonly NewEvent[], recordedAt: StoredEvent["recordedAt"]): Promise<void>;
+  /** Issues one code through the core's own operation. */
+  issue(command: IssueEnrolmentCode, context: CallContext): Promise<Result<IssuedEnrolmentCode, EnrolmentCodeError>>;
+  /** Checks a presented code text through the core's own function. */
+  check(text: string): Promise<Result<EnrolmentCodeId, EnrolmentCodeInvalid>>;
+  /** Loads one code through the shared load function. */
+  load(id: EnrolmentCodeId): Promise<Loaded<EnrolmentCode>>;
+  /** The whole log, in log order. */
+  log(): Promise<readonly StoredEvent[]>;
+  /** Every value in every table of the workspace's database, as a copy of it would hold them. */
+  everyValue(): Promise<readonly SqlValue[]>;
+  dispose(): void;
+}
+
+/** A world whose host holds `secrets`: by default, the key {@link KEY} under the name the core asks for. */
+export function enrolmentCodeWorld(
+  secrets: ReadonlyMap<string, string> = new Map([["credential_key", KEY]]),
+): EnrolmentCodeWorld {
+  const harness = createHarness({ secrets: new FakeSecrets(secrets) });
+  const core = (): Promise<Core> => import("../../src/index.ts");
+
+  function call<T>(run: (loaded: Core, host: Parameters<Core["issueEnrolmentCode"]>[0]) => Promise<T>): Promise<T> {
+    return harness.call(core, async (loaded, host) => {
+      await loaded.openEventStore(host.storage, { at: GIVEN_AT });
+      return run(loaded, host);
+    });
+  }
+
+  async function record(events: readonly NewEvent[], recordedAt: StoredEvent["recordedAt"]): Promise<void> {
+    await call(async (loaded, { storage }) => {
+      await storage.transaction(async (tx) => {
+        for (const event of events) {
+          const version = (await loaded.readStream(tx, event.stream)).length;
+          const appended = await loaded.appendEvents(tx, {
+            stream: event.stream,
+            expectedVersion: version,
+            recordedAt,
+            events: [event],
+          });
+          if (!appended.ok) throw new Error(`Given events did not append: ${appended.error.code}`);
+        }
+      });
+    });
+  }
+
+  return {
+    given: (...events) => record(events, GIVEN_AT),
+    record,
+    issue: (command, context) => call((loaded, host) => loaded.issueEnrolmentCode(host, { command, context })),
+    check: (text) => call((loaded, host) => loaded.checkEnrolmentCode(host, new loaded.Secret(text))),
+    load: (id) => call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.EnrolmentCode, id))),
+    log: () =>
+      call((loaded, { storage }) =>
+        storage.transaction(async (tx) => {
+          // Page by page, so no length of log is cut short.
+          const all: StoredEvent[] = [];
+          for (;;) {
+            const page = await loaded.readLog(tx, { after: all.at(-1)?.sequence ?? 0, limit: 100 });
+            if (page.length === 0) return all;
+            all.push(...page);
+          }
+        }),
+      ),
+    everyValue: () =>
+      call((_loaded, { storage }) =>
+        storage.transaction(async (tx) => {
+          const tables = await tx.query("SELECT name FROM sqlite_schema WHERE type = 'table'", []);
+          const values: SqlValue[] = [];
+          for (const { name } of tables) {
+            if (typeof name !== "string") throw new Error("A table without a name");
+            for (const row of await tx.query(`SELECT * FROM "${name.replaceAll('"', '""')}"`, [])) {
+              values.push(...Object.values(row));
+            }
+          }
+          return values;
+        }),
+      ),
+    dispose: () => harness.dispose(),
+  };
+}
+
+/** A call context at a time, whose new ids are `code-1`, `code-2` and so on. */
+export function issuingAt(milliseconds: number): CallContext {
+  let issued = 0;
+  return {
+    now: made(instant(milliseconds)),
+    newId: () => {
+      issued += 1;
+      return `code-${issued}`;
+    },
+  };
+}
+
+/** The PositionCreated an earlier apply would have recorded for `position`. */
+export function positionCreated(position: string): PositionCreated {
+  return {
+    type: "PositionCreated",
+    v: 1,
+    stream: { kind: "position", id: position },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(500)),
+    commandId: command("apply"),
+    payload: {
+      topology: made(topologyName("build")),
+      topologyVersion: 1,
+      key: made(parsePositionKey("payments/lead")),
+      team: made(parseTeamPath("payments")),
+      role: made(roleName("lead")),
+    },
+  };
+}

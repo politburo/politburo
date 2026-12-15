@@ -1,4 +1,27 @@
 export type { Brand } from "./brand/brand.ts";
+export { CREDENTIAL_KEY_MIN_BYTES, CREDENTIAL_KEY_NAME } from "./credential/credential.ts";
+export {
+  ENROLMENT_CODE_LIFETIME_DEFAULT,
+  ENROLMENT_CODE_LIFETIME_MAX,
+  ENROLMENT_CODE_LIFETIME_MIN,
+  EnrolmentCode,
+  type EnrolmentCodeError,
+  type EnrolmentCodeEvent,
+  type EnrolmentCodeId,
+  type EnrolmentCodeInvalid,
+  type EnrolmentCodeIssued,
+  type EnrolmentCodeIssuedPayload,
+  type EnrolmentCodeState,
+  enrolmentCodeId,
+  type IssuedEnrolmentCode,
+  type IssueEnrolmentCode,
+  type Issuer,
+} from "./enrolment-code/enrolment-code.ts";
+export {
+  checkEnrolmentCode,
+  type EnrolmentHost,
+  issueEnrolmentCode,
+} from "./enrolment-code/enrolment-code-handlers.ts";
 export {
   type AssertedBy,
   type CommandId,
