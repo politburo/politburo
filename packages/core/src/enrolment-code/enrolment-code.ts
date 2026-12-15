@@ -184,6 +184,8 @@ export class EnrolmentCode {
       case "absent":
         return err({ code: "position_unknown" });
       case "created":
+      case "bound":
+        // A bound position takes a code too: its redemption replaces the session.
         break;
       default:
         return unreachable(position.state);

@@ -5,18 +5,26 @@ import {
   type RedeemError,
   redeemError,
 } from "../enrolment-code/enrolment-code.ts";
+import { bindSession } from "../enrolment-code/enrolment-code-policies.ts";
 import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
+import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
-import { parseEvent } from "../model/model.ts";
+import { load, parseEvent } from "../model/model.ts";
+import { Position } from "../position/position.ts";
+import { signSessionToken } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { Secret } from "../secret/secret.ts";
+import type { PositionKey, RoleName, TeamPath } from "../topology-document/topology-names.ts";
 
 // A session presents an enrolment code and comes to hold its position. The
-// text is checked against the host's credential key first, then the command
-// redeems the code through `handle`.
+// text is checked against the host's credential key first. The command then
+// redeems the code through `handle`, and the code's policy binds the session
+// to the position in the same transaction. The session token is computed
+// from the stored binding afterwards, so it is never stored, and a retry
+// computes the same token again.
 
 /** What report-in needs of the host: its storage, and the secrets that hold the credential key. */
 export type ReportInHost = Pick<Host, "storage" | "secrets">;
@@ -26,13 +34,22 @@ export type ReportIn = Command & { readonly code: Secret<string> };
 
 export type ReportInError = RedeemError;
 
-/** What a session that reported in learns. */
+/** What a session that reported in learns: the position it now holds, and the token to act for it with. */
 export type ReportedIn = {
-  /** The position the session now holds. */
   readonly position: PositionId;
+  readonly key: PositionKey;
+  readonly team: TeamPath;
+  readonly role: RoleName;
+  /** The generation of this session's binding, which its token carries. */
+  readonly generation: number;
+  /**
+   * The session token: give it to the session that reported in, and nowhere
+   * else. It works until the position's next binding.
+   */
+  readonly token: Secret<string>;
 };
 
-/** Thin: the code decides its redemption. */
+/** Thin: the code decides its redemption, and the policy has the position bind the session. */
 const reportInHandler: Handler<RedeemEnrolmentCode, RedeemError> = {
   name: "ReportIn",
   error: redeemError,
@@ -44,17 +61,21 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemError> = {
     const { model: code } = await models.load(EnrolmentCode, command.code);
     return code.redeem(command, context);
   },
+  policies: [bindSession],
 };
 
 /**
- * Redeems the presented enrolment code. A text that is not one this workspace
- * issued is `enrolment_code_invalid` before anything is handled, so nothing is
- * stored for it; a code used or expired is refused by the code itself.
+ * Redeems the presented enrolment code and binds the session to the code's
+ * position, replacing any session bound before; returns the position and a
+ * session token for the new binding. A text that is not one this workspace
+ * issued is `enrolment_code_invalid` before anything is handled, so nothing
+ * is stored for it; a code used or expired is refused by the code itself.
  *
- * A retry of the same command id with the same code returns the same answer
- * and appends nothing. A retry with another code throws: the stored outcome
- * belongs to the code first presented, and is never given to a caller who
- * presents a different one.
+ * A retry of the same command id with the same code returns the same answer,
+ * token included, and appends nothing. If the position was bound again in
+ * between, that token no longer works. A retry with another code throws: the
+ * stored outcome belongs to the code first presented, and its token is never
+ * given to a caller who presents a different one.
  *
  * Throws, storing nothing, when the host holds no usable credential key: see
  * {@link CredentialKey.fetch}.
@@ -64,6 +85,7 @@ export async function reportIn(
   call: { readonly command: ReportIn; readonly context: CallContext },
 ): Promise<Result<ReportedIn, ReportInError>> {
   const { command, context } = call;
+  // Fetched first, so a host with no key never binds a session nobody could be given a token for.
   const key = await CredentialKey.fetch(host.secrets);
   const code = await key.verify({ kind: "enrolment_code", text: command.code, subject: enrolmentCodeId });
   if (!code.ok) return err({ code: "enrolment_code_invalid" });
@@ -73,18 +95,45 @@ export async function reportIn(
     context,
   });
   if (!handled.ok) return handled;
-  const [stored, ...rest] = handled.value;
-  if (stored === undefined || rest.length > 0 || stored.stream.kind !== EnrolmentCode.streamKind) {
-    throw new Error("ReportIn stored an outcome other than one EnrolmentCodeRedeemed");
-  }
-  const redeemed = parseEvent(EnrolmentCode, stored);
-  if (redeemed.type !== "EnrolmentCodeRedeemed") {
-    throw new Error(`ReportIn stored ${redeemed.type} where EnrolmentCodeRedeemed belongs`);
-  }
-  if (redeemed.stream.id !== code.value) {
+  const { position, generation, ...redeemed } = outcome(handled.value);
+  if (redeemed.code !== code.value) {
     throw new Error(
-      `Command id ${command.commandId} redeemed enrolment code ${redeemed.stream.id}, and was sent again with code ${code.value}`,
+      `Command id ${command.commandId} redeemed enrolment code ${redeemed.code}, and was sent again with code ${code.value}`,
     );
   }
-  return ok({ position: redeemed.payload.position });
+  const { model } = await host.storage.transaction((tx) => load(tx, Position, position));
+  // This binding, or a later one: either way the position was created and is bound.
+  if (model.state.status !== "bound") {
+    throw new Error(`Position ${position} is ${model.state.status} after a session was bound to it`);
+  }
+  const token = await signSessionToken(key, { position, generation });
+  return ok({ position, key: model.state.key, team: model.state.team, role: model.state.role, generation, token });
+}
+
+/**
+ * What a report-in's stored outcome records: the code it redeemed, then the
+ * position its policy bound and the generation. Anything else is a bug.
+ */
+function outcome(stored: readonly StoredEvent[]): {
+  readonly code: string;
+  readonly position: PositionId;
+  readonly generation: number;
+} {
+  const [first, second, ...rest] = stored;
+  if (
+    first?.stream.kind !== EnrolmentCode.streamKind ||
+    second?.stream.kind !== Position.streamKind ||
+    rest.length > 0
+  ) {
+    throw new Error("ReportIn stored an outcome other than one EnrolmentCodeRedeemed and one SessionBound");
+  }
+  const redeemed = parseEvent(EnrolmentCode, first);
+  const bound = parseEvent(Position, second);
+  if (redeemed.type !== "EnrolmentCodeRedeemed" || bound.type !== "SessionBound") {
+    throw new Error(`ReportIn stored ${redeemed.type} and ${bound.type}, not EnrolmentCodeRedeemed and SessionBound`);
+  }
+  if (bound.stream.id !== redeemed.payload.position) {
+    throw new Error(`ReportIn bound position ${bound.stream.id} for a code issued for ${redeemed.payload.position}`);
+  }
+  return { code: redeemed.stream.id, position: redeemed.payload.position, generation: bound.payload.generation };
 }

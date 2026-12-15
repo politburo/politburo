@@ -9,7 +9,9 @@ import type { EnrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code
 import type { CommandId, NewEvent, StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
 import type { Loaded } from "../../src/model/model.ts";
-import type { PositionCreated } from "../../src/position/position.ts";
+import type { Position, PositionCreated } from "../../src/position/position.ts";
+import type { SessionToken, SessionTokenInvalid } from "../../src/position/session-token.ts";
+import type { PositionId } from "../../src/position-id/position-id.ts";
 import type { ReportedIn, ReportInError } from "../../src/report-in/report-in.ts";
 import type { Result } from "../../src/result/result.ts";
 import type { SqlValue } from "../../src/storage/storage.ts";
@@ -19,10 +21,11 @@ import { FakeSecrets } from "../fake-secrets.ts";
 import { createHarness } from "../harness.ts";
 import { command, GIVEN_AT, made } from "../topology/topology-world.ts";
 
-// Given events, when a code is issued, checked or redeemed by a report-in,
-// then the result, the log and every table. Each step is its own call through the harness, so the core
-// is loaded afresh each time, and the key is fetched from the host's secrets
-// on every call, as a hibernated object would have to.
+// Given events, when a code is issued, checked or redeemed by a report-in, or
+// a session token is authenticated, then the result, the log and every table.
+// Each step is its own call through the harness, so the core is loaded afresh
+// each time, and the key is fetched from the host's secrets on every call, as
+// a hibernated object would have to.
 
 type Core = typeof import("../../src/index.ts");
 
@@ -43,8 +46,12 @@ export interface EnrolmentCodeWorld {
     command: { readonly commandId: CommandId; readonly code: string },
     context: CallContext,
   ): Promise<Result<ReportedIn, ReportInError>>;
+  /** Authenticates a presented session token through the core's own function. */
+  authenticate(text: string): Promise<Result<SessionToken, SessionTokenInvalid>>;
   /** Loads one code through the shared load function. */
   load(id: EnrolmentCodeId): Promise<Loaded<EnrolmentCode>>;
+  /** Loads one position through the shared load function. */
+  loadPosition(id: PositionId): Promise<Loaded<Position>>;
   /** The whole log, in log order. */
   log(): Promise<readonly StoredEvent[]>;
   /** Every value in every table of the workspace's database, as a copy of it would hold them. */
@@ -90,7 +97,10 @@ export function enrolmentCodeWorld(
     check: (text) => call((loaded, host) => loaded.checkEnrolmentCode(host, new loaded.Secret(text))),
     reportIn: ({ commandId, code }, context) =>
       call((loaded, host) => loaded.reportIn(host, { command: { commandId, code: new loaded.Secret(code) }, context })),
+    authenticate: (text) => call((loaded, host) => loaded.authenticateSessionToken(host, new loaded.Secret(text))),
     load: (id) => call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.EnrolmentCode, id))),
+    loadPosition: (id) =>
+      call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.Position, id))),
     log: () =>
       call((loaded, { storage }) =>
         storage.transaction(async (tx) => {

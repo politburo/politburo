@@ -82,10 +82,140 @@ describe("reporting in with an issued code", () => {
     expect(loaded.version).toBe(2);
   });
 
-  it("returns the position the session now holds", async () => {
+  it("binds the session after the redemption, in the same command: SessionBound, generation 1, with the code", async () => {
     const result = await reportIn(text, 6_000);
 
-    expect(result.ok && result.value.position).toBe("position-1");
+    const bound = {
+      type: "SessionBound",
+      v: 1,
+      stream: { kind: "position", id: "position-1" },
+      streamVersion: 2,
+      sequence: 4,
+      assertedBy: { kind: "control_plane" },
+      occurredAt: 6_000,
+      recordedAt: 6_000,
+      commandId: "report",
+      payload: { generation: 1, enrolmentCode: "code-issue" },
+    };
+    expect((await world.log()).slice(3)).toEqual([bound]);
+    expect(result.ok).toBe(true);
+  });
+
+  it("leaves the position bound to the session, keeping what its creation recorded", async () => {
+    await reportIn(text, 6_000);
+
+    const loaded = await world.loadPosition(made(positionId("position-1")));
+    expect(loaded.model.state).toEqual({
+      status: "bound",
+      topology: "build",
+      topologyVersion: 1,
+      key: "payments/lead",
+      team: "payments",
+      role: "lead",
+      session: { generation: 1, enrolmentCode: "code-issue" },
+    });
+  });
+
+  it("returns the position's id, key, team, role and generation, and a session token", async () => {
+    const result = await reportIn(text, 6_000);
+
+    if (!result.ok) throw new Error(`Expected a report-in, got ${result.error.code}`);
+    const { token, ...rest } = result.value;
+    expect(rest).toEqual({
+      position: "position-1",
+      key: "payments/lead",
+      team: "payments",
+      role: "lead",
+      generation: 1,
+    });
+    expect(String(token)).toBe("redacted");
+  });
+
+  it("gives as the token the position's id, the generation and an HMAC over both as a session token", async () => {
+    const result = await reportIn(text, 6_000);
+
+    if (!result.ok) throw new Error(`Expected a report-in, got ${result.error.code}`);
+    const key = await CredentialKey.fetch(new FakeSecrets(new Map([[CREDENTIAL_KEY_NAME, KEY]])));
+    const expected = (await key.sign("session_token", "position-1.1")).reveal();
+    expect(result.value.token.reveal()).toMatch(/^position-1\.1\.[0-9a-f]{64}$/);
+    expect(result.value.token.reveal()).toBe(expected);
+    // Not the enrolment code's code over the same subject: the kind is covered.
+    expect(result.value.token.reveal()).not.toBe((await key.sign("enrolment_code", "position-1.1")).reveal());
+  });
+
+  it("stores no token, and no part of its code, in any table", async () => {
+    const result = await reportIn(text, 6_000);
+
+    if (!result.ok) throw new Error(`Expected a report-in, got ${result.error.code}`);
+    const token = result.value.token.reveal();
+    const code = token.slice(token.lastIndexOf(".") + 1);
+    const values = await world.everyValue();
+    // The search can find what it looks for: the binding's code id is stored, in the log.
+    expect(values.some((value) => typeof value === "string" && value.includes("code-issue"))).toBe(true);
+    for (const secret of [token, code, code.slice(0, 16), code.slice(-16)]) {
+      expect(values.filter((value) => typeof value === "string" && value.includes(secret))).toEqual([]);
+    }
+  });
+});
+
+describe("a second report-in for the same position", () => {
+  it("replaces the binding: SessionBound with generation 2 and the second code", async () => {
+    const second = await issue("again");
+    await reportIn(text, 6_000, "first");
+
+    const result = await reportIn(second, 7_000, "second");
+
+    expect(result.ok && result.value.generation).toBe(2);
+    const bindings = (await world.log()).filter((event) => event.type === "SessionBound");
+    expect(bindings.map((event) => event.payload)).toEqual([
+      { generation: 1, enrolmentCode: "code-issue" },
+      { generation: 2, enrolmentCode: "code-again" },
+    ]);
+    const { state } = (await world.loadPosition(made(positionId("position-1")))).model;
+    expect(state.status === "bound" && state.session).toEqual({ generation: 2, enrolmentCode: "code-again" });
+  });
+
+  it("gives a token of its own generation", async () => {
+    const second = await issue("again");
+    const first = await reportIn(text, 6_000, "first");
+
+    const again = await reportIn(second, 7_000, "second");
+
+    if (!first.ok || !again.ok) throw new Error("Expected both report-ins to bind");
+    expect(again.value.token.reveal()).toMatch(/^position-1\.2\./);
+    expect(again.value.token.reveal()).not.toBe(first.value.token.reveal());
+  });
+});
+
+describe("a code issued for a position whose stream holds nothing", () => {
+  it("throws, keeping nothing of the report-in: the position refuses the binding, which only a bug allows", async () => {
+    const each = enrolmentCodeWorld();
+    try {
+      const orphan: EnrolmentCodeIssued = {
+        type: "EnrolmentCodeIssued",
+        v: 1,
+        stream: { kind: "enrolment-code", id: "code-1" },
+        assertedBy: { kind: "person", id: "ada" },
+        occurredAt: made(instant(800)),
+        commandId: command("earlier"),
+        payload: {
+          position: made(positionId("position-9")),
+          expiresAt: made(instant(800 + HOUR)),
+          issuedBy: { kind: "person", id: "ada" },
+        },
+      };
+      await each.given(orphan);
+      const key = await CredentialKey.fetch(new FakeSecrets(new Map([[CREDENTIAL_KEY_NAME, KEY]])));
+      const code = (await key.sign("enrolment_code", "code-1")).reveal();
+
+      await expect(each.reportIn({ commandId: command("report"), code }, noNewIds(900))).rejects.toThrow(
+        /Policy BindSession was refused position_unknown on EnrolmentCodeRedeemed in enrolment-code\/code-1/,
+      );
+      expect(await each.log()).toHaveLength(1);
+      expect(await each.everyValue()).not.toContain("report");
+    } finally {
+      each.dispose();
+    }
   });
 });
 
@@ -131,7 +261,12 @@ describe("a code already redeemed", () => {
     const again = await reportIn(text, 7_000, "second");
 
     expect(again).toEqual({ ok: false, error: { code: "enrolment_code_used" } });
-    expect((await world.log()).filter((event) => event.type === "EnrolmentCodeRedeemed")).toHaveLength(1);
+    expect((await world.log()).map((event) => event.type)).toEqual([
+      "PositionCreated",
+      "EnrolmentCodeIssued",
+      "EnrolmentCodeRedeemed",
+      "SessionBound",
+    ]);
   });
 
   it("is told it was used, not that it expired, once it is both", async () => {
@@ -162,13 +297,18 @@ describe("the expiry of a code", () => {
 });
 
 describe("retrying a report-in", () => {
-  it("gives the same answer with the same command id and code, and appends nothing, even past the expiry", async () => {
+  it("gives the same answer and token with the same command id and code, binding nothing again, even past the expiry", async () => {
     const first = await reportIn(text, 6_000);
 
     const again = await reportIn(text, EXPIRES_AT + 1);
 
-    expect(again).toEqual(first);
-    expect(await world.log()).toHaveLength(3);
+    if (!first.ok || !again.ok) throw new Error("Expected both to give an answer");
+    // A Secret's value is private, so toEqual alone would call two different tokens equal.
+    expect({ ...again.value, token: again.value.token.reveal() }).toEqual({
+      ...first.value,
+      token: first.value.token.reveal(),
+    });
+    expect(await world.log()).toHaveLength(4);
   });
 
   it("throws when the same command id comes with another code, giving nothing of the first", async () => {

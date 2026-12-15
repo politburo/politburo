@@ -59,6 +59,7 @@ export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./jso
 export { type EventBody, type Loaded, load, type ModelClass } from "./model/model.ts";
 export { type Notify, silentNotify } from "./notify/notify.ts";
 export {
+  type BindSession,
   type CreatePosition,
   Position,
   type PositionCreated,
@@ -66,7 +67,15 @@ export {
   type PositionError,
   type PositionEvent,
   type PositionState,
+  type SessionBound,
+  type SessionBoundPayload,
 } from "./position/position.ts";
+export {
+  authenticateSessionToken,
+  type SessionToken,
+  type SessionTokenHost,
+  type SessionTokenInvalid,
+} from "./position/session-token.ts";
 export { type PositionId, positionId } from "./position-id/position-id.ts";
 export {
   type ReportedIn,

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { type EnrolmentCodeId, enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
@@ -17,7 +18,10 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // A seat in a topology, in a stream of its own whose id is the position's id.
 // The apply that first names its key opens the stream, through a policy, and
 // the event repeats what the position needs from that apply, so the position
-// never reads the topology's stream.
+// never reads the topology's stream. A session comes to hold the position by
+// redeeming an enrolment code, which binds it, through another policy, with
+// the next generation number. A later binding replaces it, and the session
+// token of an earlier generation stops working.
 
 export type PositionCreatedPayload = {
   /** The topology whose apply created the position. */
@@ -32,7 +36,21 @@ export type PositionCreatedPayload = {
 
 /** Asserted by the control plane: creating a position is its own decision about its own records. */
 export type PositionCreated = NewEvent<"PositionCreated", 1, PositionCreatedPayload>;
-export type PositionEvent = PositionCreated;
+
+export type SessionBoundPayload = {
+  /** 1 for the position's first session, then one more for each binding: it tells a current session token from an earlier one. */
+  readonly generation: number;
+  /** The enrolment code whose redemption bound the session. */
+  readonly enrolmentCode: EnrolmentCodeId;
+};
+
+/**
+ * Asserted by the control plane: binding a session is its own decision about
+ * its own records. It claims nothing about whether the session it replaces
+ * has stopped.
+ */
+export type SessionBound = NewEvent<"SessionBound", 1, SessionBoundPayload>;
+export type PositionEvent = PositionCreated | SessionBound;
 
 const positionEvents = z.discriminatedUnion("type", [
   z.strictObject({
@@ -46,17 +64,45 @@ const positionEvents = z.discriminatedUnion("type", [
       role: storedRoleName,
     }),
   }),
+  z.strictObject({
+    type: z.literal("SessionBound"),
+    v: z.literal(1),
+    payload: z.strictObject({
+      generation: z.int().min(1),
+      enrolmentCode: z.string().transform((input, context) => {
+        const made = enrolmentCodeId(input);
+        if (made.ok) return made.value;
+        context.issues.push({ code: "custom", input, message: made.error.code });
+        return z.NEVER;
+      }),
+    }),
+  }),
 ]);
 
-/** Each status carries only what exists in it: a position not created has no key. */
-export type PositionState = { readonly status: "absent" } | ({ readonly status: "created" } & PositionCreatedPayload);
+/**
+ * Each status carries only what exists in it: a position not created has no
+ * key, and one with no session bound has no generation. A bound position
+ * holds one session, the latest bound; the state has room for no other.
+ */
+export type PositionState =
+  | { readonly status: "absent" }
+  | ({ readonly status: "created" } & PositionCreatedPayload)
+  | ({ readonly status: "bound" } & PositionCreatedPayload & { readonly session: SessionBoundPayload });
 
 export type PositionError =
   /** The position's stream is already open. Only a policy creates positions, so this is a bug where it is seen. */
-  { readonly code: "position_already_created" };
+  | { readonly code: "position_already_created" }
+  /**
+   * The position was never created. Only a policy binds sessions, for a code
+   * issued for a created position, so this too is a bug where it is seen.
+   */
+  | { readonly code: "position_unknown" };
 
 /** Create the position `position` for the apply that names it. Issued by the topology's policy, never by a caller. */
 export type CreatePosition = Command & { readonly position: PositionId } & PositionCreatedPayload;
+
+/** Bind a session to `position` for the redemption of `enrolmentCode`. Issued by the enrolment code's policy, never by a caller. */
+export type BindSession = Command & { readonly position: PositionId; readonly enrolmentCode: EnrolmentCodeId };
 
 type Decision = Result<readonly PositionEvent[], PositionError>;
 
@@ -83,6 +129,7 @@ export class Position {
       case "absent":
         break;
       case "created":
+      case "bound":
         return err({ code: "position_already_created" });
       default:
         return unreachable(this.state);
@@ -115,19 +162,97 @@ export class Position {
     ]);
   }
 
-  // Never refuses an event: the decision above already did. An event that
+  /**
+   * Bind a session, replacing any bound before it. The first binding is
+   * generation 1 and each later one the next number, so the session tokens of
+   * every earlier binding stop working: see {@link Position.admits}.
+   */
+  bind(command: BindSession, context: CallContext): Decision {
+    switch (this.state.status) {
+      case "absent":
+        return err({ code: "position_unknown" });
+      case "created":
+      case "bound":
+        break;
+      default:
+        return unreachable(this.state);
+    }
+    const payload: SessionBoundPayload = {
+      generation: nextGeneration(this.state),
+      enrolmentCode: command.enrolmentCode,
+    };
+    // Read back as a load will read it, so an event the model could not load
+    // is never appended: that would make every later load of the stream throw.
+    const readBack = Position.events.safeParse({ type: "SessionBound", v: 1, payload });
+    if (!readBack.success) {
+      throw new Error(`BindSession decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
+    }
+    return ok([
+      {
+        type: "SessionBound",
+        v: 1,
+        stream: Position.stream(command.position),
+        assertedBy: { kind: "control_plane" },
+        occurredAt: context.now,
+        commandId: command.commandId,
+        payload,
+      },
+    ]);
+  }
+
+  /**
+   * Whether a session token of `generation` speaks for this position: only
+   * while a session is bound, and only for the generation of the latest
+   * binding, so one session holds the position at a time.
+   */
+  admits(generation: number): boolean {
+    switch (this.state.status) {
+      case "absent":
+      case "created":
+        return false;
+      case "bound":
+        return this.state.session.generation === generation;
+      default:
+        return unreachable(this.state);
+    }
+  }
+
+  // Never refuses an event: the decisions above already did. An event that
   // cannot follow the state is a bug or corruption, so it throws.
   #evolve(event: StoredEvent<PositionEvent>): Position {
+    const at = `in position/${event.stream.id} at stream version ${event.streamVersion}`;
     switch (event.type) {
       case "PositionCreated":
         if (this.state.status !== "absent") {
-          throw new Error(
-            `PositionCreated cannot follow a position that is ${this.state.status}, in position/${event.stream.id} at stream version ${event.streamVersion}`,
-          );
+          throw new Error(`PositionCreated cannot follow a position that is ${this.state.status}, ${at}`);
         }
         return new Position({ status: "created", ...event.payload });
+      case "SessionBound": {
+        if (this.state.status === "absent") {
+          throw new Error(`SessionBound cannot follow a position that is absent, ${at}`);
+        }
+        const next = nextGeneration(this.state);
+        if (event.payload.generation !== next) {
+          throw new Error(`SessionBound gives generation ${event.payload.generation} where ${next} is next, ${at}`);
+        }
+        const { topology, topologyVersion, key, team, role } = this.state;
+        return new Position({
+          status: "bound",
+          topology,
+          topologyVersion,
+          key,
+          team,
+          role,
+          session: event.payload,
+        });
+      }
       default:
-        return unreachable(event.type);
+        return unreachable(event);
     }
   }
+}
+
+/** The generation the next binding takes: 1 for a position never bound, else one past the bound session's. */
+function nextGeneration(state: Exclude<PositionState, { readonly status: "absent" }>): number {
+  return state.status === "bound" ? state.session.generation + 1 : 1;
 }

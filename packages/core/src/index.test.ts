@@ -20,6 +20,7 @@ const VALUES = [
   "addDuration",
   "appendEvents",
   "applyTopology",
+  "authenticateSessionToken",
   "checkEnrolmentCode",
   "commandId",
   "duration",
