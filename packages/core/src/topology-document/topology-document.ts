@@ -4,6 +4,8 @@ import { err, ok, type Result } from "../result/result.ts";
 import {
   type PositionKey,
   type PositionName,
+  parsePositionKey,
+  parseTeamPath,
   positionKey,
   positionName,
   positionSegments,
@@ -224,6 +226,81 @@ export const topologyFile: z.ZodType<TopologyFile> = z.strictObject({
   topology: idValue(topologyName),
   teams: z.record(z.string(), teamFile),
   roles: z.record(z.string(), roleFile).optional(),
+});
+
+// Every issue code, so a stored `topology_invalid` parses back. A record over
+// the union, so the compiler refuses it when a code is missing.
+const ISSUE_CODES: Readonly<Record<TopologyIssueCode, TopologyIssueCode>> = {
+  not_object: "not_object",
+  not_list: "not_list",
+  not_string: "not_string",
+  not_integer: "not_integer",
+  key_missing: "key_missing",
+  key_unknown: "key_unknown",
+  name_invalid: "name_invalid",
+  role_unknown: "role_unknown",
+  kind_unknown: "kind_unknown",
+  scope_unknown: "scope_unknown",
+  count_out_of_range: "count_out_of_range",
+  key_duplicate: "key_duplicate",
+  depth_exceeded: "depth_exceeded",
+  teams_too_many: "teams_too_many",
+  positions_too_many: "positions_too_many",
+  roles_too_many: "roles_too_many",
+  grants_too_many: "grants_too_many",
+  recipient_roles_out_of_range: "recipient_roles_out_of_range",
+};
+
+// The schemas below read back what the core itself recorded: a normalised
+// document in an event, or `topology_invalid` as a command's stored outcome.
+// They check shape and syntax, not the rules normalising enforced, and are
+// strict all the way down, so a key the core did not write fails the load.
+
+/** A string read back through one of the parsers in topology-names.ts, failing with its code. */
+function storedValue<T>(parse: (input: string) => Result<T, { readonly code: string }>): z.ZodType<T, string> {
+  return z.string().transform((input, context) => {
+    const made = parse(input);
+    if (made.ok) return made.value;
+    context.issues.push({ code: "custom", input, message: made.error.code });
+    return z.NEVER;
+  });
+}
+
+export const storedTopologyName: z.ZodType<TopologyName, string> = storedValue(topologyName);
+export const storedRoleName: z.ZodType<RoleName, string> = storedValue(roleName);
+export const storedTeamPath: z.ZodType<TeamPath, string> = storedValue(parseTeamPath);
+export const storedPositionKey: z.ZodType<PositionKey, string> = storedValue(parsePositionKey);
+
+const storedRoleGrant: z.ZodType<RoleGrant> = z.strictObject({
+  may: z.enum(GRANT_KINDS),
+  over: z.enum(GRANT_SCOPES),
+  to: z.array(storedRoleName).min(1).exactOptional(),
+});
+
+/** A normalised document as an event records it. */
+export const storedNormalisedTopology: z.ZodType<NormalisedTopology> = z.strictObject({
+  topology: storedTopologyName,
+  teams: z.array(z.strictObject({ path: storedTeamPath, parent: storedTeamPath.exactOptional() })),
+  positions: z.array(
+    z.strictObject({
+      key: storedPositionKey,
+      team: storedTeamPath,
+      name: storedValue(positionName),
+      role: storedRoleName,
+    }),
+  ),
+  roles: z.array(z.strictObject({ name: storedRoleName, grants: z.array(storedRoleGrant) })),
+});
+
+const storedIssue: z.ZodType<TopologyIssue> = z.strictObject({
+  code: z.enum(ISSUE_CODES),
+  path: z.array(z.union([z.string(), z.int().min(0)])),
+});
+
+/** `topology_invalid` as a command's outcome stores it. */
+export const storedTopologyInvalid: z.ZodType<TopologyInvalid> = z.strictObject({
+  code: z.literal("topology_invalid"),
+  issues: z.tuple([storedIssue], storedIssue),
 });
 
 /**

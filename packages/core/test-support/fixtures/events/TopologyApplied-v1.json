@@ -1,0 +1,232 @@
+{
+  "type": "TopologyApplied",
+  "v": 1,
+  "stream": {
+    "kind": "topology",
+    "id": "build"
+  },
+  "streamVersion": 1,
+  "sequence": 1,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1765756800000,
+  "recordedAt": 1765756800000,
+  "commandId": "apply",
+  "payload": {
+    "version": 1,
+    "document": {
+      "topology": "build",
+      "teams": [
+        {
+          "path": "payments"
+        },
+        {
+          "path": "payments/api",
+          "parent": "payments"
+        }
+      ],
+      "positions": [
+        {
+          "key": "payments/api/reviewer",
+          "team": "payments/api",
+          "name": "reviewer",
+          "role": "reviewer"
+        },
+        {
+          "key": "payments/lead",
+          "team": "payments",
+          "name": "lead",
+          "role": "lead"
+        },
+        {
+          "key": "payments/workers-1",
+          "team": "payments",
+          "name": "workers",
+          "role": "worker"
+        },
+        {
+          "key": "payments/workers-2",
+          "team": "payments",
+          "name": "workers",
+          "role": "worker"
+        }
+      ],
+      "roles": [
+        {
+          "name": "lead",
+          "grants": [
+            {
+              "may": "direct",
+              "over": "subtree"
+            },
+            {
+              "may": "message",
+              "over": "parent",
+              "to": [
+                "lead"
+              ]
+            },
+            {
+              "may": "message",
+              "over": "subtree"
+            },
+            {
+              "may": "read_threads",
+              "over": "subtree"
+            }
+          ]
+        },
+        {
+          "name": "reviewer",
+          "grants": [
+            {
+              "may": "message",
+              "over": "team",
+              "to": [
+                "lead"
+              ]
+            },
+            {
+              "may": "read_threads",
+              "over": "parent"
+            }
+          ]
+        },
+        {
+          "name": "worker",
+          "grants": [
+            {
+              "may": "message",
+              "over": "team",
+              "to": [
+                "lead"
+              ]
+            },
+            {
+              "may": "read_threads",
+              "over": "team"
+            }
+          ]
+        }
+      ]
+    },
+    "grants": [
+      {
+        "kind": "direct",
+        "holder": {
+          "role": "lead",
+          "team": "payments"
+        },
+        "scope": {
+          "teams": [
+            "payments",
+            "payments/api"
+          ]
+        }
+      },
+      {
+        "kind": "message",
+        "holder": {
+          "role": "lead",
+          "team": "payments"
+        },
+        "scope": {
+          "teams": [
+            "payments",
+            "payments/api"
+          ]
+        }
+      },
+      {
+        "kind": "read_threads",
+        "holder": {
+          "role": "lead",
+          "team": "payments"
+        },
+        "scope": {
+          "teams": [
+            "payments",
+            "payments/api"
+          ]
+        }
+      },
+      {
+        "kind": "message",
+        "holder": {
+          "role": "worker",
+          "team": "payments"
+        },
+        "scope": {
+          "teams": [
+            "payments"
+          ],
+          "roles": [
+            "lead"
+          ]
+        }
+      },
+      {
+        "kind": "read_threads",
+        "holder": {
+          "role": "worker",
+          "team": "payments"
+        },
+        "scope": {
+          "teams": [
+            "payments"
+          ]
+        }
+      },
+      {
+        "kind": "message",
+        "holder": {
+          "role": "reviewer",
+          "team": "payments/api"
+        },
+        "scope": {
+          "teams": [
+            "payments/api"
+          ],
+          "roles": [
+            "lead"
+          ]
+        }
+      },
+      {
+        "kind": "read_threads",
+        "holder": {
+          "role": "reviewer",
+          "team": "payments/api"
+        },
+        "scope": {
+          "teams": [
+            "payments"
+          ]
+        }
+      }
+    ],
+    "positions": [
+      {
+        "key": "payments/api/reviewer",
+        "id": "position-1"
+      },
+      {
+        "key": "payments/lead",
+        "id": "position-2"
+      },
+      {
+        "key": "payments/workers-1",
+        "id": "position-3"
+      },
+      {
+        "key": "payments/workers-2",
+        "id": "position-4"
+      }
+    ],
+    "appliedBy": {
+      "kind": "person",
+      "id": "ada"
+    }
+  }
+}

@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!**/pnpm-lock.yaml"]
+    "includes": ["**", "!**/pnpm-lock.yaml", "!packages/core/test-support/fixtures/events"]
   },
   "formatter": {
     "enabled": true,
@@ -148,7 +148,8 @@
               "options": {
                 "paths": {
                   "@politburo/host-cloudflare": "The core cannot see a host. The host depends on the core, never the reverse.",
-                  "@politburo/cli": "The core cannot see the CLI."
+                  "@politburo/cli": "The core cannot see the CLI.",
+                  "yaml": "The core never reads YAML; it takes the parsed document. Only its test support may use this development dependency."
                 },
                 "patterns": [
                   {
@@ -225,7 +226,8 @@
               "options": {
                 "paths": {
                   "@politburo/host-cloudflare": "The core cannot see a host. The host depends on the core, never the reverse.",
-                  "@politburo/cli": "The core cannot see the CLI."
+                  "@politburo/cli": "The core cannot see the CLI.",
+                  "yaml": "The core never reads YAML; it takes the parsed document. Only its test support may use this development dependency."
                 },
                 "patterns": [
                   {

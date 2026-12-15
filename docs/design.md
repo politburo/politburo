@@ -427,6 +427,10 @@ Two roles are built in and need no declaration. `lead` may direct, message and r
 
 Applying a topology records the grant set: for each role held in each team, one grant per grant of the role, with its scope resolved to team paths. A grant that reaches no team, such as the root lead's grant over `parent`, is left out. The set is keyed by role and team, never by position, and the authority check reads only this recorded set.
 
+An apply is one event, `TopologyApplied`, in the topology's own stream, whose id is the topology's name. The control plane asserts it. It records the version the apply made, the normalised document, the grant set, a new id for each position key, in the document's order of keys, and the person who applied it. The ids come from the call context when the apply is decided, so replay reads them and never makes new ones. The command names the topology it applies and the version it expects to replace, 0 for a first apply. A document that names another topology is refused, so a caller allowed to apply one topology cannot reach another through the document's own name. Until plan and re-apply are built, only a first apply is accepted: a stale base is `topology_version_conflict`, carrying the current version, and a current base of 1 or more is `topology_reapply_not_supported`. Creating the positions an apply names is the Position model's policy, which reads the key-to-id map from the event.
+
+This project's own topology is `topology/build.yaml`. The core's test support applies it, reading the YAML with a parser that is a development dependency of the core and that lint bans from the core's source.
+
 Five rules govern the file.
 
 - **Credentials are named, never included.** An admin registers each provider account out of band and states which topologies may use it. Without that binding, anyone who can edit the `build` file could start sessions on a production account.
@@ -636,7 +640,7 @@ Decided 11 Dec 2026. Each workspace keeps an append-only log of events, and that
 The design makes this cheap. One writer per workspace gives events a single order with no conflicts. One SQLite database lets the state tables be updated in the same transaction as the event, so reads are never stale.
 
 - **Decisions are pure functions that return events.** A command handler loads the events for the things a command concerns, folds them into a write model, and asks that model to decide. The model returns events or a domain error. The handler then appends the events and updates the tables in one transaction.
-- **An event records what was decided, including anything computed.** Replay never re-runs a decision with newer code. The topology-applied event therefore carries the normalised document and the grant set computed from it.
+- **An event records what was decided, including anything computed.** Replay never re-runs a decision with newer code. The topology-applied event therefore carries the normalised document, the grant set computed from it and the ids made for its positions.
 - **Content stays out of the log.** Events carry ids and metadata. Message bodies, brief text and credentials live in their own tables, so retention and deletion remain possible.
 - **Decisions never read a read model.** Tables are of two kinds. Write-side indexes belong to the domain and exist only to find streams or enforce a rule over a set, such as which open assignments a position holds. Read models serve the inbox, search and the web view. Both are updated in the same transaction as the events, and a test rebuilds them from the log and compares. A faulty read model shows wrong data until rebuilt, but cannot corrupt a decision.
 - **The outbox is a cursor over the log**, not a second table.
@@ -729,7 +733,7 @@ A model can have any number of query models. Each is a projector with its own ta
 
 ### Applying a topology over a running instance
 
-Planning is a pure function of the current document and the new one. It writes no events and returns the diff, the consequences read from current state (claims held, sessions bound, unacked mail, sessions holding an old charter), the base version and a hash. Apply names that base version and hash, and is refused if the topology has moved on. Because there is one writer, every send is judged entirely under the old version or entirely under the new one.
+Planning is a pure function of the current document and the new one. It writes no events and returns the diff, the consequences read from current state (claims held, sessions bound, unacked mail, sessions holding an old charter), the base version and a hash. Apply names that base version and hash, and is refused if the topology has moved on. Until planning is built, apply names the base version alone and accepts only a first apply (see "Topology as code"). Because there is one writer, every send is judged entirely under the old version or entirely under the new one.
 
 Four rules cover work in flight:
 
@@ -1016,6 +1020,14 @@ To test:
 | The grant set | Keyed by role and team, never flattened to positions: one grant per role, per team that has a position in that role, per grant of the role. A grant whose scope resolves to no team is left out, and grants that resolve alike are recorded once. Plain JSON, sorted by holder team, holder role, kind and scope, so the same document always gives the same set | 15 Dec 2026 |
 | Role bounds | At most 50 roles declared under `roles` (a built-in role used without being declared does not count), 20 grants a role (none is allowed), and 1 to 20 role names in one `to` (a grant for every role leaves `to` out) | 15 Dec 2026 |
 | Faults in roles | Issues under `topology_invalid`, like the rest of the file: `role_unknown` for a role named by a position or a `to` that is neither declared nor built in, `kind_unknown` and `scope_unknown` for a `may` or `over` outside the lists above, `not_list`, and `roles_too_many`, `grants_too_many` and `recipient_roles_out_of_range` for the bounds. A role's names are checked on the input's own keys, as team and position names are. A role name repeated in a `to`, or a grant repeated in a role, is recorded once, and both lists are sorted by code units | 15 Dec 2026 |
+| The applied event | One event, `TopologyApplied` version 1, in the stream of kind `topology` whose id is the topology's name. Its payload carries the version applied, the normalised document, the grant set, the map from position key to position id (a list of key and id, in the document's order of keys) and who applied it. The control plane asserts it | 15 Dec 2026 |
+| Position ids | Made at apply, one per position key, from the call context, and recorded in the event. Replay reads them and never makes new ones. A position's id has a concept folder of its own, so the topology and the position can both use it without importing each other | 15 Dec 2026 |
+| Base version of an apply | `ApplyTopology` names the base version it expects. The first version accepts only a first apply, base 0. A wrong base is `topology_version_conflict`, carrying the current version; a correct base of 1 or more is `topology_reapply_not_supported` until re-apply (package 13) is built. The base is checked before the document | 15 Dec 2026 |
+| Who applies | The command carries the applier, a person the host identified, and the event records its kind and id. Whether a caller the host could not identify may apply is for the operations layer | 15 Dec 2026 |
+| The topology an apply names | `ApplyTopology` names the topology it applies, which gives the stream before anything is loaded; a document that names another is `topology_name_mismatch`. A caller allowed to apply one topology then cannot reach another through the document's own name | 15 Dec 2026 |
+| Creating positions | The Position package's policy, not part of apply. Apply records the key-to-id map that policy reads | 15 Dec 2026 |
+| This project's topology | `topology/build.yaml`: one team `politburo` with `lead: { role: lead }` and `builders: { role: worker, count: 3 }`. The core's test support reads it with a YAML parser that is a development dependency only, banned by lint from the core's source | 15 Dec 2026 |
+| Event fixtures | One stored event per released version of each event type, in `packages/core/test-support/fixtures/events/<Type>-v<N>.json`, written by the code of that version and never edited, the formatter included. A test reopens each by appending it to a fresh log and loading its model; while a version is current, a test also checks the code still writes it field for field | 15 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 

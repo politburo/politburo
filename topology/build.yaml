@@ -1,0 +1,8 @@
+# The topology that builds Politburo: one lead and three builders in one team.
+# The core's test support applies this file, so a change to it is a change to
+# what its test expects.
+topology: build
+teams:
+  politburo:
+    lead: { role: lead }
+    builders: { role: worker, count: 3 }
