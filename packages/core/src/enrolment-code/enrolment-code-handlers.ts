@@ -1,4 +1,5 @@
 import { CredentialKey } from "../credential/credential.ts";
+import { type EnrolmentCodeId, enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
@@ -10,10 +11,8 @@ import { unreachable } from "../unreachable/unreachable.ts";
 import {
   EnrolmentCode,
   type EnrolmentCodeError,
-  type EnrolmentCodeId,
   type EnrolmentCodeInvalid,
   enrolmentCodeError,
-  enrolmentCodeId,
   type IssuedEnrolmentCode,
   type IssueEnrolmentCode,
   type IssueEnrolmentCodeAs,
@@ -95,7 +94,7 @@ export async function checkEnrolmentCode(
   presented: Secret<string>,
 ): Promise<Result<EnrolmentCodeId, EnrolmentCodeInvalid>> {
   const key = await CredentialKey.fetch(host.secrets);
-  const verified = await key.verify({ kind: "enrolment_code", text: presented, id: enrolmentCodeId });
+  const verified = await key.verify({ kind: "enrolment_code", text: presented, subject: enrolmentCodeId });
   if (!verified.ok) return err({ code: "enrolment_code_invalid" });
   const { model } = await host.storage.transaction((tx) => load(tx, EnrolmentCode, verified.value));
   switch (model.state.status) {

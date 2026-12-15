@@ -15,7 +15,7 @@ function keyOf(value: string): Promise<CredentialKey> {
 }
 
 async function verify(key: CredentialKey, text: string): Promise<unknown> {
-  return key.verify({ kind: "enrolment_code", text: new Secret(text), id: testId });
+  return key.verify({ kind: "enrolment_code", text: new Secret(text), subject: testId });
 }
 
 describe("signing a credential", () => {
@@ -58,6 +58,37 @@ describe("checking a credential", () => {
     const text = (await other.sign("enrolment_code", "code-1")).reveal();
 
     expect(await verify(await keyOf(KEY), text)).toEqual({ ok: false, error: { code: "credential_invalid" } });
+  });
+
+  it("refuses a credential of another kind for the same subject, in either direction", async () => {
+    const key = await keyOf(KEY);
+    const asToken = (await key.sign("session_token", "code-1")).reveal();
+    const asCode = (await key.sign("enrolment_code", "code-1")).reveal();
+
+    expect([
+      await verify(key, asToken),
+      await key.verify({ kind: "session_token", text: new Secret(asCode), subject: testId }),
+    ]).toEqual([
+      { ok: false, error: { code: "credential_invalid" } },
+      { ok: false, error: { code: "credential_invalid" } },
+    ]);
+  });
+
+  it("reads a subject with dots of its own: the code is what follows the last dot", async () => {
+    const key = await keyOf(KEY);
+    const pair = (subject: string) => {
+      const [first, second, ...rest] = subject.split(".");
+      return first !== undefined && second !== undefined && rest.length === 0
+        ? { ok: true as const, value: [first, second] }
+        : { ok: false as const, error: { code: "not_a_pair" } };
+    };
+    const text = (await key.sign("session_token", "position-1.3")).reveal();
+
+    expect(text).toMatch(/^position-1\.3\.[0-9a-f]{64}$/);
+    expect(await key.verify({ kind: "session_token", text: new Secret(text), subject: pair })).toEqual({
+      ok: true,
+      value: ["position-1", "3"],
+    });
   });
 
   it("refuses a code over the id alone, so the kind is covered", async () => {

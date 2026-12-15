@@ -1,11 +1,11 @@
 import type {
   EnrolmentCode,
   EnrolmentCodeError,
-  EnrolmentCodeId,
   EnrolmentCodeInvalid,
   IssuedEnrolmentCode,
   IssueEnrolmentCode,
 } from "../../src/enrolment-code/enrolment-code.ts";
+import type { EnrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent, StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
 import type { Loaded } from "../../src/model/model.ts";

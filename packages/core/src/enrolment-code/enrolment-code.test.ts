@@ -8,11 +8,12 @@ import {
 import { FakeSecrets } from "../../test-support/fake-secrets.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import { CREDENTIAL_KEY_NAME, CredentialKey } from "../credential/credential.ts";
+import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { CommandId } from "../event/event.ts";
 import { Position } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { type Duration, duration, instant } from "../time/time.ts";
-import { EnrolmentCode, type EnrolmentCodeIssued, enrolmentCodeId, type IssueEnrolmentCode } from "./enrolment-code.ts";
+import { EnrolmentCode, type EnrolmentCodeIssued, type IssueEnrolmentCode } from "./enrolment-code.ts";
 
 // Given events, when IssueEnrolmentCode, then the event, the code text and
 // the error; and given an issued code, when a text is checked, then its id or

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { enrolmentCodeId } from "../../src/enrolment-code/enrolment-code.ts";
+import { enrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.ts";
 import type { StoredEvent } from "../../src/event/event.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
 import { duration } from "../../src/time/time.ts";

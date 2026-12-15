@@ -1,8 +1,8 @@
 import { z } from "zod";
+import type { EnrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
-import { type Id, type IdConstructor, idConstructor } from "../id/id.ts";
 import type { Caller } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import type { Position } from "../position/position.ts";
@@ -18,10 +18,6 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // id with the host's credential key, so neither the text nor a hash of it is
 // stored. That a code has expired is a conclusion from its expiry, drawn when
 // it is redeemed, not an event.
-
-/** An enrolment code's id: the stream's id, and the part of the code's text before the dot. */
-export type EnrolmentCodeId = Id<"EnrolmentCodeId">;
-export const enrolmentCodeId: IdConstructor<"EnrolmentCodeId"> = idConstructor("EnrolmentCodeId");
 
 /** Who issued a code: a person the host identified. Who may is for the authority check and the operations layer. */
 export type Issuer = Extract<Caller, { readonly kind: "person" }>;

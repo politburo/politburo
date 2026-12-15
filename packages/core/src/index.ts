@@ -7,12 +7,10 @@ export {
   EnrolmentCode,
   type EnrolmentCodeError,
   type EnrolmentCodeEvent,
-  type EnrolmentCodeId,
   type EnrolmentCodeInvalid,
   type EnrolmentCodeIssued,
   type EnrolmentCodeIssuedPayload,
   type EnrolmentCodeState,
-  enrolmentCodeId,
   type IssuedEnrolmentCode,
   type IssueEnrolmentCode,
   type Issuer,
@@ -22,6 +20,7 @@ export {
   type EnrolmentHost,
   issueEnrolmentCode,
 } from "./enrolment-code/enrolment-code-handlers.ts";
+export { type EnrolmentCodeId, enrolmentCodeId } from "./enrolment-code-id/enrolment-code-id.ts";
 export {
   type AssertedBy,
   type CommandId,
