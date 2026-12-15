@@ -20,13 +20,26 @@ describe("a stored team path", () => {
 
 describe("a stored position key", () => {
   it("is a team path, / and a segment", () => {
-    for (const key of ["payments/lead", "payments/workers-2", "payments/api/reviewer"]) {
+    const longest = "w".repeat(64);
+    for (const key of ["payments/lead", "payments/workers-2", "payments/api/reviewer", `payments/${longest}-100`]) {
       expect(parsePositionKey(key)).toEqual({ ok: true, value: key });
     }
   });
 
   it("refuses a key without a team, an empty name anywhere, and a name outside the id syntax", () => {
-    for (const key of ["lead", "", "/lead", "payments/", "payments//lead", "payments/lead one"]) {
+    const tooLong = "w".repeat(65);
+    for (const key of [
+      "lead",
+      "",
+      "/lead",
+      "payments/",
+      "payments//lead",
+      "payments/lead one",
+      `payments/${tooLong}`,
+      `payments/${tooLong}-1`,
+      "payments/-1",
+      `${tooLong}/lead`,
+    ]) {
       expect(parsePositionKey(key)).toEqual({ ok: false, error: { code: "position_key_malformed" } });
     }
   });

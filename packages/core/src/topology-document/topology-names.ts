@@ -58,9 +58,19 @@ export function parseTeamPath(input: string): Result<TeamPath, { readonly code: 
   return ok(input as TeamPath);
 }
 
-/** A stored position key: a team path, "/" and a segment, which is in the id syntax too. */
+/**
+ * A stored position key: a team path, "/" and a segment. The segment is a
+ * position name, or one followed by `-N`, which can run past the id's length
+ * limit: a name of 64 characters with a count gives a longer segment.
+ */
 export function parsePositionKey(input: string): Result<PositionKey, { readonly code: "position_key_malformed" }> {
   const names = input.split("/");
-  if (names.length < 2 || !names.every((name) => positionName(name).ok)) return err({ code: "position_key_malformed" });
+  const segment = names.pop();
+  if (segment === undefined || names.length === 0 || !names.every((name) => teamName(name).ok)) {
+    return err({ code: "position_key_malformed" });
+  }
+  const numbered = /^(.+)-[1-9][0-9]*$/.exec(segment)?.[1];
+  const named = positionName(segment).ok || (numbered !== undefined && positionName(numbered).ok);
+  if (!named) return err({ code: "position_key_malformed" });
   return ok(input as PositionKey);
 }

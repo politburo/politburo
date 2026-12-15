@@ -9,6 +9,7 @@ import {
 } from "../../test-support/topology/topology-world.ts";
 import type { CommandId } from "../event/event.ts";
 import { type GrantSet, grantSet } from "../grant-set/grant-set.ts";
+import { ID_MAX_LENGTH } from "../id/id.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { err } from "../result/result.ts";
 import { instant } from "../time/time.ts";
@@ -147,6 +148,24 @@ describe("applying a topology for the first time", () => {
     const result = await world.when(apply({ topology: made(topologyName("prod")) }), noNewIds(5_000));
 
     expect(result).toEqual(err({ code: "topology_name_mismatch" }));
+    expect(await world.log()).toEqual([]);
+  });
+
+  it("applies and loads a position name of the longest length with a count, whose keys run past it", async () => {
+    const name = "w".repeat(ID_MAX_LENGTH);
+    const document = { topology: "build", teams: { payments: { [name]: { role: "worker", count: 10 } } } };
+
+    const result = await world.when(apply({ document }), at(5_000));
+
+    expect(result.ok).toBe(true);
+    const { state } = (await world.load(BUILD)).model;
+    expect(state.status === "applied" && state.positions.map((entry) => entry.key).at(-1)).toBe(`payments/${name}-9`);
+  });
+
+  it("throws, appending nothing, when it would record an event its own schema refuses, such as an empty applier id", async () => {
+    await expect(world.when(apply({ appliedBy: { kind: "person", id: "" } }), at(5_000))).rejects.toThrow(
+      /ApplyTopology decided an event its own schema refuses/,
+    );
     expect(await world.log()).toEqual([]);
   });
 

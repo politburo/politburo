@@ -149,6 +149,12 @@ export class Topology {
       // caller's object happened to carry would make the stream unloadable.
       appliedBy: { kind: "person", id: command.appliedBy.id },
     };
+    // Read back as a load will read it, so an event the model could not load
+    // is never appended: that would make every later load of the stream throw.
+    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 1, payload });
+    if (!readBack.success) {
+      throw new Error(`ApplyTopology decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
+    }
     return ok([
       {
         type: "TopologyApplied",
