@@ -31,4 +31,13 @@ describe("fake secrets", () => {
 
     expect(result.ok && result.value.reveal()).toBe("");
   });
+
+  it("compares names exactly, so names that differ in case are two secrets", async () => {
+    const secrets = new FakeSecrets(new Map([["token", "lower"]]));
+
+    expect([await secrets.get("token"), await secrets.get("TOKEN")]).toEqual([
+      { ok: true, value: expect.anything() },
+      { ok: false, error: { code: "secret_absent", name: "TOKEN" } },
+    ]);
+  });
 });

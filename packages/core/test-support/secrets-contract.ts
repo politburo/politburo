@@ -3,7 +3,9 @@ import type { Secrets } from "../src/secrets/secrets.ts";
 
 /**
  * Secrets under test, holding one secret the set-up put there by the host's
- * own means, and the name of one it does not hold.
+ * own means, and the name of one it does not hold. Only the set-up knows
+ * which names its host holds, so a name the contract made up, such as a case
+ * variant of the held one, could be held too; the contract asks about no other.
  */
 export type SecretsUnderTest = {
   readonly secrets: Secrets;
@@ -37,22 +39,6 @@ export function describeSecretsContract(name: string, open: () => SecretsUnderTe
       const result = await secrets.get(absent);
 
       expect(result).toEqual({ ok: false, error: { code: "secret_absent", name: absent } });
-    });
-
-    it("refuses a name that differs from one it holds only in case", async () => {
-      const { secrets, held } = open();
-      const other = held.name === held.name.toUpperCase() ? held.name.toLowerCase() : held.name.toUpperCase();
-      if (other === held.name) throw new Error(`The held secret's name, ${held.name}, needs a letter for this test`);
-
-      const result = await secrets.get(other);
-
-      expect(result).toEqual({ ok: false, error: { code: "secret_absent", name: other } });
-    });
-
-    it("refuses the empty name", async () => {
-      const { secrets } = open();
-
-      expect(await secrets.get("")).toEqual({ ok: false, error: { code: "secret_absent", name: "" } });
     });
   });
 }
