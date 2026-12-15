@@ -231,6 +231,12 @@ describe("a document's faults", () => {
     ]);
   });
 
+  it("reports only the name for an entry named __proto__, since Zod skips its value", () => {
+    expect(issues(JSON.parse('{"topology":"build","teams":{"a":{"__proto__":{"role":3,"extra":1}}}}'))).toEqual([
+      { code: "name_invalid", path: ["teams", "a", "__proto__"] },
+    ]);
+  });
+
   it("accepts names of the longest id", () => {
     const name = "a".repeat(64);
 

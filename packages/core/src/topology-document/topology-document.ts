@@ -26,8 +26,11 @@ import {
 // checks every key and what spans entries: a team's or a position's name, two
 // entries that give the same key, the depth of the tree and the totals. Both
 // run on every document, so a document with several faults reports all of
-// them. The one exception is a tree deeper than the bound: the survey stops
+// them, with two exceptions. A tree deeper than the bound: the survey stops
 // there and the schema does not run, since parsing it could exhaust the stack.
+// And the value under a key named `__proto__`: Zod skips it, and the survey
+// reports the key as an invalid name, so the document is refused all the same
+// and the value's faults show once the key is renamed.
 
 /** The most positions one entry's `count` may give. The least is 1. */
 export const POSITION_COUNT_MAX = 100;
@@ -209,15 +212,14 @@ type Survey = { readonly issues: readonly TopologyIssue[]; readonly teams: numbe
 
 const NOTHING: Survey = { issues: [], teams: 0, positions: 0 };
 
+// One copy of the issues per level of the tree, not one per sibling, so a
+// document with many faults in one team is not quadratic to survey.
 function sum(surveys: readonly Survey[]): Survey {
-  return surveys.reduce(
-    (total, survey) => ({
-      issues: [...total.issues, ...survey.issues],
-      teams: total.teams + survey.teams,
-      positions: total.positions + survey.positions,
-    }),
-    NOTHING,
-  );
+  return {
+    issues: surveys.flatMap((survey) => survey.issues),
+    teams: surveys.reduce((total, survey) => total + survey.teams, 0),
+    positions: surveys.reduce((total, survey) => total + survey.positions, 0),
+  };
 }
 
 // The survey reads the value as the schema will, skipping anything of the
