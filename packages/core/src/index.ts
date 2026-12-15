@@ -23,6 +23,7 @@ export {
   type Handler,
   handle,
   type ModelLoader,
+  type Policy,
 } from "./handler/handler.ts";
 export type { Host } from "./host/host.ts";
 export { ID_MAX_LENGTH, type Id, type IdConstructor, type IdError, idConstructor } from "./id/id.ts";

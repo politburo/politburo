@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { Door, type DoorError, type DoorEvent, doorError, type OpenDoor } from "../../test-support/door/door.ts";
+import { openDoor } from "../../test-support/door/door-handlers.ts";
 import {
   at,
   BACK,
@@ -16,7 +17,7 @@ import {
 import type { NewEvent } from "../event/event.ts";
 import type { EventBody, ModelClass } from "../model/model.ts";
 import { err, ok } from "../result/result.ts";
-import type { Command, DeclaredStreams, Handler } from "./handler.ts";
+import type { Command, DeclaredStreams, Handler, Policy } from "./handler.ts";
 
 let world: DoorWorld;
 beforeEach(() => {
@@ -360,5 +361,202 @@ describe("handle: the same command id twice", () => {
     await expect(world.when(() => handler, { commandId: command("c") }, at(5_000))).rejects.toThrow(
       /The outcome of command c does not parse/,
     );
+  });
+});
+
+describe("handle: a handler's policies", () => {
+  // Opening the front door opens the back door too: a policy on the door's own
+  // events, so the kernel's part is tested without a second model.
+  let followed: number;
+  beforeEach(() => {
+    followed = 0;
+  });
+
+  const NOTHING: DeclaredStreams = { reads: [], writes: [] };
+
+  function openBackToo(overrides: Partial<Policy<EventBody<DoorEvent>>> = {}): Policy<EventBody<DoorEvent>> {
+    return {
+      name: "OpenBackToo",
+      source: Door,
+      streams: (event) => (event.type === "DoorOpened" && event.stream.id === FRONT ? BOTH_DOORS : NOTHING),
+      async decide(models, event, context) {
+        if (event.type !== "DoorOpened" || event.stream.id !== FRONT) return ok([]);
+        followed += 1;
+        const { model: back } = await models.load(Door, BACK);
+        return back.open({ commandId: event.commandId, doorId: BACK }, context);
+      },
+      ...overrides,
+    };
+  }
+
+  function openFrontWith(...policies: readonly Policy[]): Handler<OpenDoor, DoorError> {
+    return { ...openDoor, policies };
+  }
+
+  it("appends what a policy decides after the decision's events, under the command's id, in its outcome", async () => {
+    await world.given(installed(FRONT), installed(BACK));
+
+    const result = await world.when(() => openFrontWith(openBackToo()), OPEN_FRONT, at(5_000));
+
+    const id = OPEN_FRONT.commandId;
+    expect(result).toEqual(
+      ok([
+        { ...opened(FRONT, 5_000), commandId: id, ...storedAt(5_000, 2, 3) },
+        { ...opened(BACK, 5_000), commandId: id, ...storedAt(5_000, 2, 4) },
+      ]),
+    );
+    expect(await world.query("SELECT outcome FROM command_outcomes")).toEqual([
+      { outcome: '{"kind":"events","first":3,"last":4}' },
+    ]);
+  });
+
+  it("does not pass a policy's own events to policies", async () => {
+    await world.given(installed(FRONT), installed(BACK));
+    // Reacts to every DoorOpened: passed its own, it would open the back door twice and be refused.
+    const anyDoor = openBackToo({
+      streams: (event) => (event.type === "DoorOpened" ? BOTH_DOORS : NOTHING),
+      async decide(models, event, context) {
+        if (event.type !== "DoorOpened") return ok([]);
+        followed += 1;
+        const { model: back } = await models.load(Door, BACK);
+        return back.open({ commandId: event.commandId, doorId: BACK }, context);
+      },
+    });
+
+    const result = await world.when(() => openFrontWith(anyDoor), OPEN_FRONT, at(5_000));
+
+    expect(result.ok && result.value.map((event) => event.stream.id)).toEqual(["front", "back"]);
+    expect(followed).toBe(1);
+  });
+
+  it("runs every policy on every event, policy by policy within an event", async () => {
+    await world.given(installed(FRONT), installed(BACK));
+    const seen: string[] = [];
+    const recorder = (name: string): Policy<EventBody<DoorEvent>> =>
+      openBackToo({
+        name,
+        streams: () => NOTHING,
+        async decide(_models, event) {
+          seen.push(`${name} ${event.type} ${event.stream.id}`);
+          return ok([]);
+        },
+      });
+    const id = command("both");
+    const handler: Handler<Command, DoorError> = {
+      ...testHandler(BOTH_DOORS, async (models) => {
+        await models.load(Door, FRONT);
+        await models.load(Door, BACK);
+        return ok([opened(FRONT), opened(BACK)].map((event) => withCommand(event, id)));
+      }),
+      policies: [recorder("first"), recorder("second")],
+    };
+
+    await world.when(() => handler, { commandId: id }, at(5_000));
+
+    expect(seen).toEqual([
+      "first DoorOpened front",
+      "second DoorOpened front",
+      "first DoorOpened back",
+      "second DoorOpened back",
+    ]);
+  });
+
+  it("returns the policy's events again on a retry, without running it again", async () => {
+    await world.given(installed(FRONT), installed(BACK));
+    const first = await world.when(() => openFrontWith(openBackToo()), OPEN_FRONT, at(5_000));
+
+    const second = await world.when(() => openFrontWith(openBackToo()), OPEN_FRONT, at(6_000));
+
+    expect(second).toEqual(first);
+    expect(followed).toBe(1);
+    expect(await world.log()).toHaveLength(4);
+  });
+
+  it("passes a policy no event of another model's stream", async () => {
+    await world.given(installed(FRONT), installed(BACK));
+    const window: ModelClass<Door, EventBody<DoorEvent>> = {
+      streamKind: "window",
+      events: Door.events,
+      fromEvents: (events) => Door.fromEvents(events),
+    };
+
+    const result = await world.when(() => openFrontWith(openBackToo({ source: window })), OPEN_FRONT, at(5_000));
+
+    expect(result.ok && result.value.map((event) => event.stream.id)).toEqual(["front"]);
+    expect(followed).toBe(0);
+  });
+
+  it("runs no policy when the decision is refused", async () => {
+    await world.given(installed(BACK));
+
+    const result = await world.when(() => openFrontWith(openBackToo()), OPEN_FRONT, at(5_000));
+
+    expect(result).toEqual(err({ code: "door_not_installed" }));
+    expect(followed).toBe(0);
+    expect(await world.log()).toHaveLength(1);
+  });
+
+  it("throws when a policy's model refuses, and keeps nothing of the command", async () => {
+    await world.given(installed(FRONT));
+
+    await expect(world.when(() => openFrontWith(openBackToo()), OPEN_FRONT, at(5_000))).rejects.toThrow(
+      /Policy OpenBackToo was refused door_not_installed on DoorOpened in door\/front/,
+    );
+
+    expect(await world.log()).toHaveLength(1);
+    expect(await world.query("SELECT * FROM command_outcomes")).toEqual([]);
+  });
+
+  it("throws when a policy loads a stream it did not declare it reads", async () => {
+    await world.given(installed(FRONT), installed(BACK));
+    const frontOnly = openBackToo({ streams: () => ({ reads: [Door.stream(FRONT)], writes: [Door.stream(BACK)] }) });
+
+    await expect(world.when(() => openFrontWith(frontOnly), OPEN_FRONT, at(5_000))).rejects.toThrow(
+      /Policy OpenBackToo loaded door\/back, a stream it did not declare it reads/,
+    );
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("throws when a policy appends to a stream it did not declare it writes", async () => {
+    await world.given(installed(FRONT), installed(BACK));
+    const readOnly = openBackToo({ streams: () => ({ reads: [Door.stream(BACK)], writes: [] }) });
+
+    await expect(world.when(() => openFrontWith(readOnly), OPEN_FRONT, at(5_000))).rejects.toThrow(
+      /Policy OpenBackToo appended to door\/back, a stream it did not declare it writes/,
+    );
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("throws when a policy decides an event for another command", async () => {
+    await world.given(installed(FRONT), installed(BACK));
+    const stranger = openBackToo({
+      async decide(models, _event, context) {
+        const { model: back } = await models.load(Door, BACK);
+        return back.open({ commandId: command("other"), doorId: BACK }, context);
+      },
+    });
+
+    await expect(world.when(() => openFrontWith(stranger), OPEN_FRONT, at(5_000))).rejects.toThrow(
+      /Policy OpenBackToo returned DoorOpened for command other, not open-front/,
+    );
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("throws when a decided event does not parse for the policy's source model", async () => {
+    await world.given(installed(FRONT));
+    // A handler that appends to a door stream an event the door does not know.
+    const id = command("odd");
+    const handler: Handler<Command, DoorError> = {
+      ...testHandler(BOTH_DOORS, async (models) => {
+        await models.load(Door, FRONT);
+        return ok([{ ...opened(FRONT), type: "DoorPainted", commandId: id }]);
+      }),
+      policies: [openBackToo()],
+    };
+
+    await expect(world.when(() => handler, { commandId: id }, at(5_000))).rejects.toThrow(
+      /Event DoorPainted v1 in door\/front at stream version 2 does not parse/,
+    );
+    expect(await world.log()).toHaveLength(1);
   });
 });
