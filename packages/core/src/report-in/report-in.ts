@@ -67,9 +67,12 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemError> = {
 /**
  * Redeems the presented enrolment code and binds the session to the code's
  * position, replacing any session bound before; returns the position and a
- * session token for the new binding. A text that is not one this workspace
- * issued is `enrolment_code_invalid` before anything is handled, so nothing
- * is stored for it; a code used or expired is refused by the code itself.
+ * session token for the new binding. A text whose authentication code fails
+ * under the host's key is `enrolment_code_invalid` before anything is
+ * handled, so nothing is stored for it. A text that passes but names a code
+ * never issued, which only a holder of the key could make, gets the same
+ * error from the code itself, stored as the command's outcome like any
+ * refusal; so do a code used and a code expired.
  *
  * A retry of the same command id with the same code returns the same answer,
  * token included, and appends nothing. If the position was bound again in
@@ -86,8 +89,8 @@ export async function reportIn(
 ): Promise<Result<ReportedIn, ReportInError>> {
   const { command, context } = call;
   // Fetched first, so a host with no key never binds a session nobody could be given a token for.
-  const key = await CredentialKey.fetch(host.secrets);
-  const code = await key.verify({ kind: "enrolment_code", text: command.code, subject: enrolmentCodeId });
+  const credentialKey = await CredentialKey.fetch(host.secrets);
+  const code = await credentialKey.verify({ kind: "enrolment_code", text: command.code, subject: enrolmentCodeId });
   if (!code.ok) return err({ code: "enrolment_code_invalid" });
   const handled = await handle(host.storage, {
     handler: reportInHandler,
@@ -106,7 +109,7 @@ export async function reportIn(
   if (model.state.status !== "bound") {
     throw new Error(`Position ${position} is ${model.state.status} after a session was bound to it`);
   }
-  const token = await signSessionToken(key, { position, generation });
+  const token = await signSessionToken(credentialKey, { position, generation });
   return ok({ position, key: model.state.key, team: model.state.team, role: model.state.role, generation, token });
 }
 
