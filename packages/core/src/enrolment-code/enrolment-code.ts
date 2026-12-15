@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { EnrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
+import { type EnrolmentCodeId, enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
@@ -107,10 +107,25 @@ export type RedeemError =
   /** The call's time is at or past the code's expiry. */
   | { readonly code: "enrolment_code_expired" };
 
-export const redeemError: z.ZodType<RedeemError> = z.discriminatedUnion("code", [
-  z.strictObject({ code: z.literal("enrolment_code_invalid") }),
-  z.strictObject({ code: z.literal("enrolment_code_used") }),
-  z.strictObject({ code: z.literal("enrolment_code_expired") }),
+/**
+ * A refusal as the code decides and stores it: the error, with the id of the
+ * code refused. The id is not secret, and lets a retry of the command be
+ * checked against the code it presents, as a successful outcome is through
+ * its event's stream.
+ */
+export type RedeemRefusal = RedeemError & { readonly enrolmentCode: EnrolmentCodeId };
+
+const refusedCode = z.string().transform((input, context) => {
+  const made = enrolmentCodeId(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
+
+export const redeemRefusal: z.ZodType<RedeemRefusal> = z.discriminatedUnion("code", [
+  z.strictObject({ code: z.literal("enrolment_code_invalid"), enrolmentCode: refusedCode }),
+  z.strictObject({ code: z.literal("enrolment_code_used"), enrolmentCode: refusedCode }),
+  z.strictObject({ code: z.literal("enrolment_code_expired"), enrolmentCode: refusedCode }),
 ]);
 
 /**
@@ -229,18 +244,19 @@ export class EnrolmentCode {
    * used code is never reported as merely expired. A code whose expiry is at
    * or before the call's time is `enrolment_code_expired`.
    */
-  redeem(command: RedeemEnrolmentCode, context: CallContext): Decision<RedeemError> {
+  redeem(command: RedeemEnrolmentCode, context: CallContext): Decision<RedeemRefusal> {
     switch (this.state.status) {
       case "absent":
-        return err({ code: "enrolment_code_invalid" });
+        return err({ code: "enrolment_code_invalid", enrolmentCode: command.code });
       case "redeemed":
-        return err({ code: "enrolment_code_used" });
+        return err({ code: "enrolment_code_used", enrolmentCode: command.code });
       case "issued":
         break;
       default:
         return unreachable(this.state);
     }
-    if (context.now >= this.state.expiresAt) return err({ code: "enrolment_code_expired" });
+    if (context.now >= this.state.expiresAt)
+      return err({ code: "enrolment_code_expired", enrolmentCode: command.code });
     const payload: EnrolmentCodeRedeemedPayload = { position: this.state.position };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.

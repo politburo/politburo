@@ -18,6 +18,7 @@ export {
   type Issuer,
   type RedeemEnrolmentCode,
   type RedeemError,
+  type RedeemRefusal,
 } from "./enrolment-code/enrolment-code.ts";
 export {
   checkEnrolmentCode,

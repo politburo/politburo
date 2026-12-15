@@ -3,7 +3,8 @@ import {
   EnrolmentCode,
   type RedeemEnrolmentCode,
   type RedeemError,
-  redeemError,
+  type RedeemRefusal,
+  redeemRefusal,
 } from "../enrolment-code/enrolment-code.ts";
 import { bindSession } from "../enrolment-code/enrolment-code-policies.ts";
 import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
@@ -50,9 +51,9 @@ export type ReportedIn = {
 };
 
 /** Thin: the code decides its redemption, and the policy has the position bind the session. */
-const reportInHandler: Handler<RedeemEnrolmentCode, RedeemError> = {
+const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
   name: "ReportIn",
-  error: redeemError,
+  error: redeemRefusal,
   streams: (command) => ({
     reads: [EnrolmentCode.stream(command.code)],
     writes: [EnrolmentCode.stream(command.code)],
@@ -77,8 +78,8 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemError> = {
  * A retry of the same command id with the same code returns the same answer,
  * token included, and appends nothing. If the position was bound again in
  * between, that token no longer works. A retry with another code throws: the
- * stored outcome belongs to the code first presented, and its token is never
- * given to a caller who presents a different one.
+ * stored outcome, a refusal or a binding, belongs to the code first presented,
+ * and is never given to a caller who presents a different one.
  *
  * Throws, storing nothing, when the host holds no usable credential key: see
  * {@link CredentialKey.fetch}.
@@ -97,13 +98,13 @@ export async function reportIn(
     command: { commandId: command.commandId, code: code.value },
     context,
   });
-  if (!handled.ok) return handled;
-  const { position, generation, ...redeemed } = outcome(handled.value);
-  if (redeemed.code !== code.value) {
-    throw new Error(
-      `Command id ${command.commandId} redeemed enrolment code ${redeemed.code}, and was sent again with code ${code.value}`,
-    );
+  if (!handled.ok) {
+    const { enrolmentCode, ...error } = handled.error;
+    if (enrolmentCode !== code.value) throw presentedAnother(command, { stored: enrolmentCode, presented: code.value });
+    return err(error);
   }
+  const { position, generation, ...redeemed } = outcome(handled.value);
+  if (redeemed.code !== code.value) throw presentedAnother(command, { stored: redeemed.code, presented: code.value });
   const { model } = await host.storage.transaction((tx) => load(tx, Position, position));
   // This binding, or a later one: either way the position was created and is bound.
   if (model.state.status !== "bound") {
@@ -111,6 +112,13 @@ export async function reportIn(
   }
   const token = await signSessionToken(credentialKey, { position, generation });
   return ok({ position, key: model.state.key, team: model.state.team, role: model.state.role, generation, token });
+}
+
+/** A retry under a command id whose stored outcome belongs to another code: a bug in the caller. */
+function presentedAnother(command: ReportIn, codes: { readonly stored: string; readonly presented: string }): Error {
+  return new Error(
+    `Command id ${command.commandId} was handled for enrolment code ${codes.stored}, and sent again with code ${codes.presented}`,
+  );
 }
 
 /**

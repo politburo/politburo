@@ -311,12 +311,34 @@ describe("retrying a report-in", () => {
     expect(await world.log()).toHaveLength(4);
   });
 
+  it("gives the same refusal with the same command id and code, even once the refusal no longer holds", async () => {
+    const first = await reportIn(text, EXPIRES_AT, "late");
+
+    const again = await reportIn(text, 6_000, "late");
+
+    expect([first, again]).toEqual([
+      { ok: false, error: { code: "enrolment_code_expired" } },
+      { ok: false, error: { code: "enrolment_code_expired" } },
+    ]);
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("throws when a refused command id comes again with another code, giving nothing of the first refusal", async () => {
+    const other = await issue("other");
+    await reportIn(text, EXPIRES_AT, "late");
+
+    await expect(reportIn(other, 6_000, "late")).rejects.toThrow(
+      /Command id late was handled for enrolment code code-issue, and sent again with code code-other/,
+    );
+    expect((await world.load(made(enrolmentCodeId("code-other")))).model.state.status).toBe("issued");
+  });
+
   it("throws when the same command id comes with another code, giving nothing of the first", async () => {
     const other = await issue("other");
     await reportIn(text, 6_000);
 
     await expect(reportIn(other, 7_000)).rejects.toThrow(
-      /Command id report redeemed enrolment code code-issue, and was sent again with code code-other/,
+      /Command id report was handled for enrolment code code-issue, and sent again with code code-other/,
     );
     expect((await world.load(made(enrolmentCodeId("code-other")))).model.state.status).toBe("issued");
   });
