@@ -1,5 +1,6 @@
 import type { Brand } from "../brand/brand.ts";
 import { type Id, type IdConstructor, idConstructor } from "../id/id.ts";
+import { err, ok, type Result } from "../result/result.ts";
 
 // The names a topology file gives, and the paths and keys made from them. A
 // name follows the id syntax. A path or a key is made only from names that
@@ -43,4 +44,23 @@ export function positionSegments(name: PositionName, count: number | undefined):
 
 export function positionKey(team: TeamPath, segment: PositionSegment): PositionKey {
   return `${team}/${segment}` as PositionKey;
+}
+
+// A path or a key read back from storage was made by the functions above, so
+// it is checked for its syntax alone: names in the id syntax joined by "/".
+// The parts that make it a team or a position of one document are the
+// document's to hold, not the string's.
+
+/** A stored team path: one or more names in the id syntax, joined by "/". */
+export function parseTeamPath(input: string): Result<TeamPath, { readonly code: "team_path_malformed" }> {
+  const names = input.split("/");
+  if (!names.every((name) => teamName(name).ok)) return err({ code: "team_path_malformed" });
+  return ok(input as TeamPath);
+}
+
+/** A stored position key: a team path, "/" and a segment, which is in the id syntax too. */
+export function parsePositionKey(input: string): Result<PositionKey, { readonly code: "position_key_malformed" }> {
+  const names = input.split("/");
+  if (names.length < 2 || !names.every((name) => positionName(name).ok)) return err({ code: "position_key_malformed" });
+  return ok(input as PositionKey);
 }

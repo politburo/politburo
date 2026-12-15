@@ -1,12 +1,15 @@
+import { z } from "zod";
 import {
   compareLists,
   compareOptionalLists,
   compareText,
   distinct,
   type NormalisedTopology,
+  storedRoleName,
+  storedTeamPath,
 } from "../topology-document/topology-document.ts";
 import type { RoleName, TeamPath } from "../topology-document/topology-names.ts";
-import type { GrantKind, GrantScope, RoleGrant } from "../topology-document/topology-roles.ts";
+import { GRANT_KINDS, type GrantKind, type GrantScope, type RoleGrant } from "../topology-document/topology-roles.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // The grants an apply records, worked out from the normalised document once.
@@ -29,6 +32,18 @@ export type Grant = { readonly kind: GrantKind; readonly holder: GrantHolder; re
  * so it can be an event payload.
  */
 export type GrantSet = readonly Grant[];
+
+/** A grant set as an event records it, strict all the way down. Its order and lack of repeats are not checked. */
+export const storedGrantSet: z.ZodType<GrantSet> = z.array(
+  z.strictObject({
+    kind: z.enum(GRANT_KINDS),
+    holder: z.strictObject({ role: storedRoleName, team: storedTeamPath }),
+    scope: z.strictObject({
+      teams: z.array(storedTeamPath).min(1),
+      roles: z.array(storedRoleName).min(1).exactOptional(),
+    }),
+  }),
+);
 
 /**
  * The grant set of a normalised topology: one grant per role, per team that

@@ -2,8 +2,12 @@ import fc from "fast-check";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { JsonArray } from "../json/json.ts";
 import { parsePlainJson } from "../json/plain-json.ts";
-import { type NormalisedTopology, normaliseTopology } from "../topology-document/topology-document.ts";
-import { type GrantSet, grantSet } from "./grant-set.ts";
+import {
+  type NormalisedTopology,
+  normaliseTopology,
+  storedNormalisedTopology,
+} from "../topology-document/topology-document.ts";
+import { type GrantSet, grantSet, storedGrantSet } from "./grant-set.ts";
 
 // Given a topology file, when it is normalised and its grant set worked out,
 // then the grants an apply would record.
@@ -315,5 +319,41 @@ describe("the grant set of any valid topology", () => {
         expect(grantSet(normalised(reversed(value)))).toEqual(grants);
       }),
     );
+  });
+});
+
+describe("what an apply records, read back from storage", () => {
+  it("parses any valid topology's normalised document and grant set back to the same values", () => {
+    fc.assert(
+      fc.property(trees, roles, (teams, declared) => {
+        const topology = normalised({ topology: "build", teams: asFile(teams), roles: declared });
+        const grants = grantSet(topology);
+        const stored = (value: unknown): unknown => {
+          const parsed = parsePlainJson(JSON.parse(JSON.stringify(value)));
+          if (!parsed.ok) throw new Error(`Not plain JSON: ${parsed.error.code}`);
+          return parsed.value;
+        };
+
+        expect(storedNormalisedTopology.parse(stored(topology))).toEqual(topology);
+        expect(storedGrantSet.parse(stored(grants))).toEqual(grants);
+      }),
+    );
+  });
+
+  it("refuses a grant with an unknown key, an empty list of teams or roles, or a malformed team path", () => {
+    const grant = { kind: "message", holder: { role: "lead", team: "payments" }, scope: { teams: ["payments"] } };
+
+    expect(storedGrantSet.safeParse([grant]).success).toBe(true);
+    for (const refused of [
+      { ...grant, via: "file" },
+      { ...grant, holder: { ...grant.holder, since: 1 } },
+      { ...grant, scope: { teams: [] } },
+      { ...grant, scope: { teams: ["payments"], roles: [] } },
+      { ...grant, scope: { teams: ["payments"], extra: [] } },
+      { ...grant, scope: { teams: ["payments/"] } },
+      { ...grant, kind: "assign" },
+    ]) {
+      expect(storedGrantSet.safeParse([refused]).success).toBe(false);
+    }
   });
 });

@@ -1,0 +1,114 @@
+import { type CommandId, commandId, type NewEvent, type StoredEvent } from "../../src/event/event.ts";
+import type { CallContext } from "../../src/handler/call-context.ts";
+import type { Loaded } from "../../src/model/model.ts";
+import type { Result } from "../../src/result/result.ts";
+import type { Storage } from "../../src/storage/storage.ts";
+import { type Instant, instant } from "../../src/time/time.ts";
+import type { ApplyTopology, Topology, TopologyError } from "../../src/topology/topology.ts";
+import type { TopologyName } from "../../src/topology-document/topology-names.ts";
+import { createHarness } from "../harness.ts";
+
+// Given events, when a command, then events or an error, for the topology.
+// Each step is its own call through the harness, so the core is loaded afresh
+// each time, over a connection that sees only what earlier calls committed.
+
+type Core = typeof import("../../src/index.ts");
+
+export interface TopologyWorld {
+  /** Appends events to their streams, recorded at `GIVEN_AT`, as if earlier commands had decided them. */
+  given(...events: readonly NewEvent[]): Promise<void>;
+  /** Appends events to their streams, recorded at the time given. */
+  record(events: readonly NewEvent[], recordedAt: Instant): Promise<void>;
+  /** Handles one `ApplyTopology` through the core's own handler. */
+  when(command: ApplyTopology, context: CallContext): Promise<Result<readonly StoredEvent[], TopologyError>>;
+  /** Loads one topology through the shared load function. */
+  load(name: TopologyName): Promise<Loaded<Topology>>;
+  /** The whole log, in log order. */
+  log(): Promise<readonly StoredEvent[]>;
+  dispose(): void;
+}
+
+/** When `given` events were recorded: before any call a test makes. */
+export const GIVEN_AT: Instant = made(instant(1_000));
+
+export function topologyWorld(): TopologyWorld {
+  const harness = createHarness();
+  const core = (): Promise<Core> => import("../../src/index.ts");
+
+  function call<T>(run: (loaded: Core, storage: Storage) => Promise<T>): Promise<T> {
+    return harness.call(core, async (loaded, host) => {
+      await loaded.openEventStore(host.storage, { at: GIVEN_AT });
+      return run(loaded, host.storage);
+    });
+  }
+
+  async function record(events: readonly NewEvent[], recordedAt: Instant): Promise<void> {
+    await call(async (loaded, storage) => {
+      await storage.transaction(async (tx) => {
+        for (const event of events) {
+          const version = (await loaded.readStream(tx, event.stream)).length;
+          const appended = await loaded.appendEvents(tx, {
+            stream: event.stream,
+            expectedVersion: version,
+            recordedAt,
+            events: [event],
+          });
+          if (!appended.ok) throw new Error(`Given events did not append: ${appended.error.code}`);
+        }
+      });
+    });
+  }
+
+  return {
+    given: (...events) => record(events, GIVEN_AT),
+    record,
+    when: (command, context) =>
+      call((loaded, storage) => loaded.handle(storage, { handler: loaded.applyTopology, command, context })),
+    load: (name) => call((loaded, storage) => storage.transaction((tx) => loaded.load(tx, loaded.Topology, name))),
+    log: () =>
+      call((loaded, storage) =>
+        storage.transaction(async (tx) => {
+          // Page by page, so no length of log is cut short.
+          const all: StoredEvent[] = [];
+          for (;;) {
+            const page = await loaded.readLog(tx, { after: all.at(-1)?.sequence ?? 0, limit: 100 });
+            if (page.length === 0) return all;
+            all.push(...page);
+          }
+        }),
+      ),
+    dispose: () => harness.dispose(),
+  };
+}
+
+/** A call context at a time, whose new ids are `position-1`, `position-2` and so on. */
+export function at(milliseconds: number): CallContext {
+  let issued = 0;
+  return {
+    now: made(instant(milliseconds)),
+    newId: () => {
+      issued += 1;
+      return `position-${issued}`;
+    },
+  };
+}
+
+/** A call context at a time that fails the test if the core asks it for a new id. */
+export function noNewIds(milliseconds: number): CallContext {
+  return {
+    now: made(instant(milliseconds)),
+    newId: () => {
+      throw new Error("The core asked for a new id where it should make none");
+    },
+  };
+}
+
+export function command(id: string): CommandId {
+  return made(commandId(id));
+}
+
+// Throwing here is a test's shortcut to a valid value; domain code checks `ok`.
+export function made<T>(result: Result<T, { readonly code: string }>): T {
+  if (!result.ok) throw new Error(`Expected a value, got ${result.error.code}`);
+  return result.value;
+}

@@ -31,6 +31,7 @@ export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/jso
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
 export { type EventBody, type Loaded, load, type ModelClass } from "./model/model.ts";
 export { type Notify, silentNotify } from "./notify/notify.ts";
+export { type PositionId, positionId } from "./position-id/position-id.ts";
 export { type DomainError, type Err, err, type Ok, ok, type Result } from "./result/result.ts";
 export {
   type Runner,
@@ -53,6 +54,18 @@ export {
   instant,
 } from "./time/time.ts";
 export {
+  type Applier,
+  type ApplyTopology,
+  type PositionIdEntry,
+  Topology,
+  type TopologyApplied,
+  type TopologyAppliedPayload,
+  type TopologyError,
+  type TopologyEvent,
+  type TopologyState,
+} from "./topology/topology.ts";
+export { applyTopology } from "./topology/topology-handlers.ts";
+export {
   type NormalisedPosition,
   type NormalisedTeam,
   type NormalisedTopology,
@@ -61,13 +74,14 @@ export {
   type TopologyIssue,
   type TopologyIssueCode,
 } from "./topology-document/topology-document.ts";
-export type {
-  PositionKey,
-  PositionName,
-  RoleName,
-  TeamName,
-  TeamPath,
-  TopologyName,
+export {
+  type PositionKey,
+  type PositionName,
+  type RoleName,
+  type TeamName,
+  type TeamPath,
+  type TopologyName,
+  topologyName,
 } from "./topology-document/topology-names.ts";
 export type {
   GrantKind,
