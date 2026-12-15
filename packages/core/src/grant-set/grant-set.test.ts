@@ -247,7 +247,9 @@ describe("a grant set", () => {
 
 // A random tree of teams holding positions in a few roles, and random grants
 // for those roles. Team names start with "t" and position names with "p", and
-// neither holds a dash, so the tree is always valid.
+// neither holds a dash, so the tree is always valid. It stays within the
+// bounds: at most four levels of three teams (120) with three entries of a
+// count up to 2 each (720 positions).
 type TeamTree = {
   readonly positions: Readonly<Record<string, { role: string; count?: number }>>;
   readonly teams?: TeamTrees;
@@ -259,7 +261,7 @@ const ROLE_NAMES = ["lead", "worker", "sup", "rev"] as const;
 const positionEntries = fc.dictionary(
   fc.stringMatching(/^p[a-z0-9]{0,4}$/),
   fc.record(
-    { role: fc.constantFrom(...ROLE_NAMES), count: fc.integer({ min: 1, max: 3 }) },
+    { role: fc.constantFrom(...ROLE_NAMES), count: fc.integer({ min: 1, max: 2 }) },
     { requiredKeys: ["role"] },
   ),
   { maxKeys: 3 },

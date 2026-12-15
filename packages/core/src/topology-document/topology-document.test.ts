@@ -703,7 +703,9 @@ describe("a document's faults in roles", () => {
 
 // A random tree of teams with valid, distinct names. Position names start
 // with "p" and team names with "t", and neither holds a dash, so no two
-// entries give the same key.
+// entries give the same key. It stays within the bounds: at most four levels
+// of three teams (120) with three entries of a count up to 2 each (720
+// positions).
 type TeamTree = {
   readonly positions: Readonly<Record<string, { role: string; count?: number }>>;
   readonly teams?: TeamTrees;
@@ -713,7 +715,7 @@ type TeamTrees = Readonly<Record<string, TeamTree>>;
 const positionEntries = fc.dictionary(
   fc.stringMatching(/^p[a-z0-9]{0,4}$/),
   fc.record(
-    { role: fc.constantFrom("lead", "worker"), count: fc.integer({ min: 1, max: 3 }) },
+    { role: fc.constantFrom("lead", "worker"), count: fc.integer({ min: 1, max: 2 }) },
     { requiredKeys: ["role"] },
   ),
   { maxKeys: 3 },
