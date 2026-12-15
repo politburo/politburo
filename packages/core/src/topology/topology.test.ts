@@ -88,25 +88,29 @@ describe("applying a topology for the first time", () => {
 
     const document = normalised(DOCUMENT);
     const payload = { version: 1, document, grants: grantSet(document), positions: IDS, appliedBy: ADA };
-    expect(result).toEqual({
-      ok: true,
-      value: [
-        {
-          type: "TopologyApplied",
-          v: 1,
-          stream: { kind: "topology", id: "build" },
-          streamVersion: 1,
-          sequence: 1,
-          assertedBy: { kind: "control_plane" },
-          occurredAt: 5_000,
-          recordedAt: 5_000,
-          commandId: "apply",
-          payload,
-        },
-      ],
+    expect(result.ok && result.value[0]).toEqual({
+      type: "TopologyApplied",
+      v: 1,
+      stream: { kind: "topology", id: "build" },
+      streamVersion: 1,
+      sequence: 1,
+      assertedBy: { kind: "control_plane" },
+      occurredAt: 5_000,
+      recordedAt: 5_000,
+      commandId: "apply",
+      payload,
     });
     expect(document.positions.map((position) => position.key)).toEqual(KEYS);
     expect((await world.load(BUILD)).model.state).toEqual({ status: "applied", ...payload });
+  });
+
+  it("is followed in the same command by the creation of each position, one stream each", async () => {
+    const result = await world.when(apply(), at(5_000));
+
+    expect(result.ok && result.value.map((event) => [event.type, event.stream.kind, event.stream.id])).toEqual([
+      ["TopologyApplied", "topology", "build"],
+      ...IDS.map(({ id }) => ["PositionCreated", "position", id]),
+    ]);
   });
 
   it("loads at stream version 1", async () => {
@@ -219,7 +223,7 @@ describe("a retried apply", () => {
     const again = await world.when(apply(), noNewIds(6_000));
 
     expect(again).toEqual(first);
-    expect(await world.log()).toHaveLength(1);
+    expect(await world.log()).toHaveLength(1 + KEYS.length);
   });
 
   it("returns the first error, even when the command would now succeed", async () => {

@@ -32,6 +32,15 @@ export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/jso
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
 export { type EventBody, type Loaded, load, type ModelClass } from "./model/model.ts";
 export { type Notify, silentNotify } from "./notify/notify.ts";
+export {
+  type CreatePosition,
+  Position,
+  type PositionCreated,
+  type PositionCreatedPayload,
+  type PositionError,
+  type PositionEvent,
+  type PositionState,
+} from "./position/position.ts";
 export { type PositionId, positionId } from "./position-id/position-id.ts";
 export { type DomainError, type Err, err, type Ok, ok, type Result } from "./result/result.ts";
 export {
