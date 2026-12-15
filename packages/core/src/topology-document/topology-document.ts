@@ -15,22 +15,33 @@ import {
   teamPath,
   topologyName,
 } from "./topology-names.ts";
+import {
+  BUILT_IN_ROLES,
+  GRANT_KINDS,
+  GRANT_SCOPES,
+  type GrantKind,
+  type GrantScope,
+  type NormalisedRole,
+  type RoleGrant,
+} from "./topology-roles.ts";
 
 // A topology file arrives as a parsed JSON value: the CLI reads the YAML, and
 // the core never does. Normalising it gives the document every later step
-// records and reads: teams by path, positions by key, in an order that does not
-// depend on the order of keys in the file.
+// records and reads: teams by path, positions by key and roles by name, in an
+// order that does not depend on the order of keys in the file.
 //
 // Two checks share the work. The schema checks every value: its type, the keys
-// an object may hold, a count's range, a name given as a value. The survey
-// checks every key and what spans entries: a team's or a position's name, two
-// entries that give the same key, the depth of the tree and the totals. Both
-// run on every document, so a document with several faults reports all of
-// them, with two exceptions. A tree deeper than the bound: the survey stops
-// there and the schema does not run, since parsing it could exhaust the stack.
-// And the value under a key named `__proto__`: Zod skips it, and the survey
-// reports the key as an invalid name, so the document is refused all the same
-// and the value's faults show once the key is renamed.
+// an object may hold, a count's range, a name, a grant's kind or scope given
+// as a value. The survey checks every key and what spans entries: a team's,
+// a position's or a role's name, two entries that give the same key, a role
+// named that is neither declared nor built in, the depth of the tree, the
+// length of a role's lists and the totals. Both run on every document, so a
+// document with several faults reports all of them, with two exceptions. A
+// tree deeper than the bound: the survey stops there and the schema does not
+// run, since parsing it could exhaust the stack. And the value under a key
+// named `__proto__`: Zod skips it, and the survey reports the key as an
+// invalid name, so the document is refused all the same and the value's
+// faults show once the key is renamed.
 
 /** The most positions one entry's `count` may give. The least is 1. */
 export const POSITION_COUNT_MAX = 100;
@@ -40,6 +51,12 @@ export const TEAM_DEPTH_MAX = 8;
 export const TEAMS_MAX = 200;
 /** The most positions in one topology, counting each numbered position. */
 export const POSITIONS_MAX = 1000;
+/** The most roles a file may declare under `roles`. A built-in role it does not declare does not count. */
+export const ROLES_MAX = 50;
+/** The most grants one role may hold. The least is none. */
+export const ROLE_GRANTS_MAX = 20;
+/** The most role names in one grant's `to`. The least is 1: a grant for every role leaves `to` out. */
+export const GRANT_TO_MAX = 20;
 
 /** A team, with the team above it. A team at the root has no parent. */
 export type NormalisedTeam = { readonly path: TeamPath; readonly parent?: TeamPath };
@@ -54,28 +71,40 @@ export type NormalisedPosition = {
 
 /**
  * A topology document as every later step records and reads it. Plain JSON, so
- * it can be an event payload. Teams are sorted by path and positions by key,
- * comparing UTF-16 code units, so a parent comes before the teams below it.
+ * it can be an event payload. Teams are sorted by path, positions by key and
+ * roles by name, comparing UTF-16 code units, so a parent comes before the
+ * teams below it. The roles are every role the file declares and each built-in
+ * role it names without declaring, so every role named in the document is
+ * defined in it.
  */
 export type NormalisedTopology = {
   readonly topology: TopologyName;
   readonly teams: readonly NormalisedTeam[];
   readonly positions: readonly NormalisedPosition[];
+  readonly roles: readonly NormalisedRole[];
 };
 
 export type TopologyIssueCode =
-  /** The value should be an object: the document, a map of teams, a team or a position. */
+  /** The value should be an object: the document, a map of teams or roles, a team, a position, a role or a grant. */
   | "not_object"
-  /** The value should be a string: the topology's name or a role. */
+  /** The value should be a list: a role's grants or a grant's `to`. */
+  | "not_list"
+  /** The value should be a string: the topology's name, a role, a grant's kind or scope. */
   | "not_string"
   /** A count should be an integer. */
   | "not_integer"
-  /** A required key is absent: `topology` or `teams` in the document, `role` in a position. */
+  /** A required key is absent: `topology` or `teams` in the document, `role` in a position, `grants` in a role, `may` or `over` in a grant. */
   | "key_missing"
   /** A key this version does not accept, including the reserved `quota` in a team. */
   | "key_unknown"
   /** A topology, team, position or role name that does not follow the id syntax. */
   | "name_invalid"
+  /** A role named by a position or in a grant's `to` that the file does not declare and is not built in. */
+  | "role_unknown"
+  /** A grant's `may` that is not `message`, `direct` or `read_threads`. */
+  | "kind_unknown"
+  /** A grant's `over` that is not `team`, `subtree`, `parent` or `topology`. */
+  | "scope_unknown"
   /** A count below 1 or above {@link POSITION_COUNT_MAX}. */
   | "count_out_of_range"
   /** An entry that gives a position key another entry gives, or that is a sub-team's path. */
@@ -85,7 +114,13 @@ export type TopologyIssueCode =
   /** More than {@link TEAMS_MAX} teams. */
   | "teams_too_many"
   /** More than {@link POSITIONS_MAX} positions. */
-  | "positions_too_many";
+  | "positions_too_many"
+  /** More than {@link ROLES_MAX} roles declared under `roles`. */
+  | "roles_too_many"
+  /** More than {@link ROLE_GRANTS_MAX} grants in one role. */
+  | "grants_too_many"
+  /** A grant's `to` with no role name, or more than {@link GRANT_TO_MAX}. */
+  | "recipient_roles_out_of_range";
 
 /**
  * One fault in a document, and where it is: the keys from the document's root
@@ -108,17 +143,46 @@ export type TeamFile = {
   readonly positions: Readonly<Record<string, PositionFile>>;
 };
 
+/** A grant as the file gives it. */
+export type RoleGrantFile = {
+  readonly may: GrantKind;
+  readonly over: GrantScope;
+  readonly to?: readonly RoleName[] | undefined;
+};
+
+/** A role as the file gives it. */
+export type RoleFile = { readonly grants: readonly RoleGrantFile[] };
+
 /** The parsed file. Its keys are not yet checked as names: the survey checks those. */
-export type TopologyFile = { readonly topology: TopologyName; readonly teams: Readonly<Record<string, TeamFile>> };
+export type TopologyFile = {
+  readonly topology: TopologyName;
+  readonly teams: Readonly<Record<string, TeamFile>>;
+  readonly roles?: Readonly<Record<string, RoleFile>> | undefined;
+};
 
 /** Keys inside a team that never name a position. `quota` is refused until wake gives it a meaning. */
 const RESERVED_IN_TEAM: ReadonlySet<string> = new Set(["teams", "quota"]);
+
+/** The issue codes a value of the schema's own making reports. */
+type ValueCode = "name_invalid" | "kind_unknown" | "scope_unknown";
+const VALUE_CODES: readonly ValueCode[] = ["name_invalid", "kind_unknown", "scope_unknown"];
 
 function idValue<Kind extends string>(make: IdConstructor<Kind>): z.ZodType<Id<Kind>, string> {
   return z.string().transform((input, context) => {
     const made = make(input);
     if (made.ok) return made.value;
-    context.issues.push({ code: "custom", input, message: made.error.code });
+    context.issues.push({ code: "custom", input, message: made.error.code, params: { code: "name_invalid" } });
+    return z.NEVER;
+  });
+}
+
+// A string from a fixed list. Not `z.enum`, whose one issue for a wrong value
+// and a wrong type alike would report a number as an unknown kind.
+function oneOf<const Value extends string>(values: readonly Value[], code: ValueCode): z.ZodType<Value, string> {
+  const listed = (input: string): input is Value => values.some((value) => value === input);
+  return z.string().transform((input, context) => {
+    if (listed(input)) return input;
+    context.issues.push({ code: "custom", input, message: code, params: { code } });
     return z.NEVER;
   });
 }
@@ -140,15 +204,26 @@ const teamFile: z.ZodType<TeamFile> = z
   .catchall(positionFile)
   .transform(({ teams, quota: _reserved, ...positions }) => ({ teams: teams ?? {}, positions }));
 
+// The lengths of a role's lists are the survey's to check, so a long list
+// with a fault in it reports both.
+const roleGrantFile: z.ZodType<RoleGrantFile> = z.strictObject({
+  may: oneOf(GRANT_KINDS, "kind_unknown"),
+  over: oneOf(GRANT_SCOPES, "scope_unknown"),
+  to: z.array(idValue(roleName)).optional(),
+});
+
+const roleFile: z.ZodType<RoleFile> = z.strictObject({ grants: z.array(roleGrantFile) });
+
 /**
  * The schema for a topology file's parsed form. Every object in it is strict:
  * an unknown key is an issue, never dropped. `templates`, `template`, `quota`
  * and `accept` are refused until the packages that give them a meaning add
- * them; `roles` arrives with the grant set.
+ * them.
  */
 export const topologyFile: z.ZodType<TopologyFile> = z.strictObject({
   topology: idValue(topologyName),
   teams: z.record(z.string(), teamFile),
+  roles: z.record(z.string(), roleFile).optional(),
 });
 
 /**
@@ -196,7 +271,72 @@ function build(file: TopologyFile): NormalisedTopology {
     topology: file.topology,
     teams: teams.sort((a, b) => compareText(a.path, b.path)),
     positions: positions.sort((a, b) => compareText(a.key, b.key)),
+    roles: buildRoles(file.roles ?? {}, positions),
   };
+}
+
+// Every declared role, and each built-in role named by a position or by a
+// grant's `to` in a role already taken, so every role named is defined.
+function buildRoles(
+  declared: Readonly<Record<string, RoleFile>>,
+  positions: readonly NormalisedPosition[],
+): readonly NormalisedRole[] {
+  const roles = new Map<string, NormalisedRole>();
+  for (const [key, role] of Object.entries(declared)) {
+    const name = surveyed(roleName(key));
+    roles.set(name, { name, grants: normalisedGrants(role.grants) });
+  }
+  const named = [...positions.map((position) => position.role), ...[...roles.values()].flatMap(recipientRoles)];
+  for (let next = named.pop(); next !== undefined; next = named.pop()) {
+    if (roles.has(next)) continue;
+    const builtIn = BUILT_IN_ROLES.find((role) => role.name === next);
+    if (builtIn === undefined) throw new Error(`A role the survey passed is neither declared nor built in: ${next}`);
+    roles.set(next, { name: builtIn.name, grants: normalisedGrants(builtIn.grants) });
+    named.push(...recipientRoles(builtIn));
+  }
+  return [...roles.values()].sort((a, b) => compareText(a.name, b.name));
+}
+
+function recipientRoles(role: NormalisedRole): readonly RoleName[] {
+  return role.grants.flatMap((grant) => grant.to ?? []);
+}
+
+function normalisedGrants(grants: readonly RoleGrantFile[]): readonly RoleGrant[] {
+  const normalised = grants.map(({ may, over, to }): RoleGrant => {
+    return to === undefined ? { may, over } : { may, over, to: distinctSorted(to) };
+  });
+  return distinct(normalised.sort(compareRoleGrants), compareRoleGrants);
+}
+
+function compareRoleGrants(a: RoleGrant, b: RoleGrant): number {
+  return compareText(a.may, b.may) || compareText(a.over, b.over) || compareOptionalLists(a.to, b.to);
+}
+
+/** Two lists of text, element by element, a shorter list first when one begins the other. */
+export function compareLists(a: readonly string[], b: readonly string[]): number {
+  for (let index = 0; index < Math.min(a.length, b.length); index += 1) {
+    const order = compareText(a[index] ?? "", b[index] ?? "");
+    if (order !== 0) return order;
+  }
+  return a.length - b.length;
+}
+
+/** As {@link compareLists}, an absent list before any list. */
+export function compareOptionalLists(a: readonly string[] | undefined, b: readonly string[] | undefined): number {
+  if (a === undefined || b === undefined) return (a === undefined ? 0 : 1) - (b === undefined ? 0 : 1);
+  return compareLists(a, b);
+}
+
+/** A sorted list without the items that compare equal to the one before. */
+export function distinct<T>(sorted: readonly T[], compare: (a: T, b: T) => number): readonly T[] {
+  return sorted.filter((item, index) => {
+    const previous = sorted[index - 1];
+    return previous === undefined || compare(previous, item) !== 0;
+  });
+}
+
+function distinctSorted<T extends string>(values: readonly T[]): readonly T[] {
+  return distinct([...values].sort(compareText), compareText);
 }
 
 // The survey refused every key that is not a name, so a name here always parses.
@@ -212,6 +352,16 @@ type Survey = { readonly issues: readonly TopologyIssue[]; readonly teams: numbe
 
 const NOTHING: Survey = { issues: [], teams: 0, positions: 0 };
 
+/**
+ * The role names a position or a grant's `to` may give: the declared and the
+ * built-in. Unchecked when `roles` is not a map of roles, since the schema
+ * reports that and every name would otherwise read as unknown.
+ */
+type KnownRoles = ReadonlySet<string> | "unchecked";
+
+/** Where the survey is in the tree: the path to a value, its team's depth, and the roles it may name. */
+type Place = { readonly at: Path; readonly depth: number; readonly roles: KnownRoles };
+
 // One copy of the issues per level of the tree, not one per sibling, so a
 // document with many faults in one team is not quadratic to survey.
 function sum(surveys: readonly Survey[]): Survey {
@@ -226,23 +376,76 @@ function sum(surveys: readonly Survey[]): Survey {
 // wrong type: the schema reports that.
 function surveyDocument(value: unknown): Survey {
   if (!isMap(value)) return NOTHING;
-  return surveyTeams(property(value, "teams"), ["teams"], 1);
+  const roles = surveyRoles(property(value, "roles"));
+  const teams = surveyTeams(property(value, "teams"), { at: ["teams"], depth: 1, roles: roles.known });
+  return sum([{ ...NOTHING, issues: roles.issues }, teams]);
 }
 
-function surveyTeams(value: unknown, at: Path, depth: number): Survey {
+function surveyRoles(value: unknown): { readonly issues: readonly TopologyIssue[]; readonly known: KnownRoles } {
+  const builtIn = BUILT_IN_ROLES.map((role) => role.name);
+  // Absent, as the schema reads `undefined`: only the built-in roles exist.
+  if (value === undefined) return { issues: [], known: new Set(builtIn) };
+  if (!isMap(value)) return { issues: [], known: "unchecked" };
+  const names = keys(value);
+  // A key that is not a name joins the set too, but no name it could be checked against equals it.
+  const known = new Set([...builtIn, ...names]);
+  const issues: TopologyIssue[] = names.length > ROLES_MAX ? [{ code: "roles_too_many", path: ["roles"] }] : [];
+  for (const name of names) {
+    if (!roleName(name).ok) issues.push({ code: "name_invalid", path: ["roles", name] });
+    issues.push(...surveyRole(property(value, name), ["roles", name], known));
+  }
+  return { issues, known };
+}
+
+function surveyRole(role: unknown, at: Path, known: KnownRoles): readonly TopologyIssue[] {
+  if (!isMap(role)) return [];
+  const grants = property(role, "grants");
+  if (!Array.isArray(grants)) return [];
+  const issues: TopologyIssue[] =
+    grants.length > ROLE_GRANTS_MAX ? [{ code: "grants_too_many", path: [...at, "grants"] }] : [];
+  for (let index = 0; index < grants.length; index += 1) {
+    issues.push(...surveyGrant(property(grants, index), [...at, "grants", index], known));
+  }
+  return issues;
+}
+
+function surveyGrant(grant: unknown, at: Path, known: KnownRoles): readonly TopologyIssue[] {
+  if (!isMap(grant)) return [];
+  const to = property(grant, "to");
+  if (!Array.isArray(to)) return [];
+  const issues: TopologyIssue[] =
+    to.length < 1 || to.length > GRANT_TO_MAX ? [{ code: "recipient_roles_out_of_range", path: [...at, "to"] }] : [];
+  for (let index = 0; index < to.length; index += 1) {
+    if (isUnknownRole(property(to, index), known)) issues.push({ code: "role_unknown", path: [...at, "to", index] });
+  }
+  return issues;
+}
+
+/** A role name the schema will accept that names no role. Anything the schema refuses is the schema's to report. */
+function isUnknownRole(value: unknown, known: KnownRoles): boolean {
+  if (known === "unchecked" || typeof value !== "string") return false;
+  return roleName(value).ok && !known.has(value);
+}
+
+function surveyTeams(value: unknown, place: Place): Survey {
   if (!isMap(value)) return NOTHING;
-  return sum(keys(value).map((name) => surveyTeam(name, property(value, name), [...at, name], depth)));
+  return sum(keys(value).map((name) => surveyTeam(name, property(value, name), { ...place, at: [...place.at, name] })));
 }
 
-function surveyTeam(name: string, value: unknown, at: Path, depth: number): Survey {
-  if (depth > TEAM_DEPTH_MAX) return { ...NOTHING, issues: [{ code: "depth_exceeded", path: at }] };
-  const own: Survey = { issues: teamName(name).ok ? [] : [{ code: "name_invalid", path: at }], teams: 1, positions: 0 };
+function surveyTeam(name: string, value: unknown, place: Place): Survey {
+  if (place.depth > TEAM_DEPTH_MAX) return { ...NOTHING, issues: [{ code: "depth_exceeded", path: place.at }] };
+  const own: Survey = {
+    issues: teamName(name).ok ? [] : [{ code: "name_invalid", path: place.at }],
+    teams: 1,
+    positions: 0,
+  };
   if (!isMap(value)) return own;
   const teams = property(value, "teams");
-  return sum([own, surveyPositions(value, at), surveyTeams(teams, [...at, "teams"], depth + 1)]);
+  const below: Place = { ...place, at: [...place.at, "teams"], depth: place.depth + 1 };
+  return sum([own, surveyPositions(value, place), surveyTeams(teams, below)]);
 }
 
-function surveyPositions(team: object, at: Path): Survey {
+function surveyPositions(team: object, place: Place): Survey {
   const teams = property(team, "teams");
   // A position's segment may not be a sub-team's name, so a key and a team's
   // path are never the same string.
@@ -251,10 +454,14 @@ function surveyPositions(team: object, at: Path): Survey {
   let positions = 0;
   for (const entry of keys(team)) {
     if (RESERVED_IN_TEAM.has(entry)) continue;
-    const path = [...at, entry];
+    const path = [...place.at, entry];
     const name = positionName(entry);
     if (!name.ok) issues.push({ code: "name_invalid", path });
-    const count = countOf(property(team, entry));
+    const value = property(team, entry);
+    if (isMap(value) && isUnknownRole(property(value, "role"), place.roles)) {
+      issues.push({ code: "role_unknown", path: [...path, "role"] });
+    }
+    const count = countOf(value);
     if (count === "not_countable") continue;
     positions += count ?? 1;
     if (!name.ok) continue;
@@ -268,8 +475,9 @@ function surveyPositions(team: object, at: Path): Survey {
 /** An entry's count as the schema accepts it, absent, or not countable when the schema refuses it. */
 function countOf(entry: unknown): number | undefined | "not_countable" {
   if (!isMap(entry)) return "not_countable";
-  if (!Object.hasOwn(entry, "count")) return undefined;
   const count = property(entry, "count");
+  // Absent, as the schema reads `undefined`: one position.
+  if (count === undefined) return undefined;
   if (!Number.isSafeInteger(count) || typeof count !== "number") return "not_countable";
   return count >= 1 && count <= POSITION_COUNT_MAX ? count : "not_countable";
 }
@@ -291,7 +499,7 @@ function keys(value: object): readonly string[] {
 }
 
 // An own `__proto__` key, which JSON.parse makes, is read as itself.
-function property(value: object, key: string): unknown {
+function property(value: object, key: string | number): unknown {
   return Reflect.get(value, key);
 }
 
@@ -312,7 +520,7 @@ function fromSchema(issue: z.core.$ZodIssue): readonly TopologyIssue[] {
     case "too_big":
       return [{ code: "count_out_of_range", path }];
     case "custom":
-      return [{ code: "name_invalid", path }];
+      return [{ code: valueCode(issue.params), path }];
     default:
       throw new Error(`A topology document's schema reported an unexpected ${issue.code} at ${path.join(".")}`);
   }
@@ -323,6 +531,8 @@ function typeCode(expected: string): TopologyIssueCode {
     case "object":
     case "record":
       return "not_object";
+    case "array":
+      return "not_list";
     case "string":
       return "not_string";
     case "int":
@@ -333,13 +543,17 @@ function typeCode(expected: string): TopologyIssueCode {
   }
 }
 
+/** The code a value of the schema's own making put in its issue's params. */
+function valueCode(params: unknown): ValueCode {
+  const code = isMap(params) ? property(params, "code") : undefined;
+  const found = VALUE_CODES.find((known) => known === code);
+  if (found === undefined) throw new Error("A topology document's schema reported a custom issue without a code");
+  return found;
+}
+
 /** Sorted by path, then by code, with repeats removed: one fault can raise two of the schema's issues. */
 function sortedIssues(issues: readonly TopologyIssue[]): readonly TopologyIssue[] {
-  const sorted = [...issues].sort(compareIssues);
-  return sorted.filter((issue, index) => {
-    const previous = sorted[index - 1];
-    return previous === undefined || compareIssues(previous, issue) !== 0;
-  });
+  return distinct([...issues].sort(compareIssues), compareIssues);
 }
 
 function compareIssues(a: TopologyIssue, b: TopologyIssue): number {
@@ -362,8 +576,8 @@ function compareSegments(a: string | number | undefined, b: string | number | un
   return compareText(a ?? "", b ?? "");
 }
 
-// Code-unit order, which unlike localeCompare is the same on every host.
-function compareText(a: string, b: string): number {
+/** Code-unit order, which unlike localeCompare is the same on every host. */
+export function compareText(a: string, b: string): number {
   if (a < b) return -1;
   return a > b ? 1 : 0;
 }

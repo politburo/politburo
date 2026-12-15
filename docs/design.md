@@ -286,6 +286,26 @@ The dashed grant is optional: whether the lead may also inform workers directly 
 
 The right to message is kept separate from the right to direct, because work runs with the worker account's permissions. A copy-to lets the lead read a worker's thread first-hand while the supervisor stays the only voice the worker takes direction from.
 
+The agents' part of this policy is three roles in the topology file. Each replaces or adds to the built-in roles described under "Topology as code"; the people's part arrives with role bindings.
+
+```yaml
+roles:
+  lead:
+    grants:
+      - { may: direct,       over: team, to: [supervisor] }
+      - { may: message,      over: team }
+      - { may: read_threads, over: team }
+  supervisor:
+    grants:
+      - { may: direct,  over: team, to: [worker] }
+      - { may: message, over: team }
+  worker:
+    grants:
+      - { may: message, over: team, to: [supervisor] }
+```
+
+The lead's `message` and `read_threads` grants are the dashed line. A deployment that keeps the lead away from the workers narrows both with `to: [supervisor]`.
+
 ## Workspaces, topologies and positions
 
 Roles are assigned to positions, not sessions. A workspace holds one or more topologies, each a tree of teams whose seats are positions; a session fills a position and can be replaced without losing the mailbox, briefs or claims.
@@ -374,7 +394,7 @@ teams:
         reviewer: { role: worker }
 ```
 
-The first version accepts the keys in this example and `roles`, which arrives with the grant set. Each later key arrives with the package that gives it a meaning, and the schema refuses it until then: `templates` and a position's `template` (an account, routine and repository by reference) and a team's `quota` with wake, and `accept` with bridges. When they arrive, the file above grows like this:
+The first version accepts the keys in this example and `roles`, described below. Each later key arrives with the package that gives it a meaning, and the schema refuses it until then: `templates` and a position's `template` (an account, routine and repository by reference) and a team's `quota` with wake, and `accept` with bridges. When they arrive, the file above grows like this:
 
 ```yaml
 templates:
@@ -393,10 +413,24 @@ Inside a team, an entry with a `role` key is a position, and `teams` holds the s
 
 The core never reads YAML. The CLI reads the file and sends the whole document as JSON, and the core normalises it: teams by path with their parent, positions by key with their team, name and role, in an order that does not depend on the order of keys in the file. A document with faults is refused with every fault listed, each with a stable code and the path to it.
 
+A role says what its holders may do. Each grant names a kind (`message`, `direct` or `read_threads`) and a scope relative to the holder's team: `team`, `subtree` (the team and every team below), `parent` (the team above, none at the root) or `topology`. `to` narrows the grant to the holders of the roles it lists. `direct` does not imply `message`, so each kind is granted on its own.
+
+```yaml
+roles:
+  reviewer:
+    grants:
+      - { may: message,      over: team, to: [lead] }
+      - { may: read_threads, over: subtree }
+```
+
+Two roles are built in and need no declaration. `lead` may direct, message and read threads over its subtree, and message the lead of the team above. `worker` may message its team's lead and read its team's threads. A file that declares a role named `lead` or `worker` replaces the built-in one. The normalised document carries every role it names, built-in ones included, so it can be read without this list.
+
+Applying a topology records the grant set: for each role held in each team, one grant per grant of the role, with its scope resolved to team paths. A grant that reaches no team, such as the root lead's grant over `parent`, is left out. The set is keyed by role and team, never by position, and the authority check reads only this recorded set.
+
 Five rules govern the file.
 
 - **Credentials are named, never included.** An admin registers each provider account out of band and states which topologies may use it. Without that binding, anyone who can edit the `build` file could start sessions on a production account.
-- **Grants are derived from the tree.** A lead may direct its team's workers, workers may message their lead, and teammates may read each other's threads. Explicit grants written in the file remain as an advanced override.
+- **Grants come from roles, over the tree.** With the built-in roles alone, a lead may direct everyone in its subtree, workers may message their lead, and teammates may read each other's threads. A file changes this by declaring its own roles or replacing a built-in one.
 - **Plan, then apply.** The server takes the whole document and computes the diff itself; a dry run returns the plan. Apply is atomic per topology and bumps the charter version.
 - **Positions have stable ids.** A rename is then a rename, not a delete and a create that loses the mailbox.
 - **Each topology has its own owners and apply token.** The `prod` file can live in a different repository with stricter review.
@@ -975,6 +1009,13 @@ To test:
 | Topology bounds | `count` 1 to 100; teams at most 8 deep, a team at the root being at depth 1; at most 200 teams and 1000 positions in one topology, each numbered position counting once | 15 Dec 2026 |
 | An invalid topology | One error, `topology_invalid`, carrying every issue found, sorted by path. Each issue has a stable code and the path to the offending value, as a list of keys. A tree deeper than the bound is not parsed further, so it reports the depth and the faults in its keys, but not the faults in its values | 15 Dec 2026 |
 | Normalised topology | Teams listed by path with their parent, positions by key with their team's path, name and role, each list sorted by code units, so the order does not depend on the key order in the file and a parent comes before its sub-teams. Plain JSON, since it will be an event payload | 15 Dec 2026 |
+| A grant | A kind, a holder and a scope. Kinds are `message`, `direct` and `read_threads`, an open set with a kind field. The holder is a role held in one team. The scope is a list of team paths, optionally narrowed to recipient roles. `direct` does not imply `message`: each kind is granted on its own | 15 Dec 2026 |
+| Grant scope in the file | Relative to the holder's team: `team` (its own), `subtree` (its own and every team below), `parent` (the team above; nothing at the root) or `topology` (every team). The recorded grant carries the resolved team paths, so replay never recomputes them | 15 Dec 2026 |
+| Roles in the file | Declared under `roles`, each an object whose `grants` list holds entries such as `{ may: direct, over: subtree, to: [worker] }`; `to` is optional. A role is an object, not a bare list, so charter text can join it later without a change of shape. Every object is strict, as elsewhere in the file | 15 Dec 2026 |
+| Built-in roles | `lead` and `worker`, usable without being declared. `lead`: direct, message and read threads over `subtree`; message over `parent` to `lead`. `worker`: message over `team` to `lead`; read threads over `team`. A file that declares a role with a built-in name replaces it. The normalised document lists every declared role and each built-in role named by a position or by a listed role's `to`, so every role it names is defined in it | 15 Dec 2026 |
+| The grant set | Keyed by role and team, never flattened to positions: one grant per role, per team that has a position in that role, per grant of the role. A grant whose scope resolves to no team is left out, and grants that resolve alike are recorded once. Plain JSON, sorted by holder team, holder role, kind and scope, so the same document always gives the same set | 15 Dec 2026 |
+| Role bounds | At most 50 roles declared under `roles` (a built-in role used without being declared does not count), 20 grants a role (none is allowed), and 1 to 20 role names in one `to` (a grant for every role leaves `to` out) | 15 Dec 2026 |
+| Faults in roles | Issues under `topology_invalid`, like the rest of the file: `role_unknown` for a role named by a position or a `to` that is neither declared nor built in, `kind_unknown` and `scope_unknown` for a `may` or `over` outside the lists above, `not_list`, and `roles_too_many`, `grants_too_many` and `recipient_roles_out_of_range` for the bounds. A role's names are checked on the input's own keys, as team and position names are. A role name repeated in a `to`, or a grant repeated in a role, is recorded once, and both lists are sorted by code units | 15 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 

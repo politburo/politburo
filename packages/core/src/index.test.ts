@@ -14,6 +14,7 @@ const VALUES = [
   "commandId",
   "duration",
   "err",
+  "grantSet",
   "handle",
   "idConstructor",
   "instant",

@@ -9,6 +9,13 @@ export {
 } from "./event/event.ts";
 export { type AppendError, appendEvents, openEventStore, readLog, readStream } from "./event-store/event-store.ts";
 export { SCHEMA_STEPS } from "./event-store/schema.ts";
+export {
+  type Grant,
+  type GrantHolder,
+  type GrantSet,
+  grantSet,
+  type ResolvedScope,
+} from "./grant-set/grant-set.ts";
 export type { CallContext } from "./handler/call-context.ts";
 export {
   type Command,
@@ -62,5 +69,11 @@ export type {
   TeamPath,
   TopologyName,
 } from "./topology-document/topology-names.ts";
+export type {
+  GrantKind,
+  GrantScope,
+  NormalisedRole,
+  RoleGrant,
+} from "./topology-document/topology-roles.ts";
 export { unreachable } from "./unreachable/unreachable.ts";
 export type { Wake } from "./wake/wake.ts";
