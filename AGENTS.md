@@ -82,7 +82,7 @@ Each event says who asserts it: the control plane, a position, a person or a pro
 ## Types and modules
 
 - **No `any`, no non-null `!`, and no `as` type assertions** outside brand constructors and boundary parsers. `as const` is not a type assertion and is expected. Use `satisfies` where a check is wanted.
-- **A brand is applied with `as` in the one function that checked the value.** Those files are the allow-list: `src/id/id.ts` and `src/time/time.ts` in the core, excluded in the assertion plugin's `includes`. Add a file there only for a new brand constructor or boundary parser.
+- **A brand is applied with `as` in the one function that checked the value.** Those files are the allow-list: `src/id/id.ts`, `src/time/time.ts` and `src/topology-document/topology-names.ts` in the core, excluded in the assertion plugin's `includes`. Add a file there only for a new brand constructor or boundary parser.
 - **A class cannot declare a member named by a computed symbol under `isolatedDeclarations`** (error TS9038), even when the symbol is a `unique symbol` constant. Define it in a `static` block with `Object.defineProperty`, as `Secret` does.
 - **No unawaited promises.** In a Durable Object a dropped promise can lose a write.
 - **Unions instead of boolean parameters,** and an object parameter once a function takes more than two arguments.
@@ -97,6 +97,8 @@ Events are permanent, so these rules matter more than the rest.
 
 - **Event payloads are plain JSON.** No `Date`, `Map`, `Set`, `bigint`, `undefined` or class instances. The event envelope's type enforces it.
 - **Zod's `z.json()` is not a plain-JSON check to rely on.** In 4.6.7 it accepts a value that contains itself and returns it still cyclic, and it drops an own `__proto__` key without reporting an issue. A parser for stored JSON needs its own tests for both.
+- **Zod's `z.record` and a `catchall` drop an own `__proto__` key without an issue** (4.6.7), as `z.json()` does; `z.strictObject` reports it as an unknown key. `JSON.parse` makes such a key, so where an object's keys are names, as a topology file's teams and positions are, check them by walking the input's own keys, not the keys of what Zod returns.
+- **A recursive Zod schema recurses as deep as its input.** A document nested far enough exhausts the stack and throws. Bound the depth with a walk of your own before parsing, as the topology document's survey does.
 - **Plain JSON is parsed at run time by `parsePlainJson`,** in `src/json/plain-json.ts`, never by `z.json()`. It refuses what JSON text would change or drop (`NaN`, an infinity, negative zero, a hole in an array, a getter, a class instance, a value that contains itself) and an own key named `__proto__`. The event store runs it on append, where a refusal throws, and on read.
 - **The event envelope is `NewEvent` and `StoredEvent`,** in `src/event/event.ts`. A model declares its events as a union of `NewEvent<Type, V, Payload>`. An event's place in the log is its `sequence`.
 - **The event store is functions that take a `StorageTransaction`:** `appendEvents`, `readStream` and `readLog`. The store assigns stream versions, sequence numbers and `recordedAt`; the sequence number is one past the last, never a rowid SQLite picked.

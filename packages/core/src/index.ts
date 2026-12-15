@@ -45,5 +45,22 @@ export {
   type InstantError,
   instant,
 } from "./time/time.ts";
+export {
+  type NormalisedPosition,
+  type NormalisedTeam,
+  type NormalisedTopology,
+  normaliseTopology,
+  type TopologyInvalid,
+  type TopologyIssue,
+  type TopologyIssueCode,
+} from "./topology-document/topology-document.ts";
+export type {
+  PositionKey,
+  PositionName,
+  RoleName,
+  TeamName,
+  TeamPath,
+  TopologyName,
+} from "./topology-document/topology-names.ts";
 export { unreachable } from "./unreachable/unreachable.ts";
 export type { Wake } from "./wake/wake.ts";
