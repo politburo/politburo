@@ -1,0 +1,340 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  type EnrolmentCodeWorld,
+  enrolmentCodeWorld,
+  issuingAt,
+  positionCreated,
+} from "../../test-support/enrolment-code/enrolment-code-world.ts";
+import { FakeSecrets } from "../../test-support/fake-secrets.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
+import { CREDENTIAL_KEY_NAME, CredentialKey } from "../credential/credential.ts";
+import type { CommandId } from "../event/event.ts";
+import { Position } from "../position/position.ts";
+import { positionId } from "../position-id/position-id.ts";
+import { type Duration, duration, instant } from "../time/time.ts";
+import { EnrolmentCode, type EnrolmentCodeIssued, enrolmentCodeId, type IssueEnrolmentCode } from "./enrolment-code.ts";
+
+// Given events, when IssueEnrolmentCode, then the event, the code text and
+// the error; and given an issued code, when a text is checked, then its id or
+// enrolment_code_invalid.
+
+let world: EnrolmentCodeWorld;
+beforeEach(async () => {
+  world = enrolmentCodeWorld();
+  await world.given(positionCreated("position-1"));
+});
+afterEach(() => world.dispose());
+
+const HOUR = 3_600_000;
+const MINUTE = 60_000;
+const WEEK = 7 * 24 * HOUR;
+const INVALID = { ok: false, error: { code: "enrolment_code_invalid" } };
+
+function lifetime(milliseconds: number): Duration {
+  return made(duration(milliseconds));
+}
+
+function issue(overrides: Partial<IssueEnrolmentCode> = {}): IssueEnrolmentCode {
+  return {
+    commandId: command("issue"),
+    position: made(positionId("position-1")),
+    issuedBy: { kind: "person", id: "ada" },
+    ...overrides,
+  };
+}
+
+/** An EnrolmentCodeIssued as an earlier command would have recorded it, with its payload open to change. */
+function issued(
+  code: string,
+  payload: Partial<EnrolmentCodeIssued["payload"]> = {},
+  commandId: CommandId = command("earlier"),
+): EnrolmentCodeIssued {
+  return {
+    type: "EnrolmentCodeIssued",
+    v: 1,
+    stream: { kind: "enrolment-code", id: code },
+    assertedBy: { kind: "person", id: "ada" },
+    occurredAt: made(instant(800)),
+    commandId,
+    payload: {
+      position: made(positionId("position-1")),
+      expiresAt: made(instant(800 + HOUR)),
+      issuedBy: { kind: "person", id: "ada" },
+      ...payload,
+    },
+  };
+}
+
+describe("a code never issued", () => {
+  it("loads as absent at stream version 0", async () => {
+    const loaded = await world.load(made(enrolmentCodeId("code-1")));
+
+    expect(loaded.model.state).toEqual({ status: "absent" });
+    expect(loaded.version).toBe(0);
+  });
+});
+
+describe("issuing a code for a created position", () => {
+  it("appends one EnrolmentCodeIssued in the code's own stream, asserted by the person who issued it", async () => {
+    await world.issue(issue(), issuingAt(5_000));
+
+    expect((await world.log()).slice(1)).toEqual([
+      {
+        type: "EnrolmentCodeIssued",
+        v: 1,
+        stream: { kind: "enrolment-code", id: "code-1" },
+        streamVersion: 1,
+        sequence: 2,
+        assertedBy: { kind: "person", id: "ada" },
+        occurredAt: 5_000,
+        recordedAt: 5_000,
+        commandId: "issue",
+        payload: { position: "position-1", expiresAt: 5_000 + HOUR, issuedBy: { kind: "person", id: "ada" } },
+      },
+    ]);
+  });
+
+  it("returns the code's id, position and expiry, and its text: the id, a dot and 64 hex digits", async () => {
+    const result = await world.issue(issue(), issuingAt(5_000));
+
+    if (!result.ok) throw new Error(`Expected a code, got ${result.error.code}`);
+    const { text, ...rest } = result.value;
+    expect(rest).toEqual({ id: "code-1", position: "position-1", expiresAt: 5_000 + HOUR });
+    expect(text.reveal()).toMatch(/^code-1\.[0-9a-f]{64}$/);
+    expect(String(text)).toBe("redacted");
+  });
+
+  it("leaves the code loadable as issued, with its position, expiry and issuer", async () => {
+    await world.issue(issue(), issuingAt(5_000));
+
+    const loaded = await world.load(made(enrolmentCodeId("code-1")));
+    expect(loaded.model.state).toEqual({
+      status: "issued",
+      position: "position-1",
+      expiresAt: 5_000 + HOUR,
+      issuedBy: { kind: "person", id: "ada" },
+    });
+    expect(loaded.version).toBe(1);
+  });
+
+  it("records only the issuer's kind and id, whatever else the command's issuer carries", async () => {
+    await world.issue(issue({ issuedBy: { kind: "person", id: "ada", ...{ name: "Ada" } } }), issuingAt(5_000));
+
+    const [, event] = await world.log();
+    expect(event?.payload).toEqual({
+      position: "position-1",
+      expiresAt: 5_000 + HOUR,
+      issuedBy: { kind: "person", id: "ada" },
+    });
+  });
+
+  it("gives the same text and id on a retry, computed again, and appends nothing", async () => {
+    const first = await world.issue(issue(), issuingAt(5_000));
+
+    // A later time, and new ids that would differ: the stored outcome decides.
+    const again = await world.issue(issue({ lifetime: lifetime(MINUTE) }), {
+      now: made(instant(9_000)),
+      newId: () => "code-9",
+    });
+
+    if (!first.ok || !again.ok) throw new Error("Expected both to give a code");
+    expect({ ...again.value, text: again.value.text.reveal() }).toEqual({
+      ...first.value,
+      text: first.value.text.reveal(),
+    });
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("stores no code text, and no part of its code, in any table", async () => {
+    const result = await world.issue(issue(), issuingAt(5_000));
+
+    if (!result.ok) throw new Error(`Expected a code, got ${result.error.code}`);
+    const text = result.value.text.reveal();
+    const code = text.slice(text.indexOf(".") + 1);
+    const values = await world.everyValue();
+    // The search can find what it looks for: the id is stored, in the log.
+    expect(values.some((value) => typeof value === "string" && value.includes("code-1"))).toBe(true);
+    for (const secret of [text, code, code.slice(0, 16), code.slice(-16)]) {
+      expect(values.filter((value) => typeof value === "string" && value.includes(secret))).toEqual([]);
+    }
+  });
+});
+
+describe("the lifetime of a code", () => {
+  async function expiryFor(milliseconds: number): Promise<unknown> {
+    const result = await world.issue(
+      issue({ commandId: command(`issue-${milliseconds}`), lifetime: lifetime(milliseconds) }),
+      { now: made(instant(5_000)), newId: () => `code-${milliseconds}` },
+    );
+    return result.ok ? result.value.expiresAt - 5_000 : result.error;
+  }
+
+  it("is an hour when the command gives none", async () => {
+    const result = await world.issue(issue(), issuingAt(5_000));
+
+    expect(result.ok && result.value.expiresAt).toBe(5_000 + HOUR);
+  });
+
+  it("is one minute at least: a minute is accepted, a millisecond less refused", async () => {
+    expect(await expiryFor(MINUTE)).toBe(MINUTE);
+    expect(await expiryFor(MINUTE - 1)).toEqual({ code: "enrolment_code_lifetime_out_of_range" });
+  });
+
+  it("is seven days at most: seven days are accepted, a millisecond more refused", async () => {
+    expect(await expiryFor(WEEK)).toBe(WEEK);
+    expect(await expiryFor(WEEK + 1)).toEqual({ code: "enrolment_code_lifetime_out_of_range" });
+  });
+
+  it("appends nothing when it is refused", async () => {
+    await expiryFor(WEEK + 1);
+
+    expect(await world.log()).toHaveLength(1);
+  });
+});
+
+describe("issuing a code for a position never created", () => {
+  it("is refused with position_unknown, appending nothing", async () => {
+    const result = await world.issue(issue({ position: made(positionId("position-2")) }), issuingAt(5_000));
+
+    expect(result).toEqual({ ok: false, error: { code: "position_unknown" } });
+    expect(await world.log()).toHaveLength(1);
+  });
+
+  it("is refused before the lifetime is looked at", async () => {
+    const result = await world.issue(
+      issue({ position: made(positionId("position-2")), lifetime: lifetime(WEEK + 1) }),
+      issuingAt(5_000),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: "position_unknown" } });
+  });
+});
+
+describe("issuing with no credential key", () => {
+  it("throws, naming the secret, and stores nothing: a fault in the host's set-up", async () => {
+    const bare = enrolmentCodeWorld(new Map());
+    try {
+      await bare.given(positionCreated("position-1"));
+
+      await expect(bare.issue(issue(), issuingAt(5_000))).rejects.toThrow(
+        /The host holds no secret named credential_key/,
+      );
+      expect((await bare.log()).map((event) => event.type)).toEqual(["PositionCreated"]);
+      expect(await bare.everyValue()).not.toContain("issue");
+    } finally {
+      bare.dispose();
+    }
+  });
+});
+
+describe("deciding an issue", () => {
+  const POSITION = Position.fromEvents([
+    { ...positionCreated("position-1"), streamVersion: 1, sequence: 1, recordedAt: made(instant(500)) },
+  ]);
+  const CODE = made(enrolmentCodeId("code-1"));
+
+  it("throws when the call context gives the id of a code already issued", async () => {
+    await world.given(issued("code-1"));
+
+    await expect(world.issue(issue(), issuingAt(5_000))).rejects.toThrow(
+      /EnrolmentCode code-1 is already issued: the call context gave an id already in use/,
+    );
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("throws when it would record an event its own schema refuses, such as an empty issuer id", () => {
+    const decide = () =>
+      EnrolmentCode.fromEvents([]).issue(
+        { ...issue({ issuedBy: { kind: "person", id: "" } }), code: CODE },
+        POSITION,
+        issuingAt(5_000),
+      );
+
+    expect(decide).toThrow(/IssueEnrolmentCode decided an event its own schema refuses/);
+  });
+});
+
+describe("replaying a code's stream", () => {
+  it("throws on a second EnrolmentCodeIssued", async () => {
+    await world.given(issued("code-1"), issued("code-1", {}, command("again")));
+
+    await expect(world.load(made(enrolmentCodeId("code-1")))).rejects.toThrow(
+      /EnrolmentCodeIssued cannot follow a code that is issued, in enrolment-code\/code-1 at stream version 2/,
+    );
+  });
+
+  it("throws on an event its schema refuses: an unknown key, a malformed position, a fractional time, an unknown version", async () => {
+    const event = issued("code-1");
+    const refused = [
+      { ...event, payload: { ...event.payload, code: "code-1.00" } },
+      { ...event, payload: { ...event.payload, position: "position 1" } },
+      { ...event, payload: { ...event.payload, expiresAt: 1.5 } },
+      { ...event, payload: { ...event.payload, issuedBy: { kind: "position", id: "position-1" } } },
+      { ...event, v: 2 },
+    ];
+    for (const raw of refused) {
+      const each = enrolmentCodeWorld();
+      try {
+        await each.given(raw);
+        await expect(each.load(made(enrolmentCodeId("code-1")))).rejects.toThrow(
+          /Event EnrolmentCodeIssued v[12] in enrolment-code\/code-1 at stream version 1 does not parse/,
+        );
+      } finally {
+        each.dispose();
+      }
+    }
+  });
+});
+
+describe("checking a code", () => {
+  async function issuedText(on: EnrolmentCodeWorld = world): Promise<string> {
+    const result = await on.issue(issue(), issuingAt(5_000));
+    if (!result.ok) throw new Error(`Expected a code, got ${result.error.code}`);
+    return result.value.text.reveal();
+  }
+
+  it("gives the id of a code that was issued", async () => {
+    const text = await issuedText();
+
+    expect(await world.check(text)).toEqual({ ok: true, value: "code-1" });
+  });
+
+  it("refuses a malformed text, an unknown id and a wrong code with the same error", async () => {
+    const text = await issuedText();
+    const key = await CredentialKey.fetch(
+      new FakeSecrets(new Map([[CREDENTIAL_KEY_NAME, "a-credential-key-of-32-bytes-ok!"]])),
+    );
+    // Signed with the right key, so only the id is unknown.
+    const unknown = (await key.sign("enrolment_code", "code-2")).reveal();
+    const last = text.at(-1) === "0" ? "1" : "0";
+
+    expect([
+      await world.check("not a code"),
+      await world.check(unknown),
+      await world.check(`${text.slice(0, -1)}${last}`),
+    ]).toEqual([INVALID, INVALID, INVALID]);
+  });
+
+  it("refuses a code made with another key, for the same id in the same state", async () => {
+    const other = enrolmentCodeWorld(new Map([["credential_key", "another-key-also-32-bytes-long!!"]]));
+    try {
+      await other.given(positionCreated("position-1"));
+      const foreign = await issuedText(other);
+      await issuedText();
+
+      expect(await world.check(foreign)).toEqual(INVALID);
+    } finally {
+      other.dispose();
+    }
+  });
+
+  it("throws, naming the secret, when the host holds no credential key", async () => {
+    const text = await issuedText();
+    const bare = enrolmentCodeWorld(new Map());
+    try {
+      await expect(bare.check(text)).rejects.toThrow(/The host holds no secret named credential_key/);
+    } finally {
+      bare.dispose();
+    }
+  });
+});

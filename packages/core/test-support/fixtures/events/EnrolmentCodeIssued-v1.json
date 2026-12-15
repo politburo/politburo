@@ -1,0 +1,25 @@
+{
+  "type": "EnrolmentCodeIssued",
+  "v": 1,
+  "stream": {
+    "kind": "enrolment-code",
+    "id": "code-1"
+  },
+  "streamVersion": 1,
+  "sequence": 2,
+  "assertedBy": {
+    "kind": "person",
+    "id": "ada"
+  },
+  "occurredAt": 1797379200000,
+  "recordedAt": 1797379200000,
+  "commandId": "issue",
+  "payload": {
+    "position": "position-1",
+    "expiresAt": 1797381000000,
+    "issuedBy": {
+      "kind": "person",
+      "id": "ada"
+    }
+  }
+}
