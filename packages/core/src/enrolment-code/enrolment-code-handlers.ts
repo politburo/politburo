@@ -1,4 +1,5 @@
 import { CredentialKey } from "../credential/credential.ts";
+import { type EnrolmentCodeId, enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
@@ -10,10 +11,8 @@ import { unreachable } from "../unreachable/unreachable.ts";
 import {
   EnrolmentCode,
   type EnrolmentCodeError,
-  type EnrolmentCodeId,
   type EnrolmentCodeInvalid,
   enrolmentCodeError,
-  enrolmentCodeId,
   type IssuedEnrolmentCode,
   type IssueEnrolmentCode,
   type IssueEnrolmentCodeAs,
@@ -73,6 +72,9 @@ export async function issueEnrolmentCode(
     throw new Error("IssueEnrolmentCode stored an outcome other than one EnrolmentCodeIssued");
   }
   const event = parseEvent(EnrolmentCode, stored);
+  if (event.type !== "EnrolmentCodeIssued") {
+    throw new Error(`IssueEnrolmentCode stored ${event.type} where EnrolmentCodeIssued belongs`);
+  }
   // The id is the stored stream's, which a retry reads back, not the one made above.
   const id = enrolmentCodeId(event.stream.id);
   if (!id.ok) throw new Error(`EnrolmentCodeIssued is stored in a stream whose id does not parse: ${id.error.code}`);
@@ -95,13 +97,14 @@ export async function checkEnrolmentCode(
   presented: Secret<string>,
 ): Promise<Result<EnrolmentCodeId, EnrolmentCodeInvalid>> {
   const key = await CredentialKey.fetch(host.secrets);
-  const verified = await key.verify({ kind: "enrolment_code", text: presented, id: enrolmentCodeId });
+  const verified = await key.verify({ kind: "enrolment_code", text: presented, subject: enrolmentCodeId });
   if (!verified.ok) return err({ code: "enrolment_code_invalid" });
   const { model } = await host.storage.transaction((tx) => load(tx, EnrolmentCode, verified.value));
   switch (model.state.status) {
     case "absent":
       return err({ code: "enrolment_code_invalid" });
     case "issued":
+    case "redeemed":
       return ok(verified.value);
     default:
       return unreachable(model.state);

@@ -7,21 +7,25 @@ export {
   EnrolmentCode,
   type EnrolmentCodeError,
   type EnrolmentCodeEvent,
-  type EnrolmentCodeId,
   type EnrolmentCodeInvalid,
   type EnrolmentCodeIssued,
   type EnrolmentCodeIssuedPayload,
+  type EnrolmentCodeRedeemed,
+  type EnrolmentCodeRedeemedPayload,
   type EnrolmentCodeState,
-  enrolmentCodeId,
   type IssuedEnrolmentCode,
   type IssueEnrolmentCode,
   type Issuer,
+  type RedeemEnrolmentCode,
+  type RedeemError,
+  type RedeemRefusal,
 } from "./enrolment-code/enrolment-code.ts";
 export {
   checkEnrolmentCode,
   type EnrolmentHost,
   issueEnrolmentCode,
 } from "./enrolment-code/enrolment-code-handlers.ts";
+export { type EnrolmentCodeId, enrolmentCodeId } from "./enrolment-code-id/enrolment-code-id.ts";
 export {
   type AssertedBy,
   type CommandId,
@@ -56,6 +60,7 @@ export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./jso
 export { type EventBody, type Loaded, load, type ModelClass } from "./model/model.ts";
 export { type Notify, silentNotify } from "./notify/notify.ts";
 export {
+  type BindSession,
   type CreatePosition,
   Position,
   type PositionCreated,
@@ -63,8 +68,23 @@ export {
   type PositionError,
   type PositionEvent,
   type PositionState,
+  type SessionBound,
+  type SessionBoundPayload,
 } from "./position/position.ts";
+export {
+  authenticateSessionToken,
+  type SessionToken,
+  type SessionTokenHost,
+  type SessionTokenInvalid,
+} from "./position/session-token.ts";
 export { type PositionId, positionId } from "./position-id/position-id.ts";
+export {
+  type ReportedIn,
+  type ReportIn,
+  type ReportInError,
+  type ReportInHost,
+  reportIn,
+} from "./report-in/report-in.ts";
 export { type DomainError, type Err, err, type Ok, ok, type Result } from "./result/result.ts";
 export {
   type Runner,

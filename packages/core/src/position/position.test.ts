@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   at,
@@ -7,13 +8,22 @@ import {
   type TopologyWorld,
   topologyWorld,
 } from "../../test-support/topology/topology-world.ts";
-import type { CommandId } from "../event/event.ts";
+import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
+import type { CommandId, StoredEvent } from "../event/event.ts";
 import { ID_MAX_LENGTH } from "../id/id.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { instant } from "../time/time.ts";
 import type { ApplyTopology } from "../topology/topology.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
-import { type CreatePosition, Position, type PositionCreated, type PositionCreatedPayload } from "./position.ts";
+import {
+  type BindSession,
+  type CreatePosition,
+  Position,
+  type PositionCreated,
+  type PositionCreatedPayload,
+  type PositionEvent,
+  type SessionBound,
+} from "./position.ts";
 
 // Given events, when ApplyTopology, then the positions it creates: the
 // topology decides the apply, and each position decides its own creation.
@@ -200,7 +210,182 @@ describe("deciding a creation", () => {
   });
 });
 
+/** Events as the log would hold them, one stream from version 1, so a model can be folded without storage. */
+function stored(events: readonly PositionEvent[]): readonly StoredEvent<PositionEvent>[] {
+  return events.map((event, index) => ({
+    ...event,
+    streamVersion: index + 1,
+    sequence: index + 1,
+    recordedAt: made(instant(500)),
+  }));
+}
+
+/** A SessionBound as an earlier report-in would have recorded it. */
+function bound(position: string, generation: number, code = `code-${generation}`): SessionBound {
+  return {
+    type: "SessionBound",
+    v: 1,
+    stream: { kind: "position", id: position },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(600)),
+    commandId: command(`report-${generation}`),
+    payload: { generation, enrolmentCode: made(enrolmentCodeId(code)) },
+  };
+}
+
+function bind(code: string, commandId = "report"): BindSession {
+  return { commandId: command(commandId), position: id("position-1"), enrolmentCode: made(enrolmentCodeId(code)) };
+}
+
+describe("deciding a binding", () => {
+  it("binds a created position's first session as generation 1, asserted by the control plane", () => {
+    const position = Position.fromEvents(stored([created("position-1")]));
+
+    expect(position.bind(bind("code-1"), at(6_000))).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "SessionBound",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: 6_000,
+          commandId: "report",
+          payload: { generation: 1, enrolmentCode: "code-1" },
+        },
+      ],
+    });
+  });
+
+  it("replaces a bound session with the next generation", () => {
+    const position = Position.fromEvents(
+      stored([created("position-1"), bound("position-1", 1), bound("position-1", 2)]),
+    );
+
+    const decided = position.bind(bind("code-9"), at(6_000));
+
+    expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([
+      { generation: 3, enrolmentCode: "code-9" },
+    ]);
+  });
+
+  it("refuses a position never created with position_unknown", () => {
+    expect(Position.fromEvents([]).bind(bind("code-1"), at(6_000))).toEqual({
+      ok: false,
+      error: { code: "position_unknown" },
+    });
+  });
+
+  it("refuses to create a bound position again", () => {
+    const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
+
+    const again = { commandId: command("again"), position: id("position-1"), ...created("position-1").payload };
+
+    expect(position.create(again, at(6_000))).toEqual({ ok: false, error: { code: "position_already_created" } });
+  });
+});
+
+describe("which session token a position admits", () => {
+  it("admits none while no session is bound, nor for a position never created", () => {
+    expect([Position.fromEvents([]).admits(1), Position.fromEvents(stored([created("position-1")])).admits(1)]).toEqual(
+      [false, false],
+    );
+  });
+
+  it("admits only the generation of the latest binding", () => {
+    const position = Position.fromEvents(
+      stored([created("position-1"), bound("position-1", 1), bound("position-1", 2)]),
+    );
+
+    expect([0, 1, 2, 3].map((generation) => position.admits(generation))).toEqual([false, false, true, false]);
+  });
+});
+
+describe("one bound session at a time", () => {
+  // Over any sequence of bindings, each decided by the model and folded back
+  // in: the position holds the latest session alone, its generation counts
+  // the bindings, and only that generation's token is admitted.
+  it("holds the latest binding alone, numbered by how many came before it", () => {
+    fc.assert(
+      fc.property(fc.array(fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,11}$/), { maxLength: 25 }), (codes) => {
+        let events: readonly PositionEvent[] = [created("position-1")];
+        codes.forEach((code, index) => {
+          const decided = Position.fromEvents(stored(events)).bind(bind(code, `report-${index}`), at(6_000 + index));
+          if (!decided.ok) throw new Error(`A binding was refused: ${decided.error.code}`);
+          events = [...events, ...decided.value];
+        });
+        const position = Position.fromEvents(stored(events));
+        const generations = events.flatMap((event) =>
+          event.type === "SessionBound" ? [event.payload.generation] : [],
+        );
+
+        expect(generations).toEqual(codes.map((_code, index) => index + 1));
+        const last = codes.at(-1);
+        if (last === undefined) {
+          expect(position.state.status).toBe("created");
+        } else {
+          expect(position.state.status === "bound" && position.state.session).toEqual({
+            generation: codes.length,
+            enrolmentCode: last,
+          });
+        }
+        const admitted = Array.from({ length: codes.length + 2 }, (_unused, generation) => generation).filter(
+          (generation) => position.admits(generation),
+        );
+        expect(admitted).toEqual(last === undefined ? [] : [codes.length]);
+      }),
+    );
+  });
+});
+
 describe("replaying a position's stream", () => {
+  it("throws on a SessionBound before the position is created", async () => {
+    await world.given(bound("position-1", 1));
+
+    await expect(world.loadPosition(id("position-1"))).rejects.toThrow(
+      /SessionBound cannot follow a position that is absent, in position\/position-1 at stream version 1/,
+    );
+  });
+
+  it("throws on a SessionBound whose generation is not the next: the first must be 1, and none may skip or repeat", async () => {
+    const cases = [
+      { events: [created("position-1"), bound("position-1", 2)], message: /generation 2 where 1 is next/ },
+      {
+        events: [created("position-1"), bound("position-1", 1), bound("position-1", 3)],
+        message: /generation 3 where 2 is next/,
+      },
+      {
+        events: [created("position-1"), bound("position-1", 1), bound("position-1", 1)],
+        message: /generation 1 where 2 is next/,
+      },
+    ];
+    for (const { events, message } of cases) {
+      expect(() => Position.fromEvents(stored(events))).toThrow(message);
+    }
+  });
+
+  it("throws on a SessionBound its schema refuses: generation 0, a fraction, an unknown key, a malformed code, an unknown version", async () => {
+    const event = bound("position-1", 1);
+    const refused = [
+      { ...event, payload: { ...event.payload, generation: 0 } },
+      { ...event, payload: { ...event.payload, generation: 1.5 } },
+      { ...event, payload: { ...event.payload, session: "s-1" } },
+      { ...event, payload: { ...event.payload, enrolmentCode: "code 1" } },
+      { ...event, v: 2 },
+    ];
+    for (const raw of refused) {
+      const each = topologyWorld();
+      try {
+        await each.given(created("position-1"), raw);
+        await expect(each.loadPosition(id("position-1"))).rejects.toThrow(
+          /Event SessionBound v[12] in position\/position-1 at stream version 2 does not parse/,
+        );
+      } finally {
+        each.dispose();
+      }
+    }
+  });
+
   it("throws on a second PositionCreated", async () => {
     await world.given(created("position-1"), created("position-1", {}, command("again")));
 
