@@ -1,5 +1,45 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type { Host } from "../src/host/host.ts";
+import { err } from "../src/result/result.ts";
 import type { SqlValue, Storage, StorageRow, StorageTransaction } from "../src/storage/storage.ts";
+import { FakeIdentity } from "./fake-identity.ts";
+import { FakeNotify } from "./fake-notify.ts";
+import { FakeRunner } from "./fake-runner.ts";
+import { FakeSecrets } from "./fake-secrets.ts";
+import { FakeWake } from "./fake-wake.ts";
+
+/** A whole fake host, each part with its fake's own type, so a test can set it up and read what it recorded. */
+export type FakeHost = Host & {
+  readonly storage: FakeHostStorage;
+  readonly wake: FakeWake;
+  readonly notify: FakeNotify;
+  readonly identity: FakeIdentity;
+  readonly secrets: FakeSecrets;
+  readonly runner: FakeRunner;
+};
+
+/** The parts of a fake host that are not its storage. */
+export type FakeHostParts = Omit<FakeHost, "storage">;
+
+/**
+ * A fake host over `storage`. Each other part is a fresh fake unless one is
+ * given: the secrets hold none, nobody is signed in, and the runner refuses
+ * every request, as a host with no runner does.
+ */
+export function fakeHost(storage: FakeHostStorage, parts: Partial<FakeHostParts> = {}): FakeHost {
+  return { storage, ...fakeHostParts(), ...parts };
+}
+
+/** Fresh fakes for every part of a host but its storage. */
+export function fakeHostParts(): FakeHostParts {
+  return {
+    wake: new FakeWake(),
+    notify: new FakeNotify(),
+    identity: new FakeIdentity(),
+    secrets: new FakeSecrets(),
+    runner: new FakeRunner(() => err({ code: "runner_not_available" })),
+  };
+}
 
 /**
  * The fake host's storage: a local SQLite file through node:sqlite. Each
