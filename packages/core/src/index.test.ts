@@ -40,6 +40,7 @@ const VALUES = [
   "positionId",
   "readLog",
   "readStream",
+  "reportIn",
   "silentNotify",
   "topologyName",
   "unavailableRunner",

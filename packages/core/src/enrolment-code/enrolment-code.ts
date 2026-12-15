@@ -7,7 +7,7 @@ import type { Caller } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import type { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
-import { err, ok, type Result } from "../result/result.ts";
+import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import type { Secret } from "../secret/secret.ts";
 import { addDuration, type Duration, duration, type Instant, instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -17,7 +17,8 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // it, for which position and until when; the code's text is computed from its
 // id with the host's credential key, so neither the text nor a hash of it is
 // stored. That a code has expired is a conclusion from its expiry, drawn when
-// it is redeemed, not an event.
+// it is redeemed, not an event. Redeeming it is the control plane's decision,
+// recorded once: a code is used up by its first report-in.
 
 /** Who issued a code: a person the host identified. Who may is for the authority check and the operations layer. */
 export type Issuer = Extract<Caller, { readonly kind: "person" }>;
@@ -31,19 +32,29 @@ export type EnrolmentCodeIssuedPayload = {
 
 /** Asserted by the person who issued the code: issuing is their act, which the control plane records. */
 export type EnrolmentCodeIssued = NewEvent<"EnrolmentCodeIssued", 1, EnrolmentCodeIssuedPayload>;
-export type EnrolmentCodeEvent = EnrolmentCodeIssued;
+
+export type EnrolmentCodeRedeemedPayload = {
+  /** The position the code was issued for, repeated so what follows the redemption reads it from the event. */
+  readonly position: PositionId;
+};
+
+/** Asserted by the control plane: accepting the code is its own decision about its own records. */
+export type EnrolmentCodeRedeemed = NewEvent<"EnrolmentCodeRedeemed", 1, EnrolmentCodeRedeemedPayload>;
+export type EnrolmentCodeEvent = EnrolmentCodeIssued | EnrolmentCodeRedeemed;
+
+const storedPositionId = z.string().transform((input, context) => {
+  const made = positionId(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
 
 const enrolmentCodeEvents = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("EnrolmentCodeIssued"),
     v: z.literal(1),
     payload: z.strictObject({
-      position: z.string().transform((input, context) => {
-        const made = positionId(input);
-        if (made.ok) return made.value;
-        context.issues.push({ code: "custom", input, message: made.error.code });
-        return z.NEVER;
-      }),
+      position: storedPositionId,
       expiresAt: z.number().transform((input, context) => {
         const made = instant(input);
         if (made.ok) return made.value;
@@ -53,12 +64,22 @@ const enrolmentCodeEvents = z.discriminatedUnion("type", [
       issuedBy: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("person"), id: z.string().min(1) })]),
     }),
   }),
+  z.strictObject({
+    type: z.literal("EnrolmentCodeRedeemed"),
+    v: z.literal(1),
+    payload: z.strictObject({ position: storedPositionId }),
+  }),
 ]);
 
-/** Each status carries only what exists in it: a code never issued has no position. */
+/**
+ * Each status carries only what exists in it: a code never issued has no
+ * position. A redeemed code keeps what its issue recorded, so a later
+ * report-in with it is told it was used, not that it is unknown.
+ */
 export type EnrolmentCodeState =
   | { readonly status: "absent" }
-  | ({ readonly status: "issued" } & EnrolmentCodeIssuedPayload);
+  | ({ readonly status: "issued" } & EnrolmentCodeIssuedPayload)
+  | ({ readonly status: "redeemed" } & EnrolmentCodeIssuedPayload);
 
 export type EnrolmentCodeError =
   /** The position named was never created. */
@@ -77,6 +98,26 @@ export const enrolmentCodeError: z.ZodType<EnrolmentCodeError> = z.discriminated
  * nothing about which.
  */
 export type EnrolmentCodeInvalid = { readonly code: "enrolment_code_invalid" };
+
+/** Why a presented code cannot be redeemed. A code that is both used and expired is told it was used. */
+export type RedeemError =
+  | EnrolmentCodeInvalid
+  /** The code was redeemed before: it binds one session, once. */
+  | { readonly code: "enrolment_code_used" }
+  /** The call's time is at or past the code's expiry. */
+  | { readonly code: "enrolment_code_expired" };
+
+export const redeemError: z.ZodType<RedeemError> = z.discriminatedUnion("code", [
+  z.strictObject({ code: z.literal("enrolment_code_invalid") }),
+  z.strictObject({ code: z.literal("enrolment_code_used") }),
+  z.strictObject({ code: z.literal("enrolment_code_expired") }),
+]);
+
+/**
+ * Redeem the code `code`, whose text the caller presented and the credential
+ * key verified. Only report-in sends it.
+ */
+export type RedeemEnrolmentCode = Command & { readonly code: EnrolmentCodeId };
 
 /** How long a code lasts when the command does not say: one hour. */
 export const ENROLMENT_CODE_LIFETIME_DEFAULT: Duration = minutes(60);
@@ -107,7 +148,7 @@ export type IssuedEnrolmentCode = {
   readonly text: Secret<string>;
 };
 
-type Decision = Result<readonly EnrolmentCodeEvent[], EnrolmentCodeError>;
+type Decision<E extends DomainError> = Result<readonly EnrolmentCodeEvent[], E>;
 
 export class EnrolmentCode {
   static readonly streamKind: string = "enrolment-code";
@@ -128,11 +169,12 @@ export class EnrolmentCode {
   }
 
   /** Issue this code for the position the command names, which `position` is, loaded from its stream. */
-  issue(command: IssueEnrolmentCodeAs, position: Position, context: CallContext): Decision {
+  issue(command: IssueEnrolmentCodeAs, position: Position, context: CallContext): Decision<EnrolmentCodeError> {
     switch (this.state.status) {
       case "absent":
         break;
       case "issued":
+      case "redeemed":
         // The id came from the call context, which gives a new one every call.
         throw new Error(`EnrolmentCode ${command.code} is already issued: the call context gave an id already in use`);
       default:
@@ -178,19 +220,67 @@ export class EnrolmentCode {
     ]);
   }
 
-  // Never refuses an event: the decision above already did. An event that
+  /**
+   * Redeem this code at the call's time. A code never issued is
+   * `enrolment_code_invalid`, as a text that fails its check is. A code
+   * already redeemed is `enrolment_code_used`, judged before its expiry, so a
+   * used code is never reported as merely expired. A code whose expiry is at
+   * or before the call's time is `enrolment_code_expired`.
+   */
+  redeem(command: RedeemEnrolmentCode, context: CallContext): Decision<RedeemError> {
+    switch (this.state.status) {
+      case "absent":
+        return err({ code: "enrolment_code_invalid" });
+      case "redeemed":
+        return err({ code: "enrolment_code_used" });
+      case "issued":
+        break;
+      default:
+        return unreachable(this.state);
+    }
+    if (context.now >= this.state.expiresAt) return err({ code: "enrolment_code_expired" });
+    const payload: EnrolmentCodeRedeemedPayload = { position: this.state.position };
+    // Read back as a load will read it, so an event the model could not load
+    // is never appended: that would make every later load of the stream throw.
+    const readBack = EnrolmentCode.events.safeParse({ type: "EnrolmentCodeRedeemed", v: 1, payload });
+    if (!readBack.success) {
+      throw new Error(`ReportIn decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
+    }
+    return ok([
+      {
+        type: "EnrolmentCodeRedeemed",
+        v: 1,
+        stream: EnrolmentCode.stream(command.code),
+        assertedBy: { kind: "control_plane" },
+        occurredAt: context.now,
+        commandId: command.commandId,
+        payload,
+      },
+    ]);
+  }
+
+  // Never refuses an event: the decisions above already did. An event that
   // cannot follow the state is a bug or corruption, so it throws.
   #evolve(event: StoredEvent<EnrolmentCodeEvent>): EnrolmentCode {
+    const at = `in enrolment-code/${event.stream.id} at stream version ${event.streamVersion}`;
     switch (event.type) {
       case "EnrolmentCodeIssued":
         if (this.state.status !== "absent") {
-          throw new Error(
-            `EnrolmentCodeIssued cannot follow a code that is ${this.state.status}, in enrolment-code/${event.stream.id} at stream version ${event.streamVersion}`,
-          );
+          throw new Error(`EnrolmentCodeIssued cannot follow a code that is ${this.state.status}, ${at}`);
         }
         return new EnrolmentCode({ status: "issued", ...event.payload });
+      case "EnrolmentCodeRedeemed":
+        if (this.state.status !== "issued") {
+          throw new Error(`EnrolmentCodeRedeemed cannot follow a code that is ${this.state.status}, ${at}`);
+        }
+        if (event.payload.position !== this.state.position) {
+          throw new Error(
+            `EnrolmentCodeRedeemed names position ${event.payload.position}, but the code was issued for ${this.state.position}, ${at}`,
+          );
+        }
+        return new EnrolmentCode({ ...this.state, status: "redeemed" });
       default:
-        return unreachable(event.type);
+        return unreachable(event);
     }
   }
 }

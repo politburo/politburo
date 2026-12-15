@@ -72,6 +72,9 @@ export async function issueEnrolmentCode(
     throw new Error("IssueEnrolmentCode stored an outcome other than one EnrolmentCodeIssued");
   }
   const event = parseEvent(EnrolmentCode, stored);
+  if (event.type !== "EnrolmentCodeIssued") {
+    throw new Error(`IssueEnrolmentCode stored ${event.type} where EnrolmentCodeIssued belongs`);
+  }
   // The id is the stored stream's, which a retry reads back, not the one made above.
   const id = enrolmentCodeId(event.stream.id);
   if (!id.ok) throw new Error(`EnrolmentCodeIssued is stored in a stream whose id does not parse: ${id.error.code}`);
@@ -101,6 +104,7 @@ export async function checkEnrolmentCode(
     case "absent":
       return err({ code: "enrolment_code_invalid" });
     case "issued":
+    case "redeemed":
       return ok(verified.value);
     default:
       return unreachable(model.state);

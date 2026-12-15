@@ -10,10 +10,14 @@ export {
   type EnrolmentCodeInvalid,
   type EnrolmentCodeIssued,
   type EnrolmentCodeIssuedPayload,
+  type EnrolmentCodeRedeemed,
+  type EnrolmentCodeRedeemedPayload,
   type EnrolmentCodeState,
   type IssuedEnrolmentCode,
   type IssueEnrolmentCode,
   type Issuer,
+  type RedeemEnrolmentCode,
+  type RedeemError,
 } from "./enrolment-code/enrolment-code.ts";
 export {
   checkEnrolmentCode,
@@ -64,6 +68,13 @@ export {
   type PositionState,
 } from "./position/position.ts";
 export { type PositionId, positionId } from "./position-id/position-id.ts";
+export {
+  type ReportedIn,
+  type ReportIn,
+  type ReportInError,
+  type ReportInHost,
+  reportIn,
+} from "./report-in/report-in.ts";
 export { type DomainError, type Err, err, type Ok, ok, type Result } from "./result/result.ts";
 export {
   type Runner,
