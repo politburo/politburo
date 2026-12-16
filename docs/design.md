@@ -64,7 +64,7 @@ The control plane stores the kinds of thing below and interprets none of the wor
 | Brief | Pinned, private context for one reference: the starting brief, standing rulings, and what must stay off a public repo. |
 | Claim | A hold on a reference, with a one-line status and a heartbeat. Advisory when a session declares it for itself; exclusive when it comes from an assignment. |
 | Assignment | A directive offered to one position together with an exclusive claim on its reference. It is offered, then accepted or declined, and finally released. There is one assignment stream per reference, so a reference has one exclusive holder at a time. |
-| Delivery | One message to one recipient, tracked from stored, through handed over and receipt acked, to processing acked. A mailbox is the set of a position's deliveries. |
+| Delivery | One message to one recipient, tracked from stored, through handed over and receipt acked, to processing acked. A mailbox is the set of one position's or one person's deliveries. |
 | Grant | A policy rule attached to a role, over a scope of teams: may message, may read threads, or may direct. |
 | Workspace | The unit of deployment and isolation. It holds agents from several provider accounts and the users who may manage them. |
 | Topology | A named, separately applied structure inside a workspace, such as build or prod. Declared in a file. |
@@ -759,7 +759,7 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 | Enrolment code | Code id | Issued by an owner of the position's topology, with the position, the expiry and the issuer; redeemed by the control plane at report-in, with the position. Never the code's text | Single use, before its expiry |
 | Role bindings | Topology name | Bound and unbound, each with the person, the role and who did it; the first owner bound by the control plane at the topology's first apply | One owner at least; a person holds a role once; at most 100 bindings |
 
-- **The mailbox is not a model.** Each delivery is. A mailbox is a query model over delivery streams.
+- **The mailbox is not a model.** Each delivery is. A mailbox is a query model over delivery streams: the inbox (built 17 Dec 2026, see "Query models").
 - **Heartbeats are not events.** The last-seen time is a plain table. Only the transitions, such as `PresenceLapsed`, are events.
 - **No model is cached in memory.** Each call folds from the workspace's local SQLite, through one shared load function. Snapshots can be added inside that function later without changing any handler: a snapshot is a cached state with a state version, discarded whenever the version changes.
 
@@ -774,6 +774,7 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 - **A handler names its policies** (decided 16 Dec 2026). After appending the decision's events, `handle` passes each policy every one of those events whose stream is of the policy's source model, read through that model's schema, in the order appended. For each event the policy declares the streams it reads and writes, then loads models and asks them to decide, under the same checks as a handler. Its events are appended after the decision's own, carry the causing command's id and fall in that command's stored outcome, so a retry returns them and runs no policy again. A policy's events are not passed to policies; chaining waits for a policy that needs it.
 - **A handler may store content beside its events** (decided 16 Dec 2026). A handler's optional `storeContent` writes what the command carries that the log does not keep, such as a message's body, to its own tables. `handle` calls it in the command's transaction once the decision has succeeded and its events and its policies' events are appended, before the outcome is stored. It is never called for a refusal or on a retry, so content is written once or not at all, and a throw in it rolls back the whole command. The decision stays pure: it checks the content and records what the log keeps of it.
 - **A policy's refusal throws.** The event it follows has been decided, so a model that refuses what follows from it disagrees with the model that decided it. That is a bug, and the whole command rolls back, its own events included.
+- **`handle` keeps the query models up to date** (decided 17 Dec 2026). Once the decision's and the policies' events are appended, and before the content and the outcome are stored, `handle` passes every projector the events of its stream kind, in log order. It is never done for a refusal or on a retry, which appends nothing, and a throw in a projector rolls back the whole command. See "Query models".
 
 ### The workspace is the consistency boundary
 
@@ -799,7 +800,7 @@ The fourth is `CreateDeliveries` (16 Dec 2026). It follows `MessageStored` and a
 
 ### Query models
 
-A model can have any number of query models. Each is a projector with its own tables, version and cursor into the log.
+A model can have any number of query models. Each is a projector with its own tables and version. A cursor of its own into the log is left for rebuilding in chunks: a projector is updated in the transaction that appends, so the log's last event is where every projector stands.
 
 | Model | Query models |
 | --- | --- |
@@ -813,7 +814,23 @@ A model can have any number of query models. Each is a projector with its own ta
 - **Events carry what their projections need.** If the inbox shows the sender's role, the delivery event records it.
 - **A projector reads only the event and its own tables.** It never reads another projection or loads a model, so rebuild order never matters.
 - **Adding a query model does not touch the write side.** A new projector replays the log from the start. Bumping a projector's version rebuilds it alone.
-- **A large rebuild runs in chunks.** Until it catches up, a query model serves with a rebuilding flag, and commands that depend on a write-side index are refused.
+- **A large rebuild runs in chunks.** Until it catches up, a query model serves with a rebuilding flag, and commands that depend on a write-side index are refused. Not built: a rebuild today is whole, in one transaction.
+
+**Projectors** (built 17 Dec 2026). The kernel's part, in `projection`.
+
+- **A projector names its source model,** whose stream kind is the one it reads and whose schema reads each event, so its events are the model's own and an event the schema refuses throws. It names the tables it owns, has a version, a positive integer, and applies one event at a time to its tables. It reads only the event and its own tables.
+- **Every projector is in one list, `PROJECTORS`,** which `handle` reads. A handler does not name its projectors, as it names its policies: a later handler that appends delivery events would then have to remember the inbox, and one that forgot would leave it stale without a failure. Projecting inside the event store's append was set aside too: the store would depend on the domain's query models, and a test's given events, appended without a command, would reach them by a path no host uses.
+- **Opening a workspace brings the projections up to date.** `openWorkspace` brings the schema up to date, then rebuilds each projector whose version recorded in `projector_versions` (schema step 4) differs from its own, or that has none recorded, each in a transaction of its own. The others are left alone, so bumping one projector's version rebuilds it alone. A version that goes down rebuilds too, so code rolled back is not left reading rows written by newer code. A projector added to a workspace whose log already holds its events is built from them the first time the workspace is opened.
+- **A rebuild is whole:** the projector's tables are emptied, then every event of its kind in the log is projected again, read a page of 500 at a time, and its version is recorded with the time.
+- **An event appended without `handle` reaches no projector** until the projector is next rebuilt. No host does that; a test's given events do.
+
+**The inbox** (built 17 Dec 2026). The first query model: every mailbox's deliveries, in `inbox`, over delivery streams.
+
+- **One row per delivery,** in the `inbox` table (schema step 5), keyed by the log sequence number of its `DeliveryCreated`. The row holds the mailbox, the delivery and message ids, the recipient (a person's with the role they received it under), the sender, the kind, the body's size, the reference, when the delivery was created, and its state. The body and the authority stamp are not listed: fetch returns them.
+- **The mailbox is keyed by the recipient's kind and id,** stored together as JSON text, so a position and a person of the same id never share a mailbox, and a person's id holding a NUL is escaped rather than cut short by a binding. A person's mailbox holds their deliveries under every role.
+- **A read is `readInbox(tx, { mailbox, after, limit })`,** over a storage transaction, for the operations that will call it; no decision reads it. It returns the mailbox's deliveries after the cursor, in the order of their `DeliveryCreated` sequence numbers, whatever their state, at most `limit`, and `next`: the cursor of the last returned, or the cursor given when there is none. A cursor is an integer of zero or more and a limit an integer from 1 to 100; anything else throws, since the operation parses its caller's request first.
+- **The state is `created` today.** It is a text column that the reader parses, not a CHECK constraint, so the states the handover and the acks bring need no new schema step. The projector's fold over the delivery's events is exhaustive, so a new event type does not compile until the projector answers it. A new state for a new event type changes nothing already projected; the version is bumped when what is written for an event already in the log changes.
+- **Every row is read through one parser, and the projector writes a row only after the parser accepts it.** A row that does not parse, including one whose mailbox is not its recipient's, throws.
 - **Views outside the workspace lag.** The layer above workspaces and any SaaS layer build their views from the outbox cursor, at least once and idempotently by workspace id and sequence number. No decision inside a workspace depends on them.
 
 ### Applying a topology over a running instance
@@ -1241,6 +1258,13 @@ To test:
 | A retry of a send by another sender | Throws, as a retried issue or report-in does. The command id is the dedupe key, so another sender's message would otherwise be dropped while it was told it had been stored, and a refusal judged for one sender would be given to another. A refusal is stored with its sender (`SendRefusal`), which the operation drops. Senders compare by position or person; the same position's later session counts as the same sender | 16 Dec 2026 |
 | What a send returns | The message id and the delivery ids. The recipients are left out: a person is addressed by role, and a position sending to the owners is not told their workspace user ids, which the events keep for the inbox | 16 Dec 2026 |
 | `DeliveryCreated` payload | The message id, the recipient, the sender, the kind, the stamp, the body's size and the reference when given: what the inbox shows, since a projector reads one kind of stream | 16 Dec 2026 |
+| What a projector is | It names its source model, whose stream kind it reads and whose schema reads each event; the tables it owns; and a version. It applies one event at a time to its own tables and reads nothing else | 17 Dec 2026 |
+| Where projection runs | In `handle`, in the command's transaction, after the decision's and the policies' events are appended and before the content and the outcome are stored, through every projector in one list, `PROJECTORS`. A handler naming its projectors was set aside, since a handler that forgot one would leave a query model stale without a failure; so was projecting in the event store's append, which would make the store depend on the query models | 17 Dec 2026 |
+| Projector versions and rebuild | Recorded in `projector_versions`, schema step 4. Opening a workspace (`openWorkspace`) rebuilds each projector whose recorded version differs from its own, or that has none, alone and in one transaction of its own: its tables emptied and the log replayed. A version that goes down rebuilds too. Rebuilding in chunks waits | 17 Dec 2026 |
+| A projector's cursor | None yet. Projection runs in the transaction that appends, so the log's last event is where every projector stands; a cursor of its own arrives with rebuilding in chunks | 17 Dec 2026 |
+| The inbox's table | `inbox`, schema step 5: one row per delivery, keyed by the sequence number of its `DeliveryCreated`, with the mailbox as JSON text of the recipient's kind and id, and the state as text the reader parses rather than a CHECK constraint, so a later state needs no schema step | 17 Dec 2026 |
+| What the inbox lists | The delivery and message ids, the recipient with a person's role, the sender, the kind, the body's size, the reference and when the delivery was created, and the state. Not the body nor the stamp, which fetch returns. A person's mailbox spans every role they received mail under | 17 Dec 2026 |
+| How the inbox is read | `readInbox` over a storage transaction, for operations only: the deliveries after a cursor in `DeliveryCreated` order, at most a limit from 1 to 100, and the next cursor, which is the cursor given when the page is empty. A cursor or limit out of range throws, since the operation parses its caller's request first | 17 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 
