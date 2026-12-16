@@ -4,6 +4,7 @@ import {
   enrolmentCodeWorld,
   KEY,
   positionCreated,
+  topologyApplied,
 } from "../../test-support/enrolment-code/enrolment-code-world.ts";
 import { FakeSecrets } from "../../test-support/fake-secrets.ts";
 import { command, made, noNewIds } from "../../test-support/topology/topology-world.ts";
@@ -19,7 +20,7 @@ import { sessionTokenSubject } from "./session-token.ts";
 let world: EnrolmentCodeWorld;
 beforeEach(async () => {
   world = enrolmentCodeWorld();
-  await world.given(positionCreated("position-1"), positionCreated("position-2"));
+  await world.given(topologyApplied(), positionCreated("position-1"), positionCreated("position-2"));
 });
 afterEach(() => world.dispose());
 

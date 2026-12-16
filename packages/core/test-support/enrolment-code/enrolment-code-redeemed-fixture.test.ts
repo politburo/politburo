@@ -5,7 +5,13 @@ import { positionId } from "../../src/position-id/position-id.ts";
 import { duration, instant } from "../../src/time/time.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { command, made } from "../topology/topology-world.ts";
-import { type EnrolmentCodeWorld, enrolmentCodeWorld, issuingAt, positionCreated } from "./enrolment-code-world.ts";
+import {
+  type EnrolmentCodeWorld,
+  enrolmentCodeWorld,
+  issuingAt,
+  positionCreated,
+  topologyApplied,
+} from "./enrolment-code-world.ts";
 
 // The stored EnrolmentCodeRedeemed v1, written by version 1 and reopened by
 // every later one. It is written as the code writes it: by ReportIn, with a
@@ -21,7 +27,7 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 async function writtenByThisVersion(): Promise<StoredEvent> {
-  await world.given(positionCreated("position-1"));
+  await world.given(topologyApplied(), positionCreated("position-1"));
   const issued = await world.issue(
     {
       commandId: command("issue"),
@@ -46,10 +52,16 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
 describe("the stored EnrolmentCodeRedeemed v1", () => {
   // While v1 is the version the code writes. When v2 arrives, this test moves
   // to the v2 fixture, and this one is only reopened.
-  it("is what the code writes now, field for field", async () => {
+  it("is what the code writes now, field for field but for its place in the log", async () => {
     const written = await writtenByThisVersion();
 
-    expect(eventFixture(written)).toEqual(written);
+    // A report-in now reads its position's applied topology, so the scenario
+    // that writes the event begins with one more event than when the fixture
+    // was written. Its sequence is the scenario's, not the code's: one more,
+    // and every other field exact.
+    const fixture = eventFixture(written);
+    expect(written.sequence).toBe(fixture.sequence + 1);
+    expect({ ...fixture, sequence: written.sequence }).toEqual(written);
   });
 
   it("reopens after the issue it follows: both append to a fresh log unchanged and load as redeemed", async () => {

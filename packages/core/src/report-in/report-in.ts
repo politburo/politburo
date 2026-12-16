@@ -1,3 +1,4 @@
+import { buildCharter, type Charter, type RoleInTeam } from "../charter/charter.ts";
 import { CredentialKey } from "../credential/credential.ts";
 import {
   EnrolmentCode,
@@ -18,14 +19,15 @@ import { signSessionToken } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { Secret } from "../secret/secret.ts";
+import { Topology } from "../topology/topology.ts";
 import type { PositionKey, RoleName, TeamPath } from "../topology-document/topology-names.ts";
 
 // A session presents an enrolment code and comes to hold its position. The
 // text is checked against the host's credential key first. The command then
 // redeems the code through `handle`, and the code's policy binds the session
-// to the position in the same transaction. The session token is computed
-// from the stored binding afterwards, so it is never stored, and a retry
-// computes the same token again.
+// to the position in the same transaction. The session token and the charter
+// are computed from the stored binding afterwards, so neither is stored, and
+// a retry computes the same ones again.
 
 /** What report-in needs of the host: its storage, and the secrets that hold the credential key. */
 export type ReportInHost = Pick<Host, "storage" | "secrets">;
@@ -35,7 +37,7 @@ export type ReportIn = Command & { readonly code: Secret<string> };
 
 export type ReportInError = RedeemError;
 
-/** What a session that reported in learns: the position it now holds, and the token to act for it with. */
+/** What a session that reported in learns: the position it now holds, its charter, and the token to act for it with. */
 export type ReportedIn = {
   readonly position: PositionId;
   readonly key: PositionKey;
@@ -43,6 +45,14 @@ export type ReportedIn = {
   readonly role: RoleName;
   /** The generation of this session's binding, which its token carries. */
   readonly generation: number;
+  /**
+   * One charter per membership of the position, each built from the version
+   * of the topology its binding records. A position has one membership, so
+   * this holds one charter; it holds none only for a retry of a report-in
+   * whose binding was recorded before charters were given, which records no
+   * charter version.
+   */
+  readonly charters: readonly Charter[];
   /**
    * The session token: give it to the session that reported in, and nowhere
    * else. It works until the position's next binding.
@@ -67,8 +77,9 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
 
 /**
  * Redeems the presented enrolment code and binds the session to the code's
- * position, replacing any session bound before; returns the position and a
- * session token for the new binding. A text whose authentication code fails
+ * position, replacing any session bound before; returns the position, its
+ * charter, built from the applied topology at the version the binding
+ * records, and a session token for the new binding. A text whose authentication code fails
  * under the host's key is `enrolment_code_invalid` before anything is
  * handled, so nothing is stored for it. A text that passes but names a code
  * never issued, which only a holder of the key could make, gets the same
@@ -103,15 +114,38 @@ export async function reportIn(
     if (enrolmentCode !== code.value) throw presentedAnother(command, { stored: enrolmentCode, presented: code.value });
     return err(error);
   }
-  const { position, generation, ...redeemed } = outcome(handled.value);
+  const { position, generation, charterVersion, ...redeemed } = outcome(handled.value);
   if (redeemed.code !== code.value) throw presentedAnother(command, { stored: redeemed.code, presented: code.value });
-  const { model } = await host.storage.transaction((tx) => load(tx, Position, position));
-  // This binding, or a later one: either way the position was created and is bound.
-  if (model.state.status !== "bound") {
-    throw new Error(`Position ${position} is ${model.state.status} after a session was bound to it`);
-  }
+  const { state, topology } = await host.storage.transaction(async (tx) => {
+    const { model } = await load(tx, Position, position);
+    // This binding, or a later one: either way the position was created and is bound.
+    if (model.state.status !== "bound") {
+      throw new Error(`Position ${position} is ${model.state.status} after a session was bound to it`);
+    }
+    return { state: model.state, topology: (await load(tx, Topology, model.state.topology)).model };
+  });
+  const membership = { team: state.team, role: state.role };
+  const charters = charterVersion === undefined ? [] : [charterAt(topology, membership, charterVersion)];
   const token = await signSessionToken(credentialKey, { position, generation });
-  return ok({ position, key: model.state.key, team: model.state.team, role: model.state.role, generation, token });
+  return ok({ position, key: state.key, team: state.team, role: state.role, generation, charters, token });
+}
+
+/**
+ * The charter the binding recorded the version of, built from the topology.
+ * The topology keeps only its latest version, so it must be the one the
+ * binding names. Re-apply is not built, so a position's topology is always at
+ * the version that created it, and anything else is a bug: it throws.
+ */
+function charterAt(topology: Topology, membership: RoleInTeam, version: number): Charter {
+  if (topology.state.status !== "applied") {
+    throw new Error(`A session was bound to a position of a topology never applied, at charter version ${version}`);
+  }
+  if (topology.state.version !== version) {
+    throw new Error(
+      `Topology ${topology.state.document.topology} is at version ${topology.state.version}, but the binding recorded charter version ${version}`,
+    );
+  }
+  return buildCharter(topology.state, membership);
 }
 
 /** A retry under a command id whose stored outcome belongs to another code: a bug in the caller. */
@@ -129,6 +163,7 @@ function outcome(stored: readonly StoredEvent[]): {
   readonly code: string;
   readonly position: PositionId;
   readonly generation: number;
+  readonly charterVersion: number | undefined;
 } {
   const [first, second, ...rest] = stored;
   if (
@@ -146,5 +181,10 @@ function outcome(stored: readonly StoredEvent[]): {
   if (bound.stream.id !== redeemed.payload.position) {
     throw new Error(`ReportIn bound position ${bound.stream.id} for a code issued for ${redeemed.payload.position}`);
   }
-  return { code: redeemed.stream.id, position: redeemed.payload.position, generation: bound.payload.generation };
+  return {
+    code: redeemed.stream.id,
+    position: redeemed.payload.position,
+    generation: bound.payload.generation,
+    charterVersion: bound.payload.charterVersion,
+  };
 }

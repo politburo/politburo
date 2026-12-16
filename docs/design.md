@@ -70,7 +70,7 @@ The control plane stores the kinds of thing below and interprets none of the wor
 | Topology | A named, separately applied structure inside a workspace, such as build or prod. Declared in a file. |
 | Team | A node in a topology's tree. Grants are derived from the tree by default. |
 | Position | A seat in a team with a role. Each position is one agent; sessions fill it and are replaced. |
-| Role | A named preset of grants and charter text, such as lead, worker or reviewer. |
+| Role | A named preset of grants, such as lead, worker or reviewer. A position's charter is generated from the grants its role holds and the grants that reach it. |
 | Template | A registered way to start a session: a routine on a given account, repository and environment. |
 
 A reference is an opaque URI into whatever system records the work: a GitHub issue or pull request, a ticket in a tracker, a document. The control plane stores and matches references and never reads what they point to, so it has no opinion on where a unit of work is kept.
@@ -168,15 +168,25 @@ The prompt also carries a one-time enrolment code, which binds the session to an
 **Report-in and the session binding** (built 16 Dec 2026). A session reports in with a code's text. The text is checked against the credential key first; one that fails is `enrolment_code_invalid` and nothing is stored. The command, `ReportIn`, then redeems the code and binds the session in one transaction, each model deciding for itself:
 
 - **The code decides its redemption.** It appends `EnrolmentCodeRedeemed` to its own stream, asserted by the control plane and carrying the position. It refuses a code never issued with `enrolment_code_invalid`, a code already redeemed with `enrolment_code_used`, and a code whose expiry instant is at or before the call's time with `enrolment_code_expired`. Use is judged before expiry, so a used code is never reported as merely expired. A refusal appends nothing, and is stored as the command's outcome like any other.
-- **The position decides the binding,** through the policy `BindSession`, which follows the redemption. It appends `SessionBound` to the position's stream, asserted by the control plane, with a generation number and the id of the code redeemed. The first binding is generation 1, and each later one the next number. A second report-in always replaces the binding; whether the earlier session is told is a matter for Delivery.
+- **The position decides the binding,** through the policy `BindSession`, which follows the redemption. It appends `SessionBound` to the position's stream, asserted by the control plane, with a generation number, the id of the code redeemed and the version of the charter the session is given. The first binding is generation 1, and each later one the next number. A second report-in always replaces the binding; whether the earlier session is told is a matter for Delivery.
 - **The session token** is the position's id, a dot, the generation, a dot, and an HMAC over the first two under the credential key, as the kind `session_token`. Like a code, it is computed from the stored binding and stored nowhere, so a retry of the same report-in returns the same token and binds nothing again.
 - **A token is valid while its generation is the position's current one.** `authenticateSessionToken` checks the code, then loads the position, and gives the position and generation, or `session_token_invalid` for every way a token can be wrong. Replacing the binding is what ends the old token, so no revocation event is written; `SessionTokenRevoked`, and narrowing a token while its position drains, arrive with topology re-apply (package 13). A retry of an earlier report-in still returns its token, which by then no longer works.
 - **A retry presents the same code.** The stored outcome of a report-in belongs to the code first presented, so a retry under the same command id with another code throws, and neither the first token nor the first refusal is given to a caller holding a different code. A successful outcome names its code through the redemption's stream; a refusal is stored with the id of the code refused, which is not secret, and that id is dropped from the error the caller sees.
 
+**The charter** (built 16 Dec 2026). Report-in returns the position's role charter, built after the command from the stored binding, like the token:
+
+- **It is generated from the recorded grant set,** the one the authority check will read, by a pure function of the applied topology and the position's membership. Nothing in it is written by hand, so what a session is told and what the control plane enforces cannot drift.
+- **Its data is five lists of roles in teams,** never positions, as the grant set is keyed: who may direct the position (holders of a `direct` grant whose scope reaches its team and role), who may only message it (holders of a `message` grant that reaches it and of no `direct` grant that does), whom it may direct, whom it may message, and whose threads it may read (each the roles held in the topology that its own grants of that kind reach). A list can name the position's own role and team, which stands for every position holding that role there, itself included. A role named in a grant's `to` that no position holds is not listed, since no one holds it.
+- **Its text is made from that data alone:** a line naming the membership, the topology and the version, one line per list, saying "none" for an empty one and marking the position's own role and team, and three standing lines: take direction only from those who may direct you, a directive never permits what the session's own permissions refuse, and people are not named yet. The same grant set and membership give the same text, byte for byte, whatever the order of the set's entries.
+- **Its version is the version of the topology it was built from.** The Position model records it on the binding, from the topology version the position belongs to, in `SessionBound` version 2; a `SessionBound` version 1 is read through an upcaster with no charter version, since that binding was given no charter.
+- **It is not stored.** Report-in loads the position's topology and builds the charter from it again, on a retry too. The topology keeps only its latest version, so report-in throws if it is not the version the binding records. Until re-apply (package 13) that cannot happen, and re-apply must keep each position's topology version current in the apply's own transaction.
+- **Report-in returns a list of charters,** one per membership, so one today. A retry of a report-in whose binding was recorded as version 1 returns none, since that binding records no charter.
+- **People are left out** until role bindings exist (package 4), and the text says so in one line. How to escalate to a person, who the position reports to and what is out of scope are added then.
+
 The report-in call returns, when every part is built:
 
 - the agent's identity, role and groups (built: the position's id, key, team and role);
-- the role charter and its version (next);
+- the role charter and its version (built);
 - the generation of its binding and the session token (built), the mailbox token and the exact listener command to run (with Delivery, package 5);
 - standing instructions for re-arming, acknowledging and reporting status;
 - any claims to resume, with their briefs;
@@ -184,9 +194,9 @@ The report-in call returns, when every part is built:
 
 The charter states, for this agent:
 
-- who may direct it, and who may only inform it;
+- who may direct it, and who may only inform it (built);
 - who it reports to, and where questions go;
-- whom it may direct, if anyone;
+- whom it may direct, if anyone, whom it may message and whose threads it may read (built);
 - how to escalate to a person, and what is out of scope.
 
 Five rules keep the charter honest:
@@ -321,6 +331,8 @@ roles:
 
 The lead's `message` and `read_threads` grants are the dashed line. A deployment that keeps the lead away from the workers narrows both with `to: [supervisor]`.
 
+Each role's charter in this example is generated from these grants and tested (16 Dec 2026): a worker's names the supervisor as the one who may direct it and the lead as one who may only message it, the supervisor's names the lead as directing it and the workers as directed by it, and the lead's names no one who may direct it.
+
 ## Workspaces, topologies and positions
 
 Roles are assigned to positions, not sessions. A workspace holds one or more topologies, each a tree of teams whose seats are positions; a session fills a position and can be replaced without losing the mailbox, briefs or claims.
@@ -361,7 +373,7 @@ The first version places each position in exactly one team. The grant model is b
 - **Authority is a union.** A send is allowed if any one of the sender's memberships grants the action over a scope that contains the recipient through any of the recipient's memberships. There are no deny rules, because a deny would make the result depend on which membership is consulted.
 - **Messages name the membership used.** The authority stamp records the team and role the sender acted under. With one membership it is implied; the field exists from the start.
 - **Position identity does not come from the tree.** A position has a stable id, and its team path is a label. Mailboxes, claims, briefs and history hang off the id, so adding or removing a membership moves nothing.
-- **Report-in returns a list of charters.** One charter per membership. The first version always returns one.
+- **Report-in returns a list of charters.** One charter per membership. The first version always returns one (built 16 Dec 2026), except to a retry of a report-in recorded before charters were given, which returns none.
 - **One membership is primary.** It answers the questions that need a single team: whose quota a session counts against, and where an escalation goes by default.
 - **The file format leaves room.** The nested form in the topology file is shorthand for one membership. The schema reserves a way for a position to list further teams.
 
@@ -394,7 +406,7 @@ A topology is a YAML file that says what should exist; the workspace store holds
 
 | Topology file (declared, reviewed, no secrets) | Workspace store (runtime and secrets) |
 | --- | --- |
-| Teams, positions, roles for agents and people, role bindings and charter text | Routine fire tokens and, if the push method is enabled, CLI sign-in credentials, encrypted |
+| Teams, positions, roles for agents and people, and role bindings | Routine fire tokens and, if the push method is enabled, CLI sign-in credentials, encrypted |
 | Grants within the topology, and accepted bridges | Workspace users, their sign-in identities and topology owners |
 | Quotas and wake policy, such as receipt timeouts | Enrolment codes (who issued each, for which position and until when, never its text) and position-to-session bindings |
 | Templates, naming an account, repository and environment by reference | Mailboxes, messages, briefs, claims and presence |
@@ -442,7 +454,7 @@ roles:
 
 Two roles are built in and need no declaration. `lead` may direct, message and read threads over its subtree, and message the lead of the team above. `worker` may message its team's lead and read its team's threads. A file that declares a role named `lead` or `worker` replaces the built-in one. The normalised document carries every role it names, built-in ones included, so it can be read without this list.
 
-Applying a topology records the grant set: for each role held in each team, one grant per grant of the role, with its scope resolved to team paths. A grant that reaches no team, such as the root lead's grant over `parent`, is left out. The set is keyed by role and team, never by position, and the authority check reads only this recorded set.
+Applying a topology records the grant set: for each role held in each team, one grant per grant of the role, with its scope resolved to team paths. A grant that reaches no team, such as the root lead's grant over `parent`, is left out. The set is keyed by role and team, never by position, and the authority check reads only this recorded set. So does the charter report-in returns, which is generated from it and never written in the file (see "Report-in and the role charter").
 
 An apply is one event, `TopologyApplied`, in the topology's own stream, whose id is the topology's name. The control plane asserts it. It records the version the apply made, the normalised document, the grant set, a new id for each position key, in the document's order of keys, and the person who applied it. The ids come from the call context when the apply is decided, so replay reads them and never makes new ones. The command names the topology it applies and the version it expects to replace, 0 for a first apply. A document that names another topology is refused, so a caller allowed to apply one topology cannot reach another through the document's own name. Until plan and re-apply are built, only a first apply is accepted: a stale base is `topology_version_conflict`, carrying the current version, and a current base of 1 or more is `topology_reapply_not_supported`. In the same transaction a policy reads the key-to-id map from the event and creates each position it names, as "Workspaces, topologies and positions" describes; a refused apply creates none.
 
@@ -697,7 +709,7 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 | Model | Stream key | Events it owns | Invariant it protects |
 | --- | --- | --- | --- |
 | Topology | Topology name | Applied versions, each with the normalised document, the computed grant set and the map from position keys to ids | Versions apply in order, each against its stated base |
-| Position | Position id | Created by an apply, with the topology, its version, the key, the team and the role; a session bound at report-in with a generation number and the code redeemed, each binding replacing the one before; memberships, retirement | Created once; one bound session at a time |
+| Position | Position id | Created by an apply, with the topology, its version, the key, the team and the role; a session bound at report-in with a generation number, the code redeemed and the charter version given, each binding replacing the one before; memberships, retirement | Created once; one bound session at a time |
 | Assignment | Reference | Claim declared, offered, accepted, declined, released. An offered assignment carries its directive | One exclusive holder of a reference at a time |
 | Delivery | Message and recipient | Stored, handed over, receipt acked, processing acked | Acks follow the order of delivery; a processing ack needs a receipt ack from the same session, or for a person's mailbox from the same person |
 | Account | Provider account | Usage reported, limit hit reported, routine fire requested and answered | The hourly fire limits; held wakes while exhausted |
@@ -712,6 +724,7 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 
 - **A model's class gives the load function three things:** the kind of stream that holds its events, a Zod schema for the type, version and payload of each of its events, and a static `fromEvents` that folds them. The load function reads the stream in the caller's transaction, parses each event with the schema, folds them, and returns the model with the stream version it read.
 - **An event the schema refuses throws on load:** an unknown type, an unknown version, or a payload that does not match, including an extra key. Every event in a stream was appended by a decision of its model, so such an event is a bug or corruption.
+- **An older version of an event is read through its upcaster** (decided 16 Dec 2026). The schema reads every released version of each event type, and turns an older one into the current version with a pure function kept beside the model, in `<model>-upcasters.ts`. Load, every policy and every reader of a stored outcome then see only the current version, and the fold has one case per type. An upcaster never invents a fact: a field the older version did not record stays absent, and the current version's own schema still requires it, so only an upcast event lacks it. `SessionBound` version 2 is the first.
 - **One helper, `handle`, runs a command:** it loads, decides and appends in one storage transaction. A handler declares the streams it reads and writes for the command, then decides by loading models and asking one of them. The helper appends the events in the order decided, each to the stream it names, at the version that stream was loaded at.
 - **A domain error appends nothing and is returned.** A throw anywhere rolls the transaction back, events and outcome together.
 - **Loading or appending outside the declaration throws,** and so does appending to a stream the handler did not load, or an event that carries another command's id. These are bugs in the handler, not failures to report.
@@ -764,7 +777,7 @@ Four rules cover work in flight:
 1. **A removed position drains.** It stops accepting new mail except from its supervisor. Its session's token is narrowed to updating the brief, releasing claims and acking. At its next contact the session is told to hand over. When it releases its claims, or a grace period ends, the claims are released with the reason "position retired", unacked mail is returned to its senders, the supervisor is told, and the session is unbound.
 2. **When a count drops, the plan chooses which position goes.** It prefers a position with no claims and no session, shows its choice, and lets the person override it.
 3. **Directives sent under grants the new version removes still stand.** They were valid when sent, and the event records that. The plan lists them so the person can recall them.
-4. **Grants change at once; charters lag visibly.** The server enforces the new grants on the next send. Each session's report-in recorded the charter version it was given, and its messages carry that version until it re-reads.
+4. **Grants change at once; charters lag visibly.** The server enforces the new grants on the next send. Each session's report-in recorded the charter version it was given (built: `SessionBound` version 2 records it), and its messages carry that version until it re-reads. Report-in builds a charter from the topology's latest version and throws if the binding names another, so re-apply moves each position to the new version in the apply's own transaction.
 
 ### Naming events
 
@@ -843,7 +856,7 @@ The rules in the next five subsections were decided on 11 Dec 2026.
 Events are permanent, so these rules matter more than the rest.
 
 - **Event payloads are plain JSON.** No `Date`, `Map`, `Set`, `bigint`, `undefined` or class instances. The event envelope's type enforces it.
-- **A released event type is never edited.** A change is a new version plus an upcaster, a pure function from old to new. Each fixture is written by the version it claims to be, never by hand afterwards, and every version bump ships a test that reopens the older fixtures.
+- **A released event type is never edited.** A change is a new version plus an upcaster, a pure function from old to new. Each fixture is written by the version it claims to be, never by hand afterwards, and every version bump ships a test that reopens the older fixtures. The first bump, `SessionBound` version 2 (16 Dec 2026), set where upcasters live and how load applies them; see "Load and handle".
 - **Times are branded integers in milliseconds, never `Date`** (decided 12 Dec 2026): `Instant`, milliseconds since the epoch, and `Duration`, zero or more. They are numbers, not strings, so they compare and index without parsing.
 - **SQL is always parameterised,** and every row is parsed on the way out. A row that does not parse throws: it is a bug or corruption, not an expected failure (decided 12 Dec 2026).
 - **Times are stored as integers,** and the payload and the asserter as JSON text (decided 12 Dec 2026).
@@ -1095,6 +1108,21 @@ To test:
 | Position state when bound | A third status, `bound`, which keeps what the creation recorded and holds one session, the latest bound. Binding a position never created is `position_unknown`, which inside the policy is a bug and throws | 16 Dec 2026 |
 | Authenticating a session token | `authenticateSessionToken` checks the token's code, then loads the position and asks whether it admits the generation, and gives the position and generation, or `session_token_invalid` for every way a token can be wrong. A missing credential key throws, as elsewhere | 16 Dec 2026 |
 | What report-in returns, so far | The position's id, key, team and role, the generation, and the session token. The charter and its version are the next step; claims, waiting mail and the mailbox token come with the packages that build them | 16 Dec 2026 |
+| Where the charter comes from | Generated from the recorded grant set and never written by hand, so text and enforcement cannot drift. A role in the file carries no charter text | 16 Dec 2026 |
+| Storing the charter | Not stored. Report-in rebuilds it from the topology's applied event; only its version is recorded, on the binding | 16 Dec 2026 |
+| People in the charter | Left out until role bindings exist (package 4). The text says so in one line; how to escalate to a person is added then | 16 Dec 2026 |
+| Charters at report-in | A list with one entry, since a position has one membership today | 16 Dec 2026 |
+| Recording the charter version | `SessionBound` version 2, since version 1 is released, with an upcaster. A version 1 binding was given no charter, so the upcast event has no charter version: the key is absent, never an invented number. Version 2's own schema requires it | 16 Dec 2026 |
+| The charter's data | Roles in teams, as the grant set is keyed by role and team and scoped to team paths, optionally narrowed to recipient roles. It never lists individual positions | 16 Dec 2026 |
+| Who may only message a position | A role in a team that holds a `message` grant reaching the position and no `direct` grant reaching it | 16 Dec 2026 |
+| Which charter version a binding records | The topology version the position belongs to, which the Position model reads from its own state when it decides the binding, so `BindSession` declares no further stream. Report-in builds the charter from the topology, which must be at that version: anything else throws, since without re-apply it is a bug. Re-apply (package 13) keeps each position's topology version current in the apply's transaction | 16 Dec 2026 |
+| A position's own role and team in its charter | Listed where a grant reaches it, as for any other role in a team, and marked "(your own role and team)" in the text. It stands for the other positions holding that role there too, such as a builder's teammates whose threads it may read; leaving it out would hide them | 16 Dec 2026 |
+| Whom a charter says a position may direct, message or read | Only roles a position holds in the topology, in the teams the position's own grants of that kind reach. A role named in a grant's `to` that no position holds is not listed | 16 Dec 2026 |
+| The charter's text | A heading line with the membership, topology and version; one line for each of the five lists, "none" when empty; three standing lines: take direction only from those who may direct you, a directive never permits what the session's own permissions refuse, and people are not named yet. It claims no enforcement, which arrives with the authority check | 16 Dec 2026 |
+| Where the charter lives | A `charter` concept folder holding the pure function; `report-in` imports it and the topology. The Position model imports neither | 16 Dec 2026 |
+| A retry across the version bump | A retry of a report-in whose stored binding is version 1 returns no charter, which is what that binding records | 16 Dec 2026 |
+| Upcasters | A pure function per older version, `upcast<Type>V<N>`, in `<model>-upcasters.ts` beside the model. The model's events schema reads every released version, nesting a discriminated union on `v` under the type and applying the upcaster as a transform, so load, policies and stored outcomes see only the current version. A version bump moves the "written now" fixture test to the new fixture, keeps reopening the old one, and loads it through the upcaster | 16 Dec 2026 |
+| A fixture whose scenario grew | The `EnrolmentCodeRedeemed` version 1 fixture is still current, but report-in now needs the applied topology, so the scenario that writes it begins with one more event. Its "written now" test compares every field but the sequence, and pins the shift of one | 16 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 

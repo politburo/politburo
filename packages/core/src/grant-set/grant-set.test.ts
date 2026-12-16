@@ -1,5 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, expectTypeOf, it } from "vitest";
+import { asFile, roles, trees } from "../../test-support/topology/arbitrary-topology.ts";
 import type { JsonArray } from "../json/json.ts";
 import { parsePlainJson } from "../json/plain-json.ts";
 import {
@@ -248,57 +249,6 @@ describe("a grant set", () => {
     expect(() => grantSet({ ...topology, roles: [] })).toThrow("does not define: worker");
   });
 });
-
-// A random tree of teams holding positions in a few roles, and random grants
-// for those roles. Team names start with "t" and position names with "p", and
-// neither holds a dash, so the tree is always valid. It stays within the
-// bounds: at most four levels of three teams (120) with three entries of a
-// count up to 2 each (720 positions).
-type TeamTree = {
-  readonly positions: Readonly<Record<string, { role: string; count?: number }>>;
-  readonly teams?: TeamTrees;
-};
-type TeamTrees = Readonly<Record<string, TeamTree>>;
-
-const ROLE_NAMES = ["lead", "worker", "sup", "rev"] as const;
-
-const positionEntries = fc.dictionary(
-  fc.stringMatching(/^p[a-z0-9]{0,4}$/),
-  fc.record(
-    { role: fc.constantFrom(...ROLE_NAMES), count: fc.integer({ min: 1, max: 2 }) },
-    { requiredKeys: ["role"] },
-  ),
-  { maxKeys: 3 },
-);
-const { trees } = fc.letrec<{ tree: TeamTree; trees: TeamTrees }>((tie) => ({
-  tree: fc.oneof(
-    { maxDepth: 3 },
-    fc.record({ positions: positionEntries }),
-    fc.record({ positions: positionEntries, teams: tie("trees") }),
-  ),
-  trees: fc.dictionary(fc.stringMatching(/^t[a-z0-9]{0,4}$/), tie("tree"), { maxKeys: 3 }),
-}));
-
-const roleGrant = fc.record(
-  {
-    may: fc.constantFrom("message", "direct", "read_threads"),
-    over: fc.constantFrom("team", "subtree", "parent", "topology"),
-    to: fc.array(fc.constantFrom(...ROLE_NAMES), { minLength: 1, maxLength: 4 }),
-  },
-  { requiredKeys: ["may", "over"] },
-);
-const role = fc.record({ grants: fc.array(roleGrant, { maxLength: 4 }) });
-// `sup` and `rev` are always declared; `lead` and `worker` sometimes replace the built-in roles.
-const roles = fc.record({ sup: role, rev: role, lead: role, worker: role }, { requiredKeys: ["sup", "rev"] });
-
-function asFile(teams: TeamTrees): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(teams).map(([name, tree]) => [
-      name,
-      tree.teams === undefined ? { ...tree.positions } : { ...tree.positions, teams: asFile(tree.teams) },
-    ]),
-  );
-}
 
 describe("the grant set of any valid topology", () => {
   it("reaches only teams in the document, is held only where a position holds the role, and ignores key order", () => {

@@ -1,4 +1,5 @@
 export type { Brand } from "./brand/brand.ts";
+export { buildCharter, type Charter, type CharterSource, type RoleInTeam } from "./charter/charter.ts";
 export { CREDENTIAL_KEY_MIN_BYTES, CREDENTIAL_KEY_NAME } from "./credential/credential.ts";
 export {
   ENROLMENT_CODE_LIFETIME_DEFAULT,
