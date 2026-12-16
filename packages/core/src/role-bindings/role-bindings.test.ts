@@ -1,0 +1,569 @@
+import fc from "fast-check";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  at,
+  command,
+  made,
+  noNewIds,
+  type TopologyWorld,
+  topologyWorld,
+} from "../../test-support/topology/topology-world.ts";
+import type { StoredEvent } from "../event/event.ts";
+import { PERSON_ID_MAX_LENGTH } from "../identity/identity.ts";
+import { err } from "../result/result.ts";
+import { instant } from "../time/time.ts";
+import type { ApplyTopology } from "../topology/topology.ts";
+import { topologyName } from "../topology-document/topology-names.ts";
+import {
+  type BindRole,
+  ROLE_BINDINGS_MAX,
+  type RoleBinder,
+  type RoleBinding,
+  RoleBindings,
+  type RoleBindingsEvent,
+  type RoleBound,
+  type RoleUnbound,
+  type UnbindRole,
+} from "./role-bindings.ts";
+
+// Given events, when ApplyTopology, BindRole or UnbindRole, then events or an
+// error: the first apply binds its applier as the first owner, and from then
+// on owners bind and unbind people, keeping one owner at least.
+
+let world: TopologyWorld;
+beforeEach(() => {
+  world = topologyWorld();
+});
+afterEach(() => world.dispose());
+
+const BUILD = made(topologyName("build"));
+const ADA: RoleBinder = { kind: "person", id: "ada" };
+const BEA: RoleBinder = { kind: "person", id: "bea" };
+const CAL: RoleBinder = { kind: "person", id: "cal" };
+
+const DOCUMENT = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
+
+function apply(overrides: Partial<ApplyTopology> = {}): ApplyTopology {
+  return {
+    commandId: command("apply"),
+    topology: BUILD,
+    baseVersion: 0,
+    document: DOCUMENT,
+    appliedBy: ADA,
+    ...overrides,
+  };
+}
+
+function bind(person: string, boundBy: RoleBinder = ADA, overrides: Partial<BindRole> = {}): BindRole {
+  return { commandId: command("bind"), topology: BUILD, person, role: "owner", boundBy, ...overrides };
+}
+
+function unbind(person: string, unboundBy: RoleBinder = ADA, overrides: Partial<UnbindRole> = {}): UnbindRole {
+  return { commandId: command("unbind"), topology: BUILD, person, role: "owner", unboundBy, ...overrides };
+}
+
+/** The RoleBound the first apply of `build` would have recorded, binding `person` as its first owner. */
+function firstOwner(person = "ada"): RoleBound {
+  return {
+    type: "RoleBound",
+    v: 1,
+    stream: { kind: "role-bindings", id: "build" },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(500)),
+    commandId: command("apply"),
+    payload: { person, role: "owner", boundBy: { kind: "control_plane" } },
+  };
+}
+
+/** A RoleBound an owner's earlier BindRole would have recorded. */
+function bound(person: string, by: RoleBinder = ADA, commandId = `bind-${person}`): RoleBound {
+  return {
+    type: "RoleBound",
+    v: 1,
+    stream: { kind: "role-bindings", id: "build" },
+    assertedBy: by,
+    occurredAt: made(instant(600)),
+    commandId: command(commandId),
+    payload: { person, role: "owner", boundBy: by },
+  };
+}
+
+/** A RoleUnbound an owner's earlier UnbindRole would have recorded. */
+function unbound(person: string, by: RoleBinder = ADA, commandId = `unbind-${person}`): RoleUnbound {
+  return {
+    type: "RoleUnbound",
+    v: 1,
+    stream: { kind: "role-bindings", id: "build" },
+    assertedBy: by,
+    occurredAt: made(instant(700)),
+    commandId: command(commandId),
+    payload: { person, role: "owner", unboundBy: by },
+  };
+}
+
+function owners(...people: readonly string[]): { readonly status: "bound"; readonly bindings: RoleBinding[] } {
+  return { status: "bound", bindings: people.map((person) => ({ person, role: "owner" })) };
+}
+
+describe("a topology never applied", () => {
+  it("loads with no bindings at stream version 0, and no one holds a role in it", async () => {
+    const loaded = await world.loadRoleBindings(BUILD);
+
+    expect(loaded.model.state).toEqual({ status: "absent" });
+    expect(loaded.version).toBe(0);
+    expect(loaded.model.holds("ada", "owner")).toBe(false);
+  });
+
+  it("refuses a binding by anyone, appending nothing", async () => {
+    expect(await world.bind(bind("bea"), noNewIds(5_000))).toEqual(err({ code: "role_binding_not_owner" }));
+    expect(await world.unbind(unbind("ada"), noNewIds(5_000))).toEqual(err({ code: "role_binding_not_owner" }));
+    expect(await world.log()).toEqual([]);
+  });
+});
+
+describe("the first apply of a topology", () => {
+  it("binds the person who applied it as its first owner, asserted by the control plane, after the positions", async () => {
+    const result = await world.when(apply(), at(5_000));
+
+    expect(result.ok && result.value.map((event) => event.type)).toEqual([
+      "TopologyApplied",
+      "PositionCreated",
+      "RoleBound",
+    ]);
+    expect(result.ok && result.value.at(-1)).toEqual({
+      type: "RoleBound",
+      v: 1,
+      stream: { kind: "role-bindings", id: "build" },
+      streamVersion: 1,
+      sequence: 3,
+      assertedBy: { kind: "control_plane" },
+      occurredAt: 5_000,
+      recordedAt: 5_000,
+      commandId: "apply",
+      payload: { person: "ada", role: "owner", boundBy: { kind: "control_plane" } },
+    });
+    const loaded = await world.loadRoleBindings(BUILD);
+    expect(loaded.model.state).toEqual(owners("ada"));
+    expect(loaded.model.holds("ada", "owner")).toBe(true);
+    expect(loaded.model.holds("bea", "owner")).toBe(false);
+  });
+
+  it("binds no one when the apply is refused", async () => {
+    const result = await world.when(apply({ baseVersion: 1 }), noNewIds(5_000));
+
+    expect(result).toEqual(err({ code: "topology_version_conflict", current: 0 }));
+    expect(await world.log()).toEqual([]);
+    expect((await world.loadRoleBindings(BUILD)).model.state).toEqual({ status: "absent" });
+  });
+
+  it("binds no one again when the apply is retried", async () => {
+    const first = await world.when(apply(), at(5_000));
+
+    const again = await world.when(apply(), noNewIds(6_000));
+
+    expect(again).toEqual(first);
+    expect((await world.log()).filter((event) => event.type === "RoleBound")).toHaveLength(1);
+  });
+
+  it("binds an applier whose id is the longest a binding accepts", async () => {
+    const id = "a".repeat(PERSON_ID_MAX_LENGTH);
+
+    await world.when(apply({ appliedBy: { kind: "person", id } }), at(5_000));
+
+    expect((await world.loadRoleBindings(BUILD)).model.state).toEqual(owners(id));
+  });
+
+  it("throws, keeping nothing of the apply, for an applier whose id is one longer", async () => {
+    // The host identifies the applier, so an id no binding accepts is a fault
+    // in the host, not a refusal: the whole apply rolls back.
+    const id = "a".repeat(PERSON_ID_MAX_LENGTH + 1);
+
+    await expect(world.when(apply({ appliedBy: { kind: "person", id } }), at(5_000))).rejects.toThrow(
+      /A role binding decided an event its own schema refuses/,
+    );
+    expect(await world.log()).toEqual([]);
+  });
+
+  it("throws, keeping nothing of the apply, when the topology's bindings are open already", async () => {
+    // Only a bug or corruption could open the stream before the first apply.
+    await world.given(firstOwner("bea"));
+
+    await expect(world.when(apply(), at(5_000))).rejects.toThrow(
+      /Policy BindFirstOwner was refused role_binding_already_opened on TopologyApplied in topology\/build/,
+    );
+    expect((await world.log()).map((event) => event.type)).toEqual(["RoleBound"]);
+    expect((await world.load(BUILD)).model.state).toEqual({ status: "not_applied" });
+  });
+});
+
+describe("binding a person to a role", () => {
+  it("binds them for an owner, asserted by the owner, who is recorded as having bound them", async () => {
+    await world.given(firstOwner());
+
+    const result = await world.bind(bind("bea"), noNewIds(5_000));
+
+    expect(result).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "RoleBound",
+          v: 1,
+          stream: { kind: "role-bindings", id: "build" },
+          streamVersion: 2,
+          sequence: 2,
+          assertedBy: { kind: "person", id: "ada" },
+          occurredAt: 5_000,
+          recordedAt: 5_000,
+          commandId: "bind",
+          payload: { person: "bea", role: "owner", boundBy: { kind: "person", id: "ada" } },
+        },
+      ],
+    });
+    expect((await world.loadRoleBindings(BUILD)).model.state).toEqual(owners("ada", "bea"));
+  });
+
+  it("lets a person bound by an owner bind another in turn", async () => {
+    await world.given(firstOwner(), bound("bea"));
+
+    const result = await world.bind(bind("cal", BEA), noNewIds(5_000));
+
+    expect(result.ok).toBe(true);
+    expect((await world.loadRoleBindings(BUILD)).model.state).toEqual(owners("ada", "bea", "cal"));
+  });
+
+  it("records only the binder's kind and id, whatever else the caller's object carries", async () => {
+    await world.given(firstOwner());
+    const binder = { kind: "person", id: "ada", signedInWith: "owner token" } as const;
+
+    const result = await world.bind(bind("bea", binder), noNewIds(5_000));
+
+    expect(result.ok && result.value.map((event) => [event.assertedBy, event.payload])).toEqual([
+      [ADA, { person: "bea", role: "owner", boundBy: ADA }],
+    ]);
+  });
+
+  it("refuses a person who is not an owner, appending nothing", async () => {
+    await world.given(firstOwner());
+
+    const result = await world.bind(bind("cal", BEA), noNewIds(5_000));
+
+    expect(result).toEqual(err({ code: "role_binding_not_owner" }));
+    expect(await world.log()).toHaveLength(1);
+  });
+
+  it("refuses a person whose binding was unbound", async () => {
+    await world.given(firstOwner(), bound("bea"), unbound("bea"));
+
+    expect(await world.bind(bind("cal", BEA), noNewIds(5_000))).toEqual(err({ code: "role_binding_not_owner" }));
+  });
+
+  it("judges the caller first, so one who is not an owner learns nothing of who holds what", async () => {
+    await world.given(firstOwner());
+
+    const holder = await world.bind(bind("ada", BEA), noNewIds(5_000));
+    const invalid = await world.bind(bind("", BEA, { commandId: command("invalid") }), noNewIds(5_000));
+
+    expect([holder, invalid]).toEqual([
+      err({ code: "role_binding_not_owner" }),
+      err({ code: "role_binding_not_owner" }),
+    ]);
+  });
+
+  it("refuses a person who holds the role already, appending nothing", async () => {
+    await world.given(firstOwner(), bound("bea"));
+
+    const self = await world.bind(bind("ada"), noNewIds(5_000));
+    const other = await world.bind(bind("bea", ADA, { commandId: command("other") }), noNewIds(5_000));
+
+    expect([self, other]).toEqual([
+      err({ code: "role_binding_already_bound" }),
+      err({ code: "role_binding_already_bound" }),
+    ]);
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("binds a person whose id is the longest it accepts, and any text that is not an id", async () => {
+    await world.given(firstOwner());
+    const longest = "b".repeat(PERSON_ID_MAX_LENGTH);
+    const email = "bea@example.org";
+
+    await world.bind(bind(longest), noNewIds(5_000));
+    await world.bind(bind(email, ADA, { commandId: command("email") }), noNewIds(5_000));
+
+    expect((await world.loadRoleBindings(BUILD)).model.state).toEqual(owners("ada", longest, email));
+  });
+
+  it("refuses a person id that is empty, one longer than the longest, or not well-formed text, appending nothing", async () => {
+    await world.given(firstOwner());
+    const people = ["", "b".repeat(PERSON_ID_MAX_LENGTH + 1), "bea\uD800"];
+
+    for (const [index, person] of people.entries()) {
+      const result = await world.bind(bind(person, ADA, { commandId: command(`bind-${index}`) }), noNewIds(5_000));
+      expect(result).toEqual(err({ code: "role_binding_person_invalid" }));
+    }
+    expect(await world.log()).toHaveLength(1);
+  });
+
+  it(`binds up to ${ROLE_BINDINGS_MAX} people in one topology, and refuses one more`, async () => {
+    const others = Array.from({ length: ROLE_BINDINGS_MAX - 2 }, (_unused, index) => bound(`person-${index}`));
+    await world.given(firstOwner(), ...others);
+
+    const last = await world.bind(bind("last"), noNewIds(5_000));
+    const past = await world.bind(bind("past", ADA, { commandId: command("past") }), noNewIds(6_000));
+
+    expect(last.ok).toBe(true);
+    expect(past).toEqual(err({ code: "role_binding_limit_reached" }));
+    const { model } = await world.loadRoleBindings(BUILD);
+    expect(model.state.status === "bound" && model.state.bindings).toHaveLength(ROLE_BINDINGS_MAX);
+    expect(model.holds("past", "owner")).toBe(false);
+  });
+
+  it("tells a full topology's owner that a holder holds the role, rather than that the topology is full", async () => {
+    const others = Array.from({ length: ROLE_BINDINGS_MAX - 1 }, (_unused, index) => bound(`person-${index}`));
+    await world.given(firstOwner(), ...others);
+
+    expect(await world.bind(bind("person-0"), noNewIds(5_000))).toEqual(err({ code: "role_binding_already_bound" }));
+  });
+
+  it("returns the first outcome when retried, binding no one twice", async () => {
+    await world.given(firstOwner());
+    const first = await world.bind(bind("bea"), noNewIds(5_000));
+
+    const again = await world.bind(bind("bea"), noNewIds(6_000));
+
+    expect(again).toEqual(first);
+    expect(await world.log()).toHaveLength(2);
+  });
+});
+
+describe("unbinding a person from a role", () => {
+  it("unbinds them for an owner, asserted by the owner, who is recorded as having unbound them", async () => {
+    await world.given(firstOwner(), bound("bea"));
+
+    const result = await world.unbind(unbind("bea"), noNewIds(5_000));
+
+    expect(result).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "RoleUnbound",
+          v: 1,
+          stream: { kind: "role-bindings", id: "build" },
+          streamVersion: 3,
+          sequence: 3,
+          assertedBy: { kind: "person", id: "ada" },
+          occurredAt: 5_000,
+          recordedAt: 5_000,
+          commandId: "unbind",
+          payload: { person: "bea", role: "owner", unboundBy: { kind: "person", id: "ada" } },
+        },
+      ],
+    });
+    expect((await world.loadRoleBindings(BUILD)).model.state).toEqual(owners("ada"));
+  });
+
+  it("lets an owner unbind the first owner, or themselves, while another owner remains", async () => {
+    await world.given(firstOwner(), bound("bea"), bound("cal"));
+
+    const first = await world.unbind(unbind("ada", BEA), noNewIds(5_000));
+    const self = await world.unbind(unbind("bea", BEA, { commandId: command("self") }), noNewIds(6_000));
+
+    expect([first.ok, self.ok]).toEqual([true, true]);
+    expect((await world.loadRoleBindings(BUILD)).model.state).toEqual(owners("cal"));
+  });
+
+  it("refuses to unbind the last owner, appending nothing", async () => {
+    await world.given(firstOwner(), bound("bea"), unbound("ada", BEA));
+
+    const result = await world.unbind(unbind("bea", BEA), noNewIds(5_000));
+
+    expect(result).toEqual(err({ code: "role_binding_last_owner" }));
+    expect(await world.log()).toHaveLength(3);
+  });
+
+  it("refuses a person who does not hold the role, appending nothing", async () => {
+    await world.given(firstOwner(), bound("bea"), unbound("bea"));
+
+    const never = await world.unbind(unbind("cal"), noNewIds(5_000));
+    const before = await world.unbind(unbind("bea", ADA, { commandId: command("before") }), noNewIds(5_000));
+
+    expect([never, before]).toEqual([err({ code: "role_binding_not_bound" }), err({ code: "role_binding_not_bound" })]);
+    expect(await world.log()).toHaveLength(3);
+  });
+
+  it("refuses a person who is not an owner, appending nothing", async () => {
+    await world.given(firstOwner(), bound("bea"));
+
+    const result = await world.unbind(unbind("bea", CAL), noNewIds(5_000));
+
+    expect(result).toEqual(err({ code: "role_binding_not_owner" }));
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("records only the unbinder's kind and id, whatever else the caller's object carries", async () => {
+    await world.given(firstOwner(), bound("bea"));
+    const unbinder = { kind: "person", id: "ada", signedInWith: "owner token" } as const;
+
+    const result = await world.unbind(unbind("bea", unbinder), noNewIds(5_000));
+
+    expect(result.ok && result.value.map((event) => [event.assertedBy, event.payload])).toEqual([
+      [ADA, { person: "bea", role: "owner", unboundBy: ADA }],
+    ]);
+  });
+
+  it("returns the first outcome when retried", async () => {
+    await world.given(firstOwner(), bound("bea"));
+    const first = await world.unbind(unbind("bea"), noNewIds(5_000));
+
+    const again = await world.unbind(unbind("bea"), noNewIds(6_000));
+
+    expect(again).toEqual(first);
+    expect(await world.log()).toHaveLength(3);
+  });
+});
+
+/** Events as the log would hold them, one stream from version 1, so the model can be folded without storage. */
+function stored(events: readonly RoleBindingsEvent[]): readonly StoredEvent<RoleBindingsEvent>[] {
+  return events.map((event, index) => ({
+    ...event,
+    streamVersion: index + 1,
+    sequence: index + 1,
+    recordedAt: made(instant(500)),
+  }));
+}
+
+describe("deciding a binding", () => {
+  it("throws when it would record an event its own schema refuses, such as a role no person holds", () => {
+    const bindings = RoleBindings.fromEvents(stored([firstOwner()]));
+    // A caller outside the compiler's reach could send any role at all.
+    const role = JSON.parse('"admin"');
+
+    expect(() => bindings.bind(bind("bea", ADA, { role }), at(5_000))).toThrow(
+      /A role binding decided an event its own schema refuses/,
+    );
+  });
+});
+
+describe("one owner at least, after any sequence of commands", () => {
+  // Commands from a few people, each binding or unbinding one of them, each
+  // decided by the model and folded back in, refused or not. The decisions
+  // are compared with what the rules say, from a plain list kept beside the
+  // model; the folded state must equal that list, and hold an owner.
+  const PEOPLE = ["ada", "bea", "cal", "dee"] as const;
+  const step = fc.record({
+    kind: fc.constantFrom("bind", "unbind"),
+    by: fc.constantFrom(...PEOPLE),
+    person: fc.constantFrom(...PEOPLE),
+  });
+
+  it("keeps an owner, decides as the rules say, and folds into what the events say", () => {
+    fc.assert(
+      fc.property(fc.array(step, { maxLength: 40 }), (steps) => {
+        let events: readonly RoleBindingsEvent[] = [firstOwner()];
+        let expected: readonly string[] = ["ada"];
+        steps.forEach(({ kind, by, person }, index) => {
+          const bindings = RoleBindings.fromEvents(stored(events));
+          const actor: RoleBinder = { kind: "person", id: by };
+          const commandId = command(`step-${index}`);
+          const decided =
+            kind === "bind"
+              ? bindings.bind(bind(person, actor, { commandId }), at(6_000 + index))
+              : bindings.unbind(unbind(person, actor, { commandId }), at(6_000 + index));
+          const holds = expected.includes(person);
+          const rule = !expected.includes(by)
+            ? "role_binding_not_owner"
+            : kind === "bind"
+              ? holds
+                ? "role_binding_already_bound"
+                : "accepted"
+              : !holds
+                ? "role_binding_not_bound"
+                : expected.length === 1
+                  ? "role_binding_last_owner"
+                  : "accepted";
+          expect(decided.ok ? "accepted" : decided.error.code).toBe(rule);
+          if (!decided.ok) return;
+          events = [...events, ...decided.value];
+          expected = kind === "bind" ? [...expected, person] : expected.filter((each) => each !== person);
+        });
+        const { state } = RoleBindings.fromEvents(stored(events));
+
+        expect(state).toEqual(owners(...expected));
+        expect(state.status === "bound" && state.bindings.length).toBeGreaterThan(0);
+      }),
+    );
+  });
+});
+
+describe("replaying a topology's role bindings", () => {
+  it("throws on a RoleBound for a person who holds the role", () => {
+    expect(() => RoleBindings.fromEvents(stored([firstOwner(), bound("ada")]))).toThrow(
+      /RoleBound binds owner to a person who holds it, in role-bindings\/build at stream version 2/,
+    );
+  });
+
+  it("throws on a RoleUnbound for a person who does not hold the role", () => {
+    expect(() => RoleBindings.fromEvents(stored([firstOwner(), unbound("bea")]))).toThrow(
+      /RoleUnbound unbinds owner from a person who lacks it, in role-bindings\/build at stream version 2/,
+    );
+  });
+
+  it("throws on a RoleUnbound that leaves no owner", () => {
+    expect(() => RoleBindings.fromEvents(stored([firstOwner(), unbound("ada")]))).toThrow(
+      /RoleUnbound leaves the topology with no owner, in role-bindings\/build at stream version 2/,
+    );
+  });
+
+  it(`throws on a RoleBound past ${ROLE_BINDINGS_MAX} bindings, and folds one at it`, () => {
+    const others = Array.from({ length: ROLE_BINDINGS_MAX - 1 }, (_unused, index) => bound(`person-${index}`));
+
+    const full = RoleBindings.fromEvents(stored([firstOwner(), ...others]));
+
+    expect(full.state.status === "bound" && full.state.bindings).toHaveLength(ROLE_BINDINGS_MAX);
+    expect(() => RoleBindings.fromEvents(stored([firstOwner(), ...others, bound("past")]))).toThrow(
+      /RoleBound would make more than 100 bindings, in role-bindings\/build at stream version 101/,
+    );
+  });
+
+  it("throws on an event its schema refuses: an unknown key, role or binder, a person id no binding accepts, an unknown version", async () => {
+    const first = firstOwner();
+    const later = unbound("bea");
+    const refused = [
+      { ...first, payload: { ...first.payload, since: 5 } },
+      { ...first, payload: { ...first.payload, role: "admin" } },
+      { ...first, payload: { ...first.payload, person: "" } },
+      { ...first, payload: { ...first.payload, person: "a".repeat(PERSON_ID_MAX_LENGTH + 1) } },
+      { ...first, payload: { ...first.payload, boundBy: { kind: "none" } } },
+      { ...first, payload: { ...first.payload, boundBy: { kind: "person", id: "" } } },
+      { ...first, payload: { ...first.payload, boundBy: { ...ADA, via: "token" } } },
+      { ...first, v: 2 },
+    ];
+    const refusedLater = [
+      { ...later, payload: { ...later.payload, unboundBy: { kind: "control_plane" } } },
+      { ...later, payload: { ...later.payload, boundBy: ADA } },
+      { ...later, v: 2 },
+    ];
+    for (const raw of refused) {
+      const each = topologyWorld();
+      try {
+        await each.given(raw);
+        await expect(each.loadRoleBindings(BUILD)).rejects.toThrow(
+          /Event RoleBound v[12] in role-bindings\/build at stream version 1 does not parse/,
+        );
+      } finally {
+        each.dispose();
+      }
+    }
+    for (const raw of refusedLater) {
+      const each = topologyWorld();
+      try {
+        await each.given(firstOwner(), bound("bea"), raw);
+        await expect(each.loadRoleBindings(BUILD)).rejects.toThrow(
+          /Event RoleUnbound v[12] in role-bindings\/build at stream version 3 does not parse/,
+        );
+      } finally {
+        each.dispose();
+      }
+    }
+  });
+});

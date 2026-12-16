@@ -4,14 +4,15 @@ import type { Loaded } from "../../src/model/model.ts";
 import type { Position } from "../../src/position/position.ts";
 import type { PositionId } from "../../src/position-id/position-id.ts";
 import type { Result } from "../../src/result/result.ts";
+import type { BindRole, RoleBindings, RoleBindingsError, UnbindRole } from "../../src/role-bindings/role-bindings.ts";
 import type { Storage } from "../../src/storage/storage.ts";
 import { type Instant, instant } from "../../src/time/time.ts";
 import type { ApplyTopology, Topology, TopologyError } from "../../src/topology/topology.ts";
 import type { TopologyName } from "../../src/topology-document/topology-names.ts";
 import { createHarness } from "../harness.ts";
 
-// Given events, when a command, then events or an error, for the topology and
-// the positions its apply creates.
+// Given events, when a command, then events or an error, for the topology, the
+// positions its apply creates and the people bound to roles in it.
 // Each step is its own call through the harness, so the core is loaded afresh
 // each time, over a connection that sees only what earlier calls committed.
 
@@ -24,6 +25,12 @@ export interface TopologyWorld {
   record(events: readonly NewEvent[], recordedAt: Instant): Promise<void>;
   /** Handles one `ApplyTopology` through the core's own handler. */
   when(command: ApplyTopology, context: CallContext): Promise<Result<readonly StoredEvent[], TopologyError>>;
+  /** Handles one `BindRole` through the core's own handler. */
+  bind(command: BindRole, context: CallContext): Promise<Result<readonly StoredEvent[], RoleBindingsError>>;
+  /** Handles one `UnbindRole` through the core's own handler. */
+  unbind(command: UnbindRole, context: CallContext): Promise<Result<readonly StoredEvent[], RoleBindingsError>>;
+  /** Loads one topology's role bindings through the shared load function. */
+  loadRoleBindings(topology: TopologyName): Promise<Loaded<RoleBindings>>;
   /** Loads one topology through the shared load function. */
   load(name: TopologyName): Promise<Loaded<Topology>>;
   /** Loads one position through the shared load function. */
@@ -69,6 +76,12 @@ export function topologyWorld(): TopologyWorld {
     record,
     when: (command, context) =>
       call((loaded, storage) => loaded.handle(storage, { handler: loaded.applyTopology, command, context })),
+    bind: (command, context) =>
+      call((loaded, storage) => loaded.handle(storage, { handler: loaded.bindRole, command, context })),
+    unbind: (command, context) =>
+      call((loaded, storage) => loaded.handle(storage, { handler: loaded.unbindRole, command, context })),
+    loadRoleBindings: (topology) =>
+      call((loaded, storage) => storage.transaction((tx) => loaded.load(tx, loaded.RoleBindings, topology))),
     load: (name) => call((loaded, storage) => storage.transaction((tx) => loaded.load(tx, loaded.Topology, name))),
     loadPosition: (id) => call((loaded, storage) => storage.transaction((tx) => loaded.load(tx, loaded.Position, id))),
     log: () =>

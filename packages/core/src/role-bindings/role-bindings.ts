@@ -1,0 +1,288 @@
+import { z } from "zod";
+import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
+import type { CallContext } from "../handler/call-context.ts";
+import type { Command } from "../handler/handler.ts";
+import { type Caller, isPersonId, PERSON_ID_MAX_LENGTH } from "../identity/identity.ts";
+import type { EventBody } from "../model/model.ts";
+import { type DomainError, err, ok, type Result } from "../result/result.ts";
+import type { TopologyName } from "../topology-document/topology-names.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
+
+// Which people hold which roles in one topology, in a stream of its own whose
+// id is the topology's name. The first apply of the topology binds the person
+// who applied it as its first owner, through a policy; from then on an owner
+// binds and unbinds people, and the topology always keeps one owner at least.
+// A person is named by the id of the workspace user they sign in as, which
+// need not fit the id syntax, so it is in the payload and never in a stream id.
+
+/**
+ * A role a person can hold in a topology. One is built in today; roles
+ * declared in the topology file arrive with sign-in (package 14), as more
+ * members of this union.
+ */
+export type PersonRole = "owner";
+
+/** A person the host identified, acting on a topology's bindings. */
+export type RoleBinder = Extract<Caller, { readonly kind: "person" }>;
+
+/** One role one person holds. */
+export type RoleBinding = { readonly person: string; readonly role: PersonRole };
+
+/** The most bindings one topology holds, counting each role of each person once. */
+export const ROLE_BINDINGS_MAX = 100;
+
+export type RoleBoundPayload = RoleBinding & {
+  /** The person who bound the role, or the control plane for the first owner, whom the first apply binds. */
+  readonly boundBy: { readonly kind: "control_plane" } | RoleBinder;
+};
+
+/**
+ * Asserted by whoever bound the role: the person who did, recording their
+ * act, or the control plane for the first owner, which is its own decision.
+ */
+export type RoleBound = NewEvent<"RoleBound", 1, RoleBoundPayload>;
+
+export type RoleUnboundPayload = RoleBinding & {
+  /** The person who unbound the role. */
+  readonly unboundBy: RoleBinder;
+};
+
+/** Asserted by the person who unbound the role, recording their act. */
+export type RoleUnbound = NewEvent<"RoleUnbound", 1, RoleUnboundPayload>;
+export type RoleBindingsEvent = RoleBound | RoleUnbound;
+
+const storedPerson = z.string().refine(isPersonId, "not a person's id");
+const storedRole = z.literal("owner");
+const storedBinder = z.strictObject({ kind: z.literal("person"), id: storedPerson });
+
+const roleBindingsEvents = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("RoleBound"),
+    v: z.literal(1),
+    payload: z.strictObject({
+      person: storedPerson,
+      role: storedRole,
+      boundBy: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("control_plane") }), storedBinder]),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal("RoleUnbound"),
+    v: z.literal(1),
+    payload: z.strictObject({ person: storedPerson, role: storedRole, unboundBy: storedBinder }),
+  }),
+]);
+
+/**
+ * Each status carries only what exists in it: a topology never applied has
+ * no bindings, and one whose first owner is bound holds one owner at least,
+ * in the order the bindings were made.
+ */
+export type RoleBindingsState =
+  | { readonly status: "absent" }
+  | { readonly status: "bound"; readonly bindings: readonly RoleBinding[] };
+
+export type RoleBindingsError =
+  /** The person acting is not an owner of the topology, or the topology has no bindings at all. */
+  | { readonly code: "role_binding_not_owner" }
+  /** The person named is not a person's id: see {@link isPersonId} and {@link PERSON_ID_MAX_LENGTH}. */
+  | { readonly code: "role_binding_person_invalid" }
+  /** The person already holds the role, so binding it again would change nothing. */
+  | { readonly code: "role_binding_already_bound" }
+  /** The person does not hold the role, so unbinding it would change nothing. */
+  | { readonly code: "role_binding_not_bound" }
+  /** The topology holds {@link ROLE_BINDINGS_MAX} bindings already. */
+  | { readonly code: "role_binding_limit_reached" }
+  /** The person is the topology's only owner, and a topology always keeps one. */
+  | { readonly code: "role_binding_last_owner" };
+
+export const roleBindingsError: z.ZodType<RoleBindingsError> = z.discriminatedUnion("code", [
+  z.strictObject({ code: z.literal("role_binding_not_owner") }),
+  z.strictObject({ code: z.literal("role_binding_person_invalid") }),
+  z.strictObject({ code: z.literal("role_binding_already_bound") }),
+  z.strictObject({ code: z.literal("role_binding_not_bound") }),
+  z.strictObject({ code: z.literal("role_binding_limit_reached") }),
+  z.strictObject({ code: z.literal("role_binding_last_owner") }),
+]);
+
+/** Why the first owner cannot be bound: the stream is open already. Only a policy binds the first owner, so this is a bug where it is seen. */
+export type FirstOwnerError = { readonly code: "role_binding_already_opened" };
+
+/** Bind `person` to `role` in `topology`. `boundBy` is the person acting, whom the host identified. */
+export type BindRole = Command & {
+  readonly topology: TopologyName;
+  readonly person: string;
+  readonly role: PersonRole;
+  readonly boundBy: RoleBinder;
+};
+
+/** Unbind `person` from `role` in `topology`. `unboundBy` is the person acting, whom the host identified. */
+export type UnbindRole = Command & {
+  readonly topology: TopologyName;
+  readonly person: string;
+  readonly role: PersonRole;
+  readonly unboundBy: RoleBinder;
+};
+
+/** Bind the person who first applied `topology` as its first owner. Issued by the topology's policy, never by a caller. */
+export type BindFirstOwner = Command & { readonly topology: TopologyName; readonly person: string };
+
+type Decision<E extends DomainError> = Result<readonly RoleBindingsEvent[], E>;
+
+export class RoleBindings {
+  static readonly streamKind: string = "role-bindings";
+  static readonly events: z.ZodType<EventBody<RoleBindingsEvent>> = roleBindingsEvents;
+
+  readonly state: RoleBindingsState;
+
+  private constructor(state: RoleBindingsState) {
+    this.state = state;
+  }
+
+  static stream(topology: TopologyName): StreamRef {
+    return { kind: RoleBindings.streamKind, id: topology };
+  }
+
+  static fromEvents(events: readonly StoredEvent<RoleBindingsEvent>[]): RoleBindings {
+    return events.reduce((bindings, event) => bindings.#evolve(event), new RoleBindings({ status: "absent" }));
+  }
+
+  /** Whether `person` holds `role` in this topology. */
+  holds(person: string, role: PersonRole): boolean {
+    switch (this.state.status) {
+      case "absent":
+        return false;
+      case "bound":
+        return this.state.bindings.some((binding) => binding.person === person && binding.role === role);
+      default:
+        return unreachable(this.state);
+    }
+  }
+
+  /** Bind the person who first applied the topology as its first owner, asserted by the control plane. */
+  bindFirstOwner(command: BindFirstOwner, context: CallContext): Decision<FirstOwnerError> {
+    switch (this.state.status) {
+      case "absent":
+        break;
+      case "bound":
+        return err({ code: "role_binding_already_opened" });
+      default:
+        return unreachable(this.state);
+    }
+    const payload: RoleBoundPayload = { person: command.person, role: "owner", boundBy: { kind: "control_plane" } };
+    return ok([
+      readBack(RoleBindings.events, {
+        type: "RoleBound",
+        v: 1,
+        stream: RoleBindings.stream(command.topology),
+        assertedBy: { kind: "control_plane" },
+        occurredAt: context.now,
+        commandId: command.commandId,
+        payload,
+      }),
+    ]);
+  }
+
+  /**
+   * Bind a person to a role, for an owner of this topology. The caller's
+   * standing is judged first, so a person who is not an owner learns nothing
+   * of who holds what.
+   */
+  bind(command: BindRole, context: CallContext): Decision<RoleBindingsError> {
+    const bindings = this.#ownedBy(command.boundBy);
+    if (!bindings.ok) return bindings;
+    if (!isPersonId(command.person)) return err({ code: "role_binding_person_invalid" });
+    if (this.holds(command.person, command.role)) return err({ code: "role_binding_already_bound" });
+    if (bindings.value.length >= ROLE_BINDINGS_MAX) return err({ code: "role_binding_limit_reached" });
+    // Copied field by field: the event's schema is strict, and a key the
+    // caller's object happened to carry would make the stream unloadable.
+    const boundBy: RoleBinder = { kind: "person", id: command.boundBy.id };
+    const payload: RoleBoundPayload = { person: command.person, role: command.role, boundBy };
+    return ok([
+      readBack(RoleBindings.events, {
+        type: "RoleBound",
+        v: 1,
+        stream: RoleBindings.stream(command.topology),
+        assertedBy: boundBy,
+        occurredAt: context.now,
+        commandId: command.commandId,
+        payload,
+      }),
+    ]);
+  }
+
+  /** Unbind a person from a role, for an owner of this topology, keeping one owner at least. */
+  unbind(command: UnbindRole, context: CallContext): Decision<RoleBindingsError> {
+    const bindings = this.#ownedBy(command.unboundBy);
+    if (!bindings.ok) return bindings;
+    if (!this.holds(command.person, command.role)) return err({ code: "role_binding_not_bound" });
+    if (command.role === "owner" && owners(bindings.value) === 1) return err({ code: "role_binding_last_owner" });
+    const unboundBy: RoleBinder = { kind: "person", id: command.unboundBy.id };
+    const payload: RoleUnboundPayload = { person: command.person, role: command.role, unboundBy };
+    return ok([
+      readBack(RoleBindings.events, {
+        type: "RoleUnbound",
+        v: 1,
+        stream: RoleBindings.stream(command.topology),
+        assertedBy: unboundBy,
+        occurredAt: context.now,
+        commandId: command.commandId,
+        payload,
+      }),
+    ]);
+  }
+
+  /** The bindings, when `person` is an owner of this topology. */
+  #ownedBy(person: RoleBinder): Result<readonly RoleBinding[], RoleBindingsError> {
+    switch (this.state.status) {
+      case "absent":
+        return err({ code: "role_binding_not_owner" });
+      case "bound":
+        return this.holds(person.id, "owner") ? ok(this.state.bindings) : err({ code: "role_binding_not_owner" });
+      default:
+        return unreachable(this.state);
+    }
+  }
+
+  // Never refuses an event: the decisions above already did. An event that
+  // cannot follow the state is a bug or corruption, so it throws.
+  #evolve(event: StoredEvent<RoleBindingsEvent>): RoleBindings {
+    const at = `in role-bindings/${event.stream.id} at stream version ${event.streamVersion}`;
+    const { person, role } = event.payload;
+    const before = this.state.status === "bound" ? this.state.bindings : [];
+    let after: readonly RoleBinding[];
+    switch (event.type) {
+      case "RoleBound":
+        if (this.holds(person, role)) throw new Error(`RoleBound binds ${role} to a person who holds it, ${at}`);
+        if (before.length >= ROLE_BINDINGS_MAX) {
+          throw new Error(`RoleBound would make more than ${ROLE_BINDINGS_MAX} bindings, ${at}`);
+        }
+        after = [...before, { person, role }];
+        break;
+      case "RoleUnbound":
+        if (!this.holds(person, role)) throw new Error(`RoleUnbound unbinds ${role} from a person who lacks it, ${at}`);
+        after = before.filter((binding) => binding.person !== person || binding.role !== role);
+        break;
+      default:
+        return unreachable(event);
+    }
+    if (owners(after) === 0) throw new Error(`${event.type} leaves the topology with no owner, ${at}`);
+    return new RoleBindings({ status: "bound", bindings: after });
+  }
+}
+
+function owners(bindings: readonly RoleBinding[]): number {
+  return bindings.filter((binding) => binding.role === "owner").length;
+}
+
+/**
+ * The event, once read back as a load will read it, so an event the model
+ * could not load is never appended: that would make every later load of the
+ * stream throw.
+ */
+function readBack(events: z.ZodType<EventBody<RoleBindingsEvent>>, event: RoleBindingsEvent): RoleBindingsEvent {
+  const parsed = events.safeParse({ type: event.type, v: event.v, payload: event.payload });
+  if (!parsed.success) {
+    throw new Error(`A role binding decided an event its own schema refuses:\n${z.prettifyError(parsed.error)}`);
+  }
+  return event;
+}

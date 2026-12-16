@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Caller, Identity } from "../src/identity/identity.ts";
+import { type Caller, type Identity, isPersonId } from "../src/identity/identity.ts";
 import { parsePlainJsonObject } from "../src/json/plain-json.ts";
 
 /**
@@ -51,6 +51,14 @@ export function describeIdentityContract(name: string, open: () => IdentityUnder
       const second = await identity.identify(request);
 
       expect(second).toEqual(first);
+    });
+
+    it("gives a person whose id is a person's id the core accepts", async () => {
+      const { identity, signedIn } = open();
+
+      const caller = await identity.identify(signedIn.request());
+
+      expect(caller.kind === "person" && isPersonId(caller.id)).toBe(true);
     });
 
     // Exactly the documented shape, so no field can carry the credential.

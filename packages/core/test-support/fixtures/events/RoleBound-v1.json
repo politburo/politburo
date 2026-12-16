@@ -1,0 +1,23 @@
+{
+  "type": "RoleBound",
+  "v": 1,
+  "stream": {
+    "kind": "role-bindings",
+    "id": "build"
+  },
+  "streamVersion": 1,
+  "sequence": 3,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797379200000,
+  "recordedAt": 1797379200000,
+  "commandId": "apply",
+  "payload": {
+    "person": "ada",
+    "role": "owner",
+    "boundBy": {
+      "kind": "control_plane"
+    }
+  }
+}
