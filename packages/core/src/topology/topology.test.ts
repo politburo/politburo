@@ -104,12 +104,13 @@ describe("applying a topology for the first time", () => {
     expect((await world.load(BUILD)).model.state).toEqual({ status: "applied", ...payload });
   });
 
-  it("is followed in the same command by the creation of each position, one stream each", async () => {
+  it("is followed in the same command by the creation of each position, one stream each, then its first owner", async () => {
     const result = await world.when(apply(), at(5_000));
 
     expect(result.ok && result.value.map((event) => [event.type, event.stream.kind, event.stream.id])).toEqual([
       ["TopologyApplied", "topology", "build"],
       ...IDS.map(({ id }) => ["PositionCreated", "position", id]),
+      ["RoleBound", "role-bindings", "build"],
     ]);
   });
 
@@ -223,7 +224,8 @@ describe("a retried apply", () => {
     const again = await world.when(apply(), noNewIds(6_000));
 
     expect(again).toEqual(first);
-    expect(await world.log()).toHaveLength(1 + KEYS.length);
+    // The apply, its positions and its first owner, once each.
+    expect(await world.log()).toHaveLength(1 + KEYS.length + 1);
   });
 
   it("returns the first error, even when the command would now succeed", async () => {

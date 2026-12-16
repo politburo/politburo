@@ -3,12 +3,15 @@ import type { DeclaredStreams, Policy } from "../handler/handler.ts";
 import type { EventBody } from "../model/model.ts";
 import { type CreatePosition, Position, type PositionEvent } from "../position/position.ts";
 import { ok } from "../result/result.ts";
+import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import { Topology, type TopologyApplied, type TopologyEvent } from "./topology.ts";
 
 // What a topology's events lead to on other streams. The topology decides the
-// apply; each position decides its own creation. The policy sits here, beside
-// the event it reads, so the position never depends on the topology.
+// apply; each position decides its own creation, and the topology's role
+// bindings decide its first owner. The policies sit here, beside the event
+// they read, so neither the position nor the role bindings depend on the
+// topology.
 
 /** Opens a stream for each position an apply names, with one PositionCreated each. */
 export const createPositions: Policy<EventBody<TopologyEvent>> = {
@@ -36,6 +39,39 @@ export const createPositions: Policy<EventBody<TopologyEvent>> = {
           created.push(...decided.value);
         }
         return ok(created);
+      }
+      default:
+        return unreachable(event.type);
+    }
+  },
+};
+
+/**
+ * Binds the person who applied a topology as its first owner, with one
+ * RoleBound, when the apply is the topology's first. A later version binds no
+ * one: its topology has owners already.
+ */
+export const bindFirstOwner: Policy<EventBody<TopologyEvent>> = {
+  name: "BindFirstOwner",
+  source: Topology,
+  streams(event) {
+    switch (event.type) {
+      case "TopologyApplied": {
+        const streams = event.payload.version === 1 ? [RoleBindings.stream(event.payload.document.topology)] : [];
+        return { reads: streams, writes: streams } satisfies DeclaredStreams;
+      }
+      default:
+        return unreachable(event.type);
+    }
+  },
+  async decide(models, event, context) {
+    switch (event.type) {
+      case "TopologyApplied": {
+        const { payload } = event;
+        if (payload.version !== 1) return ok([]);
+        const { topology } = payload.document;
+        const { model } = await models.load(RoleBindings, topology);
+        return model.bindFirstOwner({ commandId: event.commandId, topology, person: payload.appliedBy.id }, context);
       }
       default:
         return unreachable(event.type);

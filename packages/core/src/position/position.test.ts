@@ -108,7 +108,8 @@ describe("applying a topology creates its positions", () => {
   it("appends one PositionCreated per position after TopologyApplied, in key order, in the apply's command", async () => {
     const result = await world.when(apply(), at(5_000));
 
-    expect(result.ok && result.value.slice(1)).toEqual(
+    // The apply's own event comes first, and its first owner's binding last.
+    expect(result.ok && result.value.slice(1, -1)).toEqual(
       POSITIONS.map(({ id: position, key, team, role }, index) => ({
         type: "PositionCreated",
         v: 1,

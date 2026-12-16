@@ -98,6 +98,26 @@ export {
 } from "./report-in/report-in.ts";
 export { type DomainError, type Err, err, type Ok, ok, type Result } from "./result/result.ts";
 export {
+  type BindFirstOwner,
+  type BindRole,
+  type FirstOwnerError,
+  PERSON_ID_MAX_LENGTH,
+  type PersonRole,
+  ROLE_BINDINGS_MAX,
+  type RoleBinder,
+  type RoleBinding,
+  RoleBindings,
+  type RoleBindingsError,
+  type RoleBindingsEvent,
+  type RoleBindingsState,
+  type RoleBound,
+  type RoleBoundPayload,
+  type RoleUnbound,
+  type RoleUnboundPayload,
+  type UnbindRole,
+} from "./role-bindings/role-bindings.ts";
+export { bindRole, unbindRole } from "./role-bindings/role-bindings-handlers.ts";
+export {
   type Runner,
   type RunnerError,
   type RunOutcome,

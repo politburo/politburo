@@ -13,7 +13,10 @@ const VALUES = [
   "ENROLMENT_CODE_LIFETIME_MIN",
   "EnrolmentCode",
   "ID_MAX_LENGTH",
+  "PERSON_ID_MAX_LENGTH",
   "Position",
+  "ROLE_BINDINGS_MAX",
+  "RoleBindings",
   "SCHEMA_STEPS",
   "Secret",
   "Topology",
@@ -22,6 +25,7 @@ const VALUES = [
   "applyTopology",
   "authenticateSessionToken",
   "authoriseSend",
+  "bindRole",
   "buildCharter",
   "checkEnrolmentCode",
   "commandId",
@@ -47,6 +51,7 @@ const VALUES = [
   "silentNotify",
   "topologyName",
   "unavailableRunner",
+  "unbindRole",
   "unreachable",
 ];
 

@@ -7,7 +7,7 @@ import { positionId } from "../position-id/position-id.ts";
 import { instant } from "../time/time.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
 import type { TopologyApplied } from "./topology.ts";
-import { createPositions } from "./topology-policies.ts";
+import { bindFirstOwner, createPositions } from "./topology-policies.ts";
 
 // The policy on its own, for what an apply through `handle` cannot reach: an
 // event whose ids do not follow its document's positions. The topology's fold
@@ -20,7 +20,7 @@ const NO_LOADS: ModelLoader = {
   },
 };
 
-function appliedWith(order: readonly number[]): StoredEvent<TopologyApplied> {
+function appliedWith(order: readonly number[], version = 1): StoredEvent<TopologyApplied> {
   const document = made(
     normaliseTopology({
       topology: "build",
@@ -42,7 +42,7 @@ function appliedWith(order: readonly number[]): StoredEvent<TopologyApplied> {
     occurredAt: made(instant(500)),
     recordedAt: made(instant(500)),
     commandId: command("apply"),
-    payload: { version: 1, document, grants: grantSet(document), positions, appliedBy: { kind: "person", id: "ada" } },
+    payload: { version, document, grants: grantSet(document), positions, appliedBy: { kind: "person", id: "ada" } },
   };
 }
 
@@ -57,5 +57,20 @@ describe("the CreatePositions policy", () => {
     await expect(createPositions.decide(NO_LOADS, appliedWith([1, 0]), at(5_000))).rejects.toThrow(
       /TopologyApplied in topology\/build gives id position-2 to payments\/workers out of key order/,
     );
+  });
+});
+
+describe("the BindFirstOwner policy", () => {
+  it("declares the topology's role bindings stream, to read and to write, for a first apply", () => {
+    const streams = [{ kind: "role-bindings", id: "build" }];
+
+    expect(bindFirstOwner.streams(appliedWith([0, 1]))).toEqual({ reads: streams, writes: streams });
+  });
+
+  it("declares no streams and binds no one, loading nothing, for a later version, whose topology has owners", async () => {
+    const later = appliedWith([0, 1], 2);
+
+    expect(bindFirstOwner.streams(later)).toEqual({ reads: [], writes: [] });
+    expect(await bindFirstOwner.decide(NO_LOADS, later, at(5_000))).toEqual({ ok: true, value: [] });
   });
 });
