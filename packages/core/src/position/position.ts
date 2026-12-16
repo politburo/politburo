@@ -14,6 +14,7 @@ import {
 } from "../topology-document/topology-document.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
+import { upcastSessionBoundV1 } from "./position-upcasters.ts";
 
 // A seat in a topology, in a stream of its own whose id is the position's id.
 // The apply that first names its key opens the stream, through a policy, and
@@ -42,6 +43,13 @@ export type SessionBoundPayload = {
   readonly generation: number;
   /** The enrolment code whose redemption bound the session. */
   readonly enrolmentCode: EnrolmentCodeId;
+  /**
+   * The version of the charter report-in gave the session: the version of the
+   * topology it was built from. Every binding version 2 records has it; it is
+   * absent only from a binding recorded as version 1, which was given no
+   * charter.
+   */
+  readonly charterVersion?: number;
 };
 
 /**
@@ -49,8 +57,15 @@ export type SessionBoundPayload = {
  * its own records. It claims nothing about whether the session it replaces
  * has stopped.
  */
-export type SessionBound = NewEvent<"SessionBound", 1, SessionBoundPayload>;
+export type SessionBound = NewEvent<"SessionBound", 2, SessionBoundPayload>;
 export type PositionEvent = PositionCreated | SessionBound;
+
+const storedEnrolmentCodeId = z.string().transform((input, context) => {
+  const made = enrolmentCodeId(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
 
 const positionEvents = z.discriminatedUnion("type", [
   z.strictObject({
@@ -64,19 +79,26 @@ const positionEvents = z.discriminatedUnion("type", [
       role: storedRoleName,
     }),
   }),
-  z.strictObject({
-    type: z.literal("SessionBound"),
-    v: z.literal(1),
-    payload: z.strictObject({
-      generation: z.int().min(1),
-      enrolmentCode: z.string().transform((input, context) => {
-        const made = enrolmentCodeId(input);
-        if (made.ok) return made.value;
-        context.issues.push({ code: "custom", input, message: made.error.code });
-        return z.NEVER;
+  // Each released version of SessionBound is read, and an older one is
+  // upcast, so the fold and every reader see the current version alone.
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({
+        type: z.literal("SessionBound"),
+        v: z.literal(1),
+        payload: z.strictObject({ generation: z.int().min(1), enrolmentCode: storedEnrolmentCodeId }),
+      })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastSessionBoundV1(body.payload) })),
+    z.strictObject({
+      type: z.literal("SessionBound"),
+      v: z.literal(2),
+      payload: z.strictObject({
+        generation: z.int().min(1),
+        enrolmentCode: storedEnrolmentCodeId,
+        charterVersion: z.int().min(1),
       }),
     }),
-  }),
+  ]),
 ]);
 
 /**
@@ -165,7 +187,9 @@ export class Position {
   /**
    * Bind a session, replacing any bound before it. The first binding is
    * generation 1 and each later one the next number, so the session tokens of
-   * every earlier binding stop working: see {@link Position.admits}.
+   * every earlier binding stop working: see {@link Position.admits}. The
+   * binding records the charter version the session is given: the version of
+   * the topology the position belongs to, from which report-in builds it.
    */
   bind(command: BindSession, context: CallContext): Decision {
     switch (this.state.status) {
@@ -180,17 +204,18 @@ export class Position {
     const payload: SessionBoundPayload = {
       generation: nextGeneration(this.state),
       enrolmentCode: command.enrolmentCode,
+      charterVersion: this.state.topologyVersion,
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Position.events.safeParse({ type: "SessionBound", v: 1, payload });
+    const readBack = Position.events.safeParse({ type: "SessionBound", v: 2, payload });
     if (!readBack.success) {
       throw new Error(`BindSession decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "SessionBound",
-        v: 1,
+        v: 2,
         stream: Position.stream(command.position),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,

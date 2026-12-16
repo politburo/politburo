@@ -7,15 +7,18 @@ import type {
 } from "../../src/enrolment-code/enrolment-code.ts";
 import type { EnrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.ts";
 import type { CommandId, NewEvent, StoredEvent } from "../../src/event/event.ts";
+import { grantSet } from "../../src/grant-set/grant-set.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
 import type { Loaded } from "../../src/model/model.ts";
 import type { Position, PositionCreated } from "../../src/position/position.ts";
 import type { SessionToken, SessionTokenInvalid } from "../../src/position/session-token.ts";
-import type { PositionId } from "../../src/position-id/position-id.ts";
+import { type PositionId, positionId } from "../../src/position-id/position-id.ts";
 import type { ReportedIn, ReportInError } from "../../src/report-in/report-in.ts";
 import type { Result } from "../../src/result/result.ts";
 import type { SqlValue } from "../../src/storage/storage.ts";
 import { instant } from "../../src/time/time.ts";
+import type { TopologyApplied } from "../../src/topology/topology.ts";
+import { normaliseTopology } from "../../src/topology-document/topology-document.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../../src/topology-document/topology-names.ts";
 import { FakeSecrets } from "../fake-secrets.ts";
 import { createHarness } from "../harness.ts";
@@ -139,6 +142,31 @@ export function issuingAt(milliseconds: number): CallContext {
     newId: () => {
       issued += 1;
       return `code-${issued}`;
+    },
+  };
+}
+
+/**
+ * The TopologyApplied an earlier apply of `build` would have recorded, with
+ * one team, `payments`, holding one lead, `payments/lead`, whose id is
+ * `position-1`: the topology {@link positionCreated} names.
+ */
+export function topologyApplied(): TopologyApplied {
+  const document = normaliseTopology({ topology: "build", teams: { payments: { lead: { role: "lead" } } } });
+  if (!document.ok) throw new Error("The given topology does not normalise");
+  return {
+    type: "TopologyApplied",
+    v: 1,
+    stream: { kind: "topology", id: "build" },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(500)),
+    commandId: command("apply"),
+    payload: {
+      version: 1,
+      document: document.value,
+      grants: grantSet(document.value),
+      positions: [{ key: made(parsePositionKey("payments/lead")), id: made(positionId("position-1")) }],
+      appliedBy: { kind: "person", id: "ada" },
     },
   };
 }

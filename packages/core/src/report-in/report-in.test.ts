@@ -82,12 +82,12 @@ describe("reporting in with an issued code", () => {
     expect(loaded.version).toBe(2);
   });
 
-  it("binds the session after the redemption, in the same command: SessionBound, generation 1, with the code", async () => {
+  it("binds the session after the redemption, in the same command: SessionBound, generation 1, with the code and the charter version", async () => {
     const result = await reportIn(text, 6_000);
 
     const bound = {
       type: "SessionBound",
-      v: 1,
+      v: 2,
       stream: { kind: "position", id: "position-1" },
       streamVersion: 2,
       sequence: 4,
@@ -95,7 +95,7 @@ describe("reporting in with an issued code", () => {
       occurredAt: 6_000,
       recordedAt: 6_000,
       commandId: "report",
-      payload: { generation: 1, enrolmentCode: "code-issue" },
+      payload: { generation: 1, enrolmentCode: "code-issue", charterVersion: 1 },
     };
     expect((await world.log()).slice(3)).toEqual([bound]);
     expect(result.ok).toBe(true);
@@ -112,7 +112,7 @@ describe("reporting in with an issued code", () => {
       key: "payments/lead",
       team: "payments",
       role: "lead",
-      session: { generation: 1, enrolmentCode: "code-issue" },
+      session: { generation: 1, enrolmentCode: "code-issue", charterVersion: 1 },
     });
   });
 
@@ -168,11 +168,15 @@ describe("a second report-in for the same position", () => {
     expect(result.ok && result.value.generation).toBe(2);
     const bindings = (await world.log()).filter((event) => event.type === "SessionBound");
     expect(bindings.map((event) => event.payload)).toEqual([
-      { generation: 1, enrolmentCode: "code-issue" },
-      { generation: 2, enrolmentCode: "code-again" },
+      { generation: 1, enrolmentCode: "code-issue", charterVersion: 1 },
+      { generation: 2, enrolmentCode: "code-again", charterVersion: 1 },
     ]);
     const { state } = (await world.loadPosition(made(positionId("position-1")))).model;
-    expect(state.status === "bound" && state.session).toEqual({ generation: 2, enrolmentCode: "code-again" });
+    expect(state.status === "bound" && state.session).toEqual({
+      generation: 2,
+      enrolmentCode: "code-again",
+      charterVersion: 1,
+    });
   });
 
   it("gives a token of its own generation", async () => {
