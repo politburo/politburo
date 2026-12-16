@@ -293,6 +293,45 @@ describe("who may issue a code", () => {
   });
 });
 
+describe("retrying an issue under the same command id", () => {
+  const BO = { kind: "person", id: "bo" } as const;
+
+  it("throws for another issuer, giving nothing of the code the first issued", async () => {
+    await world.issue(issue(), issuingAt(5_000));
+
+    await expect(world.issue(issue({ issuedBy: BO }), issuingAt(6_000))).rejects.toThrow(
+      /Command id issue was handled for issuer ada, and sent again by bo/,
+    );
+    expect(await world.log()).toHaveLength(3);
+  });
+
+  it("throws for another issuer, giving nothing of the refusal the first was given", async () => {
+    // Ada, an owner, learns the position is unknown; bo, who is not, must not learn it by reusing her command id.
+    await world.issue(issue({ position: made(positionId("position-2")) }), issuingAt(5_000));
+
+    await expect(
+      world.issue(issue({ position: made(positionId("position-2")), issuedBy: BO }), issuingAt(6_000)),
+    ).rejects.toThrow(/Command id issue was handled for issuer ada, and sent again by bo/);
+  });
+
+  it("gives the same issuer the same refusal, even once they have become an owner", async () => {
+    const first = await world.issue(issue({ issuedBy: BO }), issuingAt(5_000));
+    await world.given({
+      ...firstOwnerBound("bo"),
+      assertedBy: { kind: "person", id: "ada" },
+      commandId: command("bind-bo"),
+      payload: { person: "bo", role: "owner", boundBy: { kind: "person", id: "ada" } },
+    });
+
+    const again = await world.issue(issue({ issuedBy: BO }), issuingAt(6_000));
+
+    expect([first, again]).toEqual([
+      { ok: false, error: { code: "enrolment_code_not_owner" } },
+      { ok: false, error: { code: "enrolment_code_not_owner" } },
+    ]);
+  });
+});
+
 describe("issuing with no credential key", () => {
   it("throws, naming the secret, and stores nothing: a fault in the host's set-up", async () => {
     const bare = enrolmentCodeWorld(new Map());

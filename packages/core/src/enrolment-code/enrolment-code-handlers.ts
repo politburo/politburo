@@ -13,10 +13,11 @@ import {
   EnrolmentCode,
   type EnrolmentCodeError,
   type EnrolmentCodeInvalid,
-  enrolmentCodeError,
   type IssuedEnrolmentCode,
   type IssueEnrolmentCode,
   type IssueEnrolmentCodeAs,
+  type IssueRefusal,
+  issueRefusal,
 } from "./enrolment-code.ts";
 
 // Issuing is a command through `handle`, then the code's text, computed from
@@ -32,9 +33,9 @@ export type EnrolmentHost = Pick<Host, "storage" | "secrets">;
  * by the topology's name, which the command carries, since the streams are
  * declared before the position is loaded.
  */
-const issueEnrolmentCodeHandler: Handler<IssueEnrolmentCodeAs, EnrolmentCodeError> = {
+const issueEnrolmentCodeHandler: Handler<IssueEnrolmentCodeAs, IssueRefusal> = {
   name: "IssueEnrolmentCode",
-  error: enrolmentCodeError,
+  error: issueRefusal,
   streams: (command) => ({
     reads: [
       Position.stream(command.position),
@@ -53,8 +54,12 @@ const issueEnrolmentCodeHandler: Handler<IssueEnrolmentCodeAs, EnrolmentCodeErro
 
 /**
  * Issues an enrolment code and returns it with its text. A retry of the same
- * command id returns the same code and text, whatever the retry carries, and
- * appends nothing.
+ * command id by the same issuer returns the same code and text, or the same
+ * refusal, whatever else the retry carries, and appends nothing. A retry by
+ * another issuer throws: command ids are not secret, and the stored outcome,
+ * a code's text or a refusal, belongs to the person it was judged for, so a
+ * person who is not an owner never gets an owner's code by reusing their
+ * command id.
  *
  * Every call takes a new id from the call context for the code, and a retry
  * leaves it unused: which id the code has is known only once `handle` has
@@ -77,7 +82,11 @@ export async function issueEnrolmentCode(
     command: { ...call.command, code: code.value },
     context,
   });
-  if (!handled.ok) return handled;
+  if (!handled.ok) {
+    const { issuer, ...error } = handled.error;
+    if (issuer !== call.command.issuedBy.id) throw issuedForAnother(call.command, issuer);
+    return err(error);
+  }
   const [stored, ...rest] = handled.value;
   if (stored === undefined || rest.length > 0 || stored.stream.kind !== EnrolmentCode.streamKind) {
     throw new Error("IssueEnrolmentCode stored an outcome other than one EnrolmentCodeIssued");
@@ -86,11 +95,21 @@ export async function issueEnrolmentCode(
   if (event.type !== "EnrolmentCodeIssued") {
     throw new Error(`IssueEnrolmentCode stored ${event.type} where EnrolmentCodeIssued belongs`);
   }
+  if (event.payload.issuedBy.id !== call.command.issuedBy.id) {
+    throw issuedForAnother(call.command, event.payload.issuedBy.id);
+  }
   // The id is the stored stream's, which a retry reads back, not the one made above.
   const id = enrolmentCodeId(event.stream.id);
   if (!id.ok) throw new Error(`EnrolmentCodeIssued is stored in a stream whose id does not parse: ${id.error.code}`);
   const text: Secret<string> = await key.sign("enrolment_code", id.value);
   return ok({ id: id.value, position: event.payload.position, expiresAt: event.payload.expiresAt, text });
+}
+
+/** A retry under a command id whose stored outcome was judged for another issuer: a bug in the caller, or an attempt to reuse an owner's command. */
+function issuedForAnother(command: IssueEnrolmentCode, stored: string): Error {
+  return new Error(
+    `Command id ${command.commandId} was handled for issuer ${stored}, and sent again by ${command.issuedBy.id}`,
+  );
 }
 
 /**

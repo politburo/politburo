@@ -91,10 +91,21 @@ export type EnrolmentCodeError =
   /** The lifetime asked for is outside {@link ENROLMENT_CODE_LIFETIME_MIN} to {@link ENROLMENT_CODE_LIFETIME_MAX}. */
   | { readonly code: "enrolment_code_lifetime_out_of_range" };
 
-export const enrolmentCodeError: z.ZodType<EnrolmentCodeError> = z.discriminatedUnion("code", [
-  z.strictObject({ code: z.literal("enrolment_code_not_owner") }),
-  z.strictObject({ code: z.literal("position_unknown") }),
-  z.strictObject({ code: z.literal("enrolment_code_lifetime_out_of_range") }),
+/**
+ * A refusal to issue as the code decides and stores it: the error, with the
+ * id of the person who asked. The id is not secret, and lets a retry of the
+ * command be checked against the issuer it carries, as a code issued is
+ * through its event's issuer, so a refusal judged for one person is never
+ * given to another.
+ */
+export type IssueRefusal = EnrolmentCodeError & { readonly issuer: string };
+
+const refusedIssuer = z.string().min(1);
+
+export const issueRefusal: z.ZodType<IssueRefusal> = z.discriminatedUnion("code", [
+  z.strictObject({ code: z.literal("enrolment_code_not_owner"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("position_unknown"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("enrolment_code_lifetime_out_of_range"), issuer: refusedIssuer }),
 ]);
 
 /**
@@ -205,7 +216,7 @@ export class EnrolmentCode {
     command: IssueEnrolmentCodeAs,
     { position, bindings }: { readonly position: Position; readonly bindings: RoleBindings },
     context: CallContext,
-  ): Decision<EnrolmentCodeError> {
+  ): Decision<IssueRefusal> {
     switch (this.state.status) {
       case "absent":
         break;
@@ -216,21 +227,22 @@ export class EnrolmentCode {
       default:
         return unreachable(this.state);
     }
-    if (!bindings.holds(command.issuedBy.id, "owner")) return err({ code: "enrolment_code_not_owner" });
+    const issuer = command.issuedBy.id;
+    if (!bindings.holds(issuer, "owner")) return err({ code: "enrolment_code_not_owner", issuer });
     switch (position.state.status) {
       case "absent":
-        return err({ code: "position_unknown" });
+        return err({ code: "position_unknown", issuer });
       case "created":
       case "bound":
         // A bound position takes a code too: its redemption replaces the session.
-        if (position.state.topology !== command.topology) return err({ code: "position_unknown" });
+        if (position.state.topology !== command.topology) return err({ code: "position_unknown", issuer });
         break;
       default:
         return unreachable(position.state);
     }
     const lifetime = command.lifetime ?? ENROLMENT_CODE_LIFETIME_DEFAULT;
     if (lifetime < ENROLMENT_CODE_LIFETIME_MIN || lifetime > ENROLMENT_CODE_LIFETIME_MAX) {
-      return err({ code: "enrolment_code_lifetime_out_of_range" });
+      return err({ code: "enrolment_code_lifetime_out_of_range", issuer });
     }
     const payload: EnrolmentCodeIssuedPayload = {
       position: command.position,

@@ -29,6 +29,7 @@ export {
   type EnrolmentCodeState,
   type IssuedEnrolmentCode,
   type IssueEnrolmentCode,
+  type IssueRefusal,
   type Issuer,
   type RedeemEnrolmentCode,
   type RedeemError,

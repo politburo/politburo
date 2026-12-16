@@ -155,11 +155,11 @@ type Holding =
   | { readonly kind: "person_role"; readonly role: PersonRole };
 
 /** One grant, recorded or built in, as the check reads it: its kind, whom it is held by and whom it reaches. */
-type Entitlement = {
+interface Entitlement {
   readonly kind: GrantKind;
-  heldBy(holding: Holding): boolean;
-  reaches(target: Holding): boolean;
-};
+  readonly heldBy: (holding: Holding) => boolean;
+  readonly reaches: (target: Holding) => boolean;
+}
 
 /**
  * Every grant of the topology: the recorded set, whose scopes the one reach
