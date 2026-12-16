@@ -1,11 +1,18 @@
+import { z } from "zod";
 import { type GrantSet, type RoleInTeam, reaches, sameRoleInTeam } from "../grant-set/grant-set.ts";
+import { isPersonId } from "../identity/identity.ts";
 import type { MessageKind } from "../message-kind/message-kind.ts";
 import { PEOPLE_OVER_POSITIONS, POSITIONS_OVER_PEOPLE } from "../person-grants/person-grants.ts";
 import { err, ok, type Result } from "../result/result.ts";
-import type { PersonRole } from "../role-bindings/role-bindings.ts";
-import type { NormalisedTopology } from "../topology-document/topology-document.ts";
+import { type PersonRole, storedPersonRole } from "../role-bindings/role-bindings.ts";
+import {
+  type NormalisedTopology,
+  storedRoleName,
+  storedTeamPath,
+  storedTopologyName,
+} from "../topology-document/topology-document.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
-import type { GrantKind } from "../topology-document/topology-roles.ts";
+import { GRANT_KINDS, type GrantKind } from "../topology-document/topology-roles.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // Whether a sender may send a message of a kind to a recipient, decided from
@@ -92,6 +99,25 @@ export type AuthorityStamp =
       readonly role: PersonRole;
       readonly grantKind: GrantKind;
     };
+
+/** A stamp as the message's and the delivery's events record it, strict all the way down. */
+export const storedAuthorityStamp: z.ZodType<AuthorityStamp> = z.discriminatedUnion("actedAs", [
+  z.strictObject({
+    actedAs: z.literal("position"),
+    topology: storedTopologyName,
+    topologyVersion: z.int().min(1),
+    membership: z.strictObject({ role: storedRoleName, team: storedTeamPath }),
+    grantKind: z.enum(GRANT_KINDS),
+  }),
+  z.strictObject({
+    actedAs: z.literal("person"),
+    topology: storedTopologyName,
+    topologyVersion: z.int().min(1),
+    person: z.string().refine(isPersonId, "not a person's id"),
+    role: storedPersonRole,
+    grantKind: z.enum(GRANT_KINDS),
+  }),
+]);
 
 /** Every refused send, whatever the reason: no grant of the kind needed reaches the recipient. */
 export type SendNotAuthorised = { readonly code: "send_not_authorised"; readonly grantKind: GrantKind };
@@ -205,7 +231,7 @@ function holdings(party: Recipient): readonly Holding[] {
 }
 
 /** The grant a message of each kind needs. Neither implies the other, as in the grant set. */
-function grantKindFor(kind: MessageKind): GrantKind {
+export function grantKindFor(kind: MessageKind): GrantKind {
   switch (kind) {
     case "direct":
       return "direct";
