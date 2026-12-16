@@ -22,7 +22,7 @@ import type { MessageRecipient } from "../message-party/message-party.ts";
 import type { EventBody } from "../model/model.ts";
 import type { Projector } from "../projection/projection.ts";
 import type { RoleBound } from "../role-bindings/role-bindings.ts";
-import type { SqlValue } from "../storage/storage.ts";
+import type { SqlValue, StorageTransaction } from "../storage/storage.ts";
 import { type Instant, instant } from "../time/time.ts";
 import type { InboxEntry, InboxPage, InboxState, Mailbox } from "./inbox.ts";
 
@@ -361,10 +361,21 @@ describe("a mailbox's outstanding mail", () => {
     expect(await world.query("SELECT sql FROM sqlite_schema WHERE name = 'inbox_outstanding'", [])).toEqual([
       { sql: "CREATE INDEX inbox_outstanding ON inbox (mailbox, sequence) WHERE state <> 'processing_acked'" },
     ]);
-    const plan = await world.query(
-      "EXPLAIN QUERY PLAN SELECT * FROM inbox WHERE mailbox = ? AND sequence > ? AND state <> 'processing_acked' ORDER BY sequence LIMIT ?",
-      [JSON.stringify(["position", WORKER]), 0, 100],
-    );
+    const plan = await world.inTransaction(async (core, tx) => {
+      // The statement the query runs, as it runs it, is the one whose plan is read.
+      const ran: { sql: string; params: readonly SqlValue[] }[] = [];
+      const watched: StorageTransaction = {
+        exec: (sql, params) => tx.exec(sql, params),
+        query: (sql, params) => {
+          ran.push({ sql, params });
+          return tx.query(sql, params);
+        },
+      };
+      await core.readOutstanding(watched, { mailbox: WORKERS, after: 0, limit: 100 });
+      const [statement, ...rest] = ran;
+      if (statement === undefined || rest.length > 0) throw new Error("Expected one statement");
+      return tx.query(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params);
+    });
     expect(plan.map((row) => row.detail)).toEqual([expect.stringContaining("USING INDEX inbox_outstanding")]);
   });
 });

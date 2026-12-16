@@ -236,6 +236,12 @@ export type CreateDelivery = Command & { readonly delivery: DeliveryId } & Deliv
 
 type Decision<E extends DeliveryError | ReceiptAckError | ProcessingAckError> = Result<readonly DeliveryEvent[], E>;
 
+/** The type and payload of an event a recipient's call decides, each type with its own payload. */
+type RecipientEventBody =
+  | Pick<DeliveryHandedOver, "type" | "payload">
+  | Pick<ReceiptAcked, "type" | "payload">
+  | Pick<ProcessingAcked, "type" | "payload">;
+
 /** A delivery's state once it is created. */
 type CreatedState = Exclude<DeliveryState, { readonly status: "absent" }>;
 
@@ -312,7 +318,12 @@ export class Delivery {
     if (!mine.ok) return mine;
     const payload: DeliveryHandedOverPayload = { route: command.route, ...sessionOf(command.caller) };
     return ok([
-      this.#decided({ type: "DeliveryHandedOver", payload, command, context, by: { kind: "control_plane" } }),
+      this.#decided({
+        body: { type: "DeliveryHandedOver", payload },
+        command,
+        context,
+        by: { kind: "control_plane" },
+      }),
     ]);
   }
 
@@ -342,7 +353,9 @@ export class Delivery {
         return unreachable(state);
     }
     const payload: ReceiptAckedPayload = sessionOf(command.caller);
-    return ok([this.#decided({ type: "ReceiptAcked", payload, command, context, by: asserter(command.caller) })]);
+    return ok([
+      this.#decided({ body: { type: "ReceiptAcked", payload }, command, context, by: asserter(command.caller) }),
+    ]);
   }
 
   /**
@@ -369,7 +382,9 @@ export class Delivery {
         return unreachable(state);
     }
     const payload: ProcessingAckedPayload = { outcome: command.outcome, ...sessionOf(command.caller) };
-    return ok([this.#decided({ type: "ProcessingAcked", payload, command, context, by: asserter(command.caller) })]);
+    return ok([
+      this.#decided({ body: { type: "ProcessingAcked", payload }, command, context, by: asserter(command.caller) }),
+    ]);
   }
 
   /**
@@ -397,14 +412,14 @@ export class Delivery {
    * an event the model could not load is never appended: that would make
    * every later load of the stream throw.
    */
-  #decided<E extends DeliveryHandedOver | ReceiptAcked | ProcessingAcked>(decided: {
-    readonly type: E["type"];
-    readonly payload: E["payload"];
+  #decided(decided: {
+    readonly body: RecipientEventBody;
     readonly command: Command & { readonly delivery: DeliveryId };
     readonly context: CallContext;
     readonly by: AssertedBy;
   }): DeliveryEvent {
-    const { type, payload, command, context, by } = decided;
+    const { body, command, context, by } = decided;
+    const { type, payload } = body;
     const readBack = Delivery.events.safeParse({ type, v: 1, payload });
     if (!readBack.success) {
       throw new Error(`${type} was decided with a payload its own schema refuses:\n${z.prettifyError(readBack.error)}`);
@@ -499,9 +514,25 @@ export function asserter(caller: MailboxCaller): AssertedBy {
 }
 
 /** What a delivery's creation recorded, without what later events added. */
+// Each status's own keys taken off by name, so a key the creation gains is carried along.
 function createdOf(state: CreatedState): DeliveryCreatedPayload {
-  const { message, recipient, sender, kind, stamp, bodyBytes, reference } = state;
-  return { message, recipient, sender, kind, stamp, bodyBytes, ...(reference === undefined ? {} : { reference }) };
+  switch (state.status) {
+    case "created":
+    case "handed_over": {
+      const { status: _status, ...created } = state;
+      return created;
+    }
+    case "receipt_acked": {
+      const { status: _status, receipt: _receipt, ...created } = state;
+      return created;
+    }
+    case "processing_acked": {
+      const { status: _status, outcome: _outcome, ...created } = state;
+      return created;
+    }
+    default:
+      return unreachable(state);
+  }
 }
 
 /** An ack names a generation exactly when its delivery is a position's: a person's has none. */
