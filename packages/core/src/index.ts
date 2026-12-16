@@ -15,6 +15,8 @@ export type { Brand } from "./brand/brand.ts";
 export { buildCharter, type Charter, type CharterSource } from "./charter/charter.ts";
 export { CREDENTIAL_KEY_MIN_BYTES, CREDENTIAL_KEY_NAME } from "./credential/credential.ts";
 export {
+  type AckProcessing,
+  type AckReceipt,
   type CreateDelivery,
   Delivery,
   type DeliveryCreated,
@@ -27,6 +29,15 @@ export {
   type HandOverDelivery,
   type HandOverError,
   type HandoverRoute,
+  PROCESSING_OUTCOMES,
+  type ProcessedError,
+  type ProcessingAckError,
+  type ProcessingAcked,
+  type ProcessingAckedPayload,
+  type ProcessingOutcome,
+  type ReceiptAckError,
+  type ReceiptAcked,
+  type ReceiptAckedPayload,
 } from "./delivery/delivery.ts";
 export { type DeliveryId, deliveryId } from "./delivery-id/delivery-id.ts";
 export {
@@ -90,14 +101,18 @@ export {
   INBOX_PAGE_MAX,
   type InboxEntry,
   type InboxPage,
+  type InboxRead,
   type InboxState,
   inboxProjector,
   type Mailbox,
   readInbox,
+  readOutstanding,
 } from "./inbox/inbox.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
 export {
+  ackProcessing,
+  ackReceipt,
   type FetchedMessage,
   type FetchMessage,
   fetchMessage,

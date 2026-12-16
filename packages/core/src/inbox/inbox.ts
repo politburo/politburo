@@ -36,10 +36,11 @@ export type Mailbox =
 
 /**
  * Where a delivery is in its lifecycle, as its events report it: `created`,
- * then `handed_over` from its first handover on. The acks add values, each
- * with the event that reports it.
+ * then `handed_over` from its first handover on, `receipt_acked` from its
+ * first receipt, and `processing_acked` from its processing ack, which ends
+ * it. A handover after an ack leaves it as it is.
  */
-export type InboxState = "created" | "handed_over";
+export type InboxState = "created" | "handed_over" | "receipt_acked" | "processing_acked";
 
 /** One delivery as its recipient's mailbox shows it. The body and the authority stamp are fetched, not listed. */
 export type InboxEntry = {
@@ -80,8 +81,16 @@ export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
         await insertEntry(tx, event);
         return;
       case "DeliveryHandedOver":
-        // Only from created: a later handover leaves the state, and so will one after an ack.
+        // Only from created: a later handover leaves the state, and so does one after an ack.
         await updateState(tx, { delivery: event.stream.id, from: "created", to: "handed_over" });
+        return;
+      // From whatever the row is: the delivery decided the acks' order, and a
+      // later session's receipt leaves it receipt acked.
+      case "ReceiptAcked":
+        await updateState(tx, { delivery: event.stream.id, to: "receipt_acked" });
+        return;
+      case "ProcessingAcked":
+        await updateState(tx, { delivery: event.stream.id, to: "processing_acked" });
         return;
       default:
         return unreachable(event);
@@ -100,17 +109,42 @@ export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
  * inbox parses what its caller asked for first. Throws on a row that does not
  * parse: only the inbox's projector writes the table.
  */
-export async function readInbox(
+export function readInbox(tx: StorageTransaction, read: InboxRead): Promise<InboxPage> {
+  return readPage(tx, { read, where: "" });
+}
+
+/**
+ * The outstanding mail in `mailbox` after `after`: its deliveries with no
+ * processing ack, whatever else they have, in the order of their
+ * `DeliveryCreated` sequence numbers, at most `limit`, read and paged as
+ * {@link readInbox} reads and pages. A page's `next` is the cursor of its
+ * last entry, or the cursor given when there is none, so a delivery
+ * processed between two reads is not returned by the second and moves no
+ * cursor.
+ *
+ * Throws as {@link readInbox} does.
+ */
+export function readOutstanding(tx: StorageTransaction, read: InboxRead): Promise<InboxPage> {
+  // The state is a constant of the code written into the text, not a bound
+  // value, so SQLite can match the condition of the partial index
+  // `inbox_outstanding` when it prepares the statement, on any build.
+  return readPage(tx, { read, where: ` AND state <> '${INBOX_STATES.processing_acked}'` });
+}
+
+/** One read of a mailbox: from the cursor `after`, at most `limit` deliveries. */
+export type InboxRead = { readonly mailbox: Mailbox; readonly after: number; readonly limit: number };
+
+async function readPage(
   tx: StorageTransaction,
-  read: { readonly mailbox: Mailbox; readonly after: number; readonly limit: number },
+  page: { readonly read: InboxRead; readonly where: string },
 ): Promise<InboxPage> {
-  const { mailbox, after, limit } = read;
+  const { mailbox, after, limit } = page.read;
   if (!Number.isSafeInteger(after) || after < 0) throw new RangeError(`Inbox cursor out of range: after ${after}`);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > INBOX_PAGE_MAX) {
     throw new RangeError(`Inbox limit out of range: ${limit}, not 1 to ${INBOX_PAGE_MAX}`);
   }
   const rows = await tx.query(
-    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND sequence > ? ORDER BY sequence LIMIT ?`,
+    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND sequence > ?${page.where} ORDER BY sequence LIMIT ?`,
     [mailboxKey(mailbox), after, limit],
   );
   const entries = rows.map(parseRow);
@@ -181,12 +215,17 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
   );
 }
 
+/** Moves a delivery's row to `to`: only from `from` when it is given, and from any state otherwise. */
 async function updateState(
   tx: StorageTransaction,
-  change: { readonly delivery: string; readonly from: InboxState; readonly to: InboxState },
+  change: { readonly delivery: string; readonly from?: InboxState; readonly to: InboxState },
 ): Promise<void> {
   // Through the reader's parser first, as a row inserted is, so no state is written that could not be read.
   storedState.parse(change.to);
+  if (change.from === undefined) {
+    await tx.exec("UPDATE inbox SET state = ? WHERE delivery_id = ?", [change.to, change.delivery]);
+    return;
+  }
   await tx.exec("UPDATE inbox SET state = ? WHERE delivery_id = ? AND state = ?", [
     change.to,
     change.delivery,
@@ -204,7 +243,12 @@ function branded<T>(make: (text: string) => Result<T, { readonly code: string }>
 }
 
 // Each state keyed by itself, so the compiler refuses a state missing or misspelled.
-const INBOX_STATES: { readonly [State in InboxState]: State } = { created: "created", handed_over: "handed_over" };
+const INBOX_STATES: { readonly [State in InboxState]: State } = {
+  created: "created",
+  handed_over: "handed_over",
+  receipt_acked: "receipt_acked",
+  processing_acked: "processing_acked",
+};
 
 // A text column, not a CHECK constraint, so a later state needs no new schema step.
 const storedState: z.ZodType<InboxState> = z.enum(INBOX_STATES);

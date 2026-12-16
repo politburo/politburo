@@ -129,4 +129,13 @@ END`,
       "CREATE INDEX inbox_by_mailbox ON inbox (mailbox, sequence)",
     ],
   },
+  {
+    step: 6,
+    name: "inbox_outstanding",
+    statements: [
+      // Partial, so a mailbox's outstanding mail is found without passing the
+      // deliveries already processed, which only grow in number.
+      "CREATE INDEX inbox_outstanding ON inbox (mailbox, sequence) WHERE state <> 'processing_acked'",
+    ],
+  },
 ];

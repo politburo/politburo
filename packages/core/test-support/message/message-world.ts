@@ -1,4 +1,12 @@
-import type { Delivery, DeliveryCreated, HandOverError } from "../../src/delivery/delivery.ts";
+import type {
+  AckProcessing,
+  AckReceipt,
+  Delivery,
+  DeliveryCreated,
+  HandOverError,
+  ProcessingAckError,
+  ReceiptAckError,
+} from "../../src/delivery/delivery.ts";
 import { type DeliveryId, deliveryId } from "../../src/delivery-id/delivery-id.ts";
 import { enrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent, StoredEvent } from "../../src/event/event.ts";
@@ -69,6 +77,10 @@ export interface MessageWorld {
   ): Promise<Result<ReceivedMail, ReceiveError>>;
   /** Fetches one message through the core's own operation. */
   fetch(request: FetchMessage, context: CallContext): Promise<Result<FetchedMessage, HandOverError>>;
+  /** Acks receipt through the core's own operation. */
+  ackReceipt(command: AckReceipt, context: CallContext): Promise<Result<void, ReceiptAckError>>;
+  /** Acks processing through the core's own operation. */
+  ackProcessing(command: AckProcessing, context: CallContext): Promise<Result<void, ProcessingAckError>>;
   /** Loads one message through the shared load function. */
   loadMessage(id: MessageId): Promise<Loaded<Message>>;
   /** Loads one delivery through the shared load function. */
@@ -79,6 +91,8 @@ export interface MessageWorld {
   bodies(): Promise<readonly Readonly<Record<string, SqlValue>>[]>;
   /** One read of a mailbox through the core's own query: from the start and a full page unless told otherwise. */
   inbox(mailbox: Mailbox, page?: { readonly after?: number; readonly limit?: number }): Promise<InboxPage>;
+  /** One read of a mailbox's outstanding mail through the core's own query, paged as `inbox` is. */
+  outstanding(mailbox: Mailbox, page?: { readonly after?: number; readonly limit?: number }): Promise<InboxPage>;
   /** Runs one statement behind the core's back. */
   exec(sql: string, params?: readonly SqlValue[]): Promise<void>;
   /** Every row a query returns, behind the core's back. */
@@ -161,6 +175,8 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
       });
     },
     fetch: (request, context) => call((loaded, host) => loaded.fetchMessage(host, { request, context })),
+    ackReceipt: (command, context) => call((loaded, host) => loaded.ackReceipt(host, { command, context })),
+    ackProcessing: (command, context) => call((loaded, host) => loaded.ackProcessing(host, { command, context })),
     record,
     send: (command, context) => call((loaded, host) => loaded.sendMessage(host, { command, context })),
     loadMessage: (id) =>
@@ -176,6 +192,12 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
       call((loaded, { storage }) =>
         storage.transaction((tx) =>
           loaded.readInbox(tx, { mailbox, after: page.after ?? 0, limit: page.limit ?? loaded.INBOX_PAGE_MAX }),
+        ),
+      ),
+    outstanding: (mailbox, page = {}) =>
+      call((loaded, { storage }) =>
+        storage.transaction((tx) =>
+          loaded.readOutstanding(tx, { mailbox, after: page.after ?? 0, limit: page.limit ?? loaded.INBOX_PAGE_MAX }),
         ),
       ),
     exec: (sql, params = []) => call((_loaded, { storage }) => storage.transaction((tx) => tx.exec(sql, params))),

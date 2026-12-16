@@ -1,0 +1,20 @@
+{
+  "type": "ReceiptAcked",
+  "v": 1,
+  "stream": {
+    "kind": "delivery",
+    "id": "id-2"
+  },
+  "streamVersion": 3,
+  "sequence": 10,
+  "assertedBy": {
+    "kind": "position",
+    "id": "position-2"
+  },
+  "occurredAt": 1797379270000,
+  "recordedAt": 1797379270000,
+  "commandId": "receipt",
+  "payload": {
+    "generation": 2
+  }
+}
