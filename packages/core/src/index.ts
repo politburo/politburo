@@ -97,6 +97,17 @@ export {
 } from "./inbox/inbox.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
+export {
+  type FetchedMessage,
+  type FetchMessage,
+  fetchMessage,
+  type MailboxHost,
+  type MailNotice,
+  type ReceivedMail,
+  type ReceiveError,
+  type ReceiveMail,
+  receiveMail,
+} from "./mailbox/mailbox.ts";
 export type { CallerError, MailboxCaller } from "./mailbox-caller/mailbox-caller.ts";
 export {
   type DeliveryEntry,

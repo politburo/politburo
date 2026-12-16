@@ -1,0 +1,476 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  BUILD,
+  bound,
+  created,
+  delivery,
+  ELSEWHERE,
+  LEAD,
+  type MessageWorld,
+  messageWorld,
+  PROD,
+  sendingAt,
+  teamApplied,
+  WORKER,
+} from "../../test-support/message/message-world.ts";
+import { command, firstOwnerBound, made } from "../../test-support/topology/topology-world.ts";
+import type { StoredEvent } from "../event/event.ts";
+import type { MailboxCaller } from "../mailbox-caller/mailbox-caller.ts";
+import type { SendMessage } from "../message/message.ts";
+import type { Result } from "../result/result.ts";
+import type { Storage } from "../storage/storage.ts";
+import type { FetchMessage, ReceivedMail, ReceiveError, ReceiveMail } from "./mailbox.ts";
+
+// Given a topology, its positions, their sessions and its owner, and mail
+// sent to them, when a mailbox's owner receives or fetches, then what comes
+// back, the handovers in the log, the outcomes stored and the inbox.
+
+let world: MessageWorld;
+beforeEach(async () => {
+  world = messageWorld();
+  await world.given(
+    teamApplied(),
+    created(LEAD, "lead"),
+    created(WORKER, "worker"),
+    firstOwnerBound("ada"),
+    bound(LEAD, 1),
+    bound(WORKER, 1),
+  );
+});
+afterEach(() => world.dispose());
+
+/** How many events the world is given before each test. */
+const GIVEN = 6;
+const BODY = "Ship the release notes by noon.";
+
+const THE_WORKER: MailboxCaller = { kind: "position", position: WORKER, generation: 1 };
+const THE_LEAD: MailboxCaller = { kind: "position", position: LEAD, generation: 1 };
+const ADA: MailboxCaller = { kind: "person", person: "ada" };
+
+/** The lead, in its first session, directs the worker. */
+function send(overrides: Partial<SendMessage> = {}): SendMessage {
+  return {
+    commandId: command("send"),
+    topology: BUILD,
+    sender: { kind: "position", position: LEAD, generation: 1 },
+    to: { kind: "position", position: WORKER },
+    kind: "direct",
+    body: BODY,
+    ...overrides,
+  };
+}
+
+async function sent(message: SendMessage, prefix: string, at = 5_000): Promise<readonly string[]> {
+  const result = await world.send(message, sendingAt(at, prefix));
+  if (!result.ok) throw new Error(`The send was refused: ${result.error.code}`);
+  return result.value.deliveries;
+}
+
+function receiving(caller: MailboxCaller, after = 0): ReceiveMail {
+  return { topology: BUILD, caller, after };
+}
+
+function fetching(caller: MailboxCaller, id: string): FetchMessage {
+  return { topology: BUILD, caller, delivery: delivery(id) };
+}
+
+function received(result: Result<ReceivedMail, ReceiveError>): ReceivedMail {
+  if (!result.ok) throw new Error(`The receive was refused: ${result.error.code}`);
+  return result.value;
+}
+
+const deliveries = (mail: ReceivedMail): readonly string[] => mail.notices.map((notice) => notice.delivery);
+
+/** The handovers in the log, as which delivery, by which command, with what. */
+async function handovers(): Promise<readonly Pick<StoredEvent, "stream" | "commandId" | "payload">[]> {
+  return (await world.log())
+    .filter((event) => event.type === "DeliveryHandedOver")
+    .map(({ stream, commandId, payload }) => ({ stream, commandId, payload }));
+}
+
+describe("receiving", () => {
+  it("returns a sent message once: a receive from the cursor the first returned does not return it again", async () => {
+    await sent(send(), "id");
+
+    const first = received(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive")));
+
+    expect(first).toEqual({ notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }], next: GIVEN + 2 });
+    expect(await world.receive(receiving(THE_WORKER, first.next), sendingAt(7_000, "again"))).toEqual({
+      ok: true,
+      value: { notices: [], next: GIVEN + 2 },
+    });
+  });
+
+  it("hands each delivery returned over, by a command of its own, naming the route and the session's generation", async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    await sent(send({ commandId: command("b") }), "b");
+
+    await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive"));
+
+    expect(await handovers()).toEqual([
+      {
+        stream: { kind: "delivery", id: "a-2" },
+        commandId: "receive-1",
+        payload: { route: "receive", generation: 1 },
+      },
+      {
+        stream: { kind: "delivery", id: "b-2" },
+        commandId: "receive-2",
+        payload: { route: "receive", generation: 1 },
+      },
+    ]);
+    const log = await world.log();
+    expect(log.at(-1)).toMatchObject({ assertedBy: { kind: "control_plane" }, occurredAt: 6_000, recordedAt: 6_000 });
+    expect((await world.outcomes()).filter((row) => row.command_name === "HandOverDelivery")).toEqual([
+      expect.objectContaining({ command_id: "receive-1" }),
+      expect.objectContaining({ command_id: "receive-2" }),
+    ]);
+  });
+
+  it("returns the same deliveries in the same order from an old cursor, and hands each over again", async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    await sent(send({ commandId: command("b") }), "b");
+    const first = received(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive")));
+    await sent(send({ commandId: command("c") }), "c");
+
+    const again = received(await world.receive(receiving(THE_WORKER), sendingAt(7_000, "again")));
+
+    expect(deliveries(first)).toEqual(["a-2", "b-2"]);
+    expect(deliveries(again)).toEqual(["a-2", "b-2", "c-2"]);
+    expect(again.notices.slice(0, 2)).toEqual(first.notices);
+    expect((await handovers()).map((each) => [each.stream.id, each.commandId])).toEqual([
+      ["a-2", "receive-1"],
+      ["b-2", "receive-2"],
+      ["a-2", "again-1"],
+      ["b-2", "again-2"],
+      ["c-2", "again-3"],
+    ]);
+  });
+
+  it("appends nothing and stores no outcome when there is no mail", async () => {
+    await sent(send({ to: { kind: "position", position: LEAD }, sender: ADA }), "id");
+    const log = await world.log();
+    const outcomes = await world.outcomes();
+
+    expect(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive"))).toEqual({
+      ok: true,
+      value: { notices: [], next: 0 },
+    });
+    expect(await world.log()).toEqual(log);
+    expect(await world.outcomes()).toEqual(outcomes);
+  });
+
+  it("returns at once with nothing, though mail comes a moment later", async () => {
+    const answer = world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive"));
+
+    expect(await answer).toEqual({ ok: true, value: { notices: [], next: 0 } });
+    await sent(send(), "id");
+    expect(deliveries(received(await world.receive(receiving(THE_WORKER), sendingAt(7_000, "again"))))).toEqual([
+      "id-2",
+    ]);
+  });
+
+  it("returns a person's mail under any role, from every send to the role they hold", async () => {
+    await sent(send({ to: { kind: "person_role", role: "owner" }, kind: "inform" }), "id");
+
+    const mail = received(await world.receive(receiving(ADA), sendingAt(6_000, "receive")));
+
+    expect(deliveries(mail)).toEqual(["id-2"]);
+    expect(await handovers()).toEqual([
+      { stream: { kind: "delivery", id: "id-2" }, commandId: "receive-1", payload: { route: "receive" } },
+    ]);
+  });
+
+  it("returns a position's mail to its later session, though an earlier one was given it", async () => {
+    await sent(send(), "id");
+    await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive"));
+    await world.given(bound(WORKER, 2));
+
+    const later = received(await world.receive(receiving({ ...THE_WORKER, generation: 2 }), sendingAt(7_000, "later")));
+
+    expect(deliveries(later)).toEqual(["id-2"]);
+    expect((await handovers()).map((each) => each.payload)).toEqual([
+      { route: "receive", generation: 1 },
+      { route: "receive", generation: 2 },
+    ]);
+  });
+
+  it("moves the inbox's row to handed over at the first handover, where later ones leave it", async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    await sent(send({ commandId: command("b") }), "b");
+    const states = async () => (await world.inbox({ kind: "position", position: WORKER })).entries.map((e) => e.state);
+    expect(await states()).toEqual(["created", "created"]);
+
+    await world.fetch(fetching(THE_WORKER, "a-2"), sendingAt(6_000, "fetch"));
+    expect(await states()).toEqual(["handed_over", "created"]);
+
+    await world.receive(receiving(THE_WORKER), sendingAt(7_000, "receive"));
+    expect(await states()).toEqual(["handed_over", "handed_over"]);
+  });
+
+  describe("with 101 deliveries in the mailbox", () => {
+    beforeEach(async () => {
+      for (let index = 0; index < 101; index += 1) await sent(send({ commandId: command(`s${index}`) }), `s${index}`);
+    });
+
+    it("returns at most 100 and hands over those alone, and the next receive returns the 101st", async () => {
+      const first = received(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive")));
+
+      expect(first.notices).toHaveLength(100);
+      expect(await handovers()).toHaveLength(100);
+      expect(first.next).toBe(first.notices.at(-1)?.cursor);
+
+      const rest = received(await world.receive(receiving(THE_WORKER, first.next), sendingAt(7_000, "again")));
+      expect(deliveries(rest)).toEqual(["s100-2"]);
+      expect(await handovers()).toHaveLength(101);
+    }, 30_000);
+  });
+});
+
+describe("the cursor a receive is given", () => {
+  it.each([0, Number.MAX_SAFE_INTEGER])("is accepted at %d", async (after) => {
+    expect(await world.receive(receiving(THE_WORKER, after), sendingAt(6_000, "receive"))).toEqual({
+      ok: true,
+      value: { notices: [], next: after },
+    });
+  });
+
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+    "is refused at %d as receive_cursor_invalid",
+    async (after) => {
+      expect(await world.receive(receiving(THE_WORKER, after), sendingAt(6_000, "receive"))).toEqual({
+        ok: false,
+        error: { code: "receive_cursor_invalid" },
+      });
+    },
+  );
+});
+
+describe("who may receive", () => {
+  beforeEach(async () => {
+    await sent(send(), "id");
+  });
+
+  it("refuses an earlier session of the position as mailbox_session_not_current, handing nothing over", async () => {
+    await world.given(bound(WORKER, 2));
+
+    expect(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive"))).toEqual({
+      ok: false,
+      error: { code: "mailbox_session_not_current" },
+    });
+    expect(await handovers()).toEqual([]);
+  });
+
+  it("refuses an earlier session though its mailbox is empty", async () => {
+    await world.given(bound(LEAD, 2));
+
+    expect(await world.receive(receiving(THE_LEAD), sendingAt(6_000, "receive"))).toEqual({
+      ok: false,
+      error: { code: "mailbox_session_not_current" },
+    });
+  });
+
+  it.each([
+    ["of another topology than the call names", { ...THE_WORKER, position: ELSEWHERE }, BUILD],
+    ["named in a topology it is not of", THE_WORKER, PROD],
+  ])("refuses a position %s as mailbox_unknown", async (_name, caller, topology) => {
+    await world.given(
+      teamApplied("prod", { lead: ELSEWHERE, worker: "position-8" }),
+      created(ELSEWHERE, "lead", "prod"),
+      bound(ELSEWHERE, 1),
+    );
+
+    expect(await world.receive({ topology, caller, after: 0 }, sendingAt(6_000, "receive"))).toEqual({
+      ok: false,
+      error: { code: "mailbox_unknown" },
+    });
+    expect(await handovers()).toEqual([]);
+  });
+
+  it("refuses a person who holds no role in the topology as mailbox_unknown", async () => {
+    expect(await world.receive(receiving({ kind: "person", person: "grace" }), sendingAt(6_000, "receive"))).toEqual({
+      ok: false,
+      error: { code: "mailbox_unknown" },
+    });
+  });
+
+  it("stops at a later session bound while it hands over, keeping the handovers already recorded", async () => {
+    await sent(send({ commandId: command("b") }), "b");
+
+    const answer = await world.unopened(async (core, host) => {
+      await core.openWorkspace(host.storage, { at: made(core.instant(6_000)) });
+      let transactions = 0;
+      // The receive's read is the first transaction and each handover one more:
+      // a later session binds the worker after the first handover commits.
+      const storage: Storage = {
+        transaction: async (work) => {
+          transactions += 1;
+          if (transactions === 3) {
+            await host.storage.transaction(async (tx) => {
+              const appended = await core.appendEvents(tx, {
+                stream: { kind: "position", id: WORKER },
+                expectedVersion: 2,
+                recordedAt: made(core.instant(6_000)),
+                events: [bound(WORKER, 2)],
+              });
+              if (!appended.ok) throw new Error(appended.error.code);
+            });
+          }
+          return host.storage.transaction(work);
+        },
+      };
+      return core.receiveMail({ storage }, { request: receiving(THE_WORKER), context: sendingAt(6_000, "receive") });
+    });
+
+    expect(answer).toEqual({ ok: false, error: { code: "mailbox_session_not_current" } });
+    expect((await handovers()).map((each) => each.stream.id)).toEqual(["id-2"]);
+  });
+
+  it("throws on a delivery the inbox lists in a mailbox its delivery does not name, a corrupt row", async () => {
+    await world.exec("UPDATE inbox SET mailbox = ?, recipient = ?", [
+      JSON.stringify(["position", LEAD]),
+      JSON.stringify({ kind: "position", position: LEAD }),
+    ]);
+
+    await expect(world.receive(receiving(THE_LEAD), sendingAt(6_000, "receive"))).rejects.toThrow(
+      "Delivery id-2 is in the inbox of a caller its delivery does not name",
+    );
+  });
+});
+
+describe("a waiting receive, held by the host", () => {
+  it("returns when the notice for the mailbox comes, with the message sent", async () => {
+    let asked = 0;
+    const waiting = world.receiveWaiting(receiving(THE_WORKER), {
+      contextFor: (ask) => sendingAt(6_000 + ask, `receive-${ask}`),
+      answered: (ask) => {
+        asked = ask;
+      },
+      limit: new Promise(() => {}),
+    });
+    // The first ask has answered, with nothing.
+    await expect.poll(() => asked).toBe(1);
+
+    await sent(send(), "id");
+
+    expect(deliveries(received(await waiting))).toEqual(["id-2"]);
+    expect(asked).toBe(2);
+    expect(await handovers()).toEqual([
+      {
+        stream: { kind: "delivery", id: "id-2" },
+        commandId: "receive-2-1",
+        payload: { route: "receive", generation: 1 },
+      },
+    ]);
+  });
+
+  it("is not answered by a notice for another mailbox, and ends with nothing at its limit", async () => {
+    let endLimit = (): void => {};
+    const limit = new Promise<void>((resolve) => {
+      endLimit = resolve;
+    });
+    let asked = 0;
+    const waiting = world.receiveWaiting(receiving(THE_WORKER), {
+      contextFor: (ask) => sendingAt(6_000 + ask, `receive-${ask}`),
+      answered: (ask) => {
+        asked = ask;
+      },
+      limit,
+    });
+    await expect.poll(() => asked).toBe(1);
+
+    await sent(send({ sender: THE_WORKER, to: { kind: "position", position: LEAD }, kind: "inform" }), "id");
+    endLimit();
+
+    expect(await waiting).toEqual({ ok: true, value: { notices: [], next: 0 } });
+    expect(asked).toBe(1);
+    expect(await handovers()).toEqual([]);
+  });
+});
+
+describe("fetching", () => {
+  it("returns the message's kind, sender, stamp, reference and body to the delivery's recipient", async () => {
+    await sent(send({ reference: "https://example.com/pulls/7" }), "id");
+
+    expect(await world.fetch(fetching(THE_WORKER, "id-2"), sendingAt(6_000, "fetch"))).toEqual({
+      ok: true,
+      value: {
+        kind: "direct",
+        sender: { kind: "position", position: LEAD, generation: 1 },
+        stamp: {
+          actedAs: "position",
+          topology: "build",
+          topologyVersion: 1,
+          membership: { role: "lead", team: "payments" },
+          grantKind: "direct",
+        },
+        reference: "https://example.com/pulls/7",
+        body: BODY,
+      },
+    });
+  });
+
+  it("has no reference when the message has none", async () => {
+    await sent(send(), "id");
+
+    const fetched = await world.fetch(fetching(THE_WORKER, "id-2"), sendingAt(6_000, "fetch"));
+
+    expect(fetched.ok && Object.hasOwn(fetched.value, "reference")).toBe(false);
+  });
+
+  it("hands the delivery over by fetch each time it is fetched", async () => {
+    await sent(send(), "id");
+
+    await world.fetch(fetching(THE_WORKER, "id-2"), sendingAt(6_000, "fetch"));
+    await world.fetch(fetching(THE_WORKER, "id-2"), sendingAt(7_000, "again"));
+
+    expect(await handovers()).toEqual([
+      { stream: { kind: "delivery", id: "id-2" }, commandId: "fetch-1", payload: { route: "fetch", generation: 1 } },
+      { stream: { kind: "delivery", id: "id-2" }, commandId: "again-1", payload: { route: "fetch", generation: 1 } },
+    ]);
+  });
+
+  it("returns a person's message to them, with no generation in the handover", async () => {
+    await sent(send({ to: { kind: "person_role", role: "owner" }, kind: "inform" }), "id");
+
+    const fetched = await world.fetch(fetching(ADA, "id-2"), sendingAt(6_000, "fetch"));
+
+    expect(fetched).toMatchObject({ ok: true, value: { kind: "inform", body: BODY } });
+    expect((await handovers()).map((each) => each.payload)).toEqual([{ route: "fetch" }]);
+  });
+
+  it.each([
+    ["another position", "id-2", THE_LEAD],
+    ["a person", "id-2", ADA],
+    ["anyone, when there is no such delivery", "id-9", THE_WORKER],
+  ])("refuses %s as delivery_unknown, appending nothing", async (_name, id, caller) => {
+    await sent(send(), "id");
+    const log = await world.log();
+
+    expect(await world.fetch(fetching(caller, id), sendingAt(6_000, "fetch"))).toEqual({
+      ok: false,
+      error: { code: "delivery_unknown" },
+    });
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("refuses an earlier session of the recipient as mailbox_session_not_current", async () => {
+    await sent(send(), "id");
+    await world.given(bound(WORKER, 2));
+
+    expect(await world.fetch(fetching(THE_WORKER, "id-2"), sendingAt(6_000, "fetch"))).toEqual({
+      ok: false,
+      error: { code: "mailbox_session_not_current" },
+    });
+    expect(await handovers()).toEqual([]);
+  });
+
+  it("throws on a delivery whose message has no body, a corrupt store", async () => {
+    await sent(send(), "id");
+    await world.exec("DELETE FROM message_bodies", []);
+
+    await expect(world.fetch(fetching(THE_WORKER, "id-2"), sendingAt(6_000, "fetch"))).rejects.toThrow(
+      "Message id-1 of delivery id-2 has no body",
+    );
+  });
+});

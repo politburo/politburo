@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { z } from "zod";
-import type { HandOverDelivery, HandOverError } from "../../src/delivery/delivery.ts";
 import { deliveryId } from "../../src/delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../../src/event/event.ts";
-import type { Handler } from "../../src/handler/handler.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import {
   BUILD,
@@ -54,38 +51,11 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
     sendingAt(SENT_AT),
   );
   if (!sent.ok) throw new Error(`Expected a send, got ${sent.error.code}`);
-  // Until receive is built, the delivery's own decision, through handle, as a receive will issue it.
-  const handed = await world.unopened(async (core, host) => {
-    await core.openWorkspace(host.storage, { at: made(core.instant(RECEIVED_AT)) });
-    const handler: Handler<HandOverDelivery, HandOverError> = {
-      name: "HandOverDelivery",
-      error: z.strictObject({ code: z.enum(["mailbox_unknown", "mailbox_session_not_current", "delivery_unknown"]) }),
-      streams: () => ({
-        reads: [
-          { kind: "position", id: WORKER },
-          { kind: "delivery", id: "id-2" },
-        ],
-        writes: [{ kind: "delivery", id: "id-2" }],
-      }),
-      async decide(models, command, context) {
-        const { model: position } = await models.load(core.Position, WORKER);
-        const { model: delivery } = await models.load(core.Delivery, "id-2");
-        return delivery.handOver(command, { kind: "position", position }, context);
-      },
-    };
-    return core.handle(host.storage, {
-      handler,
-      command: {
-        commandId: command("receive-1"),
-        delivery: made(deliveryId("id-2")),
-        topology: BUILD,
-        caller: { kind: "position", position: WORKER, generation: 2 },
-        route: "receive",
-      },
-      context: sendingAt(RECEIVED_AT, "receive"),
-    });
-  });
-  if (!handed.ok) throw new Error(`Expected a handover, got ${handed.error.code}`);
+  const received = await world.receive(
+    { topology: BUILD, caller: { kind: "position", position: WORKER, generation: 2 }, after: 0 },
+    sendingAt(RECEIVED_AT, "receive"),
+  );
+  if (!received.ok) throw new Error(`Expected a receive, got ${received.error.code}`);
   const [event, ...rest] = (await world.log()).filter((each) => each.type === "DeliveryHandedOver");
   if (event === undefined || rest.length > 0) throw new Error("Expected the receive to hand one delivery over");
   return event;
