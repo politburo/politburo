@@ -55,7 +55,7 @@ export function topologyWorld(): TopologyWorld {
 
   function call<T>(run: (loaded: Core, storage: Storage) => Promise<T>): Promise<T> {
     return harness.call(core, async (loaded, host) => {
-      await loaded.openEventStore(host.storage, { at: GIVEN_AT });
+      await loaded.openWorkspace(host.storage, { at: GIVEN_AT });
       return run(loaded, host.storage);
     });
   }

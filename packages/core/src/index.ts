@@ -81,6 +81,15 @@ export {
 export type { Host } from "./host/host.ts";
 export { ID_MAX_LENGTH, type Id, type IdConstructor, type IdError, idConstructor } from "./id/id.ts";
 export { type Caller, type Identity, isPersonId, PERSON_ID_MAX_LENGTH } from "./identity/identity.ts";
+export {
+  INBOX_PAGE_MAX,
+  type InboxEntry,
+  type InboxPage,
+  type InboxState,
+  inboxProjector,
+  type Mailbox,
+  readInbox,
+} from "./inbox/inbox.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
 export {
@@ -137,6 +146,8 @@ export {
   type SessionTokenInvalid,
 } from "./position/session-token.ts";
 export { type PositionId, positionId } from "./position-id/position-id.ts";
+export { openProjections, type Projector, projectEvents, rebuildProjector } from "./projection/projection.ts";
+export { PROJECTORS } from "./projectors/projectors.ts";
 export {
   type ReportedIn,
   type ReportIn,
@@ -222,3 +233,4 @@ export type {
 } from "./topology-document/topology-roles.ts";
 export { unreachable } from "./unreachable/unreachable.ts";
 export type { Wake } from "./wake/wake.ts";
+export { openWorkspace } from "./workspace/workspace.ts";

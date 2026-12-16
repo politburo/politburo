@@ -66,7 +66,7 @@ export function doorWorld(): DoorWorld {
 
   function call<T>(run: (loaded: DoorModules, storage: FakeHostStorage) => Promise<T>): Promise<T> {
     return harness.call(modules, async (loaded, host) => {
-      await loaded.core.openEventStore(host.storage, { at: GIVEN_AT });
+      await loaded.core.openWorkspace(host.storage, { at: GIVEN_AT });
       return run(loaded, host.storage);
     });
   }

@@ -1,0 +1,596 @@
+import fc from "fast-check";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  BUILD,
+  bound,
+  type Core,
+  created,
+  delivery,
+  deliveryCreated,
+  LEAD,
+  type MessageWorld,
+  messageWorld,
+  sendingAt,
+  teamApplied,
+  WORKER,
+} from "../../test-support/message/message-world.ts";
+import { command, firstOwnerBound, GIVEN_AT, made } from "../../test-support/topology/topology-world.ts";
+import type { DeliveryEvent } from "../delivery/delivery.ts";
+import type { StoredEvent } from "../event/event.ts";
+import type { SendMessage } from "../message/message.ts";
+import type { MessageRecipient } from "../message-party/message-party.ts";
+import type { EventBody } from "../model/model.ts";
+import type { Projector } from "../projection/projection.ts";
+import type { RoleBound } from "../role-bindings/role-bindings.ts";
+import type { SqlValue } from "../storage/storage.ts";
+import { type Instant, instant } from "../time/time.ts";
+import type { InboxEntry, InboxPage, Mailbox } from "./inbox.ts";
+
+// Given a topology, its positions and its owners, when messages are sent or
+// delivery events are projected, then what each mailbox lists, page by page,
+// and what a rebuild gives back.
+
+let world: MessageWorld;
+beforeEach(async () => {
+  world = messageWorld();
+  await world.given(
+    teamApplied(),
+    created(LEAD, "lead"),
+    created(WORKER, "worker"),
+    firstOwnerBound("ada"),
+    bound(LEAD, 1),
+    bound(WORKER, 1),
+  );
+});
+afterEach(() => world.dispose());
+
+/** How many events the world is given before each test. */
+const GIVEN = 6;
+const BODY = "Ship the release notes by noon.";
+
+const LEADS: Mailbox = { kind: "position", position: LEAD };
+const WORKERS: Mailbox = { kind: "position", position: WORKER };
+const ADAS: Mailbox = { kind: "person", person: "ada" };
+
+/** The lead, in its first session, directs the worker. */
+function send(overrides: Partial<SendMessage> = {}): SendMessage {
+  return {
+    commandId: command("send"),
+    topology: BUILD,
+    sender: { kind: "position", position: LEAD, generation: 1 },
+    to: { kind: "position", position: WORKER },
+    kind: "direct",
+    body: BODY,
+    ...overrides,
+  };
+}
+
+const workerInformsLead = (id: string): SendMessage =>
+  send({
+    commandId: command(id),
+    sender: { kind: "position", position: WORKER, generation: 1 },
+    to: { kind: "position", position: LEAD },
+    kind: "inform",
+  });
+
+const adaDirectsWorker = (id: string): SendMessage =>
+  send({ commandId: command(id), sender: { kind: "person", person: "ada" } });
+
+const leadInformsOwners = (id: string): SendMessage =>
+  send({ commandId: command(id), to: { kind: "person_role", role: "owner" }, kind: "inform" });
+
+/** An owner binding another person as an owner of `build`. */
+function ownerBound(person: string): RoleBound {
+  return {
+    type: "RoleBound",
+    v: 1,
+    stream: { kind: "role-bindings", id: "build" },
+    assertedBy: { kind: "person", id: "ada" },
+    occurredAt: made(instant(700)),
+    commandId: command(`bind-${person}`),
+    payload: { person, role: "owner", boundBy: { kind: "person", id: "ada" } },
+  };
+}
+
+async function sent(message: SendMessage, prefix: string, at = 5_000): Promise<readonly string[]> {
+  const result = await world.send(message, sendingAt(at, prefix));
+  if (!result.ok) throw new Error(`The send was refused: ${result.error.code}`);
+  return result.value.deliveries;
+}
+
+/** The sequence number the log gave a delivery's DeliveryCreated. */
+async function cursorOf(id: string): Promise<number> {
+  const event = (await world.log()).find((each) => each.type === "DeliveryCreated" && each.stream.id === id);
+  if (event === undefined) throw new Error(`No DeliveryCreated for ${id}`);
+  return event.sequence;
+}
+
+const ids = (page: InboxPage): readonly string[] => page.entries.map((entry) => entry.delivery);
+
+describe("a delivery in its recipient's mailbox", () => {
+  it("is listed straight after the send, as its DeliveryCreated records it", async () => {
+    const reference = "https://example.com/pulls/7";
+    await world.send(send({ reference }), sendingAt(5_000));
+
+    const [, created] = (await world.log()).slice(GIVEN);
+    expect(created?.type).toBe("DeliveryCreated");
+    expect(await world.inbox(WORKERS)).toEqual({
+      entries: [
+        {
+          cursor: GIVEN + 2,
+          delivery: "id-2",
+          message: "id-1",
+          recipient: { kind: "position", position: WORKER },
+          sender: { kind: "position", position: LEAD, generation: 1 },
+          kind: "direct",
+          bodyBytes: BODY.length,
+          reference,
+          createdAt: 5_000,
+          state: "created",
+        },
+      ],
+      next: GIVEN + 2,
+    });
+  });
+
+  it("has no reference when its message has none", async () => {
+    await world.send(send(), sendingAt(5_000));
+
+    const [entry] = (await world.inbox(WORKERS)).entries;
+    expect(entry?.delivery).toBe("id-2");
+    expect(entry !== undefined && Object.hasOwn(entry, "reference")).toBe(false);
+  });
+
+  it("is in no other mailbox: not the sender's, and not a person's", async () => {
+    await world.send(send(), sendingAt(5_000));
+
+    expect(await world.inbox(LEADS)).toEqual({ entries: [], next: 0 });
+    expect(await world.inbox(ADAS)).toEqual({ entries: [], next: 0 });
+  });
+
+  it("is not made by a refused send", async () => {
+    const refused = await world.send(
+      send({ sender: { kind: "position", position: WORKER, generation: 1 }, to: { kind: "position", position: LEAD } }),
+      sendingAt(5_000),
+    );
+
+    expect(refused).toEqual({ ok: false, error: expect.objectContaining({ code: "send_not_authorised" }) });
+    expect(await world.inbox(LEADS)).toEqual({ entries: [], next: 0 });
+  });
+
+  it("is written in the send's transaction: a projection that throws stores nothing of the send", async () => {
+    // A row already at the sequence the send's DeliveryCreated will take makes the projector's insert throw.
+    await world.exec(
+      `INSERT INTO inbox (sequence, delivery_id, mailbox, message_id, recipient, sender, kind, body_bytes, reference, created_at, state)
+VALUES (?, 'stray', '["position","position-9"]', 'stray', '{}', '{}', 'direct', 0, NULL, 0, 'created')`,
+      [GIVEN + 2],
+    );
+
+    await expect(world.send(send(), sendingAt(5_000))).rejects.toThrow();
+    expect(await world.log()).toHaveLength(GIVEN);
+    expect(await world.bodies()).toEqual([]);
+    expect(await world.outcomes()).toEqual([]);
+
+    await world.exec("DELETE FROM inbox", []);
+    expect(await sent(send(), "id")).toEqual(["id-2"]);
+    expect(ids(await world.inbox(WORKERS))).toEqual(["id-2"]);
+  });
+});
+
+describe("a page of a mailbox", () => {
+  it("lists its deliveries in the order of their DeliveryCreated, whoever sent them", async () => {
+    const [first] = await sent(send({ commandId: command("a") }), "a");
+    const [second] = await sent(adaDirectsWorker("b"), "b");
+    await sent(workerInformsLead("c"), "c");
+    const [third] = await sent(send({ commandId: command("d") }), "d");
+
+    const page = await world.inbox(WORKERS);
+    expect(ids(page)).toEqual([first, second, third]);
+    expect(page.entries.map((entry) => entry.cursor)).toEqual([
+      await cursorOf("a-2"),
+      await cursorOf("b-2"),
+      await cursorOf("d-2"),
+    ]);
+    expect(page.next).toBe(await cursorOf("d-2"));
+    expect(page.entries[1]?.sender).toEqual({ kind: "person", person: "ada" });
+  });
+
+  it("lists the deliveries after the cursor given, and an empty page keeps the cursor", async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    await sent(adaDirectsWorker("b"), "b");
+    await sent(send({ commandId: command("d") }), "d");
+    const [first, , third] = (await world.inbox(WORKERS)).entries;
+    if (first === undefined || third === undefined) throw new Error("Three deliveries expected");
+
+    expect(ids(await world.inbox(WORKERS, { after: first.cursor }))).toEqual(["b-2", "d-2"]);
+    expect(await world.inbox(WORKERS, { after: third.cursor })).toEqual({ entries: [], next: third.cursor });
+  });
+
+  it("is the same from an old cursor after more mail has come", async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    const before = await world.inbox(WORKERS);
+
+    await sent(adaDirectsWorker("b"), "b");
+
+    const after = await world.inbox(WORKERS);
+    expect(after.entries.slice(0, before.entries.length)).toEqual(before.entries);
+    expect(ids(after)).toEqual(["a-2", "b-2"]);
+  });
+
+  describe("with 101 deliveries in the mailbox", () => {
+    beforeEach(async () => {
+      await world.given(
+        ...Array.from({ length: 101 }, (_, index) =>
+          deliveryCreated(`d-${index + 1}`, { kind: "position", position: WORKER }),
+        ),
+      );
+      await rebuildOnNextOpen();
+    });
+
+    it("holds at most 100, and the next page holds the 101st", async () => {
+      const full = await world.inbox(WORKERS, { limit: 100 });
+      expect(full.entries).toHaveLength(100);
+      expect(full.entries.at(-1)?.delivery).toBe("d-100");
+      expect(full.next).toBe(GIVEN + 100);
+
+      expect(await world.inbox(WORKERS, { after: full.next, limit: 100 })).toEqual({
+        entries: [expect.objectContaining({ delivery: "d-101", cursor: GIVEN + 101 })],
+        next: GIVEN + 101,
+      });
+    });
+
+    it("holds as many as the limit asks for", async () => {
+      expect(ids(await world.inbox(WORKERS, { limit: 1 }))).toEqual(["d-1"]);
+      expect(await world.inbox(WORKERS, { after: GIVEN + 1, limit: 2 })).toEqual({
+        entries: [expect.objectContaining({ delivery: "d-2" }), expect.objectContaining({ delivery: "d-3" })],
+        next: GIVEN + 3,
+      });
+    });
+  });
+
+  it.each([101, 0, -1, 1.5, Number.NaN])("refuses a limit of %d", async (limit) => {
+    await expect(world.inbox(WORKERS, { limit })).rejects.toThrow(/Inbox limit out of range/);
+  });
+
+  it("reads from the largest cursor there is", async () => {
+    await sent(send(), "id");
+
+    expect(await world.inbox(WORKERS, { after: Number.MAX_SAFE_INTEGER })).toEqual({
+      entries: [],
+      next: Number.MAX_SAFE_INTEGER,
+    });
+  });
+
+  it.each([-1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])("refuses a cursor of %d", async (after) => {
+    await expect(world.inbox(WORKERS, { after })).rejects.toThrow(/Inbox cursor out of range/);
+  });
+});
+
+describe("a position's mailbox and a person's", () => {
+  it("each list only their own deliveries, though the person's id is the position's", async () => {
+    await world.given(ownerBound(WORKER));
+    const toOwners = await sent(leadInformsOwners("owners"), "o");
+    const [toWorker] = await sent(send({ commandId: command("w") }), "w");
+    expect(toOwners).toHaveLength(2);
+
+    const workerAsPerson = await world.inbox({ kind: "person", person: WORKER });
+    expect(workerAsPerson.entries).toEqual([
+      expect.objectContaining({ recipient: { kind: "person", person: WORKER, role: "owner" }, kind: "inform" }),
+    ]);
+    expect(ids(await world.inbox(WORKERS))).toEqual([toWorker]);
+    expect((await world.inbox(ADAS)).entries).toEqual([
+      expect.objectContaining({ recipient: { kind: "person", person: "ada", role: "owner" } }),
+    ]);
+    expect(new Set([...ids(workerAsPerson), ...ids(await world.inbox(ADAS))])).toEqual(new Set(toOwners));
+  });
+});
+
+/** The mailboxes the property's deliveries go to: a position and a person share the id `position-1`. */
+const RECIPIENTS: readonly MessageRecipient[] = [
+  { kind: "position", position: LEAD },
+  { kind: "position", position: WORKER },
+  { kind: "person", person: LEAD, role: "owner" },
+  { kind: "person", person: "ada", role: "owner" },
+];
+const MAILBOXES: readonly Mailbox[] = [LEADS, WORKERS, { kind: "person", person: LEAD }, ADAS];
+
+/** Deliveries with distinct ids, each to one of the recipients, at increasing sequence numbers with gaps. */
+const deliveries = fc
+  .uniqueArray(
+    fc.tuple(fc.stringMatching(/^[a-z0-9]{1,6}$/), fc.nat(RECIPIENTS.length - 1), fc.integer({ min: 1, max: 3 })),
+    {
+      minLength: 1,
+      maxLength: 15,
+      selector: ([id]) => id,
+    },
+  )
+  .map((drawn) => {
+    let sequence = 0;
+    return drawn.map(([id, recipient, gap]): StoredEvent => {
+      sequence += gap;
+      const event = deliveryCreated(id, RECIPIENTS[recipient] ?? RECIPIENTS[0] ?? fail());
+      return { ...event, streamVersion: 1, sequence, recordedAt: event.occurredAt };
+    });
+  });
+
+function fail(): never {
+  throw new Error("No recipient");
+}
+
+/** What each mailbox should list, read from the events alone: its own, by sequence number. */
+function expected(events: readonly StoredEvent[]): readonly InboxPage[] {
+  return MAILBOXES.map((mailbox) => {
+    const entries = events
+      .map((event) => ({ event, delivered: deliveryCreated(event.stream.id, recipientOf(event)) }))
+      .filter(({ delivered }) => sameMailbox(mailbox, delivered.payload.recipient))
+      .sort((a, b) => a.event.sequence - b.event.sequence)
+      .map(
+        ({ event, delivered }): InboxEntry => ({
+          cursor: event.sequence,
+          delivery: delivery(event.stream.id),
+          message: delivered.payload.message,
+          recipient: delivered.payload.recipient,
+          sender: delivered.payload.sender,
+          kind: delivered.payload.kind,
+          bodyBytes: delivered.payload.bodyBytes,
+          createdAt: event.occurredAt,
+          state: "created",
+        }),
+      );
+    return { entries, next: entries.at(-1)?.cursor ?? 0 };
+  });
+}
+
+function recipientOf(event: StoredEvent): MessageRecipient {
+  const recipient = RECIPIENTS.find((each) => JSON.stringify(each) === JSON.stringify(event.payload.recipient));
+  if (recipient === undefined) throw new Error("An event to a recipient the property does not make");
+  return recipient;
+}
+
+function sameMailbox(mailbox: Mailbox, recipient: MessageRecipient): boolean {
+  return mailbox.kind === "position"
+    ? recipient.kind === "position" && recipient.position === mailbox.position
+    : recipient.kind === "person" && recipient.person === mailbox.person;
+}
+
+describe("the inbox's projector", () => {
+  it("gives every mailbox the same answer for the same events in two arrival orders, the answer the events give", async () => {
+    await world.inTransaction(async (core, tx) => {
+      async function projectAndRead(events: readonly StoredEvent[]): Promise<readonly InboxPage[]> {
+        await tx.exec("DELETE FROM inbox", []);
+        await core.projectEvents(tx, { projectors: [core.inboxProjector], events });
+        const pages: InboxPage[] = [];
+        for (const mailbox of MAILBOXES) pages.push(await core.readInbox(tx, { mailbox, after: 0, limit: 100 }));
+        return pages;
+      }
+      await fc.assert(
+        fc.asyncProperty(
+          deliveries.chain((events) =>
+            fc.tuple(
+              fc.constant(events),
+              fc.shuffledSubarray([...events], { minLength: events.length }),
+              fc.shuffledSubarray([...events], { minLength: events.length }),
+            ),
+          ),
+          async ([events, oneOrder, another]) => {
+            const first = await projectAndRead(oneOrder);
+            const second = await projectAndRead(another);
+            expect(second).toEqual(first);
+            expect(first).toEqual(expected(events));
+          },
+        ),
+      );
+    });
+  }, 30_000);
+});
+
+/** Deletes the inbox's recorded version, so the next call's opening of the workspace rebuilds it. */
+async function rebuildOnNextOpen(): Promise<void> {
+  await world.unopened((_core, host) =>
+    host.storage.transaction((tx) => tx.exec("DELETE FROM projector_versions WHERE projector = 'inbox'", [])),
+  );
+}
+
+/** Every mailbox the world's sends reach, read in full. */
+async function everyMailbox(): Promise<readonly InboxPage[]> {
+  const pages: InboxPage[] = [];
+  for (const mailbox of [LEADS, WORKERS, ADAS, { kind: "person", person: "grace" } satisfies Mailbox]) {
+    pages.push(await world.inbox(mailbox));
+  }
+  return pages;
+}
+
+describe("rebuilding the inbox", () => {
+  beforeEach(async () => {
+    await world.given(ownerBound("grace"));
+    await sent(send({ commandId: command("a") }), "a");
+    await sent(workerInformsLead("b"), "b");
+    await sent(leadInformsOwners("c"), "c");
+    await sent(adaDirectsWorker("d"), "d");
+  });
+
+  it("gives the same answer over its rows, and after they are deleted", async () => {
+    const before = await everyMailbox();
+    expect(before.map((page) => page.entries.length)).toEqual([1, 2, 1, 1]);
+
+    await world.inTransaction((core, tx) =>
+      core.rebuildProjector(tx, { projector: core.inboxProjector, at: made(instant(9_000)) }),
+    );
+    expect(await everyMailbox()).toEqual(before);
+
+    await world.exec("DELETE FROM inbox", []);
+    expect((await everyMailbox()).every((page) => page.entries.length === 0)).toBe(true);
+
+    await world.inTransaction((core, tx) =>
+      core.rebuildProjector(tx, { projector: core.inboxProjector, at: made(instant(9_000)) }),
+    );
+    expect(await everyMailbox()).toEqual(before);
+  });
+
+  it("is done when the workspace is opened and no version is recorded, from deliveries appended without a projection", async () => {
+    const before = await everyMailbox();
+    await world.given(deliveryCreated("given", { kind: "position", position: LEAD }));
+    expect(ids(await world.inbox(LEADS))).toEqual(["b-2"]);
+
+    await world.exec("DELETE FROM inbox", []);
+    await rebuildOnNextOpen();
+
+    const [leads, ...rest] = await everyMailbox();
+    expect(ids(leads ?? fail())).toEqual(["b-2", "given"]);
+    expect(rest).toEqual(before.slice(1));
+    expect(await world.query("SELECT projector, version, rebuilt_at FROM projector_versions")).toEqual([
+      { projector: "inbox", version: 1, rebuilt_at: GIVEN_AT },
+    ]);
+  });
+
+  // A rebuild reads the log 500 events at a time.
+  it.each([500, 501])("reads every delivery of a log of %d events", async (length) => {
+    const given = length - (await world.log()).length;
+    await world.given(
+      ...Array.from({ length: given }, (_, index) =>
+        deliveryCreated(`page-${index}`, { kind: "person", person: "grace", role: "owner" }),
+      ),
+    );
+    await rebuildOnNextOpen();
+
+    expect(await world.log()).toHaveLength(length);
+    expect(await world.query("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: given + 5 }]);
+    expect(await world.query("SELECT MAX(sequence) AS last FROM inbox")).toEqual([{ last: length }]);
+  });
+
+  it("reads the whole log, however many pages it takes", async () => {
+    await world.given(
+      ...Array.from({ length: 1_001 }, (_, index) =>
+        deliveryCreated(`many-${index}`, { kind: "person", person: "grace", role: "owner" }),
+      ),
+    );
+    await rebuildOnNextOpen();
+
+    expect(await world.query("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 1_001 + 5 }]);
+  }, 30_000);
+});
+
+describe("a projector's version", () => {
+  const T1: Instant = made(instant(10_000));
+  const T2: Instant = made(instant(20_000));
+  const T3: Instant = made(instant(30_000));
+
+  /** A second query model over delivery streams: one row per delivery, in a table the test makes. */
+  function tally(core: Core): Projector<EventBody<DeliveryEvent>> {
+    return {
+      name: "tally",
+      version: 1,
+      source: core.Delivery,
+      tables: ["tally"],
+      project: (tx, event) => tx.exec("INSERT INTO tally (delivery_id) VALUES (?)", [event.stream.id]),
+    };
+  }
+
+  /** Reads without opening the workspace, which would rebuild the inbox at the core's own version. */
+  function rows(sql: string): Promise<readonly Readonly<Record<string, SqlValue>>[]> {
+    return world.unopened((_core, host) => host.storage.transaction((tx) => tx.query(sql, [])));
+  }
+  function exec(sql: string): Promise<void> {
+    return world.unopened((_core, host) => host.storage.transaction((tx) => tx.exec(sql, [])));
+  }
+
+  beforeEach(async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    await sent(workerInformsLead("b"), "b");
+    await world.exec("CREATE TABLE tally (delivery_id TEXT PRIMARY KEY)", []);
+  });
+
+  it("builds a projector never built, and leaves alone one whose version is unchanged", async () => {
+    await exec("DELETE FROM inbox");
+
+    await world.openProjections((core) => [core.inboxProjector, tally(core)], T1);
+
+    expect(await rows("SELECT delivery_id FROM tally ORDER BY delivery_id")).toEqual([
+      { delivery_id: "a-2" },
+      { delivery_id: "b-2" },
+    ]);
+    expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 0 }]);
+    expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
+      { projector: "inbox", version: 1, rebuilt_at: GIVEN_AT },
+      { projector: "tally", version: 1, rebuilt_at: T1 },
+    ]);
+  });
+
+  it("when bumped, rebuilds that projector alone, and again when it goes back", async () => {
+    await world.openProjections((core) => [core.inboxProjector, tally(core)], T1);
+    await exec("DELETE FROM inbox");
+    await exec("DELETE FROM tally");
+
+    await world.openProjections((core) => [{ ...core.inboxProjector, version: 2 }, tally(core)], T2);
+
+    expect(await rows("SELECT delivery_id FROM inbox ORDER BY sequence")).toEqual([
+      { delivery_id: "a-2" },
+      { delivery_id: "b-2" },
+    ]);
+    expect(await rows("SELECT COUNT(*) AS count FROM tally")).toEqual([{ count: 0 }]);
+    expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
+      { projector: "inbox", version: 2, rebuilt_at: T2 },
+      { projector: "tally", version: 1, rebuilt_at: T1 },
+    ]);
+
+    await exec("DELETE FROM inbox");
+    await world.openProjections((core) => [core.inboxProjector, tally(core)], T3);
+
+    expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 2 }]);
+    expect(
+      await rows("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
+    ).toEqual([{ projector: "inbox", version: 1, rebuilt_at: T3 }]);
+  });
+
+  it("forgets the version of a projector the code no longer holds, so it is rebuilt when it comes back", async () => {
+    await world.openProjections((core) => [core.inboxProjector, tally(core)], T1);
+
+    await world.openProjections((core) => [core.inboxProjector], T2);
+    expect(await rows("SELECT projector FROM projector_versions")).toEqual([{ projector: "inbox" }]);
+
+    await exec("DELETE FROM tally");
+    await world.openProjections((core) => [core.inboxProjector, tally(core)], T3);
+    expect(await rows("SELECT COUNT(*) AS count FROM tally")).toEqual([{ count: 2 }]);
+    expect(
+      await rows("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'tally'"),
+    ).toEqual([{ projector: "tally", version: 1, rebuilt_at: T3 }]);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])("refuses a version of %d", async (version) => {
+    await expect(world.openProjections((core) => [{ ...core.inboxProjector, version }], T1)).rejects.toThrow(
+      /not a positive integer/,
+    );
+  });
+
+  it("refuses two projectors of one name", async () => {
+    await expect(
+      world.openProjections((core) => [core.inboxProjector, { ...tally(core), name: "inbox" }], T1),
+    ).rejects.toThrow("Two projectors are named inbox");
+  });
+
+  it("throws on a recorded version that does not parse", async () => {
+    await exec("UPDATE projector_versions SET version = 0 WHERE projector = 'inbox'");
+
+    await expect(world.openProjections((core) => [core.inboxProjector], T1)).rejects.toThrow(
+      "The version of projector inbox does not parse",
+    );
+  });
+});
+
+describe("a row the projector did not write", () => {
+  beforeEach(async () => {
+    await sent(send(), "id");
+  });
+
+  it("throws when its mailbox is not its recipient's", async () => {
+    await world.exec(`UPDATE inbox SET mailbox = ?`, [JSON.stringify(["position", LEAD])]);
+
+    await expect(world.inbox(LEADS)).rejects.toThrow("is keyed to another mailbox than its recipient's");
+  });
+
+  it("throws on a state the inbox does not know", async () => {
+    await world.exec("UPDATE inbox SET state = 'read'", []);
+
+    await expect(world.inbox(WORKERS)).rejects.toThrow("An inbox row does not parse");
+  });
+});

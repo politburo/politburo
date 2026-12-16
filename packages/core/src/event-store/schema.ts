@@ -26,6 +26,16 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * log records only its size. The body is its UTF-8, as a BLOB: a TEXT value
  * read through some SQLite bindings stops at an embedded NUL. See
  * `message-body`.
+ *
+ * Step 4 records the version of each query model's projector, and when it was
+ * last rebuilt. Opening a workspace rebuilds a projector whose version differs
+ * from the one recorded here. See `projection`.
+ *
+ * Step 5 is the inbox: one row per delivery, keyed by the log sequence number
+ * of its `DeliveryCreated`, with the mailbox it is in as JSON text (so a
+ * position and a person of the same id never share one) and its state as
+ * text that the reader parses, not a CHECK constraint, so a later state needs
+ * no new step. See `inbox`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -86,6 +96,37 @@ END`,
   body BLOB NOT NULL,
   recorded_at INTEGER NOT NULL
 )`,
+    ],
+  },
+  {
+    step: 4,
+    name: "projector_versions",
+    statements: [
+      `CREATE TABLE projector_versions (
+  projector TEXT PRIMARY KEY,
+  version INTEGER NOT NULL,
+  rebuilt_at INTEGER NOT NULL
+)`,
+    ],
+  },
+  {
+    step: 5,
+    name: "inbox",
+    statements: [
+      `CREATE TABLE inbox (
+  sequence INTEGER PRIMARY KEY,
+  delivery_id TEXT NOT NULL UNIQUE,
+  mailbox TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  body_bytes INTEGER NOT NULL,
+  reference TEXT,
+  created_at INTEGER NOT NULL,
+  state TEXT NOT NULL
+)`,
+      "CREATE INDEX inbox_by_mailbox ON inbox (mailbox, sequence)",
     ],
   },
 ];
