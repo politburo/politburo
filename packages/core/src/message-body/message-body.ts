@@ -35,7 +35,15 @@ const bodyRow = z.object({
     context.issues.push({ code: "custom", input, message: made.error.code });
     return z.NEVER;
   }),
-  body: z.string().refine((body) => measureBody(body).ok, "not a message's body"),
+  // Its UTF-8, as a BLOB, so no binding that reads TEXT as a C string can cut
+  // it short at an embedded NUL. Decoded strictly: bytes that are not UTF-8
+  // are corruption.
+  body: z.instanceof(Uint8Array).transform((bytes, context) => {
+    const decoded = decodeBody(bytes);
+    if (decoded !== undefined && measureBody(decoded).ok) return decoded;
+    context.issues.push({ code: "custom", input: bytes, message: "not a message's body" });
+    return z.NEVER;
+  }),
   recorded_at: z.int().refine((at) => instant(at).ok, "not an instant"),
 });
 
@@ -51,11 +59,16 @@ export async function storeMessageBody(
   tx: StorageTransaction,
   stored: { readonly message: MessageId; readonly body: string; readonly recordedAt: Instant },
 ): Promise<void> {
-  const row = { message_id: stored.message, body: stored.body, recorded_at: stored.recordedAt };
+  const row = {
+    message_id: stored.message,
+    body: new TextEncoder().encode(stored.body),
+    recorded_at: stored.recordedAt,
+  };
   const readable = bodyRow.safeParse(row);
-  if (!readable.success) {
+  // A lone surrogate encodes as U+FFFD, so a body that reads back different is not one.
+  if (!readable.success || readable.data.body !== stored.body) {
     throw new Error(
-      `The body of message ${stored.message} could not be read back:\n${z.prettifyError(readable.error)}`,
+      `The body of message ${stored.message} could not be read back${readable.success ? " unchanged" : `:\n${z.prettifyError(readable.error)}`}`,
     );
   }
   await tx.exec("INSERT INTO message_bodies (message_id, body, recorded_at) VALUES (?, ?, ?)", [
@@ -76,4 +89,13 @@ export async function readMessageBody(tx: StorageTransaction, message: MessageId
     throw new Error(`The body of message ${message} does not parse:\n${z.prettifyError(parsed.error)}`);
   }
   return parsed.data.body;
+}
+
+/** The text of a body's UTF-8, or nothing for bytes that are not UTF-8. */
+function decodeBody(bytes: Uint8Array): string | undefined {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
 }

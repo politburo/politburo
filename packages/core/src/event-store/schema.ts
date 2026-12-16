@@ -23,7 +23,9 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * Step 3 holds the body of every message sent, keyed by the message's id,
  * outside the log so that bodies can be kept for less time than the log and
  * deleted. A send writes it in the transaction that stores the message; the
- * log records only its size. See `message-body`.
+ * log records only its size. The body is its UTF-8, as a BLOB: a TEXT value
+ * read through some SQLite bindings stops at an embedded NUL. See
+ * `message-body`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -81,7 +83,7 @@ END`,
     statements: [
       `CREATE TABLE message_bodies (
   message_id TEXT PRIMARY KEY,
-  body TEXT NOT NULL,
+  body BLOB NOT NULL,
   recorded_at INTEGER NOT NULL
 )`,
     ],

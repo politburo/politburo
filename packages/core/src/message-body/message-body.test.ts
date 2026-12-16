@@ -71,7 +71,7 @@ describe("the bodies table", () => {
     await world.inTransaction((_core, tx) =>
       tx.exec("INSERT INTO message_bodies (message_id, body, recorded_at) VALUES (?, ?, ?)", [
         MESSAGE,
-        "hello",
+        new TextEncoder().encode("hello"),
         5_000.5,
       ]),
     );
@@ -79,15 +79,22 @@ describe("the bodies table", () => {
     await expect(world.body(MESSAGE)).rejects.toThrow(/The body of message message-1 does not parse/);
   });
 
-  it("throws when a stored row does not parse: here a body stored as bytes, not text", async () => {
+  it.each([
+    ["stored as text, not its UTF-8", "hi"],
+    ["bytes that are not UTF-8", new Uint8Array([0x68, 0xff])],
+    ["an encoded lone surrogate", new Uint8Array([0xed, 0xa0, 0x80])],
+  ])("throws when a stored row's body does not parse: %s", async (_name, body) => {
     await world.inTransaction((_core, tx) =>
-      tx.exec("INSERT INTO message_bodies (message_id, body, recorded_at) VALUES (?, ?, ?)", [
-        MESSAGE,
-        new Uint8Array([104, 105]),
-        AT,
-      ]),
+      tx.exec("INSERT INTO message_bodies (message_id, body, recorded_at) VALUES (?, ?, ?)", [MESSAGE, body, AT]),
     );
 
     await expect(world.body(MESSAGE)).rejects.toThrow(/The body of message message-1 does not parse/);
+  });
+
+  it("reads a stored body that starts with a byte order mark, keeping the mark", async () => {
+    const body = "\uFEFFhello";
+    await world.inTransaction((_core, tx) => storeMessageBody(tx, { message: MESSAGE, body, recordedAt: AT }));
+
+    expect(await world.body(MESSAGE)).toBe(body);
   });
 });

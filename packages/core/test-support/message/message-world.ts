@@ -102,7 +102,10 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
     loadDelivery: (id) =>
       call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.Delivery, id))),
     body: (id) => call((loaded, { storage }) => storage.transaction((tx) => loaded.readMessageBody(tx, id))),
-    bodies: () => query("SELECT message_id, body, recorded_at FROM message_bodies ORDER BY message_id"),
+    bodies: async () =>
+      (await query("SELECT message_id, body, recorded_at FROM message_bodies ORDER BY message_id")).map((row) =>
+        Object.fromEntries(Object.entries(row).map(([column, value]) => [column, asText(value)])),
+      ),
     outcomes: () => query("SELECT command_id, command_name, outcome FROM command_outcomes ORDER BY command_id"),
     notices: () => harness.host.notify.sent,
     inTransaction: (work) => call((loaded, { storage }) => storage.transaction((tx) => work(loaded, tx))),
@@ -126,7 +129,8 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
           for (const { name } of tables) {
             if (typeof name !== "string") throw new Error("A table without a name");
             for (const row of await tx.query(`SELECT * FROM "${name.replaceAll('"', '""')}"`, [])) {
-              values.push(...Object.values(row));
+              // A body is stored as its UTF-8, so bytes are searched as the text they hold.
+              values.push(...Object.values(row).map(asText));
             }
           }
           return values;
@@ -225,4 +229,9 @@ export function bound(position: string, generation: number): SessionBound {
     commandId: command(`report-${position}-${generation}`),
     payload: { generation, enrolmentCode: made(enrolmentCodeId(`code-${position}-${generation}`)), charterVersion: 1 },
   };
+}
+
+/** Bytes read as the UTF-8 text they hold, and any other value as it is. */
+function asText(value: SqlValue): SqlValue {
+  return value instanceof Uint8Array ? new TextDecoder().decode(value) : value;
 }
