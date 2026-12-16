@@ -1,15 +1,18 @@
-import type { Delivery } from "../../src/delivery/delivery.ts";
-import type { DeliveryId } from "../../src/delivery-id/delivery-id.ts";
+import type { Delivery, DeliveryCreated } from "../../src/delivery/delivery.ts";
+import { type DeliveryId, deliveryId } from "../../src/delivery-id/delivery-id.ts";
 import { enrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent, StoredEvent } from "../../src/event/event.ts";
 import { grantSet } from "../../src/grant-set/grant-set.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
+import type { InboxPage, Mailbox } from "../../src/inbox/inbox.ts";
 import type { Message, SendError, SendMessage } from "../../src/message/message.ts";
 import type { SentMessage } from "../../src/message/message-handlers.ts";
-import type { MessageId } from "../../src/message-id/message-id.ts";
+import { type MessageId, messageId } from "../../src/message-id/message-id.ts";
+import type { MessageRecipient } from "../../src/message-party/message-party.ts";
 import type { Loaded } from "../../src/model/model.ts";
 import type { PositionCreated, SessionBound } from "../../src/position/position.ts";
 import { type PositionId, positionId } from "../../src/position-id/position-id.ts";
+import type { Projector } from "../../src/projection/projection.ts";
 import type { Result } from "../../src/result/result.ts";
 import type { SqlValue, StorageTransaction } from "../../src/storage/storage.ts";
 import { instant } from "../../src/time/time.ts";
@@ -22,7 +25,7 @@ import {
   type TopologyName,
   topologyName,
 } from "../../src/topology-document/topology-names.ts";
-import type { FakeHostParts } from "../fake-host.ts";
+import type { FakeHost, FakeHostParts } from "../fake-host.ts";
 import { createHarness } from "../harness.ts";
 import { command, GIVEN_AT, made } from "../topology/topology-world.ts";
 
@@ -47,6 +50,21 @@ export interface MessageWorld {
   body(id: MessageId): Promise<string | undefined>;
   /** Every row of the bodies table, behind the core's back. */
   bodies(): Promise<readonly Readonly<Record<string, SqlValue>>[]>;
+  /** One read of a mailbox through the core's own query: from the start and a full page unless told otherwise. */
+  inbox(mailbox: Mailbox, page?: { readonly after?: number; readonly limit?: number }): Promise<InboxPage>;
+  /** Runs one statement behind the core's back. */
+  exec(sql: string, params?: readonly SqlValue[]): Promise<void>;
+  /** Every row a query returns, behind the core's back. */
+  query(sql: string, params?: readonly SqlValue[]): Promise<readonly Readonly<Record<string, SqlValue>>[]>;
+  /**
+   * Opens the projections with the projectors `choose` picks from the core as
+   * this call loaded it, as code holding those projectors would. Unlike every
+   * other call, this one does not first open the workspace with the core's own
+   * projectors, which would rebuild any whose version the test changed.
+   */
+  openProjections(choose: (core: Core) => readonly Projector[], at: StoredEvent["recordedAt"]): Promise<void>;
+  /** Runs `work` with the core as this call loaded it and the host, without opening the workspace first. */
+  unopened<T>(work: (core: Core, host: FakeHost) => Promise<T>): Promise<T>;
   /** Every stored command outcome, behind the core's back. */
   outcomes(): Promise<readonly Readonly<Record<string, SqlValue>>[]>;
   /** The positions the host's notify was told have mail, in the order told. */
@@ -67,13 +85,16 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
 
   function call<T>(run: (loaded: Core, host: Parameters<Core["sendMessage"]>[0]) => Promise<T>): Promise<T> {
     return harness.call(core, async (loaded, host) => {
-      await loaded.openEventStore(host.storage, { at: GIVEN_AT });
+      await loaded.openWorkspace(host.storage, { at: GIVEN_AT });
       return run(loaded, host);
     });
   }
 
-  function query(sql: string): Promise<readonly Readonly<Record<string, SqlValue>>[]> {
-    return call((_loaded, { storage }) => storage.transaction((tx) => tx.query(sql, [])));
+  function query(
+    sql: string,
+    params: readonly SqlValue[] = [],
+  ): Promise<readonly Readonly<Record<string, SqlValue>>[]> {
+    return call((_loaded, { storage }) => storage.transaction((tx) => tx.query(sql, params)));
   }
 
   async function record(events: readonly NewEvent[], recordedAt: StoredEvent["recordedAt"]): Promise<void> {
@@ -106,6 +127,17 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
       (await query("SELECT message_id, body, recorded_at FROM message_bodies ORDER BY message_id")).map((row) =>
         Object.fromEntries(Object.entries(row).map(([column, value]) => [column, asText(value)])),
       ),
+    inbox: (mailbox, page = {}) =>
+      call((loaded, { storage }) =>
+        storage.transaction((tx) =>
+          loaded.readInbox(tx, { mailbox, after: page.after ?? 0, limit: page.limit ?? loaded.INBOX_PAGE_MAX }),
+        ),
+      ),
+    exec: (sql, params = []) => call((_loaded, { storage }) => storage.transaction((tx) => tx.exec(sql, params))),
+    query,
+    openProjections: (choose, at) =>
+      harness.call(core, (loaded, host) => loaded.openProjections(host.storage, { projectors: choose(loaded), at })),
+    unopened: (work) => harness.call(core, work),
     outcomes: () => query("SELECT command_id, command_name, outcome FROM command_outcomes ORDER BY command_id"),
     notices: () => harness.host.notify.sent,
     inTransaction: (work) => call((loaded, { storage }) => storage.transaction((tx) => work(loaded, tx))),
@@ -229,6 +261,45 @@ export function bound(position: string, generation: number): SessionBound {
     commandId: command(`report-${position}-${generation}`),
     payload: { generation, enrolmentCode: made(enrolmentCodeId(`code-${position}-${generation}`)), charterVersion: 1 },
   };
+}
+
+/**
+ * The DeliveryCreated a send would have recorded for `delivery`, to
+ * `recipient`, from the lead directing it: what a world gives when it needs
+ * deliveries in the log without sending each.
+ */
+export function deliveryCreated(
+  delivery: string,
+  recipient: MessageRecipient,
+  message = `message-${delivery}`,
+): DeliveryCreated {
+  return {
+    type: "DeliveryCreated",
+    v: 1,
+    stream: { kind: "delivery", id: delivery },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(5_000)),
+    commandId: command(`send-${message}`),
+    payload: {
+      message: made(messageId(message)),
+      recipient,
+      sender: { kind: "position", position: LEAD, generation: 1 },
+      kind: "direct",
+      stamp: {
+        actedAs: "position",
+        topology: BUILD,
+        topologyVersion: 1,
+        membership: { role: made(roleName("lead")), team: made(parseTeamPath("payments")) },
+        grantKind: "direct",
+      },
+      bodyBytes: 12,
+    },
+  };
+}
+
+/** A delivery's id, for a test. */
+export function delivery(id: string): DeliveryId {
+  return made(deliveryId(id));
 }
 
 /** Bytes read as the UTF-8 text they hold, as the body's reader reads them, and any other value as it is. */

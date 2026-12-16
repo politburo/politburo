@@ -1,0 +1,233 @@
+import { z } from "zod";
+import { Delivery, type DeliveryCreated, type DeliveryEvent } from "../delivery/delivery.ts";
+import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
+import type { StoredEvent } from "../event/event.ts";
+import { jsonText } from "../json/json-text.ts";
+import { MESSAGE_BODY_MAX_BYTES } from "../message-body/message-body.ts";
+import { type MessageId, messageId } from "../message-id/message-id.ts";
+import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
+import {
+  type MessageRecipient,
+  type MessageSender,
+  storedMessageRecipient,
+  storedMessageSender,
+} from "../message-party/message-party.ts";
+import { storedMessageReference } from "../message-reference/message-reference.ts";
+import type { EventBody } from "../model/model.ts";
+import type { PositionId } from "../position-id/position-id.ts";
+import type { Projector } from "../projection/projection.ts";
+import type { Result } from "../result/result.ts";
+import type { SqlValue, StorageRow, StorageTransaction } from "../storage/storage.ts";
+import { type Instant, instant } from "../time/time.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
+
+// The inbox: every mailbox's deliveries, in the order they were created. A
+// mailbox is a query model, not a model: the set of one recipient's
+// deliveries, built from delivery streams alone. No decision reads it; an
+// operation may, to find which delivery streams a command should name.
+
+/** The most deliveries one read of the inbox returns. */
+export const INBOX_PAGE_MAX = 100;
+
+/** One recipient's mailbox: a position's, or a person's across every role they received mail under. */
+export type Mailbox =
+  | { readonly kind: "position"; readonly position: PositionId }
+  | { readonly kind: "person"; readonly person: string };
+
+/**
+ * Where a delivery is in its lifecycle, as its events report it. Only
+ * `created` so far: handing over and the acks add values, each with the event
+ * that reports it.
+ */
+export type InboxState = "created";
+
+/** One delivery as its recipient's mailbox shows it. The body and the authority stamp are fetched, not listed. */
+export type InboxEntry = {
+  /** The log sequence number of the delivery's `DeliveryCreated`: a read after it returns the deliveries that follow. */
+  readonly cursor: number;
+  readonly delivery: DeliveryId;
+  readonly message: MessageId;
+  /** The mailbox's owner, with the role a person received it under. */
+  readonly recipient: MessageRecipient;
+  readonly sender: MessageSender;
+  readonly kind: MessageKind;
+  readonly bodyBytes: number;
+  readonly reference?: string;
+  /** When the delivery was created: when its message was stored. */
+  readonly createdAt: Instant;
+  readonly state: InboxState;
+};
+
+/**
+ * One read of a mailbox: its deliveries after the cursor given, in order, and
+ * the cursor to read the next page from. `next` is the cursor of the last
+ * entry, or the cursor given when there is none.
+ */
+export type InboxPage = { readonly entries: readonly InboxEntry[]; readonly next: number };
+
+/**
+ * Keeps the `inbox` table: one row per delivery, keyed by the log sequence
+ * number of its `DeliveryCreated`, with its mailbox and its state.
+ */
+export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
+  name: "inbox",
+  version: 1,
+  source: Delivery,
+  tables: ["inbox"],
+  async project(tx, event) {
+    switch (event.type) {
+      case "DeliveryCreated":
+        await insertEntry(tx, event);
+        return;
+      default:
+        return unreachable(event.type);
+    }
+  },
+};
+
+/**
+ * The deliveries in `mailbox` after `after`, in the order of their
+ * `DeliveryCreated` sequence numbers, whatever their state, at most `limit`.
+ * Start at 0, then pass the page's `next`: an old cursor returns the same
+ * deliveries in the same order, with their states as they are now.
+ *
+ * Throws when `after` is not an integer of zero or more, or `limit` is not an
+ * integer from 1 to {@link INBOX_PAGE_MAX}: the operation that reads the
+ * inbox parses what its caller asked for first. Throws on a row that does not
+ * parse: only the inbox's projector writes the table.
+ */
+export async function readInbox(
+  tx: StorageTransaction,
+  read: { readonly mailbox: Mailbox; readonly after: number; readonly limit: number },
+): Promise<InboxPage> {
+  const { mailbox, after, limit } = read;
+  if (!Number.isSafeInteger(after) || after < 0) throw new RangeError(`Inbox cursor out of range: after ${after}`);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > INBOX_PAGE_MAX) {
+    throw new RangeError(`Inbox limit out of range: ${limit}, not 1 to ${INBOX_PAGE_MAX}`);
+  }
+  const rows = await tx.query(
+    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND sequence > ? ORDER BY sequence LIMIT ?`,
+    [mailboxKey(mailbox), after, limit],
+  );
+  const entries = rows.map(parseRow);
+  return { entries, next: entries.at(-1)?.cursor ?? after };
+}
+
+const COLUMNS = [
+  "sequence",
+  "delivery_id",
+  "mailbox",
+  "message_id",
+  "recipient",
+  "sender",
+  "kind",
+  "body_bytes",
+  "reference",
+  "created_at",
+  "state",
+] as const;
+
+type Column = (typeof COLUMNS)[number];
+
+// JSON, so no choice of separator can make two mailboxes share a key, a
+// position and a person of the same id never do, and a person's id holding a
+// NUL is escaped rather than cut short by a binding that stops at one.
+function mailboxKey(mailbox: Mailbox): string {
+  switch (mailbox.kind) {
+    case "position":
+      return JSON.stringify([mailbox.kind, mailbox.position]);
+    case "person":
+      return JSON.stringify([mailbox.kind, mailbox.person]);
+    default:
+      return unreachable(mailbox);
+  }
+}
+
+function mailboxOf(recipient: MessageRecipient): Mailbox {
+  switch (recipient.kind) {
+    case "position":
+      return { kind: "position", position: recipient.position };
+    case "person":
+      return { kind: "person", person: recipient.person };
+    default:
+      return unreachable(recipient);
+  }
+}
+
+async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBody<DeliveryCreated>): Promise<void> {
+  const { payload } = event;
+  const row: Readonly<Record<Column, SqlValue>> = {
+    sequence: event.sequence,
+    delivery_id: event.stream.id,
+    mailbox: mailboxKey(mailboxOf(payload.recipient)),
+    message_id: payload.message,
+    recipient: JSON.stringify(payload.recipient),
+    sender: JSON.stringify(payload.sender),
+    kind: payload.kind,
+    body_bytes: payload.bodyBytes,
+    reference: payload.reference ?? null,
+    created_at: event.occurredAt,
+    state: "created",
+  };
+  // Through the reader's parser first, so no row is written that could not be read.
+  parseRow(row);
+  await tx.exec(
+    `INSERT INTO inbox (${COLUMNS.join(", ")}) VALUES (${COLUMNS.map(() => "?").join(", ")})`,
+    COLUMNS.map((column) => row[column]),
+  );
+}
+
+function branded<T>(make: (text: string) => Result<T, { readonly code: string }>): z.ZodType<T, string> {
+  return z.string().transform((input, context) => {
+    const made = make(input);
+    if (made.ok) return made.value;
+    context.issues.push({ code: "custom", input, message: made.error.code });
+    return z.NEVER;
+  });
+}
+
+// A text column, not a CHECK constraint, so a later state needs no new schema step.
+const storedState: z.ZodType<InboxState> = z.enum(["created"]);
+
+const inboxRow = z.object({
+  sequence: z.int().min(1),
+  delivery_id: branded(deliveryId),
+  mailbox: z.string(),
+  message_id: branded(messageId),
+  recipient: jsonText.pipe(storedMessageRecipient),
+  sender: jsonText.pipe(storedMessageSender),
+  kind: storedMessageKind,
+  body_bytes: z.int().min(0).max(MESSAGE_BODY_MAX_BYTES),
+  reference: z.union([z.null(), storedMessageReference]),
+  created_at: z.number().transform((milliseconds, context) => {
+    const made = instant(milliseconds);
+    if (made.ok) return made.value;
+    context.issues.push({ code: "custom", input: milliseconds, message: made.error.code });
+    return z.NEVER;
+  }),
+  state: storedState,
+});
+
+function parseRow(row: StorageRow): InboxEntry {
+  const parsed = inboxRow.safeParse(row);
+  if (!parsed.success) throw new Error(`An inbox row does not parse:\n${z.prettifyError(parsed.error)}`);
+  const columns = parsed.data;
+  // The key is derived from the recipient, so a row whose two disagree is corrupt.
+  if (columns.mailbox !== mailboxKey(mailboxOf(columns.recipient))) {
+    throw new Error(
+      `The inbox row of delivery ${columns.delivery_id} is keyed to another mailbox than its recipient's`,
+    );
+  }
+  return {
+    cursor: columns.sequence,
+    delivery: columns.delivery_id,
+    message: columns.message_id,
+    recipient: columns.recipient,
+    sender: columns.sender,
+    kind: columns.kind,
+    bodyBytes: columns.body_bytes,
+    ...(columns.reference === null ? {} : { reference: columns.reference }),
+    createdAt: columns.created_at,
+    state: columns.state,
+  };
+}
