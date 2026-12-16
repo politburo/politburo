@@ -317,6 +317,7 @@ describe("the reference of a message", () => {
     ["a bracket in a host that is not an IP literal", "https://exa[mple.com/issues"],
     ["text after an IP literal host", "https://[::1]evil/x"],
     ["a port that is not digits", "https://[::1]:abc"],
+    ["a named host's port that is not digits", "https://example.com:8080abc"],
   ])("is refused when it is not a URI: %s", async (_case, reference) => {
     const result = await world.send(send({ reference }), sendingAt(5_000));
 
