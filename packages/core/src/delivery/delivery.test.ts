@@ -12,6 +12,7 @@ import { RoleBindings, type RoleBindingsEvent } from "../role-bindings/role-bind
 import { instant } from "../time/time.ts";
 import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
 import {
+  type AckProcessing,
   type AckReceipt,
   type CreateDelivery,
   Delivery,
@@ -19,6 +20,7 @@ import {
   type DeliveryEvent,
   type HandOverDelivery,
   type HandoverRoute,
+  type ProcessingOutcome,
 } from "./delivery.ts";
 
 // Given a delivery's events, when CreateDelivery, HandOverDelivery or an ack,
@@ -524,6 +526,188 @@ describe("the delivery's fold over receipts", () => {
   ])("throws on a receipt with %s", (_name, creation, receipt) => {
     expect(() => deliveryOf(creation, handedOverIn(), receipt)).toThrow(
       "ReceiptAcked by a session of another kind than its delivery's recipient, in delivery/delivery-1 at stream version 3",
+    );
+  });
+});
+
+/** The worker's processing ack in `generation`, with `outcome`. */
+function workerProcessed(generation: number, outcome: ProcessingOutcome = "finished"): DeliveryEvent {
+  return {
+    type: "ProcessingAcked",
+    v: 1,
+    stream: { kind: "delivery", id: DELIVERY },
+    assertedBy: { kind: "position", id: WORKER },
+    occurredAt: made(instant(8_000)),
+    commandId: command(`processing-${generation}`),
+    payload: { outcome, generation },
+  };
+}
+
+function ackProcessing(overrides: Partial<AckProcessing> = {}): AckProcessing {
+  return { ...ackReceipt({ commandId: command("processing") }), outcome: "finished", ...overrides };
+}
+
+/** The worker's delivery, handed over to and receipt acked by its current session, generation 2. */
+const ACKED_BY_WORKER: readonly DeliveryEvent[] = [createdEvent(TO_WORKER), handedOverIn(2), workerReceipt(2)];
+
+describe("acking processing", () => {
+  it.each<ProcessingOutcome>(["finished", "declined", "blocked"])(
+    "records ProcessingAcked with the outcome %s and the session's generation, asserted by the position",
+    (outcome) => {
+      const decided = deliveryOf(...ACKED_BY_WORKER).ackProcessing(ackProcessing({ outcome }), WORKER_READING, CONTEXT);
+
+      expect(decided).toEqual({
+        ok: true,
+        value: [
+          {
+            type: "ProcessingAcked",
+            v: 1,
+            stream: { kind: "delivery", id: "delivery-1" },
+            assertedBy: { kind: "position", id: "position-2" },
+            occurredAt: 5_000,
+            commandId: "processing",
+            payload: { outcome, generation: 2 },
+          },
+        ],
+      });
+    },
+  );
+
+  it("records a person's processing ack after their receipt, with no generation", () => {
+    const decided = deliveryOf(createdEvent(), handedOverIn(), ADA_RECEIPT).ackProcessing(
+      ackProcessing({ caller: ADA, outcome: "blocked" }),
+      ADA_READING,
+      CONTEXT,
+    );
+
+    expect(decided).toMatchObject({
+      ok: true,
+      value: [{ type: "ProcessingAcked", assertedBy: { kind: "person", id: "ada" }, payload: { outcome: "blocked" } }],
+    });
+    if (!decided.ok || decided.value[0] === undefined) throw new Error("Expected a processing ack");
+    expect(Object.hasOwn(decided.value[0].payload, "generation")).toBe(false);
+  });
+
+  it.each([
+    ["created", [createdEvent(TO_WORKER)]],
+    ["handed over", [createdEvent(TO_WORKER), handedOverIn(2)]],
+    ["receipt acked by an earlier session", [createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1)]],
+  ])("refuses a delivery %s as delivery_receipt_not_acked", (_name, events: readonly DeliveryEvent[]) => {
+    expect(deliveryOf(...events).ackProcessing(ackProcessing(), WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_receipt_not_acked" },
+    });
+  });
+
+  it("refuses a person's delivery with no receipt as delivery_receipt_not_acked", () => {
+    expect(
+      deliveryOf(createdEvent(), handedOverIn()).ackProcessing(ackProcessing({ caller: ADA }), ADA_READING, CONTEXT),
+    ).toEqual({ ok: false, error: { code: "delivery_receipt_not_acked" } });
+  });
+
+  it.each<ProcessingOutcome>(["finished", "declined", "blocked"])(
+    "ends the delivery at %s: every ack after it is delivery_processing_already_acked",
+    (outcome) => {
+      const processed = deliveryOf(...ACKED_BY_WORKER, workerProcessed(2, outcome));
+
+      expect(processed.ackProcessing(ackProcessing({ outcome }), WORKER_READING, CONTEXT)).toEqual({
+        ok: false,
+        error: { code: "delivery_processing_already_acked" },
+      });
+      expect(processed.ackProcessing(ackProcessing({ outcome: "declined" }), WORKER_READING, CONTEXT)).toEqual({
+        ok: false,
+        error: { code: "delivery_processing_already_acked" },
+      });
+      expect(processed.ackReceipt(ackReceipt(), WORKER_READING, CONTEXT)).toEqual({
+        ok: false,
+        error: { code: "delivery_processing_already_acked" },
+      });
+    },
+  );
+
+  it("refuses a later session's receipt on a delivery an earlier session processed", () => {
+    const processed = deliveryOf(createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1), workerProcessed(1));
+
+    expect(processed.ackReceipt(ackReceipt(), WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_processing_already_acked" },
+    });
+  });
+
+  it.each([
+    ["never created", deliveryOf()],
+    ["to another position", deliveryOf(createdEvent({ kind: "position", position: LEAD }), handedOverIn(2))],
+  ])("refuses a delivery %s as delivery_unknown", (_name, delivery) => {
+    expect(delivery.ackProcessing(ackProcessing(), WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_unknown" },
+    });
+  });
+
+  it("refuses the earlier session whose receipt is current as mailbox_session_not_current, once a later one is bound", () => {
+    const earlier = ackProcessing({ caller: { ...WORKER_NOW, generation: 1 } });
+    const acked = deliveryOf(createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1));
+
+    expect(acked.ackProcessing(earlier, WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "mailbox_session_not_current" },
+    });
+  });
+
+  it("throws when it would record an outcome its own schema refuses", () => {
+    // A caller outside the compiler's reach could name any outcome at all.
+    const outcome = JSON.parse('"abandoned"');
+
+    expect(() =>
+      deliveryOf(...ACKED_BY_WORKER).ackProcessing(ackProcessing({ outcome }), WORKER_READING, CONTEXT),
+    ).toThrow(/ProcessingAcked was decided with a payload its own schema refuses/);
+  });
+});
+
+describe("the delivery's fold over processing acks", () => {
+  it("is processing acked, with the outcome, and a handover after it leaves it so", () => {
+    const processed = { status: "processing_acked", ...createdEvent(TO_WORKER).payload, outcome: "declined" };
+
+    expect(deliveryOf(...ACKED_BY_WORKER, workerProcessed(2, "declined")).state).toEqual(processed);
+    expect(deliveryOf(...ACKED_BY_WORKER, workerProcessed(2, "declined"), handedOverIn(3)).state).toEqual(processed);
+  });
+
+  it.each([
+    ["absent", []],
+    ["created", [createdEvent(TO_WORKER)]],
+    ["handed_over", [createdEvent(TO_WORKER), handedOverIn(2)]],
+    ["processing_acked", [...ACKED_BY_WORKER, workerProcessed(2)]],
+  ])("throws on a processing ack of a delivery %s", (status, before: readonly DeliveryEvent[]) => {
+    expect(() => deliveryOf(...before, workerProcessed(2))).toThrow(
+      `ProcessingAcked cannot follow a delivery that is ${status}, in delivery/delivery-1 at stream version ${before.length + 1}`,
+    );
+  });
+
+  it("throws on a processing ack from another session than the receipt's", () => {
+    expect(() => deliveryOf(...ACKED_BY_WORKER, workerProcessed(3))).toThrow(
+      "ProcessingAcked from another session than the receipt's, in delivery/delivery-1 at stream version 4",
+    );
+  });
+
+  it("throws on a receipt after a processing ack", () => {
+    expect(() => deliveryOf(...ACKED_BY_WORKER, workerProcessed(2), workerReceipt(3))).toThrow(
+      "ReceiptAcked cannot follow a delivery that is processing_acked, in delivery/delivery-1 at stream version 5",
+    );
+  });
+
+  it("throws on a processing ack with no generation on a position's delivery", () => {
+    const personal: DeliveryEvent = {
+      type: "ProcessingAcked",
+      v: 1,
+      stream: { kind: "delivery", id: DELIVERY },
+      assertedBy: { kind: "person", id: "ada" },
+      occurredAt: made(instant(8_000)),
+      commandId: command("processing-ada"),
+      payload: { outcome: "finished" },
+    };
+
+    expect(() => deliveryOf(...ACKED_BY_WORKER, personal)).toThrow(
+      "ProcessingAcked by a session of another kind than its delivery's recipient",
     );
   });
 });

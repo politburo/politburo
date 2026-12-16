@@ -12,7 +12,7 @@ import {
   WORKER,
 } from "../../test-support/message/message-world.ts";
 import { command, firstOwnerBound } from "../../test-support/topology/topology-world.ts";
-import type { AckReceipt } from "../delivery/delivery.ts";
+import type { AckProcessing, AckReceipt } from "../delivery/delivery.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { InboxState } from "../inbox/inbox.ts";
 import type { MailboxCaller } from "../mailbox-caller/mailbox-caller.ts";
@@ -74,6 +74,10 @@ function receipt(overrides: Partial<AckReceipt> = {}): AckReceipt {
     caller: THE_WORKER,
     ...overrides,
   };
+}
+
+function processing(overrides: Partial<AckProcessing> = {}): AckProcessing {
+  return { ...receipt({ commandId: command("processing") }), outcome: "finished", ...overrides };
 }
 
 /** The acks in the log, as which delivery, by whom, by which command, with what. */
@@ -267,5 +271,163 @@ describe("a retried receipt", () => {
     await expect(world.ackReceipt(receipt({ caller: THE_LEAD }), sendingAt(8_000))).rejects.toThrow(
       /sent again by position position-1 in generation 1$/,
     );
+  });
+});
+
+describe("acking processing", () => {
+  beforeEach(async () => {
+    await sent();
+    await fetched(THE_WORKER);
+  });
+
+  it("records ProcessingAcked with the outcome after the session's receipt, and the inbox shows it", async () => {
+    await world.ackReceipt(receipt(), sendingAt(7_000));
+
+    expect(await world.ackProcessing(processing({ outcome: "declined" }), sendingAt(8_000))).toEqual({
+      ok: true,
+      value: undefined,
+    });
+
+    expect((await acks()).at(-1)).toEqual({
+      type: "ProcessingAcked",
+      stream: { kind: "delivery", id: "id-2" },
+      assertedBy: { kind: "position", id: WORKER },
+      commandId: "processing",
+      payload: { outcome: "declined", generation: 1 },
+    });
+    expect(await stateOf(THE_WORKER)).toEqual(["processing_acked"]);
+  });
+
+  it("refuses a processing ack with no receipt as delivery_receipt_not_acked, appending nothing", async () => {
+    const log = await world.log();
+
+    expect(await world.ackProcessing(processing(), sendingAt(8_000))).toEqual({
+      ok: false,
+      error: { code: "delivery_receipt_not_acked" },
+    });
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("refuses a processing ack under the next binding generation than the receipt's as delivery_receipt_not_acked", async () => {
+    await world.ackReceipt(receipt(), sendingAt(7_000));
+    await world.given(bound(WORKER, 2));
+    const next: MailboxCaller = { ...THE_WORKER, generation: 2 };
+
+    expect(await world.ackProcessing(processing({ caller: next }), sendingAt(8_000))).toEqual({
+      ok: false,
+      error: { code: "delivery_receipt_not_acked" },
+    });
+    expect(await world.ackReceipt(receipt({ commandId: command("next"), caller: next }), sendingAt(9_000))).toEqual({
+      ok: true,
+      value: undefined,
+    });
+    expect(
+      await world.ackProcessing(processing({ commandId: command("next-processing"), caller: next }), sendingAt(10_000)),
+    ).toEqual({ ok: true, value: undefined });
+    expect((await acks()).map((each) => [each.type, each.payload])).toEqual([
+      ["ReceiptAcked", { generation: 1 }],
+      ["ReceiptAcked", { generation: 2 }],
+      ["ProcessingAcked", { outcome: "finished", generation: 2 }],
+    ]);
+  });
+
+  it("refuses every ack after the processing ack as delivery_processing_already_acked", async () => {
+    await world.ackReceipt(receipt(), sendingAt(7_000));
+    await world.ackProcessing(processing({ outcome: "blocked" }), sendingAt(8_000));
+    await world.given(bound(WORKER, 2));
+    const next: MailboxCaller = { ...THE_WORKER, generation: 2 };
+
+    expect(
+      await world.ackProcessing(processing({ commandId: command("again"), caller: next }), sendingAt(9_000)),
+    ).toEqual({ ok: false, error: { code: "delivery_processing_already_acked" } });
+    expect(await world.ackReceipt(receipt({ commandId: command("late"), caller: next }), sendingAt(9_000))).toEqual({
+      ok: false,
+      error: { code: "delivery_processing_already_acked" },
+    });
+    expect(await acks()).toHaveLength(2);
+  });
+
+  it("leaves the inbox's row processed when the delivery is handed over again", async () => {
+    await world.ackReceipt(receipt(), sendingAt(7_000));
+    await world.ackProcessing(processing(), sendingAt(8_000));
+
+    await world.receive({ topology: BUILD, caller: THE_WORKER, after: 0 }, sendingAt(9_000, "receive"));
+
+    expect((await world.log()).at(-1)?.type).toBe("DeliveryHandedOver");
+    expect(await stateOf(THE_WORKER)).toEqual(["processing_acked"]);
+  });
+
+  it.each([
+    ["another position", "id-2", THE_LEAD],
+    ["anyone, when there is no such delivery", "id-9", THE_WORKER],
+  ])("refuses %s as delivery_unknown, appending nothing", async (_name, id, caller) => {
+    await world.ackReceipt(receipt(), sendingAt(7_000));
+    const log = await world.log();
+
+    expect(await world.ackProcessing(processing({ delivery: delivery(id), caller }), sendingAt(8_000))).toEqual({
+      ok: false,
+      error: { code: "delivery_unknown" },
+    });
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("returns what the first call did on a retry, and throws on a retry with another outcome", async () => {
+    await world.ackReceipt(receipt(), sendingAt(7_000));
+    await world.ackProcessing(processing(), sendingAt(8_000));
+    const log = await world.log();
+
+    expect(await world.ackProcessing(processing(), sendingAt(9_000))).toEqual({ ok: true, value: undefined });
+    expect(await world.log()).toEqual(log);
+    await expect(world.ackProcessing(processing({ outcome: "blocked" }), sendingAt(9_000))).rejects.toThrow(
+      "Command id processing was handled for another ack, and sent again by position position-2 in generation 1",
+    );
+  });
+
+  it.each<[string, Partial<AckProcessing>]>([
+    ["another outcome", { outcome: "declined" }],
+    ["another caller", { caller: THE_LEAD }],
+  ])("throws on a refusal's command id sent again with %s", async (_name, overrides: Partial<AckProcessing>) => {
+    await world.ackProcessing(processing(), sendingAt(8_000));
+
+    await expect(world.ackProcessing(processing(overrides), sendingAt(9_000))).rejects.toThrow(
+      "Command id processing was handled for another ack",
+    );
+  });
+
+  it("throws on a receipt's command id sent again as a processing ack", async () => {
+    await world.ackReceipt(receipt(), sendingAt(7_000));
+
+    await expect(world.ackProcessing(processing({ commandId: command("receipt") }), sendingAt(8_000))).rejects.toThrow(
+      "Command id receipt was used for AckReceipt and again for AckProcessing",
+    );
+  });
+});
+
+describe("a person's processing ack", () => {
+  beforeEach(async () => {
+    await sent(send(TO_OWNERS));
+    await fetched(ADA);
+  });
+
+  it("needs the person's receipt, and records the outcome asserted by the person", async () => {
+    expect(await world.ackProcessing(processing({ caller: ADA }), sendingAt(7_000))).toEqual({
+      ok: false,
+      error: { code: "delivery_receipt_not_acked" },
+    });
+
+    await world.ackReceipt(receipt({ caller: ADA }), sendingAt(8_000));
+
+    expect(
+      await world.ackProcessing(
+        processing({ commandId: command("after"), caller: ADA, outcome: "blocked" }),
+        sendingAt(9_000),
+      ),
+    ).toEqual({ ok: true, value: undefined });
+    expect((await acks()).at(-1)).toMatchObject({
+      type: "ProcessingAcked",
+      assertedBy: { kind: "person", id: "ada" },
+      payload: { outcome: "blocked" },
+    });
+    expect(await stateOf(ADA)).toEqual(["processing_acked"]);
   });
 });

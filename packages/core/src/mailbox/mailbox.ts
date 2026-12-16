@@ -1,12 +1,16 @@
 import { z } from "zod";
 import type { AuthorityStamp } from "../authority/authority.ts";
 import {
+  type AckProcessing,
   type AckReceipt,
   asserter,
   Delivery,
   type HandOverDelivery,
   type HandOverError,
   type HandoverRoute,
+  PROCESSING_OUTCOMES,
+  type ProcessingAckError,
+  type ProcessingOutcome,
   type ReceiptAckError,
   sessionOf,
 } from "../delivery/delivery.ts";
@@ -117,15 +121,26 @@ const handOverHandler: Handler<HandOverDelivery, HandOverError> = {
 };
 
 /**
- * What an ack was judged for: who acked which delivery. A refusal is stored
- * with it, so a retry of the command is checked against the caller and the
- * delivery it carries, as an ack recorded is through its event. Neither is
- * secret.
+ * What an ack was judged for: who acked which delivery, and a processing
+ * ack's outcome. A refusal is stored with it, so a retry of the command is
+ * checked against what it carries, as an ack recorded is through its event.
+ * None of it is secret.
  */
-type AckSubject = { readonly caller: MailboxCaller; readonly delivery: DeliveryId };
+type AckSubject = {
+  readonly caller: MailboxCaller;
+  readonly delivery: DeliveryId;
+  readonly outcome?: ProcessingOutcome;
+};
 
 /** A receipt ack's refusal as it is stored: the error, with what it was judged for. */
-type ReceiptAckRefusal = ReceiptAckError & AckSubject;
+type ReceiptAckRefusal = ReceiptAckError & { readonly caller: MailboxCaller; readonly delivery: DeliveryId };
+
+/** A processing ack's refusal as it is stored: the error, with what it was judged for. */
+type ProcessingAckRefusal = ProcessingAckError & {
+  readonly caller: MailboxCaller;
+  readonly delivery: DeliveryId;
+  readonly outcome: ProcessingOutcome;
+};
 
 const storedDeliveryId: z.ZodType<DeliveryId, string> = z.string().transform((input, context) => {
   const made = deliveryId(input);
@@ -141,12 +156,28 @@ const RECEIPT_ACK_CODES: { readonly [Code in ReceiptAckError["code"]]: Code } = 
   delivery_unknown: "delivery_unknown",
   delivery_not_handed_over: "delivery_not_handed_over",
   delivery_receipt_already_acked: "delivery_receipt_already_acked",
+  delivery_processing_already_acked: "delivery_processing_already_acked",
+};
+
+const PROCESSING_ACK_CODES: { readonly [Code in ProcessingAckError["code"]]: Code } = {
+  mailbox_unknown: "mailbox_unknown",
+  mailbox_session_not_current: "mailbox_session_not_current",
+  delivery_unknown: "delivery_unknown",
+  delivery_receipt_not_acked: "delivery_receipt_not_acked",
+  delivery_processing_already_acked: "delivery_processing_already_acked",
 };
 
 const receiptAckRefusal: z.ZodType<ReceiptAckRefusal> = z.strictObject({
   code: z.enum(RECEIPT_ACK_CODES),
   caller: storedMessageSender,
   delivery: storedDeliveryId,
+});
+
+const processingAckRefusal: z.ZodType<ProcessingAckRefusal> = z.strictObject({
+  code: z.enum(PROCESSING_ACK_CODES),
+  caller: storedMessageSender,
+  delivery: storedDeliveryId,
+  outcome: z.enum(PROCESSING_OUTCOMES),
 });
 
 /** Thin: the caller's standing and the delivery are read, and the delivery decides; a refusal keeps what it was judged for. */
@@ -162,6 +193,23 @@ const ackReceiptHandler: Handler<AckReceipt, ReceiptAckRefusal> = {
     const { model: delivery } = await models.load(Delivery, command.delivery);
     const decided = delivery.ackReceipt(command, reading, context);
     return decided.ok ? decided : err({ ...decided.error, caller: command.caller, delivery: command.delivery });
+  },
+};
+
+/** Thin, as acking receipt is. */
+const ackProcessingHandler: Handler<AckProcessing, ProcessingAckRefusal> = {
+  name: "AckProcessing",
+  error: processingAckRefusal,
+  streams: (command) => ({
+    reads: [callerStream(command.caller, command.topology), Delivery.stream(command.delivery)],
+    writes: [Delivery.stream(command.delivery)],
+  }),
+  async decide(models, command, context) {
+    const reading = await readCaller(models, { caller: command.caller, topology: command.topology });
+    const { model: delivery } = await models.load(Delivery, command.delivery);
+    const decided = delivery.ackProcessing(command, reading, context);
+    if (decided.ok) return decided;
+    return err({ ...decided.error, caller: command.caller, delivery: command.delivery, outcome: command.outcome });
   },
 };
 
@@ -193,6 +241,33 @@ export async function ackReceipt(
     return err(error);
   }
   if (!recordsAck(onlyEvent(handled.value, "AckReceipt"), command)) throw ackedByAnother(command);
+  return ok(undefined);
+}
+
+/**
+ * Records that the work the delivery asked for has ended, with the outcome
+ * given: `ProcessingAcked`, asserted by the position or the person. It needs
+ * the delivery's current receipt to be from the caller's own session, or for
+ * a person's delivery from the person, and is `delivery_receipt_not_acked`
+ * otherwise. Any outcome ends the delivery, and every ack after it is
+ * `delivery_processing_already_acked`. A delivery never created and one in
+ * another mailbox are both `delivery_unknown`, with nothing appended.
+ *
+ * Retried as a receipt is: a retry returns what the first call did, and one
+ * by another caller, for another delivery or with another outcome throws.
+ */
+export async function ackProcessing(
+  host: MailboxHost,
+  call: { readonly command: AckProcessing; readonly context: CallContext },
+): Promise<Result<void, ProcessingAckError>> {
+  const { command, context } = call;
+  const handled = await handle(host.storage, { handler: ackProcessingHandler, command, context });
+  if (!handled.ok) {
+    const { caller, delivery, outcome, ...error } = handled.error;
+    if (!sameSubject({ caller, delivery, outcome }, command)) throw ackedByAnother(command);
+    return err(error);
+  }
+  if (!recordsAck(onlyEvent(handled.value, "AckProcessing"), command)) throw ackedByAnother(command);
   return ok(undefined);
 }
 
@@ -315,23 +390,37 @@ function onlyEvent(stored: readonly StoredEvent[], name: string): StoredEvent {
   return event;
 }
 
-/** Whether a stored ack is the one `command` asks for: its delivery, by its caller, in its session. */
-function recordsAck(stored: StoredEvent, command: AckSubject): boolean {
+/** Whether a stored ack is the one `ack` asks for: its delivery, by its caller, in its session, with its outcome. */
+function recordsAck(stored: StoredEvent, ack: AckSubject): boolean {
   const event = parseEvent(Delivery, stored);
-  if (event.type !== "ReceiptAcked") throw new Error(`An ack stored ${event.type}`);
+  let outcome: ProcessingOutcome | undefined;
+  switch (event.type) {
+    case "DeliveryCreated":
+    case "DeliveryHandedOver":
+      throw new Error(`An ack stored ${event.type}`);
+    case "ReceiptAcked":
+      break;
+    case "ProcessingAcked":
+      outcome = event.payload.outcome;
+      break;
+    default:
+      return unreachable(event);
+  }
   return (
-    event.stream.id === command.delivery &&
-    sameAsserter(event.assertedBy, asserter(command.caller)) &&
-    event.payload.generation === sessionOf(command.caller).generation
+    event.stream.id === ack.delivery &&
+    sameAsserter(event.assertedBy, asserter(ack.caller)) &&
+    event.payload.generation === sessionOf(ack.caller).generation &&
+    outcome === ack.outcome
   );
 }
 
-/** Whether two acks were judged for the same delivery and the same caller, in the same session. */
+/** Whether two acks were judged for the same delivery, the same caller in the same session, and the same outcome. */
 function sameSubject(a: AckSubject, b: AckSubject): boolean {
   return (
     a.delivery === b.delivery &&
     sameAsserter(asserter(a.caller), asserter(b.caller)) &&
-    sessionOf(a.caller).generation === sessionOf(b.caller).generation
+    sessionOf(a.caller).generation === sessionOf(b.caller).generation &&
+    a.outcome === b.outcome
   );
 }
 

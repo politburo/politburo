@@ -88,7 +88,31 @@ export type ReceiptAckedPayload = {
  * one as the receipt a processing ack must match.
  */
 export type ReceiptAcked = NewEvent<"ReceiptAcked", 1, ReceiptAckedPayload>;
-export type DeliveryEvent = DeliveryCreated | DeliveryHandedOver | ReceiptAcked;
+
+/** How the work a delivery asked for ended, as its recipient says: any of the three ends the delivery. */
+export type ProcessingOutcome = "finished" | "declined" | "blocked";
+
+export type ProcessingAckedPayload = {
+  readonly outcome: ProcessingOutcome;
+  /** The generation of the position's session that acked, the one whose receipt it follows. Absent when a person acked. */
+  readonly generation?: number;
+};
+
+/**
+ * Asserted by the position or the person that acked: they say the work has
+ * ended, and how. It claims only that they said so, not that the work was
+ * done. It carries no text: an explanation, where one is wanted, is a
+ * message of its own.
+ */
+export type ProcessingAcked = NewEvent<"ProcessingAcked", 1, ProcessingAckedPayload>;
+export type DeliveryEvent = DeliveryCreated | DeliveryHandedOver | ReceiptAcked | ProcessingAcked;
+
+// Each outcome keyed by itself, so the compiler refuses an outcome missing or misspelled.
+export const PROCESSING_OUTCOMES: { readonly [Outcome in ProcessingOutcome]: Outcome } = {
+  finished: "finished",
+  declined: "declined",
+  blocked: "blocked",
+};
 
 // Each route keyed by itself, so the compiler refuses a route missing or misspelled.
 const HANDOVER_ROUTES: { readonly [Route in HandoverRoute]: Route } = {
@@ -129,20 +153,30 @@ const deliveryEvents = z.discriminatedUnion("type", [
     v: z.literal(1),
     payload: z.strictObject({ generation: z.int().min(1).exactOptional() }),
   }),
+  z.strictObject({
+    type: z.literal("ProcessingAcked"),
+    v: z.literal(1),
+    payload: z.strictObject({
+      outcome: z.enum(PROCESSING_OUTCOMES),
+      generation: z.int().min(1).exactOptional(),
+    }),
+  }),
 ]);
 
 /**
  * Each status carries only what exists in it: a delivery not created has no
- * message, and only an acked one has a receipt. A delivery is handed over
- * from its first handover on, and receipt acked from its first receipt; a
- * handover after a receipt leaves it acked. The receipt is the latest:
- * a later session's replaces an earlier one's.
+ * message, only a receipt acked one has a receipt, and only a processed one
+ * an outcome. A delivery is handed over from its first handover on, receipt
+ * acked from its first receipt and processing acked from its processing
+ * ack, which ends it; a handover after an ack leaves it as it is. The
+ * receipt is the latest: a later session's replaces an earlier one's.
  */
 export type DeliveryState =
   | { readonly status: "absent" }
   | ({ readonly status: "created" } & DeliveryCreatedPayload)
   | ({ readonly status: "handed_over" } & DeliveryCreatedPayload)
-  | ({ readonly status: "receipt_acked"; readonly receipt: ReceiptAckedPayload } & DeliveryCreatedPayload);
+  | ({ readonly status: "receipt_acked"; readonly receipt: ReceiptAckedPayload } & DeliveryCreatedPayload)
+  | ({ readonly status: "processing_acked"; readonly outcome: ProcessingOutcome } & DeliveryCreatedPayload);
 
 /** The delivery's stream is already open. Only a policy creates deliveries, with new ids, so this is a bug where it is seen. */
 export type DeliveryError = { readonly code: "delivery_already_created" };
@@ -160,7 +194,17 @@ export type ReceiptAckError =
   /** The delivery was never handed over: its recipient has not been given it by any route. */
   | { readonly code: "delivery_not_handed_over" }
   /** The same session, or the same person, acked receipt already, so acking again would change nothing. */
-  | { readonly code: "delivery_receipt_already_acked" };
+  | { readonly code: "delivery_receipt_already_acked" }
+  | ProcessedError;
+
+/** The delivery's processing was acked, which ended it: every ack after it is refused. */
+export type ProcessedError = { readonly code: "delivery_processing_already_acked" };
+
+export type ProcessingAckError =
+  | HandOverError
+  /** No receipt is acked, or the current receipt is another session's: a processing ack follows a receipt from its own session. */
+  | { readonly code: "delivery_receipt_not_acked" }
+  | ProcessedError;
 
 /**
  * Hand the delivery over to `caller`, by `route`, in `topology`. The caller
@@ -184,10 +228,13 @@ export type AckReceipt = Command & {
   readonly caller: MailboxCaller;
 };
 
+/** `caller` says the work the delivery asked for has ended, with `outcome`, in `topology`. */
+export type AckProcessing = AckReceipt & { readonly outcome: ProcessingOutcome };
+
 /** Create the delivery `delivery` of a message stored. Issued by the message's policy, never by a caller. */
 export type CreateDelivery = Command & { readonly delivery: DeliveryId } & DeliveryCreatedPayload;
 
-type Decision<E extends DeliveryError | ReceiptAckError> = Result<readonly DeliveryEvent[], E>;
+type Decision<E extends DeliveryError | ReceiptAckError | ProcessingAckError> = Result<readonly DeliveryEvent[], E>;
 
 /** A delivery's state once it is created. */
 type CreatedState = Exclude<DeliveryState, { readonly status: "absent" }>;
@@ -217,6 +264,7 @@ export class Delivery {
       case "created":
       case "handed_over":
       case "receipt_acked":
+      case "processing_acked":
         return err({ code: "delivery_already_created" });
       default:
         return unreachable(this.state);
@@ -288,11 +336,40 @@ export class Delivery {
       case "receipt_acked":
         if (sameSession(state.receipt, command.caller)) return err({ code: "delivery_receipt_already_acked" });
         break;
+      case "processing_acked":
+        return err({ code: "delivery_processing_already_acked" });
       default:
         return unreachable(state);
     }
     const payload: ReceiptAckedPayload = sessionOf(command.caller);
     return ok([this.#decided({ type: "ReceiptAcked", payload, command, context, by: asserter(command.caller) })]);
+  }
+
+  /**
+   * Record that the work the delivery asked for has ended, with the outcome
+   * `caller` gives, when the delivery's current receipt is from the caller's
+   * own session, or for a person's delivery from the person. Any outcome ends
+   * the delivery: every ack after it is refused. The caller is judged and the
+   * delivery found in their mailbox as for a handover.
+   */
+  ackProcessing(command: AckProcessing, reading: CallerReading, context: CallContext): Decision<ProcessingAckError> {
+    const mine = this.#recipients(command, reading);
+    if (!mine.ok) return mine;
+    const state = mine.value;
+    switch (state.status) {
+      case "created":
+      case "handed_over":
+        return err({ code: "delivery_receipt_not_acked" });
+      case "receipt_acked":
+        if (!sameSession(state.receipt, command.caller)) return err({ code: "delivery_receipt_not_acked" });
+        break;
+      case "processing_acked":
+        return err({ code: "delivery_processing_already_acked" });
+      default:
+        return unreachable(state);
+    }
+    const payload: ProcessingAckedPayload = { outcome: command.outcome, ...sessionOf(command.caller) };
+    return ok([this.#decided({ type: "ProcessingAcked", payload, command, context, by: asserter(command.caller) })]);
   }
 
   /**
@@ -320,7 +397,7 @@ export class Delivery {
    * an event the model could not load is never appended: that would make
    * every later load of the stream throw.
    */
-  #decided<E extends DeliveryHandedOver | ReceiptAcked>(decided: {
+  #decided<E extends DeliveryHandedOver | ReceiptAcked | ProcessingAcked>(decided: {
     readonly type: E["type"];
     readonly payload: E["payload"];
     readonly command: Command & { readonly delivery: DeliveryId };
@@ -358,6 +435,7 @@ export class Delivery {
         checkSessionKind(event, state.recipient);
         switch (state.status) {
           case "created":
+          case "processing_acked":
             throw cannotFollow(event, state);
           case "handed_over":
             break;
@@ -371,6 +449,15 @@ export class Delivery {
             return unreachable(state);
         }
         return new Delivery({ status: "receipt_acked", ...createdOf(state), receipt: event.payload });
+      }
+      case "ProcessingAcked": {
+        const state = this.#created(event);
+        checkSessionKind(event, state.recipient);
+        if (state.status !== "receipt_acked") throw cannotFollow(event, state);
+        if (state.receipt.generation !== event.payload.generation) {
+          throw new Error(`ProcessingAcked from another session than the receipt's, ${where(event)}`);
+        }
+        return new Delivery({ status: "processing_acked", ...createdOf(state), outcome: event.payload.outcome });
       }
       default:
         return unreachable(event);
@@ -418,7 +505,7 @@ function createdOf(state: CreatedState): DeliveryCreatedPayload {
 }
 
 /** An ack names a generation exactly when its delivery is a position's: a person's has none. */
-function checkSessionKind(event: StoredEvent<ReceiptAcked>, recipient: MessageRecipient): void {
+function checkSessionKind(event: StoredEvent<ReceiptAcked | ProcessingAcked>, recipient: MessageRecipient): void {
   if ((event.payload.generation !== undefined) !== (recipient.kind === "position")) {
     throw new Error(`${event.type} by a session of another kind than its delivery's recipient, ${where(event)}`);
   }

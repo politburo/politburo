@@ -1,8 +1,10 @@
 import type {
+  AckProcessing,
   AckReceipt,
   Delivery,
   DeliveryCreated,
   HandOverError,
+  ProcessingAckError,
   ReceiptAckError,
 } from "../../src/delivery/delivery.ts";
 import { type DeliveryId, deliveryId } from "../../src/delivery-id/delivery-id.ts";
@@ -77,6 +79,8 @@ export interface MessageWorld {
   fetch(request: FetchMessage, context: CallContext): Promise<Result<FetchedMessage, HandOverError>>;
   /** Acks receipt through the core's own operation. */
   ackReceipt(command: AckReceipt, context: CallContext): Promise<Result<void, ReceiptAckError>>;
+  /** Acks processing through the core's own operation. */
+  ackProcessing(command: AckProcessing, context: CallContext): Promise<Result<void, ProcessingAckError>>;
   /** Loads one message through the shared load function. */
   loadMessage(id: MessageId): Promise<Loaded<Message>>;
   /** Loads one delivery through the shared load function. */
@@ -170,6 +174,7 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
     },
     fetch: (request, context) => call((loaded, host) => loaded.fetchMessage(host, { request, context })),
     ackReceipt: (command, context) => call((loaded, host) => loaded.ackReceipt(host, { command, context })),
+    ackProcessing: (command, context) => call((loaded, host) => loaded.ackProcessing(host, { command, context })),
     record,
     send: (command, context) => call((loaded, host) => loaded.sendMessage(host, { command, context })),
     loadMessage: (id) =>

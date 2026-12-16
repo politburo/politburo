@@ -36,10 +36,11 @@ export type Mailbox =
 
 /**
  * Where a delivery is in its lifecycle, as its events report it: `created`,
- * then `handed_over` from its first handover on, then `receipt_acked` from
- * its first receipt. A handover after a receipt leaves it acked.
+ * then `handed_over` from its first handover on, `receipt_acked` from its
+ * first receipt, and `processing_acked` from its processing ack, which ends
+ * it. A handover after an ack leaves it as it is.
  */
-export type InboxState = "created" | "handed_over" | "receipt_acked";
+export type InboxState = "created" | "handed_over" | "receipt_acked" | "processing_acked";
 
 /** One delivery as its recipient's mailbox shows it. The body and the authority stamp are fetched, not listed. */
 export type InboxEntry = {
@@ -83,9 +84,13 @@ export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
         // Only from created: a later handover leaves the state, and so does one after an ack.
         await updateState(tx, { delivery: event.stream.id, from: "created", to: "handed_over" });
         return;
+      // From whatever the row is: the delivery decided the acks' order, and a
+      // later session's receipt leaves it receipt acked.
       case "ReceiptAcked":
-        // From whatever it is: the delivery decided the acks' order, and a later session's receipt leaves it acked.
         await updateState(tx, { delivery: event.stream.id, to: "receipt_acked" });
+        return;
+      case "ProcessingAcked":
+        await updateState(tx, { delivery: event.stream.id, to: "processing_acked" });
         return;
       default:
         return unreachable(event);
@@ -217,6 +222,7 @@ const INBOX_STATES: { readonly [State in InboxState]: State } = {
   created: "created",
   handed_over: "handed_over",
   receipt_acked: "receipt_acked",
+  processing_acked: "processing_acked",
 };
 
 // A text column, not a CHECK constraint, so a later state needs no new schema step.
