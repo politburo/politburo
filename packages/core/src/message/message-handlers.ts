@@ -87,11 +87,6 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
  * Every call takes a new id from the call context for the message, and a
  * retry leaves it unused: which id the message has is known only once
  * `handle` has read the stored outcome.
- *
- * A throw from the host's notify comes after the send has committed: the
- * message is stored, and a retry of the same command id returns it and
- * notifies again. A caller that treats the throw as a send not made sends
- * again under the same command id, never a new one.
  */
 export async function sendMessage(
   host: SendHost,
@@ -107,11 +102,11 @@ export async function sendMessage(
   });
   if (!handled.ok) {
     const { sender, ...error } = handled.error;
-    if (!sameSender(sender, command.sender)) throw sentByAnother(command, sender);
+    if (!sameSender(sender, command.sender)) throw sentByAnother(command);
     return err(error);
   }
   const sent = outcome(handled.value);
-  if (!sameSender(sent.sender, command.sender)) throw sentByAnother(command, sent.sender);
+  if (!sameSender(sent.sender, command.sender)) throw sentByAnother(command);
   // One after another, after the commit, so a listener that acts on a notice finds the mail.
   for (const { recipient } of sent.deliveries) {
     if (recipient.kind === "position") await host.notify.mailWaiting(recipient.position);
@@ -119,15 +114,15 @@ export async function sendMessage(
   return ok({ message: sent.message, deliveries: sent.deliveries.map(({ delivery }) => delivery) });
 }
 
-/** A retry under a command id whose stored outcome was judged for another sender: a bug in the caller, or a reuse of another's command. */
-function sentByAnother(command: SendMessage, stored: MessageSender): Error {
-  return new Error(
-    `Command id ${command.commandId} was handled for sender ${describe(stored)}, and sent again by ${describe(command.sender)}`,
-  );
-}
-
-function describe(sender: MessageSender): string {
-  return sender.kind === "position" ? `position ${sender.position}` : `person ${sender.person}`;
+/**
+ * A retry under a command id whose stored outcome was judged for another
+ * sender: a bug in the caller, or a reuse of another's command. The message
+ * names only the caller, so it tells no one who the first sender was.
+ */
+function sentByAnother(command: SendMessage): Error {
+  const caller =
+    command.sender.kind === "position" ? `position ${command.sender.position}` : `person ${command.sender.person}`;
+  return new Error(`Command id ${command.commandId} was handled for another sender, and sent again by ${caller}`);
 }
 
 /**

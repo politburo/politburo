@@ -60,6 +60,18 @@ describe("the bodies table", () => {
     expect(await world.bodies()).toEqual([]);
   });
 
+  it("throws when a stored row's time does not parse", async () => {
+    await world.inTransaction((_core, tx) =>
+      tx.exec("INSERT INTO message_bodies (message_id, body, recorded_at) VALUES (?, ?, ?)", [
+        MESSAGE,
+        "hello",
+        5_000.5,
+      ]),
+    );
+
+    await expect(world.body(MESSAGE)).rejects.toThrow(/The body of message message-1 does not parse/);
+  });
+
   it("throws when a stored row does not parse: here a body stored as bytes, not text", async () => {
     await world.inTransaction((_core, tx) =>
       tx.exec("INSERT INTO message_bodies (message_id, body, recorded_at) VALUES (?, ?, ?)", [

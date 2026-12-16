@@ -9,14 +9,20 @@ import { z } from "zod";
 export const MESSAGE_REFERENCE_MAX_LENGTH = 2_048;
 
 // The shape RFC 3986 gives a URI: a scheme and a colon, then a hierarchical
-// part, an optional query after the first "?" and an optional fragment after
-// the one "#", each using only the characters it allows there, every "%"
-// starting an escape of two hex digits. ASCII only, so a lone surrogate, a
-// space or a control character is never part of one. The parts within the
-// hierarchical part, such as an authority's host, are not checked further.
-const PCHAR = "[A-Za-z0-9\\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2}";
+// part (an optional authority after "//", whose host may be an IP literal in
+// brackets, then a path), an optional query after the first "?" and an
+// optional fragment after the one "#", each using only the characters it
+// allows there, every "%" starting an escape of two hex digits. ASCII only,
+// so a lone surrogate, a space or a control character is never part of one.
+// Brackets appear only around an IP literal; what is inside one is not
+// checked further, and a port is read as the start of the path, whose
+// characters it shares.
+const ESCAPE = "%[0-9A-Fa-f]{2}";
+const UNRESERVED_OR_SUB_DELIM = `[A-Za-z0-9\\-._~!$&'()*+,;=]|${ESCAPE}`;
+const PCHAR = `${UNRESERVED_OR_SUB_DELIM}|[:@]`;
+const AUTHORITY = `//(?:(?:${UNRESERVED_OR_SUB_DELIM}|:)*@)?(?:\\[[A-Za-z0-9\\-._~!$&'()*+,;=:]+\\]|(?:${UNRESERVED_OR_SUB_DELIM})*)`;
 const URI = new RegExp(
-  `^[A-Za-z][A-Za-z0-9+.\\-]*:(?:${PCHAR}|[/\\[\\]])*(?:\\?(?:${PCHAR}|[/?])*)?(?:#(?:${PCHAR}|[/?])*)?$`,
+  `^[A-Za-z][A-Za-z0-9+.\\-]*:(?:${AUTHORITY})?(?:${PCHAR}|/)*(?:\\?(?:${PCHAR}|[/?])*)?(?:#(?:${PCHAR}|[/?])*)?$`,
 );
 
 /**

@@ -312,11 +312,26 @@ describe("the reference of a message", () => {
     ["nothing", ""],
     ["a second fragment", "https://example.com/issues/42#top#bottom"],
     ["a bracket in the query", "https://example.com/issues?id=[42]"],
+    ["a bracket in the path", "https://example.com/issues/[42]"],
+    ["a bracket in a host that is not an IP literal", "https://exa[mple.com/issues"],
   ])("is refused when it is not a URI: %s", async (_case, reference) => {
     const result = await world.send(send({ reference }), sendingAt(5_000));
 
     expect(result).toEqual({ ok: false, error: { code: "message_reference_invalid" } });
     await expectNothingStored();
+  });
+
+  it.each([
+    ["an IP literal host", "https://[2001:db8::1]:8080/issues/42"],
+    ["a user and a port", "ssh://git@example.com:22/repo.git"],
+    ["a user before an IP literal host", "ssh://git@[2001:db8::1]/repo.git"],
+    ["a slash and a question mark in the query", "https://example.com/?next=/a?b"],
+    ["a slash and a question mark in the fragment", "https://example.com/#/a?b"],
+    ["an escape", "https://example.com/a%20b"],
+  ])("is accepted with %s", async (_case, reference) => {
+    const result = await world.send(send({ reference }), sendingAt(5_000));
+
+    expect(result.ok).toBe(true);
   });
 
   it("may be any scheme's URI, as an opaque reference", async () => {
@@ -536,7 +551,7 @@ describe("sending the same command twice", () => {
     await world.send(send(), sendingAt(5_000));
 
     await expect(world.send(send({ sender: { kind: "person", person: "ada" } }), sendingAt(6_000))).rejects.toThrow(
-      /Command id send was handled for sender position position-1, and sent again by person ada/,
+      /^Command id send was handled for another sender, and sent again by person ada$/,
     );
     expect(await world.log()).toHaveLength(GIVEN + 2);
     expect(world.notices()).toEqual([WORKER]);
@@ -550,7 +565,7 @@ describe("sending the same command twice", () => {
     );
 
     await expect(world.send(send(), sendingAt(6_000))).rejects.toThrow(
-      /Command id send was handled for sender position position-2, and sent again by position position-1/,
+      /^Command id send was handled for another sender, and sent again by position position-1$/,
     );
   });
 
