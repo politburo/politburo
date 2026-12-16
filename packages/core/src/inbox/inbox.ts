@@ -35,11 +35,11 @@ export type Mailbox =
   | { readonly kind: "person"; readonly person: string };
 
 /**
- * Where a delivery is in its lifecycle, as its events report it. Only
- * `created` so far: handing over and the acks add values, each with the event
- * that reports it.
+ * Where a delivery is in its lifecycle, as its events report it: `created`,
+ * then `handed_over` from its first handover on. The acks add values, each
+ * with the event that reports it.
  */
-export type InboxState = "created";
+export type InboxState = "created" | "handed_over";
 
 /** One delivery as its recipient's mailbox shows it. The body and the authority stamp are fetched, not listed. */
 export type InboxEntry = {
@@ -79,8 +79,14 @@ export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
       case "DeliveryCreated":
         await insertEntry(tx, event);
         return;
+      case "DeliveryHandedOver":
+        // Only from created: a later handover leaves the state, and so will one after an ack.
+        await tx.exec("UPDATE inbox SET state = 'handed_over' WHERE delivery_id = ? AND state = 'created'", [
+          event.stream.id,
+        ]);
+        return;
       default:
-        return unreachable(event.type);
+        return unreachable(event);
     }
   },
 };
@@ -187,7 +193,7 @@ function branded<T>(make: (text: string) => Result<T, { readonly code: string }>
 }
 
 // A text column, not a CHECK constraint, so a later state needs no new schema step.
-const storedState: z.ZodType<InboxState> = z.enum(["created"]);
+const storedState: z.ZodType<InboxState> = z.enum(["created", "handed_over"]);
 
 const inboxRow = z.object({
   sequence: z.int().min(1),

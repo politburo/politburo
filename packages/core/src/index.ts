@@ -21,7 +21,12 @@ export {
   type DeliveryCreatedPayload,
   type DeliveryError,
   type DeliveryEvent,
+  type DeliveryHandedOver,
+  type DeliveryHandedOverPayload,
   type DeliveryState,
+  type HandOverDelivery,
+  type HandOverError,
+  type HandoverRoute,
 } from "./delivery/delivery.ts";
 export { type DeliveryId, deliveryId } from "./delivery-id/delivery-id.ts";
 export {
@@ -92,6 +97,7 @@ export {
 } from "./inbox/inbox.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
+export type { CallerError, MailboxCaller } from "./mailbox-caller/mailbox-caller.ts";
 export {
   type DeliveryEntry,
   Message,
