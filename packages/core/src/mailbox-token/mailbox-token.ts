@@ -110,6 +110,12 @@ export async function issueMailboxToken(
  * This is the one place a mailbox token becomes a caller, and the caller it
  * makes is one only receive accepts.
  *
+ * The check admits one call. A host that holds a waiting receive asks the
+ * core again with the caller it checked when the call came, so the call may
+ * outlast the token's hour by the host's own limit, as any request admitted
+ * while its credential was valid does; the binding is judged again at every
+ * ask, so a replaced session is refused at the next one.
+ *
  * Throws when the host holds no usable credential key.
  */
 export async function checkMailboxToken(
