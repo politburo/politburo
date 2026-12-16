@@ -6,6 +6,7 @@ import type { Host } from "../host/host.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import { err, ok, type Result } from "../result/result.ts";
+import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { Secret } from "../secret/secret.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
@@ -25,18 +26,28 @@ import {
 /** What issuing and checking a code need of the host: its storage, and the secrets that hold the credential key. */
 export type EnrolmentHost = Pick<Host, "storage" | "secrets">;
 
-/** Thin: the position is read for reference, and the code decides. */
+/**
+ * Thin: the position and the role bindings of the topology the command names
+ * are read for reference, and the code decides. The bindings stream is keyed
+ * by the topology's name, which the command carries, since the streams are
+ * declared before the position is loaded.
+ */
 const issueEnrolmentCodeHandler: Handler<IssueEnrolmentCodeAs, EnrolmentCodeError> = {
   name: "IssueEnrolmentCode",
   error: enrolmentCodeError,
   streams: (command) => ({
-    reads: [Position.stream(command.position), EnrolmentCode.stream(command.code)],
+    reads: [
+      Position.stream(command.position),
+      RoleBindings.stream(command.topology),
+      EnrolmentCode.stream(command.code),
+    ],
     writes: [EnrolmentCode.stream(command.code)],
   }),
   async decide(models, command, context) {
     const { model: position } = await models.load(Position, command.position);
+    const { model: bindings } = await models.load(RoleBindings, command.topology);
     const { model: code } = await models.load(EnrolmentCode, command.code);
-    return code.issue(command, position, context);
+    return code.issue(command, { position, bindings }, context);
   },
 };
 

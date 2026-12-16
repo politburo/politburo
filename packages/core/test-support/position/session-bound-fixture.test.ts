@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { StoredEvent } from "../../src/event/event.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
 import { duration, instant } from "../../src/time/time.ts";
+import { topologyName } from "../../src/topology-document/topology-names.ts";
 import {
   type EnrolmentCodeWorld,
   enrolmentCodeWorld,
@@ -10,7 +11,7 @@ import {
   topologyApplied,
 } from "../enrolment-code/enrolment-code-world.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
-import { command, made } from "../topology/topology-world.ts";
+import { command, firstOwnerBound, made } from "../topology/topology-world.ts";
 
 // The stored SessionBound of each released version. Version 1 was written by
 // version 1 and is only reopened now, read through its upcaster. Version 2 is
@@ -27,10 +28,11 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 async function writtenByThisVersion(): Promise<StoredEvent> {
-  await world.given(topologyApplied(), positionCreated("position-1"));
+  await world.given(topologyApplied(), positionCreated("position-1"), firstOwnerBound("ada"));
   const issued = await world.issue(
     {
       commandId: command("issue"),
+      topology: made(topologyName("build")),
       position: made(positionId("position-1")),
       lifetime: made(duration(30 * 60_000)),
       issuedBy: { kind: "person", id: "ada" },
@@ -87,10 +89,16 @@ describe("the stored SessionBound v1", () => {
 describe("the stored SessionBound v2", () => {
   // While v2 is the version the code writes. When v3 arrives, this test moves
   // to the v3 fixture, and this one is only reopened.
-  it("is what the code writes now, field for field", async () => {
+  it("is what the code writes now, field for field but for its place in the log", async () => {
     const written = await writtenByThisVersion();
 
-    expect(eventFixture(written)).toEqual(written);
+    // Issuing the code now needs an owner of the position's topology, so the
+    // scenario that writes the event begins with the owner's binding, one
+    // more event than when the fixture was written. Its sequence is the
+    // scenario's, not the code's: one more, and every other field exact.
+    const fixture = eventFixture(written);
+    expect(written.sequence).toBe(fixture.sequence + 1);
+    expect({ ...fixture, sequence: written.sequence }).toEqual(written);
   });
 
   it("reopens after the creation it follows: both append to a fresh log unchanged and load as bound", async () => {

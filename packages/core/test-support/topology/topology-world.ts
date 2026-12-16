@@ -4,7 +4,13 @@ import type { Loaded } from "../../src/model/model.ts";
 import type { Position } from "../../src/position/position.ts";
 import type { PositionId } from "../../src/position-id/position-id.ts";
 import type { Result } from "../../src/result/result.ts";
-import type { BindRole, RoleBindings, RoleBindingsError, UnbindRole } from "../../src/role-bindings/role-bindings.ts";
+import type {
+  BindRole,
+  RoleBindings,
+  RoleBindingsError,
+  RoleBound,
+  UnbindRole,
+} from "../../src/role-bindings/role-bindings.ts";
 import type { Storage } from "../../src/storage/storage.ts";
 import { type Instant, instant } from "../../src/time/time.ts";
 import type { ApplyTopology, Topology, TopologyError } from "../../src/topology/topology.ts";
@@ -119,6 +125,23 @@ export function noNewIds(milliseconds: number): CallContext {
     newId: () => {
       throw new Error("The core asked for a new id where it should make none");
     },
+  };
+}
+
+/**
+ * The RoleBound the first apply of `topology` would have recorded, through
+ * its policy, binding `person` as the first owner: what makes them an owner
+ * in a world given an applied topology.
+ */
+export function firstOwnerBound(person: string, topology = "build"): RoleBound {
+  return {
+    type: "RoleBound",
+    v: 1,
+    stream: { kind: "role-bindings", id: topology },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(500)),
+    commandId: command("apply"),
+    payload: { person, role: "owner", boundBy: { kind: "control_plane" } },
   };
 }
 

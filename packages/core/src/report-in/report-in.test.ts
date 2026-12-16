@@ -8,7 +8,7 @@ import {
 } from "../../test-support/enrolment-code/enrolment-code-world.ts";
 import { FakeSecrets } from "../../test-support/fake-secrets.ts";
 import { readEventFixture } from "../../test-support/fixtures/event-fixtures.ts";
-import { command, made, noNewIds } from "../../test-support/topology/topology-world.ts";
+import { command, firstOwnerBound, made, noNewIds } from "../../test-support/topology/topology-world.ts";
 import { buildCharter } from "../charter/charter.ts";
 import { CREDENTIAL_KEY_NAME, CredentialKey } from "../credential/credential.ts";
 import type { EnrolmentCodeIssued } from "../enrolment-code/enrolment-code.ts";
@@ -16,7 +16,7 @@ import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent } from "../event/event.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { instant } from "../time/time.ts";
-import { parseTeamPath, roleName } from "../topology-document/topology-names.ts";
+import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
 
 // Given an applied topology, a position it created and a code issued for it,
 // when ReportIn with a text, then the events, the answer or the error.
@@ -25,7 +25,7 @@ let world: EnrolmentCodeWorld;
 let text: string;
 beforeEach(async () => {
   world = enrolmentCodeWorld();
-  await world.given(topologyApplied(), positionCreated("position-1"));
+  await world.given(topologyApplied(), positionCreated("position-1"), firstOwnerBound("ada"));
   text = await issue("issue");
 });
 afterEach(() => world.dispose());
@@ -40,6 +40,7 @@ async function issue(commandId: string, on: EnrolmentCodeWorld = world): Promise
   const issued = await on.issue(
     {
       commandId: command(commandId),
+      topology: made(topologyName("build")),
       position: made(positionId("position-1")),
       issuedBy: { kind: "person", id: "ada" },
     },
@@ -57,13 +58,13 @@ describe("reporting in with an issued code", () => {
   it("appends EnrolmentCodeRedeemed in the code's stream, asserted by the control plane", async () => {
     await reportIn(text, 6_000);
 
-    expect((await world.log()).slice(3, 4)).toEqual([
+    expect((await world.log()).slice(4, 5)).toEqual([
       {
         type: "EnrolmentCodeRedeemed",
         v: 1,
         stream: { kind: "enrolment-code", id: "code-issue" },
         streamVersion: 2,
-        sequence: 4,
+        sequence: 5,
         assertedBy: { kind: "control_plane" },
         occurredAt: 6_000,
         recordedAt: 6_000,
@@ -94,14 +95,14 @@ describe("reporting in with an issued code", () => {
       v: 2,
       stream: { kind: "position", id: "position-1" },
       streamVersion: 2,
-      sequence: 5,
+      sequence: 6,
       assertedBy: { kind: "control_plane" },
       occurredAt: 6_000,
       recordedAt: 6_000,
       commandId: "report",
       payload: { generation: 1, enrolmentCode: "code-issue", charterVersion: 1 },
     };
-    expect((await world.log()).slice(4)).toEqual([bound]);
+    expect((await world.log()).slice(5)).toEqual([bound]);
     expect(result.ok).toBe(true);
   });
 
@@ -192,6 +193,7 @@ describe("the charter a report-in returns", () => {
         applied,
         { ...applied, commandId: command("again"), payload: { ...applied.payload, version: 2 } },
         { ...positionCreated("position-1"), payload: { ...positionCreated("position-1").payload, topologyVersion: 2 } },
+        firstOwnerBound("ada"),
       );
       const code = await issue("issue", later);
 
@@ -236,6 +238,7 @@ describe("the charter a report-in returns", () => {
         applied,
         { ...applied, commandId: command("again"), payload: { ...applied.payload, version: 2 } },
         positionCreated("position-1"),
+        firstOwnerBound("ada"),
       );
       const code = await issue("issue", moved);
 
@@ -251,7 +254,7 @@ describe("the charter a report-in returns", () => {
   it("throws when the position's topology was never applied, which only a bug allows", async () => {
     const bare = enrolmentCodeWorld();
     try {
-      await bare.given(positionCreated("position-1"));
+      await bare.given(positionCreated("position-1"), firstOwnerBound("ada"));
       const code = await issue("issue", bare);
 
       await expect(bare.reportIn({ commandId: command("report"), code }, noNewIds(6_000))).rejects.toThrow(
@@ -365,7 +368,7 @@ describe("a code that is not one this workspace issued", () => {
       await reportIn("not a code", 6_000, "malformed"),
       await reportIn(`${text.slice(0, -1)}${last}`, 6_000, "tampered"),
     ]).toEqual([INVALID, INVALID]);
-    expect(await world.log()).toHaveLength(3);
+    expect(await world.log()).toHaveLength(4);
     const values = await world.everyValue();
     expect(values).not.toContain("malformed");
     expect(values).not.toContain("tampered");
@@ -376,13 +379,13 @@ describe("a code that is not one this workspace issued", () => {
     const unknown = (await key.sign("enrolment_code", "code-unknown")).reveal();
 
     expect(await reportIn(unknown, 6_000)).toEqual(INVALID);
-    expect(await world.log()).toHaveLength(3);
+    expect(await world.log()).toHaveLength(4);
   });
 
   it("is refused when it was made with another workspace's key", async () => {
     const other = enrolmentCodeWorld(new Map([[CREDENTIAL_KEY_NAME, "another-key-also-32-bytes-long!!"]]));
     try {
-      await other.given(topologyApplied(), positionCreated("position-1"));
+      await other.given(topologyApplied(), positionCreated("position-1"), firstOwnerBound("ada"));
       const foreign = await issue("issue", other);
 
       expect(await reportIn(foreign, 6_000)).toEqual(INVALID);
@@ -402,6 +405,7 @@ describe("a code already redeemed", () => {
     expect((await world.log()).map((event) => event.type)).toEqual([
       "TopologyApplied",
       "PositionCreated",
+      "RoleBound",
       "EnrolmentCodeIssued",
       "EnrolmentCodeRedeemed",
       "SessionBound",
@@ -431,7 +435,7 @@ describe("the expiry of a code", () => {
   it("refuses the code at its expiry instant, and a millisecond after, appending nothing", async () => {
     expect(await at(EXPIRES_AT)).toBe("enrolment_code_expired");
     expect(await at(EXPIRES_AT + 1)).toBe("enrolment_code_expired");
-    expect(await world.log()).toHaveLength(3);
+    expect(await world.log()).toHaveLength(4);
   });
 });
 
@@ -447,7 +451,7 @@ describe("retrying a report-in", () => {
       ...first.value,
       token: first.value.token.reveal(),
     });
-    expect(await world.log()).toHaveLength(5);
+    expect(await world.log()).toHaveLength(6);
   });
 
   it("gives the same refusal with the same command id and code, even once the refusal no longer holds", async () => {
@@ -459,7 +463,7 @@ describe("retrying a report-in", () => {
       { ok: false, error: { code: "enrolment_code_expired" } },
       { ok: false, error: { code: "enrolment_code_expired" } },
     ]);
-    expect(await world.log()).toHaveLength(3);
+    expect(await world.log()).toHaveLength(4);
   });
 
   it("throws when a refused command id comes again with another code, giving nothing of the first refusal", async () => {

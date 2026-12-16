@@ -7,6 +7,7 @@ import type { Caller } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
+import type { RoleBindings } from "../role-bindings/role-bindings.ts";
 import {
   type NormalisedTopology,
   normaliseTopology,
@@ -74,6 +75,8 @@ export type TopologyState =
 
 export type TopologyError =
   | TopologyInvalid
+  /** The topology exists, and the person applying it is not one of its owners. */
+  | { readonly code: "topology_not_owner" }
   /** The base the command names is not the topology's current version, which this carries. */
   | { readonly code: "topology_version_conflict"; readonly current: number }
   /** The base is current, but the topology has been applied already; re-apply comes with plan and diff. */
@@ -83,6 +86,7 @@ export type TopologyError =
 
 export const topologyError: z.ZodType<TopologyError> = z.union([
   storedTopologyInvalid,
+  z.strictObject({ code: z.literal("topology_not_owner") }),
   z.strictObject({ code: z.literal("topology_version_conflict"), current: z.int().min(0) }),
   z.strictObject({ code: z.literal("topology_reapply_not_supported") }),
   z.strictObject({ code: z.literal("topology_name_mismatch") }),
@@ -133,8 +137,17 @@ export class Topology {
     }
   }
 
-  apply(command: ApplyTopology, context: CallContext): Decision {
+  /**
+   * Apply a version of this topology. Once the topology exists only one of
+   * its owners, whom `bindings` (its role bindings) name, may apply it; that
+   * is judged first, so a person who is not an owner learns nothing of its
+   * version or of what is wrong with their document. A first apply is open to
+   * any person the host identified, since it creates the topology and binds
+   * its first owner.
+   */
+  apply(command: ApplyTopology, bindings: RoleBindings, context: CallContext): Decision {
     const current = this.version;
+    if (current > 0 && !bindings.holds(command.appliedBy.id, "owner")) return err({ code: "topology_not_owner" });
     if (command.baseVersion !== current) return err({ code: "topology_version_conflict", current });
     if (current > 0) return err({ code: "topology_reapply_not_supported" });
     const document = normaliseTopology(command.document);
