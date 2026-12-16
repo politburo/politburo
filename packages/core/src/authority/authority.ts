@@ -9,8 +9,9 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // Whether one position may send a message of a kind to another, decided from
 // the recorded grant set of their topology alone, the set the charter is
 // generated from. A pure function, not a model: it reads no stream and
-// records nothing. The send command in Delivery calls it, records the stamp it
-// gives on the message, and stores nothing for a refused send.
+// records nothing. The send command, which Delivery (package 5) adds, is to
+// call it, record the stamp it gives on the message, and store nothing for a
+// refused send.
 
 /** What the check reads: an applied version of a topology and the grant set it recorded. An applied topology's state is one. */
 export type AuthoritySource = {
@@ -23,6 +24,8 @@ export type AuthoritySource = {
  * A sender or a recipient as the check sees it: the topology and version its
  * position belongs to, and the roles it holds in teams there. One membership
  * today, as a position's state records it; a list, so several need no change.
+ * The check trusts what it is given: a caller takes all three from the
+ * position's loaded state, never from what a request says of itself.
  */
 export type SendParty = {
   readonly topology: TopologyName;
@@ -41,7 +44,7 @@ export type Send = { readonly sender: SendParty; readonly recipient: SendParty; 
  */
 export type AuthorityStamp = {
   readonly topology: TopologyName;
-  readonly version: number;
+  readonly topologyVersion: number;
   readonly membership: RoleInTeam;
   readonly grantKind: GrantKind;
 };
@@ -87,7 +90,7 @@ export function authoriseSend(source: AuthoritySource, send: Send): Result<Autho
   if (membership === undefined) return refused;
   return ok({
     topology,
-    version: source.version,
+    topologyVersion: source.version,
     membership: { role: membership.role, team: membership.team },
     grantKind,
   });

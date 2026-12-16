@@ -75,7 +75,7 @@ describe("sends in this project's topology, topology/build.yaml", () => {
     const role = from === "lead" ? "lead" : "worker";
 
     expect(authoriseSend(parties.source, send)).toEqual(
-      ok({ topology: "build", version: 1, membership: { role, team: "politburo" }, grantKind }),
+      ok({ topology: "build", topologyVersion: 1, membership: { role, team: "politburo" }, grantKind }),
     );
     const removed = (grant: Grant) => grant.kind === grantKind && grant.holder.role === role;
     const grants = parties.source.grants.filter((grant) => !removed(grant));
