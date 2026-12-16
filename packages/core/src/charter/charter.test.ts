@@ -1,11 +1,11 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { asFile, roles, trees } from "../../test-support/topology/arbitrary-topology.ts";
+import { asFile, heldRoles, roles, trees } from "../../test-support/topology/arbitrary-topology.ts";
 import { made } from "../../test-support/topology/topology-world.ts";
-import { type Grant, grantSet } from "../grant-set/grant-set.ts";
+import { type Grant, grantSet, type RoleInTeam } from "../grant-set/grant-set.ts";
 import { type NormalisedTopology, normaliseTopology } from "../topology-document/topology-document.ts";
 import { parseTeamPath, roleName } from "../topology-document/topology-names.ts";
-import { buildCharter, type Charter, type CharterSource, type RoleInTeam } from "./charter.ts";
+import { buildCharter, type Charter, type CharterSource } from "./charter.ts";
 
 // Given an applied topology and a membership, when its charter is built, then
 // whom it names in each list, and the text made from those lists.
@@ -211,11 +211,6 @@ function covers(grant: Grant, target: RoleInTeam): boolean {
 
 const key = (each: RoleInTeam): string => `${each.role} in ${each.team}`;
 
-/** Every role held in a team by the topology's positions, once each. */
-function memberships(document: NormalisedTopology): readonly RoleInTeam[] {
-  return [...new Map(document.positions.map(({ role, team }) => [key({ role, team }), { role, team }])).values()];
-}
-
 describe("the charter of any membership of any valid topology", () => {
   it("names as directing it exactly the holders of direct grants that reach it, and as directed by it exactly the held roles its direct grants reach", () => {
     fc.assert(
@@ -223,7 +218,7 @@ describe("the charter of any membership of any valid topology", () => {
         const document = normalised({ topology: "build", teams: asFile(teams), roles: declared });
         const grants = grantSet(document);
         const direct = grants.filter((grant) => grant.kind === "direct");
-        for (const membership of memberships(document)) {
+        for (const membership of heldRoles(document)) {
           const charter = buildCharter({ version: 1, document, grants }, membership);
 
           const directors = new Set(
@@ -234,7 +229,7 @@ describe("the charter of any membership of any valid topology", () => {
 
           const own = direct.filter((grant) => key(grant.holder) === key(membership));
           const directed = new Set(
-            memberships(document)
+            heldRoles(document)
               .filter((target) => own.some((grant) => covers(grant, target)))
               .map(key),
           );
@@ -254,7 +249,7 @@ describe("the charter of any membership of any valid topology", () => {
         const reversed = [...grants].reverse();
         const at = reversed.length === 0 ? 0 : turn % reversed.length;
         const reordered = [...reversed.slice(at), ...reversed.slice(0, at)];
-        for (const membership of memberships(document)) {
+        for (const membership of heldRoles(document)) {
           const first = buildCharter({ version: 1, document, grants }, membership);
           const again = buildCharter({ version: 1, document, grants: reordered }, membership);
 

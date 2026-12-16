@@ -1,4 +1,4 @@
-import { buildCharter, type Charter, type RoleInTeam } from "../charter/charter.ts";
+import { buildCharter, type Charter } from "../charter/charter.ts";
 import { CredentialKey } from "../credential/credential.ts";
 import {
   EnrolmentCode,
@@ -10,6 +10,7 @@ import {
 import { bindSession } from "../enrolment-code/enrolment-code-policies.ts";
 import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { StoredEvent } from "../event/event.ts";
+import type { RoleInTeam } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";

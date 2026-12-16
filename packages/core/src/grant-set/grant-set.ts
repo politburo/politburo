@@ -17,8 +17,11 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // the event, so a scope the file states relative to a team is resolved here
 // to team paths and never again.
 
+/** A role as held in one team: what a membership holds, what a grant is held by and what a grant's scope reaches. Never a position. */
+export type RoleInTeam = { readonly role: RoleName; readonly team: TeamPath };
+
 /** Who holds a grant: a role, as held in one team. Never a position, so a change of who holds a role invalidates nothing. */
-export type GrantHolder = { readonly role: RoleName; readonly team: TeamPath };
+export type GrantHolder = RoleInTeam;
 
 /** The teams a grant reaches, never none, and when `roles` is given only the holders of those roles there. */
 export type ResolvedScope = { readonly teams: readonly TeamPath[]; readonly roles?: readonly RoleName[] };
@@ -71,6 +74,22 @@ export function grantSet(topology: NormalisedTopology): GrantSet {
     }
   }
   return distinct(grants.sort(compareGrants), compareGrants);
+}
+
+/**
+ * Whether a grant's scope reaches a role in a team: the team is in it, and the
+ * role too when the scope names roles. The one reading of a scope: the charter
+ * and the authority check both ask it, so what a session is told and what a
+ * send is checked against cannot drift.
+ */
+export function reaches(grant: Grant, target: RoleInTeam): boolean {
+  const { teams, roles } = grant.scope;
+  return teams.includes(target.team) && (roles === undefined || roles.includes(target.role));
+}
+
+/** Whether two roles in teams are the same role in the same team. */
+export function sameRoleInTeam(a: RoleInTeam, b: RoleInTeam): boolean {
+  return a.team === b.team && a.role === b.role;
 }
 
 function scope(teams: readonly TeamPath[], grant: RoleGrant): ResolvedScope {
