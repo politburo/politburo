@@ -685,7 +685,6 @@ Built 17 Dec 2026 for apply, issuing an enrolment code and report-in; messaging 
 **Reading a request.** In order: the route, the method, the declared content type, the caller, then the body, so a call with no caller is refused before its body is read and before anything is stored.
 
 - **The body must be declared `application/json`,** parameters such as a charset allowed and case ignored, or the call is `request_content_type_unsupported`, 415, before identity is asked. A browser sends a cross-site POST of text or a form without asking the workspace first, with any sign-in cookie it holds; one declared JSON it asks about first, so a page on another site cannot act as a person signed in by cookie.
-
 - **The body is read up to 1 MiB and no further.** The bound is checked on the bytes read, never on a `Content-Length` the caller sets: at the first byte past it the stream is cancelled and the call is `request_body_too_large`. A body of exactly 1 MiB is read.
 - **Then decoded as UTF-8 and its depth scanned,** before it is parsed: arrays and objects may nest 64 deep, the top one counting as 1, since parsing and schemas recurse as deep as their input. A deeper body is `request_body_too_deep`, answered 413. The scan reads the text once and recurses into nothing.
 - **Text that is not UTF-8 or not JSON,** an empty body included, is `request_body_not_json`.

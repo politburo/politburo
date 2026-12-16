@@ -44,8 +44,7 @@ export type RefusalAnswer = { readonly status: RefusalStatus; readonly stop?: tr
  * that does not check, 403 a caller that may not, 404 what the caller cannot
  * see, 405 a method the route does not take, 409 a state that refuses the
  * change, 413 too large, 415 a body not declared JSON, 422 content the core
- * refuses. A code missing here
- * fails to compile.
+ * refuses. A code missing here fails to compile.
  */
 export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   route_unknown: { status: 404 },
@@ -76,9 +75,10 @@ const PATH = /^\/v1\/(?<operation>[a-z_]+)$/;
 
 /**
  * Answers one HTTP request to a workspace: finds the operation its path
- * names, checks the method and that the body is declared JSON, works out its caller, reads and parses its body, runs the operation
- * and answers with its result or its refusal. The host must have opened the
- * workspace first.
+ * names, checks the method and that the body is declared JSON, works out
+ * its caller, reads and parses its body, runs the operation and answers
+ * with its result or its refusal. The host must have opened the workspace
+ * first.
  *
  * Throws on a fault: a bug, corrupt storage or a host that breaks its
  * contracts, such as one with no credential key. The host answers 500.

@@ -188,6 +188,18 @@ describe("routes", () => {
     expect(world.host.identity.asked).toBe(0);
   });
 
+  it("refuses an unknown route before its method and its content type", async () => {
+    const answer = await world.send(() => new Request(`${ORIGIN}/v1/unknown`, { method: "POST", body: "x" }));
+
+    expect(refusal(answer).error).toEqual({ code: "route_unknown" });
+  });
+
+  it("refuses a wrong method before the content type", async () => {
+    const answer = await world.send(() => new Request(`${ORIGIN}/v1/apply_topology`, { method: "GET" }));
+
+    expect(refusal(answer)).toEqual({ status: 405, error: { code: "method_not_allowed" } });
+  });
+
   it("refuses an unknown route before its method", async () => {
     expect(refusal(await world.post("unknown", {}, { method: "GET" })).error).toEqual({ code: "route_unknown" });
   });
