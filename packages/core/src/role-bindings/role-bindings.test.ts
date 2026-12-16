@@ -189,7 +189,7 @@ describe("the first apply of a topology", () => {
     await world.given(firstOwner("bea"));
 
     await expect(world.when(apply(), at(5_000))).rejects.toThrow(
-      /Policy BindFirstOwner was refused role_bindings_already_opened on TopologyApplied in topology\/build/,
+      /Policy BindFirstOwner was refused role_binding_already_opened on TopologyApplied in topology\/build/,
     );
     expect((await world.log()).map((event) => event.type)).toEqual(["RoleBound"]);
     expect((await world.load(BUILD)).model.state).toEqual({ status: "not_applied" });
@@ -275,7 +275,10 @@ describe("binding a person to a role", () => {
     const self = await world.bind(bind("ada"), noNewIds(5_000));
     const other = await world.bind(bind("bea", ADA, { commandId: command("other") }), noNewIds(5_000));
 
-    expect([self, other]).toEqual([err({ code: "role_already_bound" }), err({ code: "role_already_bound" })]);
+    expect([self, other]).toEqual([
+      err({ code: "role_binding_already_bound" }),
+      err({ code: "role_binding_already_bound" }),
+    ]);
     expect(await world.log()).toHaveLength(2);
   });
 
@@ -309,7 +312,7 @@ describe("binding a person to a role", () => {
     const past = await world.bind(bind("past", ADA, { commandId: command("past") }), noNewIds(6_000));
 
     expect(last.ok).toBe(true);
-    expect(past).toEqual(err({ code: "role_bindings_full" }));
+    expect(past).toEqual(err({ code: "role_binding_limit_reached" }));
     const { model } = await world.loadRoleBindings(BUILD);
     expect(model.state.status === "bound" && model.state.bindings).toHaveLength(ROLE_BINDINGS_MAX);
     expect(model.holds("past", "owner")).toBe(false);
@@ -319,7 +322,7 @@ describe("binding a person to a role", () => {
     const others = Array.from({ length: ROLE_BINDINGS_MAX - 1 }, (_unused, index) => bound(`person-${index}`));
     await world.given(firstOwner(), ...others);
 
-    expect(await world.bind(bind("person-0"), noNewIds(5_000))).toEqual(err({ code: "role_already_bound" }));
+    expect(await world.bind(bind("person-0"), noNewIds(5_000))).toEqual(err({ code: "role_binding_already_bound" }));
   });
 
   it("returns the first outcome when retried, binding no one twice", async () => {
@@ -384,7 +387,7 @@ describe("unbinding a person from a role", () => {
     const never = await world.unbind(unbind("cal"), noNewIds(5_000));
     const before = await world.unbind(unbind("bea", ADA, { commandId: command("before") }), noNewIds(5_000));
 
-    expect([never, before]).toEqual([err({ code: "role_not_bound" }), err({ code: "role_not_bound" })]);
+    expect([never, before]).toEqual([err({ code: "role_binding_not_bound" }), err({ code: "role_binding_not_bound" })]);
     expect(await world.log()).toHaveLength(3);
   });
 
@@ -471,10 +474,10 @@ describe("one owner at least, after any sequence of commands", () => {
             ? "role_binding_not_owner"
             : kind === "bind"
               ? holds
-                ? "role_already_bound"
+                ? "role_binding_already_bound"
                 : "accepted"
               : !holds
-                ? "role_not_bound"
+                ? "role_binding_not_bound"
                 : expected.length === 1
                   ? "role_binding_last_owner"
                   : "accepted";

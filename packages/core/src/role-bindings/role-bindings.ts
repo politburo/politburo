@@ -87,25 +87,25 @@ export type RoleBindingsError =
   /** The person named is not a person's id: see {@link isPersonId} and {@link PERSON_ID_MAX_LENGTH}. */
   | { readonly code: "role_binding_person_invalid" }
   /** The person already holds the role, so binding it again would change nothing. */
-  | { readonly code: "role_already_bound" }
+  | { readonly code: "role_binding_already_bound" }
   /** The person does not hold the role, so unbinding it would change nothing. */
-  | { readonly code: "role_not_bound" }
+  | { readonly code: "role_binding_not_bound" }
   /** The topology holds {@link ROLE_BINDINGS_MAX} bindings already. */
-  | { readonly code: "role_bindings_full" }
+  | { readonly code: "role_binding_limit_reached" }
   /** The person is the topology's only owner, and a topology always keeps one. */
   | { readonly code: "role_binding_last_owner" };
 
 export const roleBindingsError: z.ZodType<RoleBindingsError> = z.discriminatedUnion("code", [
   z.strictObject({ code: z.literal("role_binding_not_owner") }),
   z.strictObject({ code: z.literal("role_binding_person_invalid") }),
-  z.strictObject({ code: z.literal("role_already_bound") }),
-  z.strictObject({ code: z.literal("role_not_bound") }),
-  z.strictObject({ code: z.literal("role_bindings_full") }),
+  z.strictObject({ code: z.literal("role_binding_already_bound") }),
+  z.strictObject({ code: z.literal("role_binding_not_bound") }),
+  z.strictObject({ code: z.literal("role_binding_limit_reached") }),
   z.strictObject({ code: z.literal("role_binding_last_owner") }),
 ]);
 
 /** Why the first owner cannot be bound: the stream is open already. Only a policy binds the first owner, so this is a bug where it is seen. */
-export type FirstOwnerError = { readonly code: "role_bindings_already_opened" };
+export type FirstOwnerError = { readonly code: "role_binding_already_opened" };
 
 /** Bind `person` to `role` in `topology`. `boundBy` is the person acting, whom the host identified. */
 export type BindRole = Command & {
@@ -164,7 +164,7 @@ export class RoleBindings {
       case "absent":
         break;
       case "bound":
-        return err({ code: "role_bindings_already_opened" });
+        return err({ code: "role_binding_already_opened" });
       default:
         return unreachable(this.state);
     }
@@ -191,8 +191,8 @@ export class RoleBindings {
     const bindings = this.#ownedBy(command.boundBy);
     if (!bindings.ok) return bindings;
     if (!isPersonId(command.person)) return err({ code: "role_binding_person_invalid" });
-    if (this.holds(command.person, command.role)) return err({ code: "role_already_bound" });
-    if (bindings.value.length >= ROLE_BINDINGS_MAX) return err({ code: "role_bindings_full" });
+    if (this.holds(command.person, command.role)) return err({ code: "role_binding_already_bound" });
+    if (bindings.value.length >= ROLE_BINDINGS_MAX) return err({ code: "role_binding_limit_reached" });
     // Copied field by field: the event's schema is strict, and a key the
     // caller's object happened to carry would make the stream unloadable.
     const boundBy: RoleBinder = { kind: "person", id: command.boundBy.id };
@@ -214,7 +214,7 @@ export class RoleBindings {
   unbind(command: UnbindRole, context: CallContext): Decision<RoleBindingsError> {
     const bindings = this.#ownedBy(command.unboundBy);
     if (!bindings.ok) return bindings;
-    if (!this.holds(command.person, command.role)) return err({ code: "role_not_bound" });
+    if (!this.holds(command.person, command.role)) return err({ code: "role_binding_not_bound" });
     if (command.role === "owner" && owners(bindings.value) === 1) return err({ code: "role_binding_last_owner" });
     const unboundBy: RoleBinder = { kind: "person", id: command.unboundBy.id };
     const payload: RoleUnboundPayload = { person: command.person, role: command.role, unboundBy };
