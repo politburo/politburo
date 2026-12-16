@@ -95,6 +95,47 @@ export {
   type Policy,
 } from "./handler/handler.ts";
 export type { Host } from "./host/host.ts";
+export {
+  type BoundaryRefusal,
+  REFUSALS,
+  type RefusalAnswer,
+  type RefusalCode,
+  type RefusalStatus,
+  serveHttp,
+} from "./http-boundary/http-boundary.ts";
+export type {
+  CallerNotAllowed,
+  CallerRefusal,
+  CallerUnidentified,
+  CommandOwner,
+  PersonCaller,
+} from "./http-caller/http-caller.ts";
+export {
+  type AppliedTopologyAnswer,
+  type ApplyTopologyRequest,
+  appliedTopologyAnswer,
+  applyTopologyRequest,
+  type CharterAnswer,
+  ENROLMENT_CODE_TEXT_MAX,
+  type IssuedEnrolmentCodeAnswer,
+  type IssueEnrolmentCodeRequest,
+  issuedEnrolmentCodeAnswer,
+  issueEnrolmentCodeRequest,
+  type OperationName,
+  type OperationRefusal,
+  type Operations,
+  type ReportedInAnswer,
+  type ReportInRequest,
+  reportedInAnswer,
+  reportInRequest,
+} from "./http-operations/http-operations.ts";
+export {
+  type InputPath,
+  REQUEST_BODY_MAX_BYTES,
+  REQUEST_DEPTH_MAX,
+  type Route,
+  type RouteRefusal,
+} from "./http-route/http-route.ts";
 export { ID_MAX_LENGTH, type Id, type IdConstructor, type IdError, idConstructor } from "./id/id.ts";
 export { type Caller, type Identity, isPersonId, PERSON_ID_MAX_LENGTH } from "./identity/identity.ts";
 export {

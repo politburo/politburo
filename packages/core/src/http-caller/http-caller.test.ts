@@ -1,0 +1,202 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import {
+  DOCUMENT,
+  type HttpWorld,
+  httpWorld,
+  ORIGIN,
+  type RouteModules,
+  resultOf,
+} from "../../test-support/http/http-world.ts";
+import { commandId } from "../event/event.ts";
+import type { JsonObject } from "../json/json.ts";
+import type { Result } from "../result/result.ts";
+import { storedCommandId } from "./http-caller.ts";
+
+// Given a route of the test's own that answers with the caller its rule
+// worked out, when a request with or without credentials, then the caller or
+// the refusal.
+
+let world: HttpWorld;
+beforeEach(() => {
+  world = httpWorld();
+  world.host.identity.signIn("ada-credential", "ada");
+});
+afterEach(() => world.dispose());
+
+type Rule = "PERSON" | "SESSION" | "PERSON_OR_SESSION" | "CREDENTIAL_IN_BODY";
+
+/** A table with one route, `whoami`, taking callers by `rule` and answering with the caller. */
+function whoami(rule: Rule) {
+  return ({ route, caller, result }: RouteModules) => ({
+    whoami: route.route({
+      caller: caller[rule],
+      input: z.strictObject({}),
+      run: (_host, call): Promise<Result<JsonObject, never>> =>
+        Promise.resolve(result.ok({ caller: call.caller ?? { kind: "nobody" } })),
+      answer: (value) => value,
+    }),
+  });
+}
+
+function ask(rule: Rule, authorization?: string) {
+  return world.serveRoutes(
+    whoami(rule),
+    () =>
+      new Request(`${ORIGIN}/v1/whoami`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(authorization === undefined ? {} : { authorization }),
+        },
+        body: "{}",
+      }),
+  );
+}
+
+/** Applies `build`, issues a code for its lead and reports in with it, giving the session token. */
+async function sessionToken(): Promise<string> {
+  const person = { person: "ada-credential" };
+  const applied = resultOf(
+    await world.post(
+      "apply_topology",
+      { commandId: "a", topology: "build", baseVersion: 0, document: DOCUMENT },
+      person,
+    ),
+  );
+  const lead = z.object({ positions: z.tuple([z.object({ id: z.string() })]) }).parse(applied).positions[0].id;
+  const issued = resultOf(
+    await world.post("issue_enrolment_code", { commandId: "i", topology: "build", position: lead }, person),
+  );
+  const code = z.object({ code: z.string() }).parse(issued).code;
+  const reported = resultOf(await world.post("report_in", { commandId: "r", code }));
+  return z.object({ token: z.string() }).parse(reported).token;
+}
+
+describe("a route that takes a person", () => {
+  it("is given the person the host's identity names", async () => {
+    expect(await ask("PERSON", "Person ada-credential")).toMatchObject({
+      status: 200,
+      body: { result: { caller: { kind: "person", id: "ada" } } },
+    });
+  });
+
+  it("refuses a request the identity names nobody for", async () => {
+    expect(await ask("PERSON")).toMatchObject({ status: 401, body: { error: { code: "caller_unidentified" } } });
+  });
+
+  it("refuses a session as caller_not_allowed", async () => {
+    const token = await sessionToken();
+
+    expect(await ask("PERSON", `Bearer ${token}`)).toMatchObject({
+      status: 403,
+      body: { error: { code: "caller_not_allowed" } },
+    });
+  });
+
+  it("treats a person's id that breaks the identity contract as a fault in the host", async () => {
+    world.host.identity.signIn("broken-credential", "");
+
+    await expect(ask("PERSON", "Person broken-credential")).rejects.toThrow(/not one/);
+  });
+});
+
+describe("a route that takes a session", () => {
+  it("is given the position and generation the token proves, without asking identity", async () => {
+    const token = await sessionToken();
+    const asked = world.host.identity.asked;
+
+    expect(await ask("SESSION", `Bearer ${token}`)).toMatchObject({
+      status: 200,
+      body: { result: { caller: { kind: "position", position: "id-1", generation: 1 } } },
+    });
+    expect(world.host.identity.asked).toBe(asked);
+  });
+
+  it("refuses a person as caller_not_allowed", async () => {
+    expect(await ask("SESSION", "Person ada-credential")).toMatchObject({
+      status: 403,
+      body: { error: { code: "caller_not_allowed" } },
+    });
+  });
+
+  it("refuses a request with no credential as caller_unidentified", async () => {
+    expect(await ask("SESSION")).toMatchObject({ status: 401, body: { error: { code: "caller_unidentified" } } });
+  });
+
+  it("refuses a token that does not check", async () => {
+    const token = await sessionToken();
+
+    expect(await ask("SESSION", `Bearer ${token.slice(0, -1)}0`)).toMatchObject({
+      status: 401,
+      body: { error: { code: "session_token_invalid" } },
+    });
+  });
+});
+
+describe("a route that takes a person or a session", () => {
+  it("is given either", async () => {
+    const token = await sessionToken();
+
+    expect(await ask("PERSON_OR_SESSION", "Person ada-credential")).toMatchObject({
+      body: { result: { caller: { kind: "person", id: "ada" } } },
+    });
+    expect(await ask("PERSON_OR_SESSION", `Bearer ${token}`)).toMatchObject({
+      body: { result: { caller: { kind: "position", position: "id-1" } } },
+    });
+    expect(await ask("PERSON_OR_SESSION")).toMatchObject({ status: 401 });
+  });
+});
+
+describe("a route whose credential is in its body", () => {
+  it("reads no header and asks no identity", async () => {
+    expect(await ask("CREDENTIAL_IN_BODY", "Bearer anything")).toMatchObject({
+      status: 200,
+      body: { result: { caller: { kind: "nobody" } } },
+    });
+    expect(world.host.identity.asked).toBe(0);
+  });
+});
+
+describe("the command id stored for an id a client gave", () => {
+  const given = (id: string) => {
+    const made = commandId(id);
+    if (!made.ok) throw new Error(made.error.code);
+    return made.value;
+  };
+  const ada = { kind: "person", id: "ada" } as const;
+
+  it("is 64 lowercase hex digits, the same for the same operation, owner and id", async () => {
+    const first = await storedCommandId({ operation: "apply_topology", owner: ada, given: given("c1") });
+
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(await storedCommandId({ operation: "apply_topology", owner: ada, given: given("c1") })).toBe(first);
+  });
+
+  it("differs when any one of the four differs", async () => {
+    const ids = await Promise.all([
+      storedCommandId({ operation: "apply_topology", owner: ada, given: given("c1") }),
+      storedCommandId({ operation: "report_in", owner: ada, given: given("c1") }),
+      storedCommandId({ operation: "apply_topology", owner: { kind: "position", id: "ada" }, given: given("c1") }),
+      storedCommandId({ operation: "apply_topology", owner: { kind: "person", id: "bea" }, given: given("c1") }),
+      storedCommandId({ operation: "apply_topology", owner: ada, given: given("c2") }),
+    ]);
+
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("is SHA-256 over the operation, the owner's kind, the id given and the owner's id, a colon after each of the first three", async () => {
+    const digest = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode("apply_topology:person:c1:x:ada")),
+    );
+    const expected = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+    expect(
+      await storedCommandId({
+        operation: "apply_topology",
+        owner: { kind: "person", id: "x:ada" },
+        given: given("c1"),
+      }),
+    ).toBe(expected);
+  });
+});

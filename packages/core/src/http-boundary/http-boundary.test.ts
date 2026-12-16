@@ -1,0 +1,601 @@
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from "vitest";
+import {
+  type Answer,
+  DOCUMENT,
+  type HttpWorld,
+  httpWorld,
+  ORIGIN,
+  resultOf,
+} from "../../test-support/http/http-world.ts";
+import {
+  appliedTopologyAnswer,
+  ENROLMENT_CODE_TEXT_MAX,
+  issuedEnrolmentCodeAnswer,
+  reportedInAnswer,
+} from "../http-operations/http-operations.ts";
+import { REQUEST_BODY_MAX_BYTES, REQUEST_DEPTH_MAX } from "../http-route/http-route.ts";
+import { REFUSALS, type RefusalCode } from "./http-boundary.ts";
+
+// Given a workspace and the people signed in to its host, when a request
+// over HTTP, then the answer, the log and the stored outcomes.
+
+let world: HttpWorld;
+beforeEach(() => {
+  world = httpWorld();
+  world.host.identity.signIn("ada-credential", "ada");
+  world.host.identity.signIn("bea-credential", "bea");
+});
+afterEach(() => world.dispose());
+
+const ADA = { person: "ada-credential" } as const;
+const BEA = { person: "bea-credential" } as const;
+
+function apply(options: { readonly person?: string; readonly authorization?: string } = ADA, body: object = {}) {
+  return world.post(
+    "apply_topology",
+    { commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT, ...body },
+    options,
+  );
+}
+
+function issue(options: { readonly person?: string } = ADA, body: object = {}) {
+  return world.post(
+    "issue_enrolment_code",
+    { commandId: "issue", topology: "build", position: appliedLead, ...body },
+    { ...options, now: 20_000 },
+  );
+}
+
+function reportIn(code: string, commandId = "report", milliseconds = 30_000) {
+  return world.post("report_in", { commandId, code }, { now: milliseconds });
+}
+
+/** The lead's position id, as an apply that is a test's first request gives it. */
+const appliedLead = "id-1";
+
+function refusal(answer: Answer): { readonly status: number; readonly error: unknown } {
+  const body = answer.body;
+  if (typeof body !== "object" || body === null || !("error" in body)) {
+    throw new Error(`Expected a refusal, got ${answer.status} ${JSON.stringify(body)}`);
+  }
+  return { status: answer.status, error: body.error };
+}
+
+async function codeFor(commandId = "issue"): Promise<string> {
+  return issuedEnrolmentCodeAnswer.parse(resultOf(await issue(ADA, { commandId }))).code;
+}
+
+describe("an owner applies a topology, issues a code, and a session reports in with it", () => {
+  it("answers each with what the operation returns, the tokens as text", async () => {
+    const applied = await apply();
+    expect(applied.status).toBe(200);
+    expect(applied.headers.get("content-type")).toBe("application/json");
+    expect(appliedTopologyAnswer.parse(resultOf(applied))).toEqual({
+      topology: "build",
+      version: 1,
+      positions: [{ key: "payments/lead", id: appliedLead }],
+    });
+
+    const issued = issuedEnrolmentCodeAnswer.parse(resultOf(await issue()));
+    expect(issued).toEqual({
+      id: "id-2",
+      position: appliedLead,
+      expiresAt: 20_000 + 3_600_000,
+      code: expect.stringMatching(/^id-2\.[0-9a-f]{64}$/),
+    });
+
+    const reported = reportedInAnswer.parse(resultOf(await reportIn(issued.code)));
+    expect(reported).toMatchObject({
+      position: appliedLead,
+      key: "payments/lead",
+      team: "payments",
+      role: "lead",
+      generation: 1,
+      token: expect.stringMatching(new RegExp(`^${appliedLead}\\.1\\.[0-9a-f]{64}$`)),
+      mailboxToken: {
+        text: expect.stringMatching(new RegExp(`^${appliedLead}\\.1\\.\\d+\\.[0-9a-f]{64}$`)),
+        validUntil: 30_000 + 3_600_000,
+      },
+      mail: { notices: [], next: expect.any(Number), more: false },
+    });
+    expect(reported.charters.map(({ topology, version, team, role }) => ({ topology, version, team, role }))).toEqual([
+      { topology: "build", version: 1, team: "payments", role: "lead" },
+    ]);
+  });
+
+  it("gives a session token that the boundary checks: the session is not a person", async () => {
+    await apply();
+    const { token } = reportedInAnswer.parse(resultOf(await reportIn(await codeFor())));
+
+    expect(refusal(await apply({ authorization: `Bearer ${token}` }, { commandId: "again" }))).toEqual({
+      status: 403,
+      error: { code: "caller_not_allowed" },
+    });
+  });
+
+  it("tells a session whose position a later report-in bound again to stop", async () => {
+    await apply();
+    const { token } = reportedInAnswer.parse(resultOf(await reportIn(await codeFor("first"), "first")));
+    resultOf(await reportIn(await codeFor("second"), "second"));
+
+    expect(refusal(await apply({ authorization: `Bearer ${token}` }, { commandId: "again" }))).toEqual({
+      status: 401,
+      error: { code: "session_replaced", stop: true },
+    });
+  });
+
+  it("stores no part of the code, the session token or the mailbox token in any table", async () => {
+    await apply();
+    const code = await codeFor();
+    const reported = reportedInAnswer.parse(resultOf(await reportIn(code)));
+
+    const values = await world.everyValue();
+    // The search can find what it looks for: the code's id is stored, in the log.
+    expect(values.some((value) => typeof value === "string" && value.includes(code.slice(0, code.indexOf("."))))).toBe(
+      true,
+    );
+    for (const text of [code, reported.token, reported.mailboxToken.text]) {
+      const mac = text.slice(text.lastIndexOf(".") + 1);
+      for (const part of [text, mac, mac.slice(0, 16), mac.slice(-16)]) {
+        expect(values.filter((value) => typeof value === "string" && value.includes(part))).toEqual([]);
+      }
+    }
+  });
+});
+
+describe("routes", () => {
+  it.each([
+    "/v1/unknown",
+    "/v1/constructor",
+    "/v1/__proto__",
+    "/v1/toString",
+    "/v1/apply_topology/",
+    "/v1/Apply_topology",
+    "/apply_topology",
+    "/v2/apply_topology",
+  ])("refuses %s as route_unknown, and stores nothing", async (path) => {
+    const answer = await world.send(
+      () =>
+        new Request(`${ORIGIN}${path}`, {
+          method: "POST",
+          headers: { authorization: "Person ada-credential", "content-type": "application/json" },
+          body: JSON.stringify({ commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT }),
+        }),
+    );
+
+    expect(refusal(answer)).toEqual({ status: 404, error: { code: "route_unknown" } });
+    expect(await world.log()).toEqual([]);
+  });
+
+  it("reads the path alone, not the query", async () => {
+    const answer = await world.send(
+      () =>
+        new Request(`${ORIGIN}/v1/apply_topology?unused=1`, {
+          method: "POST",
+          headers: { authorization: "Person ada-credential", "content-type": "application/json" },
+          body: JSON.stringify({ commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT }),
+        }),
+    );
+
+    expect(answer.status).toBe(200);
+  });
+
+  it.each(["GET", "PUT", "DELETE"])("refuses %s on an operation's route as method_not_allowed", async (method) => {
+    const answer = await world.post("apply_topology", {}, { ...ADA, method });
+
+    expect(refusal(answer)).toEqual({ status: 405, error: { code: "method_not_allowed" } });
+    expect(answer.headers.get("allow")).toBe("POST");
+    expect(world.host.identity.asked).toBe(0);
+  });
+
+  it("refuses an unknown route before its method and its content type", async () => {
+    const answer = await world.send(() => new Request(`${ORIGIN}/v1/unknown`, { method: "POST", body: "x" }));
+
+    expect(refusal(answer).error).toEqual({ code: "route_unknown" });
+  });
+
+  it("refuses a wrong method before the content type", async () => {
+    const answer = await world.send(() => new Request(`${ORIGIN}/v1/apply_topology`, { method: "GET" }));
+
+    expect(refusal(answer)).toEqual({ status: 405, error: { code: "method_not_allowed" } });
+  });
+
+  it("refuses an unknown route before its method", async () => {
+    expect(refusal(await world.post("unknown", {}, { method: "GET" })).error).toEqual({ code: "route_unknown" });
+  });
+});
+
+describe("the declared content type", () => {
+  function sendAs(contentType: string | undefined): Promise<Answer> {
+    return world.send(
+      () =>
+        new Request(`${ORIGIN}/v1/apply_topology`, {
+          method: "POST",
+          headers: {
+            authorization: "Person ada-credential",
+            ...(contentType === undefined ? {} : { "content-type": contentType }),
+          },
+          body: JSON.stringify({ commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT }),
+        }),
+    );
+  }
+
+  it.each(["application/json", "application/json; charset=utf-8", "Application/JSON"])("accepts %s", async (type) => {
+    expect((await sendAs(type)).status).toBe(200);
+  });
+
+  it.each([
+    "text/plain",
+    "text/plain;charset=UTF-8",
+    "application/x-www-form-urlencoded",
+    "multipart/form-data; boundary=x",
+    "application/jsonx",
+    undefined,
+  ])("refuses %s before asking who is calling, and stores nothing", async (type) => {
+    expect(refusal(await sendAs(type))).toEqual({ status: 415, error: { code: "request_content_type_unsupported" } });
+    expect(world.host.identity.asked).toBe(0);
+    expect(await world.log()).toEqual([]);
+  });
+});
+
+describe("bodies", () => {
+  function sendBody(body: string | Uint8Array<ArrayBuffer> | null, operation = "apply_topology"): Promise<Answer> {
+    return world.send(
+      () =>
+        new Request(`${ORIGIN}/v1/${operation}`, {
+          method: "POST",
+          headers: { authorization: "Person ada-credential", "content-type": "application/json" },
+          body,
+        }),
+    );
+  }
+
+  it.each([
+    ["text that is not JSON", "{commandId: apply}"],
+    ["no body", null],
+    ["an empty body", ""],
+    ["bytes that are not UTF-8", new Uint8Array([0x7b, 0xff, 0x7d])],
+  ])("refuses %s as request_body_not_json, and stores nothing", async (_name, body) => {
+    expect(refusal(await sendBody(body))).toEqual({ status: 400, error: { code: "request_body_not_json" } });
+    expect(await world.log()).toEqual([]);
+    expect(await world.outcomeIds()).toEqual([]);
+  });
+
+  it.each([
+    ["a field of the wrong type", { baseVersion: "0" }, ["baseVersion"]],
+    ["a negative base version", { baseVersion: -1 }, ["baseVersion"]],
+    ["an unknown field", { extra: true }, ["extra"]],
+    ["a topology name that is not a name", { topology: "build/api" }, ["topology"]],
+    ["a command id one past the id bound", { commandId: "c".repeat(65) }, ["commandId"]],
+  ])("refuses %s as request_invalid, saying where", async (_name, change, path) => {
+    const answer = await apply(ADA, change);
+
+    expect(refusal(answer)).toEqual({ status: 400, error: { code: "request_invalid", path } });
+    expect(await world.log()).toEqual([]);
+  });
+
+  it("accepts a command id at the id bound", async () => {
+    expect((await apply(ADA, { commandId: "c".repeat(64) })).status).toBe(200);
+  });
+
+  it("refuses a missing document, saying where", async () => {
+    const answer = await world.post("apply_topology", { commandId: "apply", topology: "build", baseVersion: 0 }, ADA);
+
+    expect(refusal(answer).error).toEqual({ code: "request_invalid", path: ["document"] });
+  });
+
+  it("refuses a body that is not an object, saying it is the whole", async () => {
+    expect(refusal(await sendBody("[]")).error).toEqual({ code: "request_invalid", path: [] });
+  });
+
+  it("refuses an own __proto__ key as an unknown field", async () => {
+    const body = `{"commandId":"apply","topology":"build","baseVersion":0,"document":{},"__proto__":{}}`;
+
+    expect(refusal(await sendBody(body)).error).toEqual({ code: "request_invalid", path: ["__proto__"] });
+  });
+
+  /** An apply's body, padded with JSON whitespace to exactly `bytes` bytes. */
+  function applyOf(bytes: number): string {
+    const json = JSON.stringify({ commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT });
+    return json + " ".repeat(bytes - json.length);
+  }
+
+  it("reads and parses a body of exactly 1 MiB", async () => {
+    expect(REQUEST_BODY_MAX_BYTES).toBe(1_048_576);
+
+    const answer = await sendBody(applyOf(REQUEST_BODY_MAX_BYTES));
+
+    expect(answer.status).toBe(200);
+  });
+
+  it("refuses a body one byte past 1 MiB without parsing it, and stores nothing", async () => {
+    // Parsed, this body would apply the topology.
+    expect(refusal(await sendBody(applyOf(REQUEST_BODY_MAX_BYTES + 1)))).toEqual({
+      status: 413,
+      error: { code: "request_body_too_large" },
+    });
+    expect(await world.log()).toEqual([]);
+    expect(await world.outcomeIds()).toEqual([]);
+  });
+
+  it("stops reading at the bound, whatever the body would go on to give", async () => {
+    const chunk = new Uint8Array(64 * 1024).fill(0x20);
+    let pulled = 0;
+    let cancelled = false;
+    const answer = await world.send(
+      () =>
+        new Request(`${ORIGIN}/v1/apply_topology`, {
+          method: "POST",
+          headers: {
+            authorization: "Person ada-credential",
+            "content-type": "application/json",
+            "content-length": "2",
+          },
+          duplex: "half",
+          body: new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulled += chunk.byteLength;
+              controller.enqueue(chunk);
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+        }),
+    );
+
+    expect(refusal(answer).error).toEqual({ code: "request_body_too_large" });
+    expect(cancelled).toBe(true);
+    // The stream may run a pull or two ahead of the reader, never far past the bound.
+    expect(pulled).toBeLessThanOrEqual(REQUEST_BODY_MAX_BYTES + 3 * chunk.byteLength);
+  });
+
+  /** An apply whose document is arrays nested so the whole body is `depth` deep. */
+  function nested(depth: number): string {
+    const inner = depth - 1;
+    return `{"commandId":"apply","topology":"build","baseVersion":0,"document":${"[".repeat(inner)}${"]".repeat(inner)}}`;
+  }
+
+  it("parses a body nested to the depth bound, and passes it to the operation", async () => {
+    expect(REQUEST_DEPTH_MAX).toBe(64);
+
+    const answer = await sendBody(nested(REQUEST_DEPTH_MAX));
+
+    expect(refusal(answer)).toMatchObject({ status: 422, error: { code: "topology_invalid" } });
+  });
+
+  it("refuses a body nested one past the depth bound before parsing it", async () => {
+    expect(refusal(await sendBody(nested(REQUEST_DEPTH_MAX + 1)))).toEqual({
+      status: 413,
+      error: { code: "request_body_too_deep" },
+    });
+  });
+});
+
+describe("callers", () => {
+  it("refuses an apply with no person before it runs: nothing appended, no outcome stored", async () => {
+    expect(refusal(await apply({}))).toEqual({ status: 401, error: { code: "caller_unidentified" } });
+    expect(await world.log()).toEqual([]);
+    expect(await world.outcomeIds()).toEqual([]);
+  });
+
+  it("refuses an apply whose credential the host does not accept", async () => {
+    expect(refusal(await apply({ person: "unknown-credential" })).error).toEqual({ code: "caller_unidentified" });
+  });
+
+  it("asks the host's identity once per request", async () => {
+    await apply();
+
+    expect(world.host.identity.asked).toBe(1);
+  });
+
+  it.each(["Bearer not-a-token", "bearer not-a-token", "BEARER not-a-token", "Bearer"])(
+    "reads %s as an agent's token, and does not ask identity",
+    async (authorization) => {
+      expect(refusal(await apply({ authorization }))).toEqual({
+        status: 401,
+        error: { code: "session_token_invalid" },
+      });
+      expect(world.host.identity.asked).toBe(0);
+      expect(await world.log()).toEqual([]);
+    },
+  );
+
+  it("does not fall back to a person when a bearer token does not check", async () => {
+    world.host.identity.signIn("not-a-token", "ada");
+
+    expect(refusal(await apply({ authorization: "Bearer not-a-token" })).error).toEqual({
+      code: "session_token_invalid",
+    });
+  });
+
+  it("reads report-in's caller from nothing but its code: no header, no identity", async () => {
+    await apply();
+    const code = await codeFor();
+    const asked = world.host.identity.asked;
+
+    const answer = await world.post(
+      "report_in",
+      { commandId: "report", code },
+      { authorization: "Bearer not-a-token" },
+    );
+
+    expect(answer.status).toBe(200);
+    expect(world.host.identity.asked).toBe(asked);
+  });
+});
+
+describe("refusals", () => {
+  it("passes an operation's refusal through with its status and its own fields", async () => {
+    await apply();
+
+    expect(refusal(await apply(ADA, { commandId: "again", baseVersion: 1 }))).toEqual({
+      status: 409,
+      error: { code: "topology_reapply_not_supported" },
+    });
+    expect(refusal(await apply(ADA, { commandId: "conflict", baseVersion: 3 }))).toEqual({
+      status: 409,
+      error: { code: "topology_version_conflict", current: 1 },
+    });
+    expect(refusal(await apply(BEA, { commandId: "bea" }))).toEqual({
+      status: 403,
+      error: { code: "topology_not_owner" },
+    });
+  });
+
+  it("answers a document the core refuses with its issues", async () => {
+    expect(refusal(await apply(ADA, { document: { topology: "build", teams: [] } }))).toEqual({
+      status: 422,
+      error: { code: "topology_invalid", issues: [{ code: "not_object", path: ["teams"] }] },
+    });
+    expect(refusal(await apply(ADA, { commandId: "other", document: { ...DOCUMENT, topology: "other" } }))).toEqual({
+      status: 422,
+      error: { code: "topology_name_mismatch" },
+    });
+  });
+
+  it("issues for the lifetime asked for", async () => {
+    await apply();
+
+    expect(issuedEnrolmentCodeAnswer.parse(resultOf(await issue(ADA, { lifetime: 60_000 }))).expiresAt).toBe(80_000);
+  });
+
+  it("answers the issuing refusals", async () => {
+    await apply();
+
+    expect(refusal(await issue(BEA))).toEqual({ status: 403, error: { code: "enrolment_code_not_owner" } });
+    expect(refusal(await issue(ADA, { commandId: "unknown", position: "nowhere" }))).toEqual({
+      status: 404,
+      error: { code: "position_unknown" },
+    });
+    expect(refusal(await issue(ADA, { commandId: "short", lifetime: 59_999 }))).toEqual({
+      status: 422,
+      error: { code: "enrolment_code_lifetime_out_of_range" },
+    });
+    expect(refusal(await issue(ADA, { commandId: "negative", lifetime: -1 })).error).toEqual({
+      code: "request_invalid",
+      path: ["lifetime"],
+    });
+  });
+
+  it("answers the report-in refusals", async () => {
+    await apply();
+    const code = await codeFor();
+    resultOf(await reportIn(code));
+
+    expect(refusal(await reportIn(code, "again"))).toEqual({ status: 409, error: { code: "enrolment_code_used" } });
+    const late = await codeFor("late");
+    expect(refusal(await reportIn(late, "late", 20_000 + 3_600_000))).toEqual({
+      status: 401,
+      error: { code: "enrolment_code_expired" },
+    });
+    expect(refusal(await reportIn(`${late.slice(0, -1)}0`, "forged"))).toEqual({
+      status: 401,
+      error: { code: "enrolment_code_invalid" },
+    });
+  });
+
+  it("refuses a text with no code's shape as enrolment_code_invalid, storing nothing", async () => {
+    for (const text of ["", "no-dot", `.${"0".repeat(64)}`, `bad/id.${"0".repeat(64)}`]) {
+      expect(refusal(await reportIn(text, "shapeless"))).toEqual({
+        status: 401,
+        error: { code: "enrolment_code_invalid" },
+      });
+    }
+    expect(await world.outcomeIds()).toEqual([]);
+  });
+
+  it("checks a text at the length bound, and refuses one past it before checking", async () => {
+    expect(ENROLMENT_CODE_TEXT_MAX).toBe(129);
+    const atBound = `${"c".repeat(64)}.${"0".repeat(64)}`;
+
+    expect(refusal(await reportIn(atBound)).error).toEqual({ code: "enrolment_code_invalid" });
+    expect(refusal(await reportIn(`${atBound}0`)).error).toEqual({ code: "request_invalid", path: ["code"] });
+  });
+
+  it("has one answer for every refusal the routes can give", () => {
+    expectTypeOf<RefusalCode>().toEqualTypeOf<
+      | "route_unknown"
+      | "method_not_allowed"
+      | "request_content_type_unsupported"
+      | "request_body_too_large"
+      | "request_body_too_deep"
+      | "request_body_not_json"
+      | "request_invalid"
+      | "caller_unidentified"
+      | "caller_not_allowed"
+      | "session_token_invalid"
+      | "session_replaced"
+      | "topology_invalid"
+      | "topology_not_owner"
+      | "topology_version_conflict"
+      | "topology_reapply_not_supported"
+      | "topology_name_mismatch"
+      | "enrolment_code_not_owner"
+      | "position_unknown"
+      | "enrolment_code_lifetime_out_of_range"
+      | "enrolment_code_invalid"
+      | "enrolment_code_used"
+      | "enrolment_code_expired"
+    >();
+    // Only session_replaced, of these, tells a session to stop.
+    expect(Object.entries(REFUSALS).flatMap(([code, { stop }]) => (stop === true ? [code] : []))).toEqual([
+      "session_replaced",
+    ]);
+  });
+});
+
+describe("command ids", () => {
+  it("gives two people who pick the same id each their own outcome", async () => {
+    const ada = await apply(ADA, { commandId: "same" });
+    const bea = await apply(BEA, {
+      commandId: "same",
+      topology: "other",
+      document: { ...DOCUMENT, topology: "other" },
+    });
+
+    expect(appliedTopologyAnswer.parse(resultOf(ada)).topology).toBe("build");
+    expect(appliedTopologyAnswer.parse(resultOf(bea)).topology).toBe("other");
+  });
+
+  it("gives one person's retry their first answer, and appends nothing", async () => {
+    const first = await apply();
+    const log = await world.log();
+
+    const retry = await apply(ADA, { baseVersion: 0 });
+
+    expect(retry.body).toEqual(first.body);
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("never gives one person's issued code to another who reuses its command id", async () => {
+    await apply();
+    resultOf(await issue(ADA, { commandId: "same" }));
+
+    // Before, the operation threw here: the stored outcome was ada's.
+    expect(refusal(await issue(BEA, { commandId: "same" })).error).toEqual({ code: "enrolment_code_not_owner" });
+  });
+
+  it("keeps one person's id for two operations as two commands", async () => {
+    await apply(ADA, { commandId: "same" });
+
+    expect((await issue(ADA, { commandId: "same" })).status).toBe(200);
+  });
+
+  it("gives two codes presented under one command id each their own outcome, and a retry its first", async () => {
+    await apply();
+    const first = reportedInAnswer.parse(resultOf(await reportIn(await codeFor("first"), "same")));
+    // Before, the operation threw here: the stored outcome was the first code's.
+    const second = reportedInAnswer.parse(resultOf(await reportIn(await codeFor("second"), "same")));
+
+    expect([first.generation, second.generation]).toEqual([1, 2]);
+    const retry = reportedInAnswer.parse(resultOf(await reportIn(await codeFor("first"), "same", 40_000)));
+    expect(retry.token).toBe(first.token);
+  });
+
+  it("stores a digest of 64 hex digits, never the id given", async () => {
+    await apply();
+
+    expect(await world.outcomeIds()).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)]);
+  });
+});
