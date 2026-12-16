@@ -2,7 +2,7 @@ import { z } from "zod";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import type { Instant } from "../time/time.ts";
+import { type Instant, instant } from "../time/time.ts";
 
 // A message's body, kept outside the log in a table of its own, keyed by the
 // message's id, so that it can be kept for less time than the log and
@@ -36,6 +36,7 @@ const bodyRow = z.object({
     return z.NEVER;
   }),
   body: z.string().refine((body) => measureBody(body).ok, "not a message's body"),
+  recorded_at: z.int().refine((at) => instant(at).ok, "not an instant"),
 });
 
 /**
@@ -50,7 +51,7 @@ export async function storeMessageBody(
   tx: StorageTransaction,
   stored: { readonly message: MessageId; readonly body: string; readonly recordedAt: Instant },
 ): Promise<void> {
-  const row = { message_id: stored.message, body: stored.body };
+  const row = { message_id: stored.message, body: stored.body, recorded_at: stored.recordedAt };
   const readable = bodyRow.safeParse(row);
   if (!readable.success) {
     throw new Error(
@@ -60,13 +61,15 @@ export async function storeMessageBody(
   await tx.exec("INSERT INTO message_bodies (message_id, body, recorded_at) VALUES (?, ?, ?)", [
     row.message_id,
     row.body,
-    stored.recordedAt,
+    row.recorded_at,
   ]);
 }
 
 /** The body of `message`, or nothing when none is stored. Throws on a row that does not parse: only {@link storeMessageBody} writes the table. */
 export async function readMessageBody(tx: StorageTransaction, message: MessageId): Promise<string | undefined> {
-  const [row] = await tx.query("SELECT message_id, body FROM message_bodies WHERE message_id = ?", [message]);
+  const [row] = await tx.query("SELECT message_id, body, recorded_at FROM message_bodies WHERE message_id = ?", [
+    message,
+  ]);
   if (row === undefined) return undefined;
   const parsed = bodyRow.safeParse(row);
   if (!parsed.success) {

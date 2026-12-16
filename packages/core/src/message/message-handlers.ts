@@ -1,4 +1,5 @@
 import { Delivery } from "../delivery/delivery.ts";
+import type { DeliveryId } from "../delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
@@ -30,8 +31,13 @@ import { createDeliveries } from "./message-policies.ts";
 /** What a send needs of the host: its storage, and the notify that tells a waiting listener it has mail. */
 export type SendHost = Pick<Host, "storage" | "notify">;
 
-/** A message stored: its id, and one delivery per recipient. */
-export type SentMessage = { readonly message: MessageId; readonly deliveries: readonly DeliveryEntry[] };
+/**
+ * A message stored: its id, and the id of each of its deliveries, one per
+ * recipient. Who the recipients are is left out: a person is addressed by
+ * role, and a sender is not told the workspace user ids of the people who
+ * hold it.
+ */
+export type SentMessage = { readonly message: MessageId; readonly deliveries: readonly DeliveryId[] };
 
 /**
  * Thin: the topology, its role bindings where a person is a party, and each
@@ -81,6 +87,11 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
  * Every call takes a new id from the call context for the message, and a
  * retry leaves it unused: which id the message has is known only once
  * `handle` has read the stored outcome.
+ *
+ * A throw from the host's notify comes after the send has committed: the
+ * message is stored, and a retry of the same command id returns it and
+ * notifies again. A caller that treats the throw as a send not made sends
+ * again under the same command id, never a new one.
  */
 export async function sendMessage(
   host: SendHost,
@@ -105,7 +116,7 @@ export async function sendMessage(
   for (const { recipient } of sent.deliveries) {
     if (recipient.kind === "position") await host.notify.mailWaiting(recipient.position);
   }
-  return ok({ message: sent.message, deliveries: sent.deliveries });
+  return ok({ message: sent.message, deliveries: sent.deliveries.map(({ delivery }) => delivery) });
 }
 
 /** A retry under a command id whose stored outcome was judged for another sender: a bug in the caller, or a reuse of another's command. */

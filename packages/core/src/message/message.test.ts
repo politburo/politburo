@@ -145,12 +145,12 @@ describe("a send from a position to a position it may reach", () => {
     });
   });
 
-  it("returns the message's id and its delivery", async () => {
+  it("returns the message's id and its delivery's", async () => {
     const result = await world.send(send(), sendingAt(5_000));
 
     expect(result).toEqual({
       ok: true,
-      value: { message: "id-1", deliveries: [{ delivery: "id-2", recipient: { kind: "position", position: WORKER } }] },
+      value: { message: "id-1", deliveries: ["id-2"] },
     });
   });
 
@@ -310,6 +310,8 @@ describe("the reference of a message", () => {
     ["a bare percent", "https://example.com/100%"],
     ["text outside ASCII", "https://example.com/é"],
     ["nothing", ""],
+    ["a second fragment", "https://example.com/issues/42#top#bottom"],
+    ["a bracket in the query", "https://example.com/issues?id=[42]"],
   ])("is refused when it is not a URI: %s", async (_case, reference) => {
     const result = await world.send(send({ reference }), sendingAt(5_000));
 
@@ -584,10 +586,7 @@ describe("a send to the owners of a topology", () => {
       ok: true,
       value: {
         message: "id-1",
-        deliveries: [
-          { delivery: "id-2", recipient: recipients[0] },
-          { delivery: "id-3", recipient: recipients[1] },
-        ],
+        deliveries: ["id-2", "id-3"],
       },
     });
     const events = (await world.log()).slice(GIVEN + 1);
