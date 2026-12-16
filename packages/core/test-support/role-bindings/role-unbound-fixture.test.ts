@@ -64,29 +64,27 @@ describe("the stored RoleUnbound v1", () => {
   it("reopens after the bindings it follows: all append to a fresh log unchanged and load as one owner", async () => {
     const first = readEventFixture("RoleBound", 1);
     const fixture = readEventFixture("RoleUnbound", 1);
-    // The second owner's binding, which the unbinding needs before it.
-    // RoleBound has one fixture, the first owner's, so this one is written
-    // out here.
-    const second: StoredEvent = {
-      type: "RoleBound",
-      v: 1,
-      stream: { kind: "role-bindings", id: "build" },
-      streamVersion: 2,
-      sequence: 2,
-      assertedBy: { kind: "person", id: "ada" },
-      occurredAt: fixture.occurredAt,
-      recordedAt: fixture.recordedAt,
-      commandId: command("bind"),
-      payload: { person: "bea", role: "owner", boundBy: { kind: "person", id: "ada" } },
-    };
-    for (const each of [first, second, fixture]) {
-      const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = each;
-      await world.record([event], recordedAt);
-    }
+    const { streamVersion: _firstVersion, sequence: _firstSequence, recordedAt, ...opened } = first;
+    await world.record([opened], recordedAt);
+    // The second owner's binding, which the unbinding needs before it, made
+    // by the code: RoleBound has one fixture, the first owner's.
+    const second = await world.bind(
+      {
+        commandId: command("bind"),
+        topology: BUILD,
+        person: "bea",
+        role: "owner",
+        boundBy: { kind: "person", id: "ada" },
+      },
+      noNewIds(AT + 60_000),
+    );
+    if (!second.ok) throw new Error(`Expected a binding, got ${second.error.code}`);
+    const { streamVersion: _version, sequence: _sequence, recordedAt: unboundAt, ...event } = fixture;
+    await world.record([event], unboundAt);
 
     // Written after an apply, its position and two bindings it was the fifth;
     // after the two bindings alone it is the third.
-    expect(await world.log()).toEqual([{ ...first, sequence: 1 }, second, { ...fixture, sequence: 3 }]);
+    expect(await world.log()).toEqual([{ ...first, sequence: 1 }, ...second.value, { ...fixture, sequence: 3 }]);
     const { model } = await world.loadRoleBindings(BUILD);
     expect(model.state).toEqual({ status: "bound", bindings: [{ person: "bea", role: "owner" }] });
     expect(fixture.payload).toEqual({ person: "ada", role: "owner", unboundBy: { kind: "person", id: "bea" } });

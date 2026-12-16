@@ -9,13 +9,13 @@ import {
   topologyWorld,
 } from "../../test-support/topology/topology-world.ts";
 import type { StoredEvent } from "../event/event.ts";
+import { PERSON_ID_MAX_LENGTH } from "../identity/identity.ts";
 import { err } from "../result/result.ts";
 import { instant } from "../time/time.ts";
 import type { ApplyTopology } from "../topology/topology.ts";
 import { topologyName } from "../topology-document/topology-names.ts";
 import {
   type BindRole,
-  PERSON_ID_MAX_LENGTH,
   ROLE_BINDINGS_MAX,
   type RoleBinder,
   type RoleBinding,

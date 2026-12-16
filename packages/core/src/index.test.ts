@@ -36,6 +36,7 @@ const VALUES = [
   "handle",
   "idConstructor",
   "instant",
+  "isPersonId",
   "issueEnrolmentCode",
   "load",
   "migrate",

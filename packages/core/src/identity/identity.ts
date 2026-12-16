@@ -8,12 +8,26 @@
  */
 export type Caller = { readonly kind: "person"; readonly id: string } | { readonly kind: "none" };
 
+/** The longest person id a host may give, in UTF-16 code units: room for an email address or an OpenID Connect subject. */
+export const PERSON_ID_MAX_LENGTH = 256;
+
+/**
+ * Whether a text can be a person's id: 1 to {@link PERSON_ID_MAX_LENGTH}
+ * UTF-16 code units of well-formed text. Well-formed, since SQLite keeps a
+ * lone surrogate as U+FFFD and two people would then read back as one.
+ */
+export function isPersonId(id: string): boolean {
+  return id.length > 0 && id.length <= PERSON_ID_MAX_LENGTH && id.isWellFormed();
+}
+
 /**
  * Gives the verified person behind a request, or none. Sign-in stays outside
  * the core: the host reads and checks whatever credential the request carries
  * (a sign-in cookie, a bearer token, an owner token compared with a secret it
  * holds) and returns only the caller. The core never reads a sign-in
- * credential, and none is ever part of a `Caller`.
+ * credential, and none is ever part of a `Caller`. A person's id passes
+ * {@link isPersonId}; the core records it as it is given, and treats an id
+ * that fails as a fault in the host.
  *
  * A request with no credential, or with one the host does not accept, gives
  * none: that is an answer, not an error. The core then decides what nobody may

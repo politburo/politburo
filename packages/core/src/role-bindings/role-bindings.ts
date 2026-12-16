@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
-import type { Caller } from "../identity/identity.ts";
+import { type Caller, isPersonId, PERSON_ID_MAX_LENGTH } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
@@ -24,9 +24,6 @@ export type PersonRole = "owner";
 
 /** A person the host identified, acting on a topology's bindings. */
 export type RoleBinder = Extract<Caller, { readonly kind: "person" }>;
-
-/** The longest workspace user id a binding accepts, in UTF-16 code units. */
-export const PERSON_ID_MAX_LENGTH = 256;
 
 /** One role one person holds. */
 export type RoleBinding = { readonly person: string; readonly role: PersonRole };
@@ -54,16 +51,7 @@ export type RoleUnboundPayload = RoleBinding & {
 export type RoleUnbound = NewEvent<"RoleUnbound", 1, RoleUnboundPayload>;
 export type RoleBindingsEvent = RoleBound | RoleUnbound;
 
-/**
- * Whether a text can name a person in a binding: not empty, no longer than
- * {@link PERSON_ID_MAX_LENGTH}, and well-formed UTF-16, since the store keeps
- * a lone surrogate as U+FFFD and two people would then read back as one.
- */
-function isPersonId(id: string): boolean {
-  return id.length > 0 && id.length <= PERSON_ID_MAX_LENGTH && id.isWellFormed();
-}
-
-const storedPerson = z.string().refine(isPersonId, "not a workspace user id a binding accepts");
+const storedPerson = z.string().refine(isPersonId, "not a person's id");
 const storedRole = z.literal("owner");
 const storedBinder = z.strictObject({ kind: z.literal("person"), id: storedPerson });
 
@@ -96,7 +84,7 @@ export type RoleBindingsState =
 export type RoleBindingsError =
   /** The person acting is not an owner of the topology, or the topology has no bindings at all. */
   | { readonly code: "role_binding_not_owner" }
-  /** The person named is not a workspace user id a binding accepts: see {@link PERSON_ID_MAX_LENGTH}. */
+  /** The person named is not a person's id: see {@link isPersonId} and {@link PERSON_ID_MAX_LENGTH}. */
   | { readonly code: "role_binding_person_invalid" }
   /** The person already holds the role, so binding it again would change nothing. */
   | { readonly code: "role_already_bound" }

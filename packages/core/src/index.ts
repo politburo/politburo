@@ -64,7 +64,7 @@ export {
 } from "./handler/handler.ts";
 export type { Host } from "./host/host.ts";
 export { ID_MAX_LENGTH, type Id, type IdConstructor, type IdError, idConstructor } from "./id/id.ts";
-export type { Caller, Identity } from "./identity/identity.ts";
+export { type Caller, type Identity, isPersonId, PERSON_ID_MAX_LENGTH } from "./identity/identity.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
 export type { MessageKind } from "./message-kind/message-kind.ts";
@@ -101,7 +101,6 @@ export {
   type BindFirstOwner,
   type BindRole,
   type FirstOwnerError,
-  PERSON_ID_MAX_LENGTH,
   type PersonRole,
   ROLE_BINDINGS_MAX,
   type RoleBinder,
