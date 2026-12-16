@@ -54,11 +54,15 @@ describe("fake identity", () => {
     ]);
   });
 
-  it("reads only a bearer credential", async () => {
+  it("reads only a credential under the Person scheme", async () => {
     const identity = new FakeIdentity();
     identity.signIn(OWNER_TOKEN, "owner");
-    const basic = new Request("https://workspace.invalid/", { headers: { authorization: `Basic ${OWNER_TOKEN}` } });
+    for (const scheme of ["Basic", "Bearer"]) {
+      const other = new Request("https://workspace.invalid/", {
+        headers: { authorization: `${scheme} ${OWNER_TOKEN}` },
+      });
 
-    expect(await identity.identify(basic)).toEqual({ kind: "none" });
+      expect(await identity.identify(other)).toEqual({ kind: "none" });
+    }
   });
 });

@@ -23,8 +23,10 @@ export function isPersonId(id: string): boolean {
 /**
  * Gives the verified person behind a request, or none. Sign-in stays outside
  * the core: the host reads and checks whatever credential the request carries
- * (a sign-in cookie, a bearer token, an owner token compared with a secret it
- * holds) and returns only the caller. The core never reads a sign-in
+ * (a sign-in cookie, an owner token compared with a secret it
+ * holds) and returns only the caller. Never a bearer token: the HTTP
+ * boundary reads one as an agent's and does not ask identity about such a
+ * request. The core never reads a sign-in
  * credential, and none is ever part of a `Caller`. A person's id passes
  * {@link isPersonId}; the core records it as it is given, and treats an id
  * that fails as a fault in the host.

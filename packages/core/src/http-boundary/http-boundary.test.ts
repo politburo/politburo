@@ -158,7 +158,7 @@ describe("routes", () => {
       () =>
         new Request(`${ORIGIN}${path}`, {
           method: "POST",
-          headers: { authorization: "Person ada-credential" },
+          headers: { authorization: "Person ada-credential", "content-type": "application/json" },
           body: JSON.stringify({ commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT }),
         }),
     );
@@ -172,7 +172,7 @@ describe("routes", () => {
       () =>
         new Request(`${ORIGIN}/v1/apply_topology?unused=1`, {
           method: "POST",
-          headers: { authorization: "Person ada-credential" },
+          headers: { authorization: "Person ada-credential", "content-type": "application/json" },
           body: JSON.stringify({ commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT }),
         }),
     );
@@ -193,13 +193,46 @@ describe("routes", () => {
   });
 });
 
+describe("the declared content type", () => {
+  function sendAs(contentType: string | undefined): Promise<Answer> {
+    return world.send(
+      () =>
+        new Request(`${ORIGIN}/v1/apply_topology`, {
+          method: "POST",
+          headers: {
+            authorization: "Person ada-credential",
+            ...(contentType === undefined ? {} : { "content-type": contentType }),
+          },
+          body: JSON.stringify({ commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT }),
+        }),
+    );
+  }
+
+  it.each(["application/json", "application/json; charset=utf-8", "Application/JSON"])("accepts %s", async (type) => {
+    expect((await sendAs(type)).status).toBe(200);
+  });
+
+  it.each([
+    "text/plain",
+    "text/plain;charset=UTF-8",
+    "application/x-www-form-urlencoded",
+    "multipart/form-data; boundary=x",
+    "application/jsonx",
+    undefined,
+  ])("refuses %s before asking who is calling, and stores nothing", async (type) => {
+    expect(refusal(await sendAs(type))).toEqual({ status: 415, error: { code: "request_content_type_unsupported" } });
+    expect(world.host.identity.asked).toBe(0);
+    expect(await world.log()).toEqual([]);
+  });
+});
+
 describe("bodies", () => {
   function sendBody(body: string | Uint8Array<ArrayBuffer> | null, operation = "apply_topology"): Promise<Answer> {
     return world.send(
       () =>
         new Request(`${ORIGIN}/v1/${operation}`, {
           method: "POST",
-          headers: { authorization: "Person ada-credential" },
+          headers: { authorization: "Person ada-credential", "content-type": "application/json" },
           body,
         }),
     );
@@ -281,7 +314,11 @@ describe("bodies", () => {
       () =>
         new Request(`${ORIGIN}/v1/apply_topology`, {
           method: "POST",
-          headers: { authorization: "Person ada-credential", "content-length": "2" },
+          headers: {
+            authorization: "Person ada-credential",
+            "content-type": "application/json",
+            "content-length": "2",
+          },
           duplex: "half",
           body: new ReadableStream<Uint8Array>({
             pull(controller) {
@@ -468,6 +505,7 @@ describe("refusals", () => {
     expectTypeOf<RefusalCode>().toEqualTypeOf<
       | "route_unknown"
       | "method_not_allowed"
+      | "request_content_type_unsupported"
       | "request_body_too_large"
       | "request_body_too_deep"
       | "request_body_not_json"

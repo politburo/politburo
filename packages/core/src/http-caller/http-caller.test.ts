@@ -45,7 +45,10 @@ function ask(rule: Rule, authorization?: string) {
     () =>
       new Request(`${ORIGIN}/v1/whoami`, {
         method: "POST",
-        headers: authorization === undefined ? {} : { authorization },
+        headers: {
+          "content-type": "application/json",
+          ...(authorization === undefined ? {} : { authorization }),
+        },
         body: "{}",
       }),
   );

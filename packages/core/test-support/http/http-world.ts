@@ -84,7 +84,7 @@ export function httpWorld(): HttpWorld {
 
   function call<M, T>(
     load: () => Promise<M>,
-    run: (loaded: M, host: Parameters<Core["serveHttp"]>[1]) => Promise<T>,
+    run: (loaded: M, host: Parameters<Core["serveHttp"]>[0]["host"]) => Promise<T>,
   ): Promise<T> {
     return harness.call(
       async () => ({ core: await core(), module: await load() }),
@@ -112,7 +112,9 @@ export function httpWorld(): HttpWorld {
   }
 
   function send(make: () => Request, now = 10_000): Promise<Answer> {
-    return call(core, async (loaded, host) => read(await loaded.serveHttp(make(), host, at(now))));
+    return call(core, async (loaded, host) =>
+      read(await loaded.serveHttp({ request: make(), host, context: at(now) })),
+    );
   }
 
   function query(sql: string): Promise<readonly Record<string, SqlValue>[]> {
