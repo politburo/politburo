@@ -181,7 +181,7 @@ The prompt also carries a one-time enrolment code, which binds the session to an
 - **Its version is the version of the topology it was built from.** The Position model records it on the binding, from the topology version the position belongs to, in `SessionBound` version 2; a `SessionBound` version 1 is read through an upcaster with no charter version, since that binding was given no charter.
 - **It is not stored.** Report-in loads the position's topology and builds the charter from it again, on a retry too. The topology keeps only its latest version, so report-in throws if it is not the version the binding records. Until re-apply (package 13) that cannot happen, and re-apply must keep each position's topology version current in the apply's own transaction.
 - **Report-in returns a list of charters,** one per membership, so one today. A retry of a report-in whose binding was recorded as version 1 returns none, since that binding records no charter.
-- **People are left out** until role bindings exist (package 4), and the text says so in one line. How to escalate to a person, who the position reports to and what is out of scope are added then.
+- **People are left out** until people join the check and the charter (the step of package 4 after role bindings), and the text says so in one line. How to escalate to a person, who the position reports to and what is out of scope are added then.
 
 The report-in call returns, when every part is built:
 
@@ -343,7 +343,7 @@ Each role's charter in this example is generated from these grants and tested (1
 - **One refusal.** Every refused send is `send_not_authorised`, carrying the grant kind that was needed.
 - **The stamp** names the topology and its version (`topologyVersion`, as a position's events name it), the membership the sender acted under (its team and role) and the grant kind relied on. When several of the sender's memberships would allow the send, the first in its list is named. It is plain JSON, for Delivery to record on the message; the reference to the membership's own event joins it when memberships have events (package 13).
 
-In the example above, each grant that allows a send is tested allowing one and, once removed from the set, refusing the same send; so is each grant of `topology/build.yaml`. People as senders and recipients, and their role bindings, are the next steps of package 4.
+In the example above, each grant that allows a send is tested allowing one and, once removed from the set, refusing the same send; so is each grant of `topology/build.yaml`. People's role bindings are built (see "People's mailboxes"); people as senders and recipients are the next step of package 4.
 
 ## Workspaces, topologies and positions
 
@@ -374,7 +374,7 @@ A project can keep separate topologies for separate workflows, such as `build` a
 
 Separate workspaces are the alternative when hard isolation matters more than being able to escalate across the boundary.
 
-Applying a topology creates its positions (decided 16 Dec 2026). Each position has a stream of its own, of kind `position`, whose id is the id the apply made for the position's key. One event opens it, `PositionCreated` version 1, asserted by the control plane and appended in the same transaction as the `TopologyApplied` that named the key, through a policy (see "The workspace is the consistency boundary"). The topology decides the apply and each position decides its own creation. The event repeats the topology's name, the topology version that created the position, its key, its team's path and its role, so the Position model never reads the topology's stream. A position whose stream has no events loads as `absent`, and one opened by `PositionCreated` as `created`; later steps add the states for a bound session and for retirement.
+Applying a topology creates its positions (decided 16 Dec 2026). Each position has a stream of its own, of kind `position`, whose id is the id the apply made for the position's key. One event opens it, `PositionCreated` version 1, asserted by the control plane and appended in the same transaction as the `TopologyApplied` that named the key, through a policy (see "The workspace is the consistency boundary"). The topology decides the apply and each position decides its own creation. The event repeats the topology's name, the topology version that created the position, its key, its team's path and its role, so the Position model never reads the topology's stream. A position whose stream has no events loads as `absent`, and one opened by `PositionCreated` as `created`; later steps add the states for a bound session and for retirement. The first apply also binds the person who applied the topology as its first owner, in a stream of the topology's own (see "People's mailboxes").
 
 ### One team per position now, several later
 
@@ -410,7 +410,7 @@ Decided 11 Dec 2026. A later version will let a role, held by a person or an age
 - **The authority stamp records the membership event it relied on**, as well as the topology version, because memberships will change between applies. Until memberships have events (package 13), the stamp names the membership by its team and role; the reference to its event joins the stamp then.
 - **Changing a membership is one conditional command.** It states the membership it expects to replace and is refused if that has changed. The first version issues it only from apply. Rate limits and the freeze will attach to this one handler.
 - **Grant kinds are an open set.** Each grant has a kind field, and the topology schema reserves "may assign", pinning and runtime management.
-- **People's role bindings are a separate stream**, changed by a separate command.
+- **People's role bindings are a separate stream**, changed by a separate command (built 16 Dec 2026: one stream per topology, changed by `BindRole` and `UnbindRole`; see "People's mailboxes").
 
 ## Topology as code
 
@@ -468,7 +468,7 @@ Two roles are built in and need no declaration. `lead` may direct, message and r
 
 Applying a topology records the grant set: for each role held in each team, one grant per grant of the role, with its scope resolved to team paths. A grant that reaches no team, such as the root lead's grant over `parent`, is left out. The set is keyed by role and team, never by position, and the authority check reads only this recorded set, through the same reach rule as the charter. So does the charter report-in returns, which is generated from it and never written in the file (see "Report-in and the role charter").
 
-An apply is one event, `TopologyApplied`, in the topology's own stream, whose id is the topology's name. The control plane asserts it. It records the version the apply made, the normalised document, the grant set, a new id for each position key, in the document's order of keys, and the person who applied it. The ids come from the call context when the apply is decided, so replay reads them and never makes new ones. The command names the topology it applies and the version it expects to replace, 0 for a first apply. A document that names another topology is refused, so a caller allowed to apply one topology cannot reach another through the document's own name. Until plan and re-apply are built, only a first apply is accepted: a stale base is `topology_version_conflict`, carrying the current version, and a current base of 1 or more is `topology_reapply_not_supported`. In the same transaction a policy reads the key-to-id map from the event and creates each position it names, as "Workspaces, topologies and positions" describes; a refused apply creates none.
+An apply is one event, `TopologyApplied`, in the topology's own stream, whose id is the topology's name. The control plane asserts it. It records the version the apply made, the normalised document, the grant set, a new id for each position key, in the document's order of keys, and the person who applied it. The ids come from the call context when the apply is decided, so replay reads them and never makes new ones. The command names the topology it applies and the version it expects to replace, 0 for a first apply. A document that names another topology is refused, so a caller allowed to apply one topology cannot reach another through the document's own name. Until plan and re-apply are built, only a first apply is accepted: a stale base is `topology_version_conflict`, carrying the current version, and a current base of 1 or more is `topology_reapply_not_supported`. In the same transaction a policy reads the key-to-id map from the event and creates each position it names, as "Workspaces, topologies and positions" describes; a refused apply creates none. A second policy then binds the person who applied the topology as its first owner (see "People's mailboxes"); a refused apply binds no one, and a retry binds no one again.
 
 This project's own topology is `topology/build.yaml`. The core's test support applies it, reading the YAML with a parser that is a development dependency of the core and that lint bans from the core's source.
 
@@ -478,7 +478,7 @@ Five rules govern the file.
 - **Grants come from roles, over the tree.** With the built-in roles alone, a lead may direct everyone in its subtree, workers may message their lead, and teammates may read each other's threads. A file changes this by declaring its own roles or replacing a built-in one.
 - **Plan, then apply.** The server takes the whole document and computes the diff itself; a dry run returns the plan. Apply is atomic per topology and bumps the charter version.
 - **Positions have stable ids.** A rename is then a rename, not a delete and a create that loses the mailbox.
-- **Each topology has its own owners and apply token.** The `prod` file can live in a different repository with stricter review.
+- **Each topology has its own owners and apply token.** The `prod` file can live in a different repository with stricter review. Owners are role bindings in the workspace store, never in the file; the first is the person who first applied the topology (built 16 Dec 2026).
 
 The format is plain YAML with a published JSON Schema, and has no loops or variables beyond `count`. Teams that want composition can generate the YAML with a tool such as CUE. A Terraform or Pulumi provider can be layered on the same server call later; neither is the main path, because their state file would duplicate what the server already holds.
 
@@ -646,6 +646,18 @@ Grants attach to the role, not to a person, and a role has any number of holders
 
 A person's reach across topologies follows the same rule: they need a role in each topology they address. When a person and an agent both hold a grant to direct the same recipient and their directives conflict, the person's wins.
 
+**Role bindings** (built 16 Dec 2026). Which people hold which roles in a topology is recorded in a stream of the topology's own, of kind `role-bindings`, whose id is the topology's name. The `RoleBindings` model folds it into the list of bindings, each a person and a role, in the order they were made.
+
+- **One built-in role, `owner`, in the minimum version.** The roles above, declared in the topology file, and bindings declared there or delegated to a sign-in provider's group, arrive with sign-in (package 14); until then the topology schema refuses them. The role is a union of names, so later roles join it.
+- **A person is named by their workspace user id,** which need not fit the id syntax, so it goes in the payload and never in a stream id. A binding accepts an id of 1 to 256 UTF-16 code units that is well-formed text; any other is `role_binding_person_invalid`.
+- **The first owner is the person who first applied the topology.** A policy on the apply, `BindFirstOwner`, records `RoleBound` asserted by the control plane, after the positions the apply creates, in the same transaction. An applier whose id no binding accepts is a fault in the host that identified them, so the whole apply throws and rolls back.
+- **An owner binds and unbinds.** `BindRole` and `UnbindRole` carry the person acting, whom the host identified, and the model judges from its own state whether that person is an owner of the topology: `role_binding_not_owner` otherwise, judged first, so a caller who is not an owner learns nothing of who holds what. `RoleBound` and `RoleUnbound`, version 1, carry the person, the role and who bound or unbound it, and are asserted by that person.
+- **A topology always keeps an owner.** Unbinding the last is `role_binding_last_owner`. An owner may unbind any other owner, the first included, or themselves while another remains.
+- **A change that would change nothing is refused,** each with its own code: binding a person who holds the role is `role_already_bound`, and unbinding one who does not is `role_not_bound`.
+- **At most 100 bindings in a topology;** one more is `role_bindings_full`.
+
+What an owner may do beyond binding, and people in the authority check and the charter, are the next step of package 4.
+
 ## Cloud session constraints
 
 A listener inside a cloud session can deliver messages while the session is busy. Reaching an idle agent needs a routine fire or a notice pushed into the session. That is why wake is an ordered list of methods. The facts below are from the Claude Code docs as read on 2 December 2026, except where marked.
@@ -726,7 +738,7 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 | Delivery | Message and recipient | Stored, handed over, receipt acked, processing acked | Acks follow the order of delivery; a processing ack needs a receipt ack from the same session, or for a person's mailbox from the same person |
 | Account | Provider account | Usage reported, limit hit reported, routine fire requested and answered | The hourly fire limits; held wakes while exhausted |
 | Enrolment code | Code id | Issued by a person, with the position, the expiry and the issuer; redeemed by the control plane at report-in, with the position. Never the code's text | Single use, before its expiry |
-| Role binding | Its own id | A few | Who holds which role |
+| Role bindings | Topology name | Bound and unbound, each with the person, the role and who did it; the first owner bound by the control plane at the topology's first apply | One owner at least; a person holds a role once; at most 100 bindings |
 
 - **The mailbox is not a model.** Each delivery is. A mailbox is a query model over delivery streams.
 - **Heartbeats are not events.** The last-seen time is a plain table. Only the transitions, such as `PresenceLapsed`, are events.
@@ -758,6 +770,8 @@ It costs some enforced discipline, and it would make a workspace harder to split
 The first policy is built (16 Dec 2026): `CreatePositions` follows `TopologyApplied` and asks the Position model to create each position the apply names, declaring each position's stream before it loads any. The handler that decides an event names the policies that follow it, and `handle` runs them in the command's transaction ("Load and handle" gives the rules). A policy sits beside the event it reads, in the source model's folder, so the model it commands never depends on the model whose event it follows: the Position model does not import the Topology model.
 
 The second is `BindSession` (16 Dec 2026). It follows `EnrolmentCodeRedeemed` and asks the Position model to bind a session, so report-in redeems the code and binds the session in one transaction while each model decides for itself. It sits in the enrolment code's folder, and the Position model does not import the enrolment code. A policy is passed every event of its source model that its handler's decision appends, so it says, for each of that model's event types, what follows; for an event that leads to nothing, here `EnrolmentCodeIssued`, it declares no streams and decides no events.
+
+The third is `BindFirstOwner` (16 Dec 2026), the second policy on the apply's handler. It follows a first `TopologyApplied` and asks the topology's role bindings to bind the person who applied it as the first owner, after `CreatePositions` has created the positions. It sits beside `CreatePositions` in the topology's folder, so the role bindings do not import the topology. A later version of a topology binds no one, since its topology has owners already: for it the policy declares no streams and decides no events.
 
 **One real exception.** A conditional send with `recipient_unclaimed` pairs a reference with a position and needs uniqueness on both sides: one holder per reference, and no other open assignment for that holder. No single stream can own both, so the handler checks an index of open assignments by holder in the same transaction as the reference's stream. This is the one decision that depends on the workspace-wide boundary.
 
@@ -804,7 +818,7 @@ The control plane sees the outside world late and partially, through requests it
 | Time passing with nothing seen | Elapsed, Lapsed, Expired | `ReceiptDeadlineElapsed`, `PresenceLapsed` | That the session is dead or delivery failed |
 
 - **Words that assert remote state are not used:** Started, Stopped, Died, Woke, Delivered, Read, Completed, Failed.
-- **Each event says who asserts it** (decided 12 Dec 2026). The asserter is the control plane, a position, a person or a provider. A session's report is asserted by the position it is bound to, and the session id goes in the payload where a projection needs it. The kind of asserter carries the difference between verified and reported: an event asserted by the control plane is something it decided or witnessed, and one asserted by anyone else is a report. There is no separate mark.
+- **Each event says who asserts it** (decided 12 Dec 2026). The asserter is the control plane, a position, a person or a provider. A session's report is asserted by the position it is bound to, and the session id goes in the payload where a projection needs it. The kind of asserter carries the difference between verified and reported: an event asserted by the control plane is something it decided or witnessed, and one asserted by anyone else is a report. There is no separate mark. A person's act on the control plane's records, such as issuing an enrolment code or binding a role, is asserted by that person; the same act made by a policy, such as binding a topology's first owner, is asserted by the control plane.
 - **Two times are kept apart.** The control plane's clock orders the log. A time claimed by a reporter is stored beside it and never used for ordering.
 - **Conclusions are state, not events.** "Presumed gone" is computed from `PresenceLapsed` and can be revised. If the control plane acts on it, the event is the action with its reason, such as `SessionReplaced` with reason "presence lapsed".
 - **Late facts are recorded when seen, and nothing is retracted.** A receipt ack that arrives after `ReceiptDeadlineElapsed` is still recorded. Both events remain true because each claimed little.
@@ -1148,6 +1162,18 @@ To test:
 | A grant set that does not match the parties | The check throws when the grant set is not of the sender's topology, or when the sender, or a recipient in the same topology, belongs to another version. That is a caller passing the wrong set, or a position an apply left behind, which re-apply (package 13) must never leave, as report-in throws for a charter at the wrong version. A recipient in another topology is refused before its version is read | 16 Dec 2026 |
 | A party with no membership | Refused, as the union over an empty list allows nothing. No case of its own | 16 Dec 2026 |
 | A role in a team | One type, `RoleInTeam`, in the grant set's folder: what a membership holds, what a grant's holder is and what a scope reaches. The charter's lists use it | 16 Dec 2026 |
+| People's roles in the minimum version | One built-in role, `owner`. Roles declared in the topology file, and bindings declared there or delegated to a sign-in provider's group, arrive with sign-in (package 14); until then the topology schema refuses them | 16 Dec 2026 |
+| Scope of a binding | Per topology, as each topology has its own owners. A person needs a role in each topology they act in | 16 Dec 2026 |
+| Where bindings are recorded | One stream per topology, of kind `role-bindings`, whose id is the topology's name, holding every binding of that topology. The person's id is in the payload, since a workspace user id need not fit the id syntax. The model is `RoleBindings`, in a `role-bindings` folder | 16 Dec 2026 |
+| The binding events | `RoleBound` and `RoleUnbound`, version 1, each carrying the person, the role and who did it (`boundBy`, `unboundBy`). The person who binds or unbinds asserts the event; the first binding, made by the policy, is asserted by the control plane, and its `boundBy` says so | 16 Dec 2026 |
+| The first owner | The person who first applied the topology. In the minimum version the host identifies one person, the holder of the owner token, so no one else can reach a first apply. Who may create a topology once several people can sign in is decided with sign-in (package 14) | 16 Dec 2026 |
+| The first owner's policy | `BindFirstOwner`, beside `TopologyApplied` in the topology's folder, so the role bindings do not import the topology. It runs after `CreatePositions`, so the binding is the last event of the apply's outcome and the sequence of no released fixture moves. It binds only on a topology's first version; its own decision, `bindFirstOwner`, refuses a stream already open with `role_bindings_already_opened`, which inside the policy is a bug and throws | 16 Dec 2026 |
+| A topology's last owner | Unbinding the last owner is refused, `role_binding_last_owner`, so a topology always has one. An owner may unbind themselves while another remains | 16 Dec 2026 |
+| A binding that changes nothing | Binding a person who holds the role is `role_already_bound`, and unbinding one who does not is `role_not_bound`, so a caller learns the state did not change | 16 Dec 2026 |
+| The bound on bindings | At most 100 in one topology; one more is `role_bindings_full` | 16 Dec 2026 |
+| Who may bind and unbind | An owner of the topology, judged by the model from its own state; anyone else is `role_binding_not_owner`, as is anyone acting on a topology with no bindings. The caller is judged before anything else, so one who is not an owner learns nothing of who holds what; a holder is reported as `role_already_bound` before a full topology as `role_bindings_full` | 16 Dec 2026 |
+| A person id in a binding | 1 to 256 UTF-16 code units of well-formed text. A person named by a command who fails this is `role_binding_person_invalid`. An applier who fails it makes the first apply throw and roll back, since the host identified them; the event schema enforces the same rule, so no such id reaches the store. The person acting needs no check of their own, since only a bound owner passes | 16 Dec 2026 |
+| Reading bindings | The model answers `holds(person, role)`, for the next step's checks; nothing else reads the bindings yet | 16 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 
