@@ -76,8 +76,8 @@ export type DeliveryHandedOverPayload = {
 export type DeliveryHandedOver = NewEvent<"DeliveryHandedOver", 1, DeliveryHandedOverPayload>;
 export type DeliveryEvent = DeliveryCreated | DeliveryHandedOver;
 
-// A Record, so the compiler refuses it when a route is missing.
-const HANDOVER_ROUTES: Readonly<Record<HandoverRoute, HandoverRoute>> = {
+// Each route keyed by itself, so the compiler refuses a route missing or misspelled.
+const HANDOVER_ROUTES: { readonly [Route in HandoverRoute]: Route } = {
   receive: "receive",
   fetch: "fetch",
   report_in: "report_in",

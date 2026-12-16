@@ -203,8 +203,8 @@ function branded<T>(make: (text: string) => Result<T, { readonly code: string }>
   });
 }
 
-// A Record, so the compiler refuses it when a state is missing.
-const INBOX_STATES: Readonly<Record<InboxState, InboxState>> = { created: "created", handed_over: "handed_over" };
+// Each state keyed by itself, so the compiler refuses a state missing or misspelled.
+const INBOX_STATES: { readonly [State in InboxState]: State } = { created: "created", handed_over: "handed_over" };
 
 // A text column, not a CHECK constraint, so a later state needs no new schema step.
 const storedState: z.ZodType<InboxState> = z.enum(INBOX_STATES);

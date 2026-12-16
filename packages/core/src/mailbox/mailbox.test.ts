@@ -14,11 +14,13 @@ import {
   WORKER,
 } from "../../test-support/message/message-world.ts";
 import { command, firstOwnerBound, made } from "../../test-support/topology/topology-world.ts";
-import type { StoredEvent } from "../event/event.ts";
+import type { NewEvent, StoredEvent } from "../event/event.ts";
 import type { MailboxCaller } from "../mailbox-caller/mailbox-caller.ts";
 import type { SendMessage } from "../message/message.ts";
 import type { Result } from "../result/result.ts";
+import type { RoleUnbound } from "../role-bindings/role-bindings.ts";
 import type { Storage } from "../storage/storage.ts";
+import { instant } from "../time/time.ts";
 import type { FetchMessage, ReceivedMail, ReceiveError, ReceiveMail } from "./mailbox.ts";
 
 // Given a topology, its positions, their sessions and its owner, and mail
@@ -295,24 +297,29 @@ describe("who may receive", () => {
   });
 
   /**
-   * Receives as the worker's first session, with a later session bound
-   * before the receive's `bindBefore`th transaction: the first is the read,
-   * and each handover one more.
+   * Receives as `caller`, with `change` appended to its stream before the
+   * receive's `before`th transaction: the first is the read, and each
+   * handover one more.
    */
-  async function receiveReplacedAt(bindBefore: number) {
+  async function receiveChangedAt(change: {
+    readonly caller: MailboxCaller;
+    readonly event: NewEvent;
+    readonly expectedVersion: number;
+    readonly before: number;
+  }) {
     return world.unopened(async (core, host) => {
       await core.openWorkspace(host.storage, { at: made(core.instant(6_000)) });
       let transactions = 0;
       const storage: Storage = {
         transaction: async (work) => {
           transactions += 1;
-          if (transactions === bindBefore) {
+          if (transactions === change.before) {
             await host.storage.transaction(async (tx) => {
               const appended = await core.appendEvents(tx, {
-                stream: { kind: "position", id: WORKER },
-                expectedVersion: 2,
+                stream: change.event.stream,
+                expectedVersion: change.expectedVersion,
                 recordedAt: made(core.instant(6_000)),
-                events: [bound(WORKER, 2)],
+                events: [change.event],
               });
               if (!appended.ok) throw new Error(appended.error.code);
             });
@@ -320,9 +327,38 @@ describe("who may receive", () => {
           return host.storage.transaction(work);
         },
       };
-      return core.receiveMail({ storage }, { request: receiving(THE_WORKER), context: sendingAt(6_000, "receive") });
+      return core.receiveMail({ storage }, { request: receiving(change.caller), context: sendingAt(6_000, "receive") });
     });
   }
+
+  const receiveReplacedAt = (before: number) =>
+    receiveChangedAt({ caller: THE_WORKER, event: bound(WORKER, 2), expectedVersion: 2, before });
+
+  it("stops at the person's role unbound while it hands over, returning what it handed over before", async () => {
+    await sent(send({ commandId: command("a"), to: { kind: "person_role", role: "owner" }, kind: "inform" }), "a");
+    await sent(send({ commandId: command("b"), to: { kind: "person_role", role: "owner" }, kind: "inform" }), "b");
+    // A topology keeps an owner, so grace is bound before ada is unbound.
+    await world.given({
+      ...firstOwnerBound("grace"),
+      assertedBy: { kind: "person", id: "ada" },
+      commandId: command("bind-grace"),
+      payload: { person: "grace", role: "owner", boundBy: { kind: "person", id: "ada" } },
+    });
+    const unbound: RoleUnbound = {
+      type: "RoleUnbound",
+      v: 1,
+      stream: { kind: "role-bindings", id: "build" },
+      assertedBy: { kind: "person", id: "ada" },
+      occurredAt: made(instant(6_000)),
+      commandId: command("unbind-ada"),
+      payload: { person: "ada", role: "owner", unboundBy: { kind: "person", id: "ada" } },
+    };
+
+    const answer = await receiveChangedAt({ caller: ADA, event: unbound, expectedVersion: 2, before: 3 });
+
+    expect(answer).toMatchObject({ ok: true, value: { notices: [{ delivery: "a-2" }] } });
+    expect((await handovers()).map((each) => each.stream.id)).toEqual(["a-2"]);
+  });
 
   it("stops at a later session bound while it hands over, returning what it handed over before", async () => {
     await sent(send({ commandId: command("b") }), "b");

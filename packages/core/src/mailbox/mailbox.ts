@@ -118,11 +118,12 @@ const handOverHandler: Handler<HandOverDelivery, HandOverError> = {
  * no outcome. An old cursor returns the same deliveries in the same order,
  * and hands each over again.
  *
- * A later session that binds the position while a receive is handing over
- * stops it at the next handover: the receive returns the notices of the
+ * A caller who loses its standing while a receive is handing over (a later
+ * session binds the position, or the person's role is unbound) stops it at
+ * the next handover: the receive returns the notices of the
  * deliveries handed over before it, with the cursor after the last, as their
- * handovers record. Refused at the first, it is refused as
- * `mailbox_session_not_current`.
+ * handovers record. Refused at the first, the receive is refused with that
+ * handover's error.
  */
 export async function receiveMail(
   host: MailboxHost,
@@ -147,7 +148,9 @@ export async function receiveMail(
       if (handed.error.code === "delivery_unknown") {
         throw new Error(`Delivery ${delivery} is in the inbox of a caller its delivery does not name`);
       }
-      // A later session holds the position now. What was handed over is returned, as its handovers record.
+      // The caller lost its standing since the read: a later session holds the
+      // position, or the person holds no role now. What was handed over is
+      // returned, as its handovers record.
       if (notices.length === 0) return err(handed.error);
       break;
     }
