@@ -3,7 +3,7 @@ import { type EnrolmentCodeId, enrolmentCodeId } from "../enrolment-code-id/enro
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
-import type { Caller } from "../identity/identity.ts";
+import { type Caller, isPersonId } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import type { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
@@ -100,7 +100,7 @@ export type EnrolmentCodeError =
  */
 export type IssueRefusal = EnrolmentCodeError & { readonly issuer: string };
 
-const refusedIssuer = z.string().min(1);
+const refusedIssuer = z.string().refine(isPersonId, "not a person's id");
 
 export const issueRefusal: z.ZodType<IssueRefusal> = z.discriminatedUnion("code", [
   z.strictObject({ code: z.literal("enrolment_code_not_owner"), issuer: refusedIssuer }),

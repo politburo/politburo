@@ -9,6 +9,7 @@ import type { EnrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code
 import type { CommandId, NewEvent, StoredEvent } from "../../src/event/event.ts";
 import { grantSet } from "../../src/grant-set/grant-set.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
+import type { JsonValue } from "../../src/json/json.ts";
 import type { Loaded } from "../../src/model/model.ts";
 import type { Position, PositionCreated } from "../../src/position/position.ts";
 import type { SessionToken, SessionTokenInvalid } from "../../src/position/session-token.ts";
@@ -50,6 +51,12 @@ export interface EnrolmentCodeWorld {
     readonly commandName: string;
     readonly first: number;
     readonly last: number;
+  }): Promise<void>;
+  /** Stores a refusal as the outcome of an earlier command, as `handle` would have, whatever its shape. */
+  recordRefusal(outcome: {
+    readonly commandId: CommandId;
+    readonly commandName: string;
+    readonly error: JsonValue;
   }): Promise<void>;
   /** Issues one code through the core's own operation. */
   issue(command: IssueEnrolmentCode, context: CallContext): Promise<Result<IssuedEnrolmentCode, EnrolmentCodeError>>;
@@ -114,6 +121,17 @@ export function enrolmentCodeWorld(
             commandId,
             commandName,
             JSON.stringify({ kind: "events", first, last }),
+            GIVEN_AT,
+          ]),
+        ),
+      ),
+    recordRefusal: ({ commandId, commandName, error }) =>
+      call((_loaded, { storage }) =>
+        storage.transaction((tx) =>
+          tx.exec("INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at) VALUES (?, ?, ?, ?)", [
+            commandId,
+            commandName,
+            JSON.stringify({ kind: "error", error }),
             GIVEN_AT,
           ]),
         ),

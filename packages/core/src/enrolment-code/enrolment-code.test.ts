@@ -314,6 +314,27 @@ describe("retrying an issue under the same command id", () => {
     ).rejects.toThrow(/Command id issue was handled for issuer ada, and sent again by bo/);
   });
 
+  it("reads a stored refusal's issuer as a person's id, and throws on one that is not", async () => {
+    await world.recordRefusal({
+      commandId: command("stored"),
+      commandName: "IssueEnrolmentCode",
+      error: { code: "position_unknown", issuer: "ada" },
+    });
+    await world.recordRefusal({
+      commandId: command("corrupt"),
+      commandName: "IssueEnrolmentCode",
+      error: { code: "position_unknown", issuer: "" },
+    });
+
+    expect(await world.issue(issue({ commandId: command("stored") }), issuingAt(6_000))).toEqual({
+      ok: false,
+      error: { code: "position_unknown" },
+    });
+    await expect(world.issue(issue({ commandId: command("corrupt") }), issuingAt(6_000))).rejects.toThrow(
+      /The stored error of IssueEnrolmentCode does not parse/,
+    );
+  });
+
   it("gives the same issuer the same refusal, even once they have become an owner", async () => {
     const first = await world.issue(issue({ issuedBy: BO }), issuingAt(5_000));
     await world.given({
