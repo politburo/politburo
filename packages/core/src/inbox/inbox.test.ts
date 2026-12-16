@@ -15,7 +15,7 @@ import {
   WORKER,
 } from "../../test-support/message/message-world.ts";
 import { command, firstOwnerBound, GIVEN_AT, made } from "../../test-support/topology/topology-world.ts";
-import type { DeliveryEvent } from "../delivery/delivery.ts";
+import type { DeliveryEvent, DeliveryHandedOver } from "../delivery/delivery.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { SendMessage } from "../message/message.ts";
 import type { MessageRecipient } from "../message-party/message-party.ts";
@@ -294,10 +294,19 @@ const RECIPIENTS: readonly MessageRecipient[] = [
 ];
 const MAILBOXES: readonly Mailbox[] = [LEADS, WORKERS, { kind: "person", person: LEAD }, ADAS];
 
-/** Deliveries with distinct ids, each to one of the recipients, at increasing sequence numbers with gaps. */
+/**
+ * Deliveries with distinct ids, each to one of the recipients, at increasing
+ * sequence numbers with gaps, and up to two handovers of each, later in the
+ * log than every creation.
+ */
 const deliveries = fc
   .uniqueArray(
-    fc.tuple(fc.stringMatching(/^[a-z0-9]{1,6}$/), fc.nat(RECIPIENTS.length - 1), fc.integer({ min: 1, max: 3 })),
+    fc.tuple(
+      fc.stringMatching(/^[a-z0-9]{1,6}$/),
+      fc.nat(RECIPIENTS.length - 1),
+      fc.integer({ min: 1, max: 3 }),
+      fc.nat(2),
+    ),
     {
       minLength: 1,
       maxLength: 15,
@@ -306,21 +315,67 @@ const deliveries = fc
   )
   .map((drawn) => {
     let sequence = 0;
-    return drawn.map(([id, recipient, gap]): StoredEvent => {
+    const created = drawn.map(([id, recipient, gap]): StoredEvent => {
       sequence += gap;
       const event = deliveryCreated(id, RECIPIENTS[recipient] ?? RECIPIENTS[0] ?? fail());
       return { ...event, streamVersion: 1, sequence, recordedAt: event.occurredAt };
     });
+    const handedOver = drawn.flatMap(([id, , , handovers]) =>
+      Array.from({ length: handovers }, (_, index): StoredEvent => {
+        sequence += 1;
+        const event = deliveryHandedOver(id, index);
+        return { ...event, streamVersion: index + 2, sequence, recordedAt: event.occurredAt };
+      }),
+    );
+    return [...created, ...handedOver];
   });
+
+/** The `index`th handover of `id`, by a receive. */
+function deliveryHandedOver(id: string, index: number): DeliveryHandedOver {
+  return {
+    type: "DeliveryHandedOver",
+    v: 1,
+    stream: { kind: "delivery", id },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(6_000 + index)),
+    commandId: command(`receive-${id}-${index}`),
+    payload: { route: "receive" },
+  };
+}
+
+/**
+ * The events in another order in which each delivery's own events keep
+ * theirs, as a log in another order of its streams' commands would give them:
+ * each event takes a drawn key, the keys of one stream are given to its
+ * events in their order, and the events are sorted by key.
+ */
+function interleaved(events: readonly StoredEvent[], keys: readonly number[]): readonly StoredEvent[] {
+  const byStream = new Map<string, number[]>();
+  events.forEach((event, index) => {
+    byStream.set(event.stream.id, [...(byStream.get(event.stream.id) ?? []), keys[index] ?? 0]);
+  });
+  for (const streamKeys of byStream.values()) streamKeys.sort((a, b) => a - b);
+  const taken = new Map<string, number>();
+  const keyed = events.map((event, index) => {
+    const position = taken.get(event.stream.id) ?? 0;
+    taken.set(event.stream.id, position + 1);
+    return { event, key: byStream.get(event.stream.id)?.[position] ?? 0, index };
+  });
+  return keyed.sort((a, b) => a.key - b.key || a.index - b.index).map(({ event }) => event);
+}
 
 function fail(): never {
   throw new Error("No recipient");
 }
 
-/** What each mailbox should list, read from the events alone: its own, by sequence number. */
+/** What each mailbox should list, read from the events alone: its own, by sequence number, handed over once any handover came. */
 function expected(events: readonly StoredEvent[]): readonly InboxPage[] {
+  const handedOver = new Set(
+    events.filter((event) => event.type === "DeliveryHandedOver").map((event) => event.stream.id),
+  );
   return MAILBOXES.map((mailbox) => {
     const entries = events
+      .filter((event) => event.type === "DeliveryCreated")
       .map((event) => ({ event, delivered: deliveryCreated(event.stream.id, recipientOf(event)) }))
       .filter(({ delivered }) => sameMailbox(mailbox, delivered.payload.recipient))
       .sort((a, b) => a.event.sequence - b.event.sequence)
@@ -334,7 +389,7 @@ function expected(events: readonly StoredEvent[]): readonly InboxPage[] {
           kind: delivered.payload.kind,
           bodyBytes: delivered.payload.bodyBytes,
           createdAt: event.occurredAt,
-          state: "created",
+          state: handedOver.has(event.stream.id) ? "handed_over" : "created",
         }),
       );
     return { entries, next: entries.at(-1)?.cursor ?? 0 };
@@ -354,7 +409,7 @@ function sameMailbox(mailbox: Mailbox, recipient: MessageRecipient): boolean {
 }
 
 describe("the inbox's projector", () => {
-  it("gives every mailbox the same answer for the same events in two arrival orders, the answer the events give", async () => {
+  it("gives every mailbox the same answer for the same events in two arrival orders that keep each delivery's own, the answer the events give", async () => {
     await world.inTransaction(async (core, tx) => {
       async function projectAndRead(events: readonly StoredEvent[]): Promise<readonly InboxPage[]> {
         await tx.exec("DELETE FROM inbox", []);
@@ -365,16 +420,13 @@ describe("the inbox's projector", () => {
       }
       await fc.assert(
         fc.asyncProperty(
-          deliveries.chain((events) =>
-            fc.tuple(
-              fc.constant(events),
-              fc.shuffledSubarray([...events], { minLength: events.length }),
-              fc.shuffledSubarray([...events], { minLength: events.length }),
-            ),
-          ),
+          deliveries.chain((events) => {
+            const keys = fc.array(fc.nat(1_000), { minLength: events.length, maxLength: events.length });
+            return fc.tuple(fc.constant(events), keys, keys);
+          }),
           async ([events, oneOrder, another]) => {
-            const first = await projectAndRead(oneOrder);
-            const second = await projectAndRead(another);
+            const first = await projectAndRead(interleaved(events, oneOrder));
+            const second = await projectAndRead(interleaved(events, another));
             expect(second).toEqual(first);
             expect(first).toEqual(expected(events));
           },

@@ -1,10 +1,17 @@
-import type { Delivery, DeliveryCreated } from "../../src/delivery/delivery.ts";
+import type { Delivery, DeliveryCreated, HandOverError } from "../../src/delivery/delivery.ts";
 import { type DeliveryId, deliveryId } from "../../src/delivery-id/delivery-id.ts";
 import { enrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent, StoredEvent } from "../../src/event/event.ts";
 import { grantSet } from "../../src/grant-set/grant-set.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
 import type { InboxPage, Mailbox } from "../../src/inbox/inbox.ts";
+import type {
+  FetchedMessage,
+  FetchMessage,
+  ReceivedMail,
+  ReceiveError,
+  ReceiveMail,
+} from "../../src/mailbox/mailbox.ts";
 import type { Message, SendError, SendMessage } from "../../src/message/message.ts";
 import type { SentMessage } from "../../src/message/message-handlers.ts";
 import { type MessageId, messageId } from "../../src/message-id/message-id.ts";
@@ -28,6 +35,7 @@ import {
 import type { FakeHost, FakeHostParts } from "../fake-host.ts";
 import { createHarness } from "../harness.ts";
 import { command, GIVEN_AT, made } from "../topology/topology-world.ts";
+import { receiveWaiting } from "../waiting-receive.ts";
 
 // Given events, when a message is sent, then the result, the log, the body
 // table, every table and the notices the host was given. Each step is its own
@@ -42,6 +50,25 @@ export interface MessageWorld {
   record(events: readonly NewEvent[], recordedAt: StoredEvent["recordedAt"]): Promise<void>;
   /** Sends one message through the core's own operation. */
   send(command: SendMessage, context: CallContext): Promise<Result<SentMessage, SendError>>;
+  /** Receives once through the core's own operation, which returns at once. */
+  receive(request: ReceiveMail, context: CallContext): Promise<Result<ReceivedMail, ReceiveError>>;
+  /**
+   * Receives as a host that holds the call does: asks again, each time a call
+   * of its own with the context `contextFor` gives for that ask, when the
+   * notice for the caller's position comes, until there is mail or `limit`
+   * settles.
+   */
+  receiveWaiting(
+    request: ReceiveMail,
+    waiting: {
+      readonly contextFor: (ask: number) => CallContext;
+      readonly limit: Promise<void>;
+      /** Told when the core has answered each ask, so a test acts only between calls. */
+      readonly answered?: (ask: number) => void;
+    },
+  ): Promise<Result<ReceivedMail, ReceiveError>>;
+  /** Fetches one message through the core's own operation. */
+  fetch(request: FetchMessage, context: CallContext): Promise<Result<FetchedMessage, HandOverError>>;
   /** Loads one message through the shared load function. */
   loadMessage(id: MessageId): Promise<Loaded<Message>>;
   /** Loads one delivery through the shared load function. */
@@ -114,8 +141,26 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
     });
   }
 
+  const receive = (request: ReceiveMail, context: CallContext): Promise<Result<ReceivedMail, ReceiveError>> =>
+    call((loaded, host) => loaded.receiveMail(host, { request, context }));
+
   return {
     given: (...events) => record(events, GIVEN_AT),
+    receive,
+    receiveWaiting: (request, { contextFor, limit, answered }) => {
+      let asks = 0;
+      return receiveWaiting(harness.host.notify, {
+        caller: request.caller,
+        ask: async () => {
+          asks += 1;
+          const answer = await receive(request, contextFor(asks));
+          answered?.(asks);
+          return answer;
+        },
+        limit,
+      });
+    },
+    fetch: (request, context) => call((loaded, host) => loaded.fetchMessage(host, { request, context })),
     record,
     send: (command, context) => call((loaded, host) => loaded.sendMessage(host, { command, context })),
     loadMessage: (id) =>
