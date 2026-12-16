@@ -130,7 +130,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
           applied_at: OPENED_AT,
         })),
       );
-      expect(SCHEMA_STEPS.map((step) => step.step)).toEqual([1, 2]);
+      expect(SCHEMA_STEPS.map((step) => step.step)).toEqual(SCHEMA_STEPS.map((_step, index) => index + 1));
     });
 
     it("changes nothing when the store is opened a second time", async () => {
@@ -151,8 +151,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       await migrate(storage, { steps: [...SCHEMA_STEPS, NOTE_STEP], at: LATER });
 
       expect(await rows(storage, "SELECT step, name, applied_at FROM schema_migrations ORDER BY step")).toEqual([
-        { step: 1, name: "events", applied_at: OPENED_AT },
-        { step: 2, name: "command_outcomes", applied_at: OPENED_AT },
+        ...SCHEMA_STEPS.map(({ step, name }) => ({ step, name, applied_at: OPENED_AT })),
         { step: NEXT_STEP, name: "note", applied_at: LATER },
       ]);
       expect(await rows(storage, "SELECT id FROM note")).toEqual([]);
@@ -203,7 +202,7 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       const storage = open();
       await migrate(storage, { steps: [...SCHEMA_STEPS, NOTE_STEP], at: OPENED_AT });
 
-      await expect(openEventStore(storage, { at: LATER })).rejects.toThrow(/records 3 migration steps/);
+      await expect(openEventStore(storage, { at: LATER })).rejects.toThrow(`records ${NEXT_STEP} migration steps`);
     });
 
     it("throws when the steps are not numbered from 1 in order, and runs none", async () => {

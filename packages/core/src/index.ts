@@ -15,6 +15,16 @@ export type { Brand } from "./brand/brand.ts";
 export { buildCharter, type Charter, type CharterSource } from "./charter/charter.ts";
 export { CREDENTIAL_KEY_MIN_BYTES, CREDENTIAL_KEY_NAME } from "./credential/credential.ts";
 export {
+  type CreateDelivery,
+  Delivery,
+  type DeliveryCreated,
+  type DeliveryCreatedPayload,
+  type DeliveryError,
+  type DeliveryEvent,
+  type DeliveryState,
+} from "./delivery/delivery.ts";
+export { type DeliveryId, deliveryId } from "./delivery-id/delivery-id.ts";
+export {
   ENROLMENT_CODE_LIFETIME_DEFAULT,
   ENROLMENT_CODE_LIFETIME_MAX,
   ENROLMENT_CODE_LIFETIME_MIN,
@@ -73,7 +83,34 @@ export { ID_MAX_LENGTH, type Id, type IdConstructor, type IdError, idConstructor
 export { type Caller, type Identity, isPersonId, PERSON_ID_MAX_LENGTH } from "./identity/identity.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
+export {
+  type DeliveryEntry,
+  Message,
+  type MessageEvent,
+  type MessageState,
+  type MessageStored,
+  type MessageStoredPayload,
+  type SendError,
+  type SendMessage,
+  type SendMessageAs,
+  type SendReading,
+  type SendRefusal,
+} from "./message/message.ts";
+export { type SendHost, type SentMessage, sendMessage } from "./message/message-handlers.ts";
+export {
+  MESSAGE_BODY_MAX_BYTES,
+  type MessageBodyError,
+  measureBody,
+  readMessageBody,
+} from "./message-body/message-body.ts";
+export { type MessageId, messageId } from "./message-id/message-id.ts";
 export type { MessageKind } from "./message-kind/message-kind.ts";
+export type {
+  Addressee,
+  MessageRecipient,
+  MessageSender,
+} from "./message-party/message-party.ts";
+export { isMessageReference, MESSAGE_REFERENCE_MAX_LENGTH } from "./message-reference/message-reference.ts";
 export { type EventBody, type Loaded, load, type ModelClass } from "./model/model.ts";
 export { type Notify, silentNotify } from "./notify/notify.ts";
 export {

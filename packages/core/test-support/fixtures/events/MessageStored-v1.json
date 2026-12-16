@@ -1,0 +1,58 @@
+{
+  "type": "MessageStored",
+  "v": 1,
+  "stream": {
+    "kind": "message",
+    "id": "id-1"
+  },
+  "streamVersion": 1,
+  "sequence": 7,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797379200000,
+  "recordedAt": 1797379200000,
+  "commandId": "send",
+  "payload": {
+    "sender": {
+      "kind": "position",
+      "position": "position-1",
+      "generation": 1
+    },
+    "to": {
+      "kind": "person_role",
+      "role": "owner"
+    },
+    "kind": "inform",
+    "stamp": {
+      "actedAs": "position",
+      "topology": "build",
+      "topologyVersion": 1,
+      "membership": {
+        "role": "lead",
+        "team": "payments"
+      },
+      "grantKind": "message"
+    },
+    "bodyBytes": 60,
+    "reference": "https://example.com/issues/42",
+    "deliveries": [
+      {
+        "delivery": "id-2",
+        "recipient": {
+          "kind": "person",
+          "person": "ada",
+          "role": "owner"
+        }
+      },
+      {
+        "delivery": "id-3",
+        "recipient": {
+          "kind": "person",
+          "person": "grace",
+          "role": "owner"
+        }
+      }
+    ]
+  }
+}

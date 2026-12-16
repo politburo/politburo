@@ -1,0 +1,405 @@
+import { z } from "zod";
+import {
+  type AuthorityStamp,
+  authoriseSend,
+  grantKindFor,
+  type PositionParty,
+  type Recipient,
+  type Sender,
+  type SendNotAuthorised,
+  storedAuthorityStamp,
+} from "../authority/authority.ts";
+import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
+import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
+import type { CallContext } from "../handler/call-context.ts";
+import type { Command } from "../handler/handler.ts";
+import { MESSAGE_BODY_MAX_BYTES, type MessageBodyError, measureBody } from "../message-body/message-body.ts";
+import type { MessageId } from "../message-id/message-id.ts";
+import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
+import {
+  type Addressee,
+  type MessageRecipient,
+  type MessageSender,
+  storedAddressee,
+  storedMessageRecipient,
+  storedMessageSender,
+} from "../message-party/message-party.ts";
+import { isMessageReference, storedMessageReference } from "../message-reference/message-reference.ts";
+import type { EventBody } from "../model/model.ts";
+import type { Position } from "../position/position.ts";
+import type { PositionId } from "../position-id/position-id.ts";
+import { err, ok, type Result } from "../result/result.ts";
+import type { RoleBindings } from "../role-bindings/role-bindings.ts";
+import type { Topology } from "../topology/topology.ts";
+import type { TopologyName } from "../topology-document/topology-names.ts";
+import { GRANT_KINDS } from "../topology-document/topology-roles.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
+
+// One message, in a stream of its own whose id is the message's id. The
+// message decides the send: the authority check, from the state of the
+// topology, the positions and the role bindings the send names, and who it
+// reaches. It records the stamp the check gave, the size of the body and a
+// new id for each delivery; a policy then has each delivery create itself.
+// The body is kept outside the log, written by the send's handler in the same
+// transaction.
+
+/** One delivery a send makes: its id, and the recipient whose mailbox it is in. */
+export type DeliveryEntry = { readonly delivery: DeliveryId; readonly recipient: MessageRecipient };
+
+export type MessageStoredPayload = {
+  readonly sender: MessageSender;
+  /** Whom the send was addressed to: a position, or the holders of a person role. */
+  readonly to: Addressee;
+  readonly kind: MessageKind;
+  /** What the send relied on, exactly as the authority check gave it. */
+  readonly stamp: AuthorityStamp;
+  /** The size of the body in bytes of UTF-8. The body itself is kept outside the log. */
+  readonly bodyBytes: number;
+  readonly reference?: string;
+  /**
+   * One delivery per recipient: the position addressed, or each person who
+   * held the role addressed at the time of the send, in the order they were
+   * bound. Never none.
+   */
+  readonly deliveries: readonly DeliveryEntry[];
+};
+
+/**
+ * Asserted by the control plane: storing a message is its own decision about
+ * its own records, and the sender is named in the payload. It claims only
+ * that the message is stored, not that anyone has it.
+ */
+export type MessageStored = NewEvent<"MessageStored", 1, MessageStoredPayload>;
+export type MessageEvent = MessageStored;
+
+const storedDeliveryId = z.string().transform((input, context) => {
+  const made = deliveryId(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
+
+const messageEvents = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("MessageStored"),
+    v: z.literal(1),
+    payload: z.strictObject({
+      sender: storedMessageSender,
+      to: storedAddressee,
+      kind: storedMessageKind,
+      stamp: storedAuthorityStamp,
+      bodyBytes: z.int().min(0).max(MESSAGE_BODY_MAX_BYTES),
+      reference: storedMessageReference.exactOptional(),
+      deliveries: z.array(z.strictObject({ delivery: storedDeliveryId, recipient: storedMessageRecipient })).min(1),
+    }),
+  }),
+]);
+
+/** Each status carries only what exists in it: a message not stored has no sender. */
+export type MessageState = { readonly status: "absent" } | ({ readonly status: "stored" } & MessageStoredPayload);
+
+export type SendError =
+  | SendNotAuthorised
+  /** The sending position was never created, or is not a position of the topology the send names. */
+  | { readonly code: "message_sender_unknown" }
+  /** The generation the sender's session token proved is not the position's current binding: a later session holds it. */
+  | { readonly code: "message_sender_not_current" }
+  /**
+   * The position addressed was never created or is not a position of the
+   * topology the send names, alike, or no one holds the person role
+   * addressed.
+   */
+  | { readonly code: "message_recipient_unknown" }
+  | MessageBodyError
+  /** The reference is not a URI, or is longer than 2,048 characters. */
+  | { readonly code: "message_reference_invalid" };
+
+/**
+ * A refusal as the message decides and stores it: the error, with the sender
+ * it was judged for. The sender is not secret, and lets a retry of the
+ * command be checked against the sender it carries, as a message stored is
+ * through its event's sender, so a refusal judged for one party is never
+ * given to another.
+ */
+export type SendRefusal = SendError & { readonly sender: MessageSender };
+
+export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", [
+  z.strictObject({
+    code: z.literal("send_not_authorised"),
+    grantKind: z.enum(GRANT_KINDS),
+    sender: storedMessageSender,
+  }),
+  z.strictObject({ code: z.literal("message_sender_unknown"), sender: storedMessageSender }),
+  z.strictObject({ code: z.literal("message_sender_not_current"), sender: storedMessageSender }),
+  z.strictObject({ code: z.literal("message_recipient_unknown"), sender: storedMessageSender }),
+  z.strictObject({ code: z.literal("message_body_too_large"), sender: storedMessageSender }),
+  z.strictObject({ code: z.literal("message_body_invalid"), sender: storedMessageSender }),
+  z.strictObject({ code: z.literal("message_reference_invalid"), sender: storedMessageSender }),
+]);
+
+/**
+ * Send a message of `kind` from `sender` to `to`, in `topology`. A position
+ * sender carries the generation its session token proved; a person sender is
+ * the person the host identified. The body is text of at most
+ * {@link MESSAGE_BODY_MAX_BYTES} bytes of UTF-8; the reference, when given,
+ * an opaque URI. The command names the topology so the handler can declare
+ * the streams it reads before anything is loaded; every party must be of it.
+ * The command id is the dedupe key.
+ */
+export type SendMessage = Command & {
+  readonly topology: TopologyName;
+  readonly sender: MessageSender;
+  readonly to: Addressee;
+  readonly kind: MessageKind;
+  readonly body: string;
+  readonly reference?: string;
+};
+
+/** The command as handled: with the id of the message to store, which names its stream before anything is loaded. */
+export type SendMessageAs = SendMessage & { readonly message: MessageId };
+
+/**
+ * What a send reads besides the message: the topology it names, its role
+ * bindings when a person is a party, and each position the send names, by
+ * id. Each loaded in the send's transaction from the streams
+ * {@link Message.reads} declares.
+ */
+export type SendReading = {
+  readonly topology: Topology;
+  readonly bindings?: RoleBindings;
+  readonly positions: ReadonlyMap<PositionId, Position>;
+};
+
+type Decision = Result<readonly MessageEvent[], SendRefusal>;
+
+export class Message {
+  static readonly streamKind: string = "message";
+  static readonly events: z.ZodType<EventBody<MessageEvent>> = messageEvents;
+
+  readonly state: MessageState;
+
+  private constructor(state: MessageState) {
+    this.state = state;
+  }
+
+  static stream(id: MessageId): StreamRef {
+    return { kind: Message.streamKind, id };
+  }
+
+  static fromEvents(events: readonly StoredEvent<MessageEvent>[]): Message {
+    return events.reduce((message, event) => message.#evolve(event), new Message({ status: "absent" }));
+  }
+
+  /** The positions a send names, as sender or recipient, each once. */
+  static positionsNamed(command: SendMessage): readonly PositionId[] {
+    const named = [command.sender, command.to].flatMap((party) => (party.kind === "position" ? [party.position] : []));
+    return [...new Set(named)];
+  }
+
+  /** Whether a person is a party to a send, so its topology's role bindings are read. */
+  static namesPerson(command: SendMessage): boolean {
+    return command.sender.kind === "person" || command.to.kind === "person_role";
+  }
+
+  /**
+   * Store this message, sent as the command says, when the authority check
+   * allows it. The sender is judged first: a position that is not of the
+   * topology named, or whose session is not the current one, and a person
+   * who holds no role in it, learn nothing of its positions. Then the
+   * recipient, a position of another topology refused like one never
+   * created; then the check; then the body and the reference. A refused send
+   * stores nothing.
+   *
+   * Takes a new id from the context for each delivery, recorded in the
+   * event, so the policy that creates them reads them from it.
+   */
+  send(command: SendMessageAs, reading: SendReading, context: CallContext): Decision {
+    switch (this.state.status) {
+      case "absent":
+        break;
+      case "stored":
+        // The id came from the call context, which gives a new one every call.
+        throw new Error(`Message ${command.message} is already stored: the call context gave an id already in use`);
+      default:
+        return unreachable(this.state);
+    }
+    // Copied field by field: the event's schema is strict, and a key the
+    // caller's object happened to carry would make the stream unloadable.
+    const sender = copySender(command.sender);
+    const refuse = (error: SendError): Decision => err({ ...error, sender });
+
+    const from = senderParty(command, reading);
+    if (!from.ok) return refuse(from.error);
+    const to = recipientParty(command, reading);
+    if (!to.ok) return refuse(to.error);
+    const { topology } = reading;
+    if (topology.state.status !== "applied") {
+      // Every party passed is of this topology, which only its apply can make.
+      throw new Error(`A send passed its parties in topology ${command.topology}, which was never applied`);
+    }
+    const authorised = authoriseSend(topology.state, {
+      sender: from.value,
+      recipient: to.value.party,
+      kind: command.kind,
+    });
+    if (!authorised.ok) return refuse(authorised.error);
+    const bodyBytes = measureBody(command.body);
+    if (!bodyBytes.ok) return refuse(bodyBytes.error);
+    const { reference } = command;
+    if (reference !== undefined && !isMessageReference(reference)) {
+      return refuse({ code: "message_reference_invalid" });
+    }
+
+    const payload: MessageStoredPayload = {
+      sender,
+      to: copyAddressee(command.to),
+      kind: command.kind,
+      stamp: authorised.value,
+      bodyBytes: bodyBytes.value,
+      ...(reference === undefined ? {} : { reference }),
+      deliveries: to.value.recipients.map((recipient) => ({ delivery: newDeliveryId(context), recipient })),
+    };
+    // Read back as a load will read it, so an event the model could not load
+    // is never appended: that would make every later load of the stream throw.
+    const readBack = Message.events.safeParse({ type: "MessageStored", v: 1, payload });
+    if (!readBack.success) {
+      throw new Error(`SendMessage decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
+    }
+    return ok([
+      {
+        type: "MessageStored",
+        v: 1,
+        stream: Message.stream(command.message),
+        assertedBy: { kind: "control_plane" },
+        occurredAt: context.now,
+        commandId: command.commandId,
+        payload,
+      },
+    ]);
+  }
+
+  // Never refuses an event: the decision above already did. An event that
+  // cannot follow the state is a bug or corruption, so it throws.
+  #evolve(event: StoredEvent<MessageEvent>): Message {
+    switch (event.type) {
+      case "MessageStored":
+        if (this.state.status !== "absent") {
+          throw new Error(
+            `MessageStored cannot follow a message that is ${this.state.status}, in message/${event.stream.id} at stream version ${event.streamVersion}`,
+          );
+        }
+        return new Message({ status: "stored", ...event.payload });
+      default:
+        return unreachable(event.type);
+    }
+  }
+}
+
+/** The sender as the authority check sees it, from loaded state alone, or why it may not send. */
+function senderParty(command: SendMessageAs, reading: SendReading): Result<Sender, SendError> {
+  const { sender } = command;
+  switch (sender.kind) {
+    case "position": {
+      const position = loadedPosition(reading, sender.position);
+      const party = positionParty(position, command.topology);
+      if (party === undefined) return err({ code: "message_sender_unknown" });
+      if (!position.admits(sender.generation)) return err({ code: "message_sender_not_current" });
+      return ok(party);
+    }
+    case "person": {
+      const roles = loadedBindings(reading).rolesOf(sender.person);
+      // Judged before the recipient, so a person with no role learns nothing of the topology's positions.
+      if (roles.length === 0) return err({ code: "send_not_authorised", grantKind: grantKindFor(command.kind) });
+      return ok({ kind: "person", topology: command.topology, person: sender.person, roles });
+    }
+    default:
+      return unreachable(sender);
+  }
+}
+
+/** The recipient as the authority check sees it, and each recipient a delivery goes to, or why there is none. */
+function recipientParty(
+  command: SendMessageAs,
+  reading: SendReading,
+): Result<{ readonly party: Recipient; readonly recipients: readonly MessageRecipient[] }, SendError> {
+  const { to } = command;
+  switch (to.kind) {
+    case "position": {
+      const party = positionParty(loadedPosition(reading, to.position), command.topology);
+      if (party === undefined) return err({ code: "message_recipient_unknown" });
+      return ok({ party, recipients: [{ kind: "position", position: to.position }] });
+    }
+    case "person_role": {
+      const holders = loadedBindings(reading).holdersOf(to.role);
+      if (holders.length === 0) return err({ code: "message_recipient_unknown" });
+      return ok({
+        party: { kind: "person_role", topology: command.topology, role: to.role },
+        recipients: holders.map((person) => ({ kind: "person", person, role: to.role })),
+      });
+    }
+    default:
+      return unreachable(to);
+  }
+}
+
+/** A position as the check sees it, from its state: none for a position never created or of another topology. */
+function positionParty(position: Position, topology: TopologyName): PositionParty | undefined {
+  const { state } = position;
+  switch (state.status) {
+    case "absent":
+      return undefined;
+    case "created":
+    case "bound":
+      if (state.topology !== topology) return undefined;
+      return {
+        kind: "position",
+        topology: state.topology,
+        topologyVersion: state.topologyVersion,
+        memberships: [{ role: state.role, team: state.team }],
+      };
+    default:
+      return unreachable(state);
+  }
+}
+
+// A position or the bindings missing from what was read is a handler that
+// did not load what the send names: a bug, so it throws.
+function loadedPosition(reading: SendReading, id: PositionId): Position {
+  const position = reading.positions.get(id);
+  if (position === undefined) throw new Error(`A send names position ${id}, which its handler did not load`);
+  return position;
+}
+
+function loadedBindings(reading: SendReading): RoleBindings {
+  if (reading.bindings === undefined)
+    throw new Error("A send names a person, and its handler did not load the role bindings");
+  return reading.bindings;
+}
+
+function copySender(sender: MessageSender): MessageSender {
+  switch (sender.kind) {
+    case "position":
+      return { kind: "position", position: sender.position, generation: sender.generation };
+    case "person":
+      return { kind: "person", person: sender.person };
+    default:
+      return unreachable(sender);
+  }
+}
+
+function copyAddressee(to: Addressee): Addressee {
+  switch (to.kind) {
+    case "position":
+      return { kind: "position", position: to.position };
+    case "person_role":
+      return { kind: "person_role", role: to.role };
+    default:
+      return unreachable(to);
+  }
+}
+
+function newDeliveryId(context: CallContext): DeliveryId {
+  const made = deliveryId(context.newId());
+  if (!made.ok) throw new Error(`The call context gave a new id that does not parse: ${made.error.code}`);
+  return made.value;
+}

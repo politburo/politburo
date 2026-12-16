@@ -19,6 +19,13 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * written in the same transaction as the command's events. `outcome` is JSON
  * text: the sequence numbers of the events the command appended, or the
  * domain error it returned. See `handle`.
+ *
+ * Step 3 holds the body of every message sent, keyed by the message's id,
+ * outside the log so that bodies can be kept for less time than the log and
+ * deleted. A send writes it in the transaction that stores the message; the
+ * log records only its size. The body is its UTF-8, as a BLOB: a TEXT value
+ * read through some SQLite bindings stops at an embedded NUL. See
+ * `message-body`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -66,6 +73,17 @@ END`,
   command_id TEXT PRIMARY KEY,
   command_name TEXT NOT NULL,
   outcome TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL
+)`,
+    ],
+  },
+  {
+    step: 3,
+    name: "message_bodies",
+    statements: [
+      `CREATE TABLE message_bodies (
+  message_id TEXT PRIMARY KEY,
+  body BLOB NOT NULL,
   recorded_at INTEGER NOT NULL
 )`,
     ],

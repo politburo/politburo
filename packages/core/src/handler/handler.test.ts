@@ -17,6 +17,8 @@ import {
 import type { NewEvent } from "../event/event.ts";
 import type { EventBody, ModelClass } from "../model/model.ts";
 import { err, ok } from "../result/result.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
+import type { CallContext } from "./call-context.ts";
 import type { Command, DeclaredStreams, Handler, Policy } from "./handler.ts";
 
 let world: DoorWorld;
@@ -558,5 +560,73 @@ describe("handle: a handler's policies", () => {
       /Event DoorPainted v1 in door\/front at stream version 2 does not parse/,
     );
     expect(await world.log()).toHaveLength(1);
+  });
+});
+
+describe("handle: a handler's content", () => {
+  // Content goes in a table of its own; this one stands in for the bodies table.
+  async function storeNote(tx: StorageTransaction, note: string, context: CallContext): Promise<void> {
+    await tx.exec("CREATE TABLE IF NOT EXISTS notes (note TEXT NOT NULL, recorded_at INTEGER NOT NULL)", []);
+    await tx.exec("INSERT INTO notes (note, recorded_at) VALUES (?, ?)", [note, context.now]);
+  }
+
+  let stored: number;
+  beforeEach(() => {
+    stored = 0;
+  });
+
+  function openFrontNoting(
+    store: Handler<OpenDoor, DoorError>["storeContent"] = async (tx, _command, context) => {
+      stored += 1;
+      // Sees the events appended in the same transaction: content is written after them.
+      const [row] = await tx.query("SELECT COUNT(*) AS events FROM events", []);
+      await storeNote(tx, `after ${String(row?.events)} events`, context);
+    },
+  ): Handler<OpenDoor, DoorError> {
+    return { ...openDoor, storeContent: store };
+  }
+
+  it("stores the content after the events, in the same transaction, when the decision succeeds", async () => {
+    await world.given(installed(FRONT));
+
+    const result = await world.when(() => openFrontNoting(), OPEN_FRONT, at(5_000));
+
+    expect(result.ok).toBe(true);
+    expect(await world.query("SELECT note, recorded_at FROM notes")).toEqual([
+      { note: "after 2 events", recorded_at: 5_000 },
+    ]);
+    expect(stored).toBe(1);
+  });
+
+  it("stores no content for a refusal", async () => {
+    const result = await world.when(() => openFrontNoting(), OPEN_FRONT, at(5_000));
+
+    expect(result).toEqual(err({ code: "door_not_installed" }));
+    expect(stored).toBe(0);
+  });
+
+  it("stores the content once: a retry replays the outcome and stores nothing", async () => {
+    await world.given(installed(FRONT));
+    await world.when(() => openFrontNoting(), OPEN_FRONT, at(5_000));
+
+    const again = await world.when(() => openFrontNoting(), OPEN_FRONT, at(6_000));
+
+    expect(again.ok).toBe(true);
+    expect(stored).toBe(1);
+    expect(await world.query("SELECT note FROM notes")).toEqual([{ note: "after 2 events" }]);
+  });
+
+  it("keeps no event, no outcome and no content when storing the content throws", async () => {
+    await world.given(installed(FRONT));
+    const failing = openFrontNoting(async (tx, _command, context) => {
+      await storeNote(tx, "half", context);
+      throw new Error("The content could not be stored");
+    });
+
+    await expect(world.when(() => failing, OPEN_FRONT, at(5_000))).rejects.toThrow(/could not be stored/);
+
+    expect(await world.log()).toHaveLength(1);
+    expect(await world.query("SELECT * FROM command_outcomes")).toEqual([]);
+    expect(await world.query("SELECT name FROM sqlite_schema WHERE name = 'notes'")).toEqual([]);
   });
 });

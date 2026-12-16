@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
-import { type Caller, isPersonId, PERSON_ID_MAX_LENGTH } from "../identity/identity.ts";
+import { type Caller, isPersonId } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
@@ -52,7 +52,8 @@ export type RoleUnbound = NewEvent<"RoleUnbound", 1, RoleUnboundPayload>;
 export type RoleBindingsEvent = RoleBound | RoleUnbound;
 
 const storedPerson = z.string().refine(isPersonId, "not a person's id");
-const storedRole = z.literal("owner");
+/** A person role as an event records it. */
+export const storedPersonRole: z.ZodType<PersonRole> = z.literal("owner");
 const storedBinder = z.strictObject({ kind: z.literal("person"), id: storedPerson });
 
 const roleBindingsEvents = z.discriminatedUnion("type", [
@@ -61,14 +62,14 @@ const roleBindingsEvents = z.discriminatedUnion("type", [
     v: z.literal(1),
     payload: z.strictObject({
       person: storedPerson,
-      role: storedRole,
+      role: storedPersonRole,
       boundBy: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("control_plane") }), storedBinder]),
     }),
   }),
   z.strictObject({
     type: z.literal("RoleUnbound"),
     v: z.literal(1),
-    payload: z.strictObject({ person: storedPerson, role: storedRole, unboundBy: storedBinder }),
+    payload: z.strictObject({ person: storedPerson, role: storedPersonRole, unboundBy: storedBinder }),
   }),
 ]);
 
@@ -84,7 +85,7 @@ export type RoleBindingsState =
 export type RoleBindingsError =
   /** The person acting is not an owner of the topology, or the topology has no bindings at all. */
   | { readonly code: "role_binding_not_owner" }
-  /** The person named is not a person's id: see {@link isPersonId} and {@link PERSON_ID_MAX_LENGTH}. */
+  /** The person named is not a person's id: see {@link isPersonId}, which bounds its length. */
   | { readonly code: "role_binding_person_invalid" }
   /** The person already holds the role, so binding it again would change nothing. */
   | { readonly code: "role_binding_already_bound" }
@@ -158,6 +159,20 @@ export class RoleBindings {
     }
   }
 
+  /** The roles `person` holds in this topology, in the order they were bound: none for a person who holds none. */
+  rolesOf(person: string): readonly PersonRole[] {
+    return this.#bindings()
+      .filter((binding) => binding.person === person)
+      .map((binding) => binding.role);
+  }
+
+  /** The people who hold `role` in this topology, in the order they were bound. */
+  holdersOf(role: PersonRole): readonly string[] {
+    return this.#bindings()
+      .filter((binding) => binding.role === role)
+      .map((binding) => binding.person);
+  }
+
   /** Bind the person who first applied the topology as its first owner, asserted by the control plane. */
   bindFirstOwner(command: BindFirstOwner, context: CallContext): Decision<FirstOwnerError> {
     switch (this.state.status) {
@@ -229,6 +244,17 @@ export class RoleBindings {
         payload,
       }),
     ]);
+  }
+
+  #bindings(): readonly RoleBinding[] {
+    switch (this.state.status) {
+      case "absent":
+        return [];
+      case "bound":
+        return this.state.bindings;
+      default:
+        return unreachable(this.state);
+    }
   }
 
   /** The bindings, when `person` is an owner of this topology. */

@@ -1,4 +1,8 @@
-/** A value SQLite can store and return. */
+/**
+ * A value SQLite can store and return. A BLOB comes back as a `Uint8Array`
+ * holding the bytes written: a host whose binding returns another type, such
+ * as an `ArrayBuffer`, converts it.
+ */
 export type SqlValue = string | number | null | Uint8Array;
 
 export type StorageRow = Readonly<Record<string, SqlValue>>;
