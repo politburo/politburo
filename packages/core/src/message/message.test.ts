@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { FakeNotify } from "../../test-support/fake-notify.ts";
 import {
   BUILD,
   bound,
@@ -314,6 +315,8 @@ describe("the reference of a message", () => {
     ["a bracket in the query", "https://example.com/issues?id=[42]"],
     ["a bracket in the path", "https://example.com/issues/[42]"],
     ["a bracket in a host that is not an IP literal", "https://exa[mple.com/issues"],
+    ["text after an IP literal host", "https://[::1]evil/x"],
+    ["a port that is not digits", "https://[::1]:abc"],
   ])("is refused when it is not a URI: %s", async (_case, reference) => {
     const result = await world.send(send({ reference }), sendingAt(5_000));
 
@@ -325,6 +328,12 @@ describe("the reference of a message", () => {
     ["an IP literal host", "https://[2001:db8::1]:8080/issues/42"],
     ["a user and a port", "ssh://git@example.com:22/repo.git"],
     ["a user before an IP literal host", "ssh://git@[2001:db8::1]/repo.git"],
+    ["a zone in an IP literal host", "http://[fe80::1%25eth0]/x"],
+    ["no path after the authority", "https://example.com"],
+    ["an empty authority", "file:///tmp/notes"],
+    ["a path of one slash", "about:/"],
+    ["a path from the root with no authority", "about:/blank"],
+    ["a path of several segments with no authority", "urn:example:a/b"],
     ["a slash and a question mark in the query", "https://example.com/?next=/a?b"],
     ["a slash and a question mark in the fragment", "https://example.com/#/a?b"],
     ["an escape", "https://example.com/a%20b"],
@@ -355,6 +364,33 @@ describe("the notice after a send", () => {
     );
 
     expect(world.notices()).toEqual([]);
+  });
+
+  it("comes after the commit: a notify that throws leaves the send stored, and a retry returns it and notifies again", async () => {
+    // A host whose notify fails once, against its contract, which is to resolve.
+    let failures = 1;
+    class FailingOnce extends FakeNotify {
+      override mailWaiting(position: string): Promise<void> {
+        if (failures > 0) {
+          failures -= 1;
+          return Promise.reject(new Error("The notice could not be sent"));
+        }
+        return super.mailWaiting(position);
+      }
+    }
+    const failing = messageWorld({ notify: new FailingOnce() });
+    try {
+      await failing.given(teamApplied(), created(LEAD, "lead"), created(WORKER, "worker"), bound(LEAD, 1));
+
+      await expect(failing.send(send(), sendingAt(5_000))).rejects.toThrow(/The notice could not be sent/);
+      const again = await failing.send(send(), sendingAt(6_000, "retry"));
+
+      expect(again).toEqual({ ok: true, value: { message: "id-1", deliveries: ["id-2"] } });
+      expect(await failing.bodies()).toHaveLength(1);
+      expect(failing.notices()).toEqual([WORKER]);
+    } finally {
+      failing.dispose();
+    }
   });
 
   it("is never given for a person's mailbox", async () => {

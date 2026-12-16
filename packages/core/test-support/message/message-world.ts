@@ -22,6 +22,7 @@ import {
   type TopologyName,
   topologyName,
 } from "../../src/topology-document/topology-names.ts";
+import type { FakeHostParts } from "../fake-host.ts";
 import { createHarness } from "../harness.ts";
 import { command, GIVEN_AT, made } from "../topology/topology-world.ts";
 
@@ -59,8 +60,9 @@ export interface MessageWorld {
   dispose(): void;
 }
 
-export function messageWorld(): MessageWorld {
-  const harness = createHarness();
+/** A world whose host's parts are fresh fakes, but for those given. */
+export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
+  const harness = createHarness(parts);
   const core = (): Promise<Core> => import("../../src/index.ts");
 
   function call<T>(run: (loaded: Core, host: Parameters<Core["sendMessage"]>[0]) => Promise<T>): Promise<T> {

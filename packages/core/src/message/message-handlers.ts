@@ -87,6 +87,10 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
  * Every call takes a new id from the call context for the message, and a
  * retry leaves it unused: which id the message has is known only once
  * `handle` has read the stored outcome.
+ *
+ * Notify's contract is to resolve. A host whose notify throws anyway fails
+ * the call after the send has committed: the message is stored, and a retry
+ * under the same command id returns it and notifies again.
  */
 export async function sendMessage(
   host: SendHost,

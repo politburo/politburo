@@ -9,20 +9,25 @@ import { z } from "zod";
 export const MESSAGE_REFERENCE_MAX_LENGTH = 2_048;
 
 // The shape RFC 3986 gives a URI: a scheme and a colon, then a hierarchical
-// part (an optional authority after "//", whose host may be an IP literal in
-// brackets, then a path), an optional query after the first "?" and an
-// optional fragment after the one "#", each using only the characters it
-// allows there, every "%" starting an escape of two hex digits. ASCII only,
-// so a lone surrogate, a space or a control character is never part of one.
-// Brackets appear only around an IP literal; what is inside one is not
-// checked further, and a port is read as the start of the path, whose
-// characters it shares.
+// part, an optional query after the first "?" and an optional fragment after
+// the one "#", each using only the characters it allows there, every "%"
+// starting an escape of two hex digits. ASCII only, so a lone surrogate, a
+// space or a control character is never part of one. The hierarchical part
+// is an authority after "//" (an optional user, a host that may be an IP
+// literal in brackets, an optional port of digits) and a path that is empty
+// or starts with "/", or else a path alone. What an IP literal holds is not
+// checked further. Each part ends at a character the next does not take, so
+// a text is refused in time that grows with its length, not its square: a
+// stored reference is checked on every load of its stream.
 const ESCAPE = "%[0-9A-Fa-f]{2}";
 const UNRESERVED_OR_SUB_DELIM = `[A-Za-z0-9\\-._~!$&'()*+,;=]|${ESCAPE}`;
 const PCHAR = `${UNRESERVED_OR_SUB_DELIM}|[:@]`;
-const AUTHORITY = `//(?:(?:${UNRESERVED_OR_SUB_DELIM}|:)*@)?(?:\\[[A-Za-z0-9\\-._~!$&'()*+,;=:]+\\]|(?:${UNRESERVED_OR_SUB_DELIM})*)`;
+const USER = `(?:(?:${UNRESERVED_OR_SUB_DELIM}|:)*@)?`;
+const HOST = `(?:\\[(?:[A-Za-z0-9\\-._~!$&'()*+,;=:]|${ESCAPE})+\\]|(?:${UNRESERVED_OR_SUB_DELIM})*)`;
+const WITH_AUTHORITY = `//${USER}${HOST}(?::[0-9]*)?(?:/(?:${PCHAR})*)*`;
+const PATH_ALONE = `(?:/?(?:${PCHAR})+(?:/(?:${PCHAR})*)*|/)?`;
 const URI = new RegExp(
-  `^[A-Za-z][A-Za-z0-9+.\\-]*:(?:${AUTHORITY})?(?:${PCHAR}|/)*(?:\\?(?:${PCHAR}|[/?])*)?(?:#(?:${PCHAR}|[/?])*)?$`,
+  `^[A-Za-z][A-Za-z0-9+.\\-]*:(?:${WITH_AUTHORITY}|${PATH_ALONE})(?:\\?(?:${PCHAR}|[/?])*)?(?:#(?:${PCHAR}|[/?])*)?$`,
 );
 
 /**
