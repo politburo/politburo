@@ -1,5 +1,5 @@
 import type { ReceivedMail, ReceiveError } from "../src/mailbox/mailbox.ts";
-import type { MailboxCaller } from "../src/mailbox-caller/mailbox-caller.ts";
+import type { ReceiveCaller } from "../src/mailbox-caller/mailbox-caller.ts";
 import type { Result } from "../src/result/result.ts";
 import type { FakeNotify } from "./fake-notify.ts";
 
@@ -21,7 +21,7 @@ import type { FakeNotify } from "./fake-notify.ts";
 export async function receiveWaiting(
   notify: FakeNotify,
   waiting: {
-    readonly caller: MailboxCaller;
+    readonly caller: ReceiveCaller;
     readonly ask: () => Promise<Result<ReceivedMail, ReceiveError>>;
     readonly limit: Promise<void>;
   },
@@ -30,9 +30,9 @@ export async function receiveWaiting(
   const limit = waiting.limit.then(() => "limit" as const);
   for (;;) {
     const notice =
-      caller.kind === "position"
-        ? notify.nextNotice(caller.position).then(() => "notice" as const)
-        : new Promise<never>(() => {});
+      caller.kind === "person"
+        ? new Promise<never>(() => {})
+        : notify.nextNotice(caller.position).then(() => "notice" as const);
     const answer = await ask();
     if (!answer.ok || answer.value.notices.length > 0) return answer;
     if ((await Promise.race([notice, limit])) === "limit") return answer;

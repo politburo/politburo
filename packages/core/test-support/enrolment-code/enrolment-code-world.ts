@@ -12,7 +12,7 @@ import type { CallContext } from "../../src/handler/call-context.ts";
 import type { JsonValue } from "../../src/json/json.ts";
 import type { Loaded } from "../../src/model/model.ts";
 import type { Position, PositionCreated } from "../../src/position/position.ts";
-import type { SessionToken, SessionTokenInvalid } from "../../src/position/session-token.ts";
+import type { SessionCaller, SessionTokenError } from "../../src/position/session-token.ts";
 import { type PositionId, positionId } from "../../src/position-id/position-id.ts";
 import type { ReportedIn, ReportInError } from "../../src/report-in/report-in.ts";
 import type { Result } from "../../src/result/result.ts";
@@ -68,7 +68,7 @@ export interface EnrolmentCodeWorld {
     context: CallContext,
   ): Promise<Result<ReportedIn, ReportInError>>;
   /** Authenticates a presented session token through the core's own function. */
-  authenticate(text: string): Promise<Result<SessionToken, SessionTokenInvalid>>;
+  authenticate(text: string): Promise<Result<SessionCaller, SessionTokenError>>;
   /** Loads one code through the shared load function. */
   load(id: EnrolmentCodeId): Promise<Loaded<EnrolmentCode>>;
   /** Loads one position through the shared load function. */

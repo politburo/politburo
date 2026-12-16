@@ -128,6 +128,9 @@ export type BindSession = Command & { readonly position: PositionId; readonly en
 
 type Decision = Result<readonly PositionEvent[], PositionError>;
 
+/** Where one session of a position stands: see {@link Position.standing}. */
+export type SessionStanding = "current" | "replaced" | "unbound";
+
 export class Position {
   static readonly streamKind: string = "position";
   static readonly events: z.ZodType<EventBody<PositionEvent>> = positionEvents;
@@ -231,12 +234,24 @@ export class Position {
    * binding, so one session holds the position at a time.
    */
   admits(generation: number): boolean {
+    return this.standing(generation) === "current";
+  }
+
+  /**
+   * Where a session of `generation` stands: `current` while it holds the
+   * position, `replaced` once a later binding does, and `unbound` for a
+   * generation the position never bound, or a position with no session.
+   */
+  standing(generation: number): SessionStanding {
     switch (this.state.status) {
       case "absent":
       case "created":
-        return false;
-      case "bound":
-        return this.state.session.generation === generation;
+        return "unbound";
+      case "bound": {
+        const current = this.state.session.generation;
+        if (generation === current) return "current";
+        return Number.isSafeInteger(generation) && generation >= 1 && generation < current ? "replaced" : "unbound";
+      }
       default:
         return unreachable(this.state);
     }

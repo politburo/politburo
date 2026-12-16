@@ -19,13 +19,15 @@ import { type AssertedBy, type CommandId, commandId, type StoredEvent } from "..
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle, type ModelLoader } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
-import { INBOX_PAGE_MAX, type Mailbox, readInbox } from "../inbox/inbox.ts";
+import { INBOX_PAGE_MAX, lastCursor, type Mailbox, readInbox, readOutstanding } from "../inbox/inbox.ts";
 import {
   type CallerError,
   type CallerReading,
   callerStream,
   judgeCaller,
   type MailboxCaller,
+  type ReceiveCaller,
+  receivingAs,
 } from "../mailbox-caller/mailbox-caller.ts";
 import { readMessageBody } from "../message-body/message-body.ts";
 import type { MessageId } from "../message-id/message-id.ts";
@@ -54,11 +56,12 @@ export type MailboxHost = Pick<Host, "storage">;
  * Receive the mail in `caller`'s mailbox after `after`, a cursor of zero or
  * more: 0 the first time, then the `next` the last receive returned. The
  * topology is where the caller is judged: a position of it, or a person who
- * holds a role in it.
+ * holds a role in it. The caller may be a position's listener, which a
+ * mailbox token proved: receive is the one operation that accepts it.
  */
 export type ReceiveMail = {
   readonly topology: TopologyName;
-  readonly caller: MailboxCaller;
+  readonly caller: ReceiveCaller;
   readonly after: number;
 };
 
@@ -81,6 +84,19 @@ export type ReceiveError =
   | CallerError
   /** The cursor is not an integer of zero or more that a number holds exactly. */
   | { readonly code: "receive_cursor_invalid" };
+
+/**
+ * The outstanding mail a session is given when it reports in: a notice of
+ * each delivery handed over, in cursor order, at most {@link INBOX_PAGE_MAX};
+ * the cursor to receive from next; and whether more outstanding mail waits
+ * that the answer does not hold, which a receive from `next` returns among
+ * the rest of the mailbox.
+ */
+export type WaitingMail = {
+  readonly notices: readonly MailNotice[];
+  readonly next: number;
+  readonly more: boolean;
+};
 
 /** Fetch the message of one delivery in `caller`'s mailbox, judged in `topology` as a receive is. */
 export type FetchMessage = {
@@ -294,8 +310,11 @@ export async function receiveMail(
   host: MailboxHost,
   call: { readonly request: ReceiveMail; readonly context: CallContext },
 ): Promise<Result<ReceivedMail, ReceiveError>> {
-  const { request, context } = call;
-  const { topology, caller, after } = request;
+  const { context } = call;
+  const { topology, after } = call.request;
+  // A listener receives as its position's session, so everything after this reads one kind of caller.
+  const caller = receivingAs(call.request.caller);
+  const request = { topology, caller };
   if (!Number.isSafeInteger(after) || after < 0) return err({ code: "receive_cursor_invalid" });
   const page = await host.storage.transaction(async (tx) => {
     const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
@@ -322,6 +341,55 @@ export async function receiveMail(
     notices.push({ delivery, message, cursor });
   }
   return ok({ notices, next: notices.at(-1)?.cursor ?? page.value.next });
+}
+
+/**
+ * Hands over the outstanding mail of a session's position, by the route
+ * `report_in`, as a session that has just reported in is given it: every
+ * delivery with no processing ack, whatever else it has, first page only, at
+ * most {@link INBOX_PAGE_MAX}. Called by report-in after its own command has
+ * committed.
+ *
+ * The page, a look at whether one more outstanding delivery follows it, and
+ * the mailbox's last cursor are read in one transaction; then each delivery
+ * is handed over as a receive hands over, by a command of its own with an id
+ * from the call context. `next` is the mailbox's last cursor when nothing
+ * more is outstanding, so a receive from it returns only mail that came
+ * later; otherwise it is the cursor after the last notice, and `more` says
+ * the rest waits.
+ *
+ * A session that loses its standing partway (a later session binds the
+ * position) stops it as it stops a receive: the answer holds the notices
+ * handed over before, with the cursor after the last, or 0 when none, and
+ * `more` is true. The session learns it was replaced at its next call.
+ */
+export async function handOverWaiting(
+  host: MailboxHost,
+  call: {
+    readonly request: { readonly topology: TopologyName; readonly caller: MailboxCaller };
+    readonly context: CallContext;
+  },
+): Promise<WaitingMail> {
+  const { request, context } = call;
+  const mailbox = mailboxOf(request.caller);
+  const read = await host.storage.transaction(async (tx) => {
+    const page = await readOutstanding(tx, { mailbox, after: 0, limit: INBOX_PAGE_MAX });
+    const beyond = await readOutstanding(tx, { mailbox, after: page.next, limit: 1 });
+    return { page, more: beyond.entries.length > 0, last: await lastCursor(tx, mailbox) };
+  });
+  const notices: MailNotice[] = [];
+  for (const { delivery, message, cursor } of read.page.entries) {
+    const handed = await handOver(host, { request, delivery, route: "report_in", context });
+    if (!handed.ok) {
+      // The inbox listed the delivery in this caller's mailbox, so only the caller can be refused.
+      if (handed.error.code === "delivery_unknown") {
+        throw new Error(`Delivery ${delivery} is in the inbox of a caller its delivery does not name`);
+      }
+      return { notices, next: notices.at(-1)?.cursor ?? 0, more: true };
+    }
+    notices.push({ delivery, message, cursor });
+  }
+  return read.more ? { notices, next: read.page.next, more: true } : { notices, next: read.last, more: false };
 }
 
 /**

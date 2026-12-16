@@ -131,6 +131,20 @@ export function readOutstanding(tx: StorageTransaction, read: InboxRead): Promis
   return readPage(tx, { read, where: ` AND state <> '${INBOX_STATES.processing_acked}'` });
 }
 
+/**
+ * The cursor of the last delivery in `mailbox`, whatever its state, or 0 for
+ * a mailbox with none: a read from it returns only deliveries created later.
+ *
+ * Throws on a row that does not parse, as {@link readInbox} does.
+ */
+export async function lastCursor(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
+  const rows = await tx.query(
+    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? ORDER BY sequence DESC LIMIT 1`,
+    [mailboxKey(mailbox)],
+  );
+  return rows.map(parseRow).at(0)?.cursor ?? 0;
+}
+
 /** One read of a mailbox: from the cursor `after`, at most `limit` deliveries. */
 export type InboxRead = { readonly mailbox: Mailbox; readonly after: number; readonly limit: number };
 

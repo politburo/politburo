@@ -9,7 +9,7 @@ import type {
 } from "../../src/delivery/delivery.ts";
 import { type DeliveryId, deliveryId } from "../../src/delivery-id/delivery-id.ts";
 import { enrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.ts";
-import type { NewEvent, StoredEvent } from "../../src/event/event.ts";
+import type { CommandId, NewEvent, StoredEvent } from "../../src/event/event.ts";
 import { grantSet } from "../../src/grant-set/grant-set.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
 import type { InboxPage, Mailbox } from "../../src/inbox/inbox.ts";
@@ -20,17 +20,21 @@ import type {
   ReceiveError,
   ReceiveMail,
 } from "../../src/mailbox/mailbox.ts";
+import type { MailboxTokenCaller } from "../../src/mailbox-caller/mailbox-caller.ts";
+import type { MailboxToken, MailboxTokenError } from "../../src/mailbox-token/mailbox-token.ts";
 import type { Message, SendError, SendMessage } from "../../src/message/message.ts";
 import type { SentMessage } from "../../src/message/message-handlers.ts";
 import { type MessageId, messageId } from "../../src/message-id/message-id.ts";
 import type { MessageRecipient } from "../../src/message-party/message-party.ts";
 import type { Loaded } from "../../src/model/model.ts";
 import type { PositionCreated, SessionBound } from "../../src/position/position.ts";
+import type { SessionCaller, SessionTokenError } from "../../src/position/session-token.ts";
 import { type PositionId, positionId } from "../../src/position-id/position-id.ts";
 import type { Projector } from "../../src/projection/projection.ts";
+import type { ReportedIn, ReportInError } from "../../src/report-in/report-in.ts";
 import type { Result } from "../../src/result/result.ts";
 import type { SqlValue, StorageTransaction } from "../../src/storage/storage.ts";
-import { instant } from "../../src/time/time.ts";
+import { type Instant, instant } from "../../src/time/time.ts";
 import type { TopologyApplied } from "../../src/topology/topology.ts";
 import { normaliseTopology } from "../../src/topology-document/topology-document.ts";
 import {
@@ -77,6 +81,17 @@ export interface MessageWorld {
   ): Promise<Result<ReceivedMail, ReceiveError>>;
   /** Fetches one message through the core's own operation. */
   fetch(request: FetchMessage, context: CallContext): Promise<Result<FetchedMessage, HandOverError>>;
+  /** Reports in with an enrolment code's text through the core's own operation. */
+  reportIn(
+    command: { readonly commandId: CommandId; readonly code: string },
+    context: CallContext,
+  ): Promise<Result<ReportedIn, ReportInError>>;
+  /** Authenticates a presented session token through the core's own function. */
+  authenticate(text: string): Promise<Result<SessionCaller, SessionTokenError>>;
+  /** Issues a mailbox token for a presented session token through the core's own function. */
+  issueMailboxToken(sessionToken: string, now: Instant): Promise<Result<MailboxToken, SessionTokenError>>;
+  /** Checks a presented mailbox token through the core's own function. */
+  checkMailboxToken(token: string, now: Instant): Promise<Result<MailboxTokenCaller, MailboxTokenError>>;
   /** Acks receipt through the core's own operation. */
   ackReceipt(command: AckReceipt, context: CallContext): Promise<Result<void, ReceiptAckError>>;
   /** Acks processing through the core's own operation. */
@@ -124,7 +139,7 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
   const harness = createHarness(parts);
   const core = (): Promise<Core> => import("../../src/index.ts");
 
-  function call<T>(run: (loaded: Core, host: Parameters<Core["sendMessage"]>[0]) => Promise<T>): Promise<T> {
+  function call<T>(run: (loaded: Core, host: FakeHost) => Promise<T>): Promise<T> {
     return harness.call(core, async (loaded, host) => {
       await loaded.openWorkspace(host.storage, { at: GIVEN_AT });
       return run(loaded, host);
@@ -175,6 +190,13 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
       });
     },
     fetch: (request, context) => call((loaded, host) => loaded.fetchMessage(host, { request, context })),
+    reportIn: ({ commandId, code }, context) =>
+      call((loaded, host) => loaded.reportIn(host, { command: { commandId, code: new loaded.Secret(code) }, context })),
+    authenticate: (text) => call((loaded, host) => loaded.authenticateSessionToken(host, new loaded.Secret(text))),
+    issueMailboxToken: (sessionToken, now) =>
+      call((loaded, host) => loaded.issueMailboxToken(host, { sessionToken: new loaded.Secret(sessionToken), now })),
+    checkMailboxToken: (token, now) =>
+      call((loaded, host) => loaded.checkMailboxToken(host, { token: new loaded.Secret(token), now })),
     ackReceipt: (command, context) => call((loaded, host) => loaded.ackReceipt(host, { command, context })),
     ackProcessing: (command, context) => call((loaded, host) => loaded.ackProcessing(host, { command, context })),
     record,

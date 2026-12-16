@@ -313,6 +313,44 @@ describe("which session token a position admits", () => {
   });
 });
 
+describe("where a session of a position stands", () => {
+  it("is unbound for every generation while no session is bound, and for a position never created", () => {
+    const created1 = Position.fromEvents(stored([created("position-1")]));
+
+    expect([Position.fromEvents([]).standing(1), created1.standing(1), created1.standing(0)]).toEqual([
+      "unbound",
+      "unbound",
+      "unbound",
+    ]);
+  });
+
+  it("is current for the latest binding's generation, replaced for each earlier one, and unbound past it", () => {
+    const position = Position.fromEvents(
+      stored([created("position-1"), bound("position-1", 1), bound("position-1", 2), bound("position-1", 3)]),
+    );
+
+    expect([1, 2, 3, 4].map((generation) => position.standing(generation))).toEqual([
+      "replaced",
+      "replaced",
+      "current",
+      "unbound",
+    ]);
+  });
+
+  it("is unbound for a generation no binding could have, below the first or not a whole number", () => {
+    const position = Position.fromEvents(
+      stored([created("position-1"), bound("position-1", 1), bound("position-1", 2)]),
+    );
+
+    expect([0, -1, 1.5, Number.NaN].map((generation) => position.standing(generation))).toEqual([
+      "unbound",
+      "unbound",
+      "unbound",
+      "unbound",
+    ]);
+  });
+});
+
 describe("one bound session at a time", () => {
   // Over any sequence of bindings, each decided by the model and folded back
   // in: the position holds the latest session alone, its generation counts

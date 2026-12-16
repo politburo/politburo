@@ -14,6 +14,8 @@ import type { RoleInTeam } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
+import { handOverWaiting, type WaitingMail } from "../mailbox/mailbox.ts";
+import { type MailboxToken, signMailboxToken } from "../mailbox-token/mailbox-token.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import { signSessionToken } from "../position/session-token.ts";
@@ -28,7 +30,10 @@ import type { PositionKey, RoleName, TeamPath } from "../topology-document/topol
 // redeems the code through `handle`, and the code's policy binds the session
 // to the position in the same transaction. The session token and the charter
 // are computed from the stored binding afterwards, so neither is stored, and
-// a retry computes the same ones again.
+// a retry computes the same ones again. The mailbox token is computed the
+// same way, from the call's time. Last, the position's outstanding mail is
+// handed over by the route `report_in`, each delivery by a command of its
+// own, after the report-in's command has committed.
 
 /** What report-in needs of the host: its storage, and the secrets that hold the credential key. */
 export type ReportInHost = Pick<Host, "storage" | "secrets">;
@@ -59,6 +64,14 @@ export type ReportedIn = {
    * else. It works until the position's next binding.
    */
   readonly token: Secret<string>;
+  /**
+   * The token the session's listener receives with, valid for an hour from
+   * the call. It works for receive alone, and until the position's next
+   * binding.
+   */
+  readonly mailboxToken: MailboxToken;
+  /** The position's outstanding mail, handed over to this session: see {@link handOverWaiting}. */
+  readonly mail: WaitingMail;
 };
 
 /** Thin: the code decides its redemption, and the policy has the position bind the session. */
@@ -87,9 +100,15 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
  * error from the code itself, stored as the command's outcome like any
  * refusal; so do a code used and a code expired.
  *
- * A retry of the same command id with the same code returns the same answer,
- * token included, and appends nothing. If the position was bound again in
- * between, that token no longer works. A retry with another code throws: the
+ * Then the position's outstanding mail is handed over to the session by the
+ * route `report_in`, first page only, and returned with whether more waits.
+ *
+ * A retry of the same command id with the same code returns the same binding,
+ * charter and session token, and redeems and binds nothing again. If the
+ * position was bound again in between, that token no longer works. The
+ * mailbox token is computed from the retry's time, and the mail is what is
+ * outstanding at the retry, handed over again with new ids: a handover is
+ * not a replayed command, and what is outstanding may have moved. A retry with another code throws: the
  * stored outcome, a refusal or a binding, belongs to the code first presented,
  * and is never given to a caller who presents a different one.
  *
@@ -128,7 +147,22 @@ export async function reportIn(
   const membership = { team: state.team, role: state.role };
   const charters = charterVersion === undefined ? [] : [charterAt(topology, membership, charterVersion)];
   const token = await signSessionToken(credentialKey, { position, generation });
-  return ok({ position, key: state.key, team: state.team, role: state.role, generation, charters, token });
+  const mailboxToken = await signMailboxToken(credentialKey, { session: { position, generation }, now: context.now });
+  const mail = await handOverWaiting(host, {
+    request: { topology: state.topology, caller: { kind: "position", position, generation } },
+    context,
+  });
+  return ok({
+    position,
+    key: state.key,
+    team: state.team,
+    role: state.role,
+    generation,
+    charters,
+    token,
+    mailboxToken,
+    mail,
+  });
 }
 
 /**

@@ -125,7 +125,7 @@ describe("reporting in with an issued code", () => {
     const result = await reportIn(text, 6_000);
 
     if (!result.ok) throw new Error(`Expected a report-in, got ${result.error.code}`);
-    const { token, charters: _charters, ...rest } = result.value;
+    const { token, charters: _charters, mailboxToken: _mailboxToken, mail: _mail, ...rest } = result.value;
     expect(rest).toEqual({
       position: "position-1",
       key: "payments/lead",
@@ -446,9 +446,12 @@ describe("retrying a report-in", () => {
     const again = await reportIn(text, EXPIRES_AT + 1);
 
     if (!first.ok || !again.ok) throw new Error("Expected both to give an answer");
-    // A Secret's value is private, so toEqual alone would call two different tokens equal.
-    expect({ ...again.value, token: again.value.token.reveal() }).toEqual({
-      ...first.value,
+    // A Secret's value is private, so toEqual alone would call two different
+    // tokens equal. The mailbox token is computed from each call's time.
+    const { mailboxToken: _firstMailbox, ...firstRest } = first.value;
+    const { mailboxToken: _againMailbox, ...againRest } = again.value;
+    expect({ ...againRest, token: again.value.token.reveal() }).toEqual({
+      ...firstRest,
       token: first.value.token.reveal(),
     });
     expect(await world.log()).toHaveLength(6);
