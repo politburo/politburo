@@ -41,6 +41,13 @@ describe("the bodies table", () => {
     expect(await world.body(made(messageId("message-2")))).toBeUndefined();
   });
 
+  it("keeps a body whole through storage, an embedded NUL and text outside ASCII included", async () => {
+    const body = "a\u0000b é€😀";
+    await world.inTransaction((_core, tx) => storeMessageBody(tx, { message: MESSAGE, body, recordedAt: AT }));
+
+    expect(await world.body(MESSAGE)).toBe(body);
+  });
+
   it("refuses a second body for one message, and the transaction keeps neither", async () => {
     await expect(
       world.inTransaction(async (_core, tx) => {
