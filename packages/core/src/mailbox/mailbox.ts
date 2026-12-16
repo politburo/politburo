@@ -1,10 +1,19 @@
 import { z } from "zod";
 import type { AuthorityStamp } from "../authority/authority.ts";
-import { Delivery, type HandOverDelivery, type HandOverError, type HandoverRoute } from "../delivery/delivery.ts";
-import type { DeliveryId } from "../delivery-id/delivery-id.ts";
-import { type CommandId, commandId } from "../event/event.ts";
+import {
+  type AckReceipt,
+  asserter,
+  Delivery,
+  type HandOverDelivery,
+  type HandOverError,
+  type HandoverRoute,
+  type ReceiptAckError,
+  sessionOf,
+} from "../delivery/delivery.ts";
+import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
+import { type AssertedBy, type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
-import { type Handler, handle, type ModelLoader } from "../handler/handler.ts";
+import { type Command, type Handler, handle, type ModelLoader } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { INBOX_PAGE_MAX, type Mailbox, readInbox } from "../inbox/inbox.ts";
 import {
@@ -17,23 +26,24 @@ import {
 import { readMessageBody } from "../message-body/message-body.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import type { MessageKind } from "../message-kind/message-kind.ts";
-import type { MessageSender } from "../message-party/message-party.ts";
-import { load } from "../model/model.ts";
+import { type MessageSender, storedMessageSender } from "../message-party/message-party.ts";
+import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
-// Mail coming out again. Receiving reads the caller's mailbox from the inbox
-// and hands over each delivery it returns, each by a command of its own;
-// fetching hands over one delivery and returns its message with the body.
-// Both return at once: waiting for mail is the host's, which asks again when
-// the notice for the mailbox comes. Neither is replayed from a stored
-// outcome: every call takes new command ids from its context, so returning a
-// message twice hands it over twice.
+// Mail coming out again, and its recipient's acks. Receiving reads the
+// caller's mailbox from the inbox and hands over each delivery it returns,
+// each by a command of its own; fetching hands over one delivery and returns
+// its message with the body. Both return at once: waiting for mail is the
+// host's, which asks again when the notice for the mailbox comes. Neither is
+// replayed from a stored outcome: every call takes new command ids from its
+// context, so returning a message twice hands it over twice. An ack is a
+// command the caller names, so a retry returns what the first call did.
 
-/** What receiving and fetching need of the host: its storage alone. */
+/** What receiving, fetching and acking need of the host: its storage alone. */
 export type MailboxHost = Pick<Host, "storage">;
 
 /**
@@ -105,6 +115,86 @@ const handOverHandler: Handler<HandOverDelivery, HandOverError> = {
     return delivery.handOver(command, reading, context);
   },
 };
+
+/**
+ * What an ack was judged for: who acked which delivery. A refusal is stored
+ * with it, so a retry of the command is checked against the caller and the
+ * delivery it carries, as an ack recorded is through its event. Neither is
+ * secret.
+ */
+type AckSubject = { readonly caller: MailboxCaller; readonly delivery: DeliveryId };
+
+/** A receipt ack's refusal as it is stored: the error, with what it was judged for. */
+type ReceiptAckRefusal = ReceiptAckError & AckSubject;
+
+const storedDeliveryId: z.ZodType<DeliveryId, string> = z.string().transform((input, context) => {
+  const made = deliveryId(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
+
+// Each code keyed by itself, so the compiler refuses a code missing or misspelled.
+const RECEIPT_ACK_CODES: { readonly [Code in ReceiptAckError["code"]]: Code } = {
+  mailbox_unknown: "mailbox_unknown",
+  mailbox_session_not_current: "mailbox_session_not_current",
+  delivery_unknown: "delivery_unknown",
+  delivery_not_handed_over: "delivery_not_handed_over",
+  delivery_receipt_already_acked: "delivery_receipt_already_acked",
+};
+
+const receiptAckRefusal: z.ZodType<ReceiptAckRefusal> = z.strictObject({
+  code: z.enum(RECEIPT_ACK_CODES),
+  caller: storedMessageSender,
+  delivery: storedDeliveryId,
+});
+
+/** Thin: the caller's standing and the delivery are read, and the delivery decides; a refusal keeps what it was judged for. */
+const ackReceiptHandler: Handler<AckReceipt, ReceiptAckRefusal> = {
+  name: "AckReceipt",
+  error: receiptAckRefusal,
+  streams: (command) => ({
+    reads: [callerStream(command.caller, command.topology), Delivery.stream(command.delivery)],
+    writes: [Delivery.stream(command.delivery)],
+  }),
+  async decide(models, command, context) {
+    const reading = await readCaller(models, { caller: command.caller, topology: command.topology });
+    const { model: delivery } = await models.load(Delivery, command.delivery);
+    const decided = delivery.ackReceipt(command, reading, context);
+    return decided.ok ? decided : err({ ...decided.error, caller: command.caller, delivery: command.delivery });
+  },
+};
+
+/**
+ * Records that the caller has the delivery's message: `ReceiptAcked`,
+ * asserted by the position or the person. The delivery must have been handed
+ * over, by any route and to any session; a second receipt from the same
+ * session or person is `delivery_receipt_already_acked`, and a delivery never
+ * created and one in another mailbox are both `delivery_unknown`, with
+ * nothing appended.
+ *
+ * The command id is the caller's, so a retry returns what the first call
+ * did, and stores nothing. A retry by another caller, or for another
+ * delivery, throws: a command id is not secret, and its stored outcome
+ * belongs to the ack it was judged for, so another caller would otherwise be
+ * told its receipt was recorded when it was not, or learn how someone else's
+ * ack was judged. A later session of the same position counts as another
+ * caller, since a receipt belongs to the session that sent it.
+ */
+export async function ackReceipt(
+  host: MailboxHost,
+  call: { readonly command: AckReceipt; readonly context: CallContext },
+): Promise<Result<void, ReceiptAckError>> {
+  const { command, context } = call;
+  const handled = await handle(host.storage, { handler: ackReceiptHandler, command, context });
+  if (!handled.ok) {
+    const { caller, delivery, ...error } = handled.error;
+    if (!sameSubject({ caller, delivery }, command)) throw ackedByAnother(command);
+    return err(error);
+  }
+  if (!recordsAck(onlyEvent(handled.value, "AckReceipt"), command)) throw ackedByAnother(command);
+  return ok(undefined);
+}
 
 /**
  * Receives the mail in the caller's mailbox after the cursor, and hands over
@@ -216,6 +306,52 @@ function newCommandId(context: CallContext): CommandId {
   const made = commandId(context.newId());
   if (!made.ok) throw new Error(`The call context gave a new id that does not parse: ${made.error.code}`);
   return made.value;
+}
+
+/** The one event a successful ack's stored outcome holds. Anything else is a bug. */
+function onlyEvent(stored: readonly StoredEvent[], name: string): StoredEvent {
+  const [event, ...rest] = stored;
+  if (event === undefined || rest.length > 0) throw new Error(`${name} stored an outcome of other than one event`);
+  return event;
+}
+
+/** Whether a stored ack is the one `command` asks for: its delivery, by its caller, in its session. */
+function recordsAck(stored: StoredEvent, command: AckSubject): boolean {
+  const event = parseEvent(Delivery, stored);
+  if (event.type !== "ReceiptAcked") throw new Error(`An ack stored ${event.type}`);
+  return (
+    event.stream.id === command.delivery &&
+    sameAsserter(event.assertedBy, asserter(command.caller)) &&
+    event.payload.generation === sessionOf(command.caller).generation
+  );
+}
+
+/** Whether two acks were judged for the same delivery and the same caller, in the same session. */
+function sameSubject(a: AckSubject, b: AckSubject): boolean {
+  return (
+    a.delivery === b.delivery &&
+    sameAsserter(asserter(a.caller), asserter(b.caller)) &&
+    sessionOf(a.caller).generation === sessionOf(b.caller).generation
+  );
+}
+
+function sameAsserter(a: AssertedBy, b: AssertedBy): boolean {
+  if (a.kind === "control_plane" || b.kind === "control_plane") return a.kind === b.kind;
+  return a.kind === b.kind && a.id === b.id;
+}
+
+/**
+ * A retry under a command id whose stored outcome was judged for another ack:
+ * a bug in the caller, or a reuse of another's command. The message names
+ * only the caller, so it tells no one whose the first ack was.
+ */
+function ackedByAnother(command: Command & AckSubject): Error {
+  const { caller } = command;
+  const who =
+    caller.kind === "position"
+      ? `position ${caller.position} in generation ${caller.generation}`
+      : `person ${caller.person}`;
+  return new Error(`Command id ${command.commandId} was handled for another ack, and sent again by ${who}`);
 }
 
 /** The caller's standing, read from the one stream `callerStream` names. */

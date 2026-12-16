@@ -12,6 +12,7 @@ import { RoleBindings, type RoleBindingsEvent } from "../role-bindings/role-bind
 import { instant } from "../time/time.ts";
 import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
 import {
+  type AckReceipt,
   type CreateDelivery,
   Delivery,
   type DeliveryCreated,
@@ -20,10 +21,10 @@ import {
   type HandoverRoute,
 } from "./delivery.ts";
 
-// Given a delivery's events, when CreateDelivery or HandOverDelivery, then
-// the event or an error. The policy that issues CreateDelivery is tested
-// through sends, in the message's tests; the operations that issue
-// HandOverDelivery through receives and fetches, in the mailbox's tests.
+// Given a delivery's events, when CreateDelivery, HandOverDelivery or an ack,
+// then the event or an error. The policy that issues CreateDelivery is
+// tested through sends, in the message's tests; the operations that issue
+// the others through receives, fetches and acks, in the mailbox's tests.
 
 const DELIVERY = made(deliveryId("delivery-1"));
 const CONTEXT = { now: made(instant(5_000)), newId: () => "unused" };
@@ -271,7 +272,7 @@ describe("handing a delivery over", () => {
     const route = JSON.parse('"post"');
 
     expect(() => deliveryOf(createdEvent(TO_WORKER)).handOver(handOver({ route }), WORKER_READING, CONTEXT)).toThrow(
-      /HandOverDelivery decided an event its own schema refuses/,
+      /DeliveryHandedOver was decided with a payload its own schema refuses/,
     );
   });
 });
@@ -319,6 +320,210 @@ describe("the delivery's fold over handovers", () => {
   it("throws on a second DeliveryCreated after a handover", () => {
     expect(() => deliveryOf(createdEvent(), handedOver("fetch"), createdEvent())).toThrow(
       /DeliveryCreated cannot follow a delivery that is handed_over/,
+    );
+  });
+});
+
+/** A handover of the delivery, as a receive in `generation` would record it, or a person's when none is given. */
+function handedOverIn(generation?: number): DeliveryEvent {
+  return {
+    type: "DeliveryHandedOver",
+    v: 1,
+    stream: { kind: "delivery", id: DELIVERY },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(6_000)),
+    commandId: command(`handover-${generation ?? "person"}`),
+    payload: { route: "receive", ...(generation === undefined ? {} : { generation }) },
+  };
+}
+
+/** The worker's receipt in `generation`, as its ack would record it. */
+function workerReceipt(generation: number): DeliveryEvent {
+  return {
+    type: "ReceiptAcked",
+    v: 1,
+    stream: { kind: "delivery", id: DELIVERY },
+    assertedBy: { kind: "position", id: WORKER },
+    occurredAt: made(instant(7_000)),
+    commandId: command(`receipt-${generation}`),
+    payload: { generation },
+  };
+}
+
+const ADA_RECEIPT: DeliveryEvent = {
+  type: "ReceiptAcked",
+  v: 1,
+  stream: { kind: "delivery", id: DELIVERY },
+  assertedBy: { kind: "person", id: "ada" },
+  occurredAt: made(instant(7_000)),
+  commandId: command("receipt-ada"),
+  payload: {},
+};
+
+function ackReceipt(overrides: Partial<AckReceipt> = {}): AckReceipt {
+  return { commandId: command("receipt"), delivery: DELIVERY, topology: BUILD, caller: WORKER_NOW, ...overrides };
+}
+
+describe("acking receipt", () => {
+  it("records ReceiptAcked with the session's generation, asserted by the position", () => {
+    const decided = deliveryOf(createdEvent(TO_WORKER), handedOverIn(2)).ackReceipt(
+      ackReceipt(),
+      WORKER_READING,
+      CONTEXT,
+    );
+
+    expect(decided).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "ReceiptAcked",
+          v: 1,
+          stream: { kind: "delivery", id: "delivery-1" },
+          assertedBy: { kind: "position", id: "position-2" },
+          occurredAt: 5_000,
+          commandId: "receipt",
+          payload: { generation: 2 },
+        },
+      ],
+    });
+  });
+
+  it("records a person's receipt asserted by the person, with no generation", () => {
+    const decided = deliveryOf(createdEvent(), handedOverIn()).ackReceipt(
+      ackReceipt({ caller: ADA }),
+      ADA_READING,
+      CONTEXT,
+    );
+
+    expect(decided).toMatchObject({
+      ok: true,
+      value: [{ type: "ReceiptAcked", assertedBy: { kind: "person", id: "ada" }, payload: {} }],
+    });
+    if (!decided.ok || decided.value[0] === undefined) throw new Error("Expected a receipt");
+    expect(Object.hasOwn(decided.value[0].payload, "generation")).toBe(false);
+  });
+
+  it("needs a handover by any route to any session: one to an earlier session will do", () => {
+    const decided = deliveryOf(createdEvent(TO_WORKER), handedOverIn(1)).ackReceipt(
+      ackReceipt(),
+      WORKER_READING,
+      CONTEXT,
+    );
+
+    expect(decided).toMatchObject({ ok: true, value: [{ type: "ReceiptAcked", payload: { generation: 2 } }] });
+  });
+
+  it("refuses a delivery never handed over as delivery_not_handed_over", () => {
+    expect(deliveryOf(createdEvent(TO_WORKER)).ackReceipt(ackReceipt(), WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_not_handed_over" },
+    });
+  });
+
+  it("refuses a second receipt from the same session as delivery_receipt_already_acked", () => {
+    const acked = deliveryOf(createdEvent(TO_WORKER), handedOverIn(2), workerReceipt(2));
+
+    expect(acked.ackReceipt(ackReceipt({ commandId: command("again") }), WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_receipt_already_acked" },
+    });
+  });
+
+  it("refuses a second receipt from the same person as delivery_receipt_already_acked", () => {
+    const acked = deliveryOf(createdEvent(), handedOverIn(), ADA_RECEIPT);
+
+    expect(acked.ackReceipt(ackReceipt({ caller: ADA }), ADA_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_receipt_already_acked" },
+    });
+  });
+
+  it("records a later session's receipt on a delivery an earlier session acked, which replaces it", () => {
+    const acked = deliveryOf(createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1));
+
+    const decided = acked.ackReceipt(ackReceipt(), WORKER_READING, CONTEXT);
+
+    expect(decided).toMatchObject({ ok: true, value: [{ type: "ReceiptAcked", payload: { generation: 2 } }] });
+    if (!decided.ok || decided.value[0] === undefined) throw new Error("Expected a receipt");
+    expect(deliveryOf(createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1), decided.value[0]).state).toEqual({
+      status: "receipt_acked",
+      ...createdEvent(TO_WORKER).payload,
+      receipt: { generation: 2 },
+    });
+  });
+
+  it.each([
+    ["never created", deliveryOf()],
+    ["to another position", deliveryOf(createdEvent({ kind: "position", position: LEAD }), handedOverIn(2))],
+    ["to a person", deliveryOf(createdEvent(), handedOverIn())],
+  ])("refuses a delivery %s as delivery_unknown", (_name, delivery) => {
+    expect(delivery.ackReceipt(ackReceipt(), WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_unknown" },
+    });
+  });
+
+  it("refuses an earlier session as mailbox_session_not_current, before the delivery is looked at", () => {
+    const earlier = ackReceipt({ caller: { ...WORKER_NOW, generation: 1 } });
+
+    expect(deliveryOf(createdEvent(TO_WORKER), handedOverIn(1)).ackReceipt(earlier, WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "mailbox_session_not_current" },
+    });
+    expect(deliveryOf().ackReceipt(earlier, WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "mailbox_session_not_current" },
+    });
+  });
+
+  it("refuses a person who holds no role in the topology as mailbox_unknown", () => {
+    const reading: CallerReading = { kind: "person", bindings: bindingsOf(firstOwnerBound("grace")) };
+
+    expect(
+      deliveryOf(createdEvent(), handedOverIn()).ackReceipt(ackReceipt({ caller: ADA }), reading, CONTEXT),
+    ).toEqual({ ok: false, error: { code: "mailbox_unknown" } });
+  });
+});
+
+describe("the delivery's fold over receipts", () => {
+  it("leaves a delivery receipt acked when it is handed over again", () => {
+    const { state } = deliveryOf(createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1), handedOverIn(2));
+
+    expect(state).toEqual({ status: "receipt_acked", ...createdEvent(TO_WORKER).payload, receipt: { generation: 1 } });
+  });
+
+  it.each([
+    ["absent", []],
+    ["created", [createdEvent(TO_WORKER)]],
+  ])("throws on a receipt of a delivery %s", (status, before: readonly DeliveryEvent[]) => {
+    expect(() => deliveryOf(...before, workerReceipt(1))).toThrow(
+      `ReceiptAcked cannot follow a delivery that is ${status}, in delivery/delivery-1 at stream version ${before.length + 1}`,
+    );
+  });
+
+  it.each([
+    ["the same session", 2],
+    ["an earlier session", 1],
+  ])("throws on a receipt from %s after a receipt", (_name, generation) => {
+    expect(() =>
+      deliveryOf(createdEvent(TO_WORKER), handedOverIn(2), workerReceipt(2), workerReceipt(generation)),
+    ).toThrow(
+      "ReceiptAcked from a session no later than the receipt before it, in delivery/delivery-1 at stream version 4",
+    );
+  });
+
+  it("throws on a person's second receipt", () => {
+    expect(() => deliveryOf(createdEvent(), handedOverIn(), ADA_RECEIPT, ADA_RECEIPT)).toThrow(
+      "ReceiptAcked from a session no later than the receipt before it",
+    );
+  });
+
+  it.each([
+    ["a generation on a person's delivery", createdEvent(), workerReceipt(1)],
+    ["no generation on a position's delivery", createdEvent(TO_WORKER), ADA_RECEIPT],
+  ])("throws on a receipt with %s", (_name, creation, receipt) => {
+    expect(() => deliveryOf(creation, handedOverIn(), receipt)).toThrow(
+      "ReceiptAcked by a session of another kind than its delivery's recipient, in delivery/delivery-1 at stream version 3",
     );
   });
 });

@@ -28,6 +28,7 @@ const VALUES = [
   "SCHEMA_STEPS",
   "Secret",
   "Topology",
+  "ackReceipt",
   "addDuration",
   "appendEvents",
   "applyTopology",

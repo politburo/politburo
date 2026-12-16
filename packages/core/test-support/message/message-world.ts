@@ -1,4 +1,10 @@
-import type { Delivery, DeliveryCreated, HandOverError } from "../../src/delivery/delivery.ts";
+import type {
+  AckReceipt,
+  Delivery,
+  DeliveryCreated,
+  HandOverError,
+  ReceiptAckError,
+} from "../../src/delivery/delivery.ts";
 import { type DeliveryId, deliveryId } from "../../src/delivery-id/delivery-id.ts";
 import { enrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent, StoredEvent } from "../../src/event/event.ts";
@@ -69,6 +75,8 @@ export interface MessageWorld {
   ): Promise<Result<ReceivedMail, ReceiveError>>;
   /** Fetches one message through the core's own operation. */
   fetch(request: FetchMessage, context: CallContext): Promise<Result<FetchedMessage, HandOverError>>;
+  /** Acks receipt through the core's own operation. */
+  ackReceipt(command: AckReceipt, context: CallContext): Promise<Result<void, ReceiptAckError>>;
   /** Loads one message through the shared load function. */
   loadMessage(id: MessageId): Promise<Loaded<Message>>;
   /** Loads one delivery through the shared load function. */
@@ -161,6 +169,7 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
       });
     },
     fetch: (request, context) => call((loaded, host) => loaded.fetchMessage(host, { request, context })),
+    ackReceipt: (command, context) => call((loaded, host) => loaded.ackReceipt(host, { command, context })),
     record,
     send: (command, context) => call((loaded, host) => loaded.sendMessage(host, { command, context })),
     loadMessage: (id) =>

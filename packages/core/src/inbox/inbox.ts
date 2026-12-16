@@ -36,10 +36,10 @@ export type Mailbox =
 
 /**
  * Where a delivery is in its lifecycle, as its events report it: `created`,
- * then `handed_over` from its first handover on. The acks add values, each
- * with the event that reports it.
+ * then `handed_over` from its first handover on, then `receipt_acked` from
+ * its first receipt. A handover after a receipt leaves it acked.
  */
-export type InboxState = "created" | "handed_over";
+export type InboxState = "created" | "handed_over" | "receipt_acked";
 
 /** One delivery as its recipient's mailbox shows it. The body and the authority stamp are fetched, not listed. */
 export type InboxEntry = {
@@ -80,8 +80,12 @@ export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
         await insertEntry(tx, event);
         return;
       case "DeliveryHandedOver":
-        // Only from created: a later handover leaves the state, and so will one after an ack.
+        // Only from created: a later handover leaves the state, and so does one after an ack.
         await updateState(tx, { delivery: event.stream.id, from: "created", to: "handed_over" });
+        return;
+      case "ReceiptAcked":
+        // From whatever it is: the delivery decided the acks' order, and a later session's receipt leaves it acked.
+        await updateState(tx, { delivery: event.stream.id, to: "receipt_acked" });
         return;
       default:
         return unreachable(event);
@@ -181,12 +185,17 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
   );
 }
 
+/** Moves a delivery's row to `to`: only from `from` when it is given, and from any state otherwise. */
 async function updateState(
   tx: StorageTransaction,
-  change: { readonly delivery: string; readonly from: InboxState; readonly to: InboxState },
+  change: { readonly delivery: string; readonly from?: InboxState; readonly to: InboxState },
 ): Promise<void> {
   // Through the reader's parser first, as a row inserted is, so no state is written that could not be read.
   storedState.parse(change.to);
+  if (change.from === undefined) {
+    await tx.exec("UPDATE inbox SET state = ? WHERE delivery_id = ?", [change.to, change.delivery]);
+    return;
+  }
   await tx.exec("UPDATE inbox SET state = ? WHERE delivery_id = ? AND state = ?", [
     change.to,
     change.delivery,
@@ -204,7 +213,11 @@ function branded<T>(make: (text: string) => Result<T, { readonly code: string }>
 }
 
 // Each state keyed by itself, so the compiler refuses a state missing or misspelled.
-const INBOX_STATES: { readonly [State in InboxState]: State } = { created: "created", handed_over: "handed_over" };
+const INBOX_STATES: { readonly [State in InboxState]: State } = {
+  created: "created",
+  handed_over: "handed_over",
+  receipt_acked: "receipt_acked",
+};
 
 // A text column, not a CHECK constraint, so a later state needs no new schema step.
 const storedState: z.ZodType<InboxState> = z.enum(INBOX_STATES);
