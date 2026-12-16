@@ -18,8 +18,9 @@ export type AppendError = {
 
 /**
  * Opens the event store: brings the schema up to date, in one transaction.
- * Call it when a workspace is opened, before anything reads or appends. `at`
- * is recorded against each step that runs.
+ * `at` is recorded against each step that runs. A host opens a workspace with
+ * `openWorkspace`, which calls this and then brings the query models up to
+ * date; this alone leaves them as they were.
  */
 export function openEventStore(storage: Storage, options: { readonly at: Instant }): Promise<void> {
   return migrate(storage, { steps: SCHEMA_STEPS, at: options.at });

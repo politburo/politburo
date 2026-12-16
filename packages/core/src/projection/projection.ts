@@ -99,6 +99,10 @@ ON CONFLICT (projector) DO UPDATE SET version = excluded.version, rebuilt_at = e
  * recorded, is rebuilt, each in a transaction of its own. The others are left
  * alone. The schema must already be up to date: see `openEventStore`.
  *
+ * The version recorded for a projector not given is forgotten first, since
+ * nothing keeps its tables up to date while the code does not hold it: if it
+ * comes back, it is rebuilt whatever its version.
+ *
  * Throws when a projector's version is not a positive integer, when two share
  * a name, and on a recorded version that does not parse.
  */
@@ -107,6 +111,24 @@ export async function openProjections(
   options: { readonly projectors: readonly Projector[]; readonly at: Instant },
 ): Promise<void> {
   const { projectors, at } = options;
+  const names = namesOf(projectors);
+  await storage.transaction(async (tx) => {
+    for (const { projector } of await tx.query("SELECT projector FROM projector_versions", [])) {
+      if (typeof projector !== "string") throw new Error("A projector version without a name");
+      if (!names.has(projector)) await tx.exec("DELETE FROM projector_versions WHERE projector = ?", [projector]);
+    }
+  });
+  for (const projector of projectors) {
+    await storage.transaction(async (tx) => {
+      if ((await recordedVersion(tx, projector.name)) !== projector.version) {
+        await rebuildProjector(tx, { projector, at });
+      }
+    });
+  }
+}
+
+/** The projectors' names. Throws on a version that is not a positive integer, and on a name given twice. */
+function namesOf(projectors: readonly Projector[]): ReadonlySet<string> {
   const names = new Set<string>();
   for (const { name, version } of projectors) {
     if (!Number.isSafeInteger(version) || version < 1) {
@@ -115,13 +137,7 @@ export async function openProjections(
     if (names.has(name)) throw new Error(`Two projectors are named ${name}`);
     names.add(name);
   }
-  for (const projector of projectors) {
-    await storage.transaction(async (tx) => {
-      if ((await recordedVersion(tx, projector.name)) !== projector.version) {
-        await rebuildProjector(tx, { projector, at });
-      }
-    });
-  }
+  return names;
 }
 
 const versionRow = z.object({

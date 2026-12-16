@@ -252,6 +252,15 @@ describe("a page of a mailbox", () => {
     await expect(world.inbox(WORKERS, { limit })).rejects.toThrow(/Inbox limit out of range/);
   });
 
+  it("reads from the largest cursor there is", async () => {
+    await sent(send(), "id");
+
+    expect(await world.inbox(WORKERS, { after: Number.MAX_SAFE_INTEGER })).toEqual({
+      entries: [],
+      next: Number.MAX_SAFE_INTEGER,
+    });
+  });
+
   it.each([-1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])("refuses a cursor of %d", async (after) => {
     await expect(world.inbox(WORKERS, { after })).rejects.toThrow(/Inbox cursor out of range/);
   });
@@ -434,6 +443,21 @@ describe("rebuilding the inbox", () => {
     ]);
   });
 
+  // A rebuild reads the log 500 events at a time.
+  it.each([500, 501])("reads every delivery of a log of %d events", async (length) => {
+    const given = length - (await world.log()).length;
+    await world.given(
+      ...Array.from({ length: given }, (_, index) =>
+        deliveryCreated(`page-${index}`, { kind: "person", person: "grace", role: "owner" }),
+      ),
+    );
+    await rebuildOnNextOpen();
+
+    expect(await world.log()).toHaveLength(length);
+    expect(await world.query("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: given + 5 }]);
+    expect(await world.query("SELECT MAX(sequence) AS last FROM inbox")).toEqual([{ last: length }]);
+  });
+
   it("reads the whole log, however many pages it takes", async () => {
     await world.given(
       ...Array.from({ length: 1_001 }, (_, index) =>
@@ -516,6 +540,20 @@ describe("a projector's version", () => {
     expect(
       await rows("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
     ).toEqual([{ projector: "inbox", version: 1, rebuilt_at: T3 }]);
+  });
+
+  it("forgets the version of a projector the code no longer holds, so it is rebuilt when it comes back", async () => {
+    await world.openProjections((core) => [core.inboxProjector, tally(core)], T1);
+
+    await world.openProjections((core) => [core.inboxProjector], T2);
+    expect(await rows("SELECT projector FROM projector_versions")).toEqual([{ projector: "inbox" }]);
+
+    await exec("DELETE FROM tally");
+    await world.openProjections((core) => [core.inboxProjector, tally(core)], T3);
+    expect(await rows("SELECT COUNT(*) AS count FROM tally")).toEqual([{ count: 2 }]);
+    expect(
+      await rows("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'tally'"),
+    ).toEqual([{ projector: "tally", version: 1, rebuilt_at: T3 }]);
   });
 
   it.each([0, -1, 1.5, Number.NaN])("refuses a version of %d", async (version) => {
