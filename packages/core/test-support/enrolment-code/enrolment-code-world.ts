@@ -40,6 +40,17 @@ export interface EnrolmentCodeWorld {
   given(...events: readonly NewEvent[]): Promise<void>;
   /** Appends events to their streams, recorded at the time given. */
   record(events: readonly NewEvent[], recordedAt: StoredEvent["recordedAt"]): Promise<void>;
+  /**
+   * Stores the outcome of an earlier command that appended the events from
+   * sequence `first` to `last`, as `handle` would have, for a log whose events
+   * an earlier version of the code wrote.
+   */
+  recordOutcome(outcome: {
+    readonly commandId: CommandId;
+    readonly commandName: string;
+    readonly first: number;
+    readonly last: number;
+  }): Promise<void>;
   /** Issues one code through the core's own operation. */
   issue(command: IssueEnrolmentCode, context: CallContext): Promise<Result<IssuedEnrolmentCode, EnrolmentCodeError>>;
   /** Checks a presented code text through the core's own function. */
@@ -96,6 +107,17 @@ export function enrolmentCodeWorld(
   return {
     given: (...events) => record(events, GIVEN_AT),
     record,
+    recordOutcome: ({ commandId, commandName, first, last }) =>
+      call((_loaded, { storage }) =>
+        storage.transaction((tx) =>
+          tx.exec("INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at) VALUES (?, ?, ?, ?)", [
+            commandId,
+            commandName,
+            JSON.stringify({ kind: "events", first, last }),
+            GIVEN_AT,
+          ]),
+        ),
+      ),
     issue: (command, context) => call((loaded, host) => loaded.issueEnrolmentCode(host, { command, context })),
     check: (text) => call((loaded, host) => loaded.checkEnrolmentCode(host, new loaded.Secret(text))),
     reportIn: ({ commandId, code }, context) =>
