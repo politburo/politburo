@@ -22,6 +22,37 @@ export type MailboxCaller =
   | { readonly kind: "position"; readonly position: PositionId; readonly generation: number }
   | { readonly kind: "person"; readonly person: string };
 
+/**
+ * A position's listener, as a mailbox token proved it: the position and the
+ * generation of the binding the token was issued for. Its kind is its own, so
+ * only receive accepts it: passing it to fetch, an ack or a send does not
+ * compile. A person has no mailbox token, so no such caller is a person.
+ */
+export type MailboxTokenCaller = {
+  readonly kind: "mailbox_token";
+  readonly position: PositionId;
+  readonly generation: number;
+};
+
+/** Who may receive: any mailbox caller, or a position's listener holding a mailbox token. */
+export type ReceiveCaller = MailboxCaller | MailboxTokenCaller;
+
+/**
+ * The mailbox caller a receive acts as: a listener receives as its position,
+ * in the generation its token proved, so its handovers record that session.
+ */
+export function receivingAs(caller: ReceiveCaller): MailboxCaller {
+  switch (caller.kind) {
+    case "position":
+    case "person":
+      return caller;
+    case "mailbox_token":
+      return { kind: "position", position: caller.position, generation: caller.generation };
+    default:
+      return unreachable(caller);
+  }
+}
+
 /** What the caller's standing is judged from: the position's own state, or the topology's role bindings for a person. */
 export type CallerReading =
   | { readonly kind: "position"; readonly position: Position }

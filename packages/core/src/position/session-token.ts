@@ -4,25 +4,48 @@ import { load } from "../model/model.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { Secret } from "../secret/secret.ts";
-import { Position } from "./position.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
+import { Position, type SessionStanding } from "./position.ts";
 
 // A session token is what a bound session presents to act for its position.
 // Like an enrolment code it is computed, never stored: the subject is the
 // position's id, a dot and the generation of the binding, and the credential
 // key signs it as a `session_token`, so an enrolment code is never read as a
 // token. It is valid while its generation is the position's current one, so
-// the next binding is what ends it.
+// the next binding is what ends it, and a token of a replaced binding is told
+// so.
 
 /** What a session token speaks for: one binding of one position. */
 export type SessionToken = { readonly position: PositionId; readonly generation: number };
 
 /**
- * A presented token that does not speak for a bound session: a malformed
- * text, a wrong authentication code, an unknown position, or a generation
- * that is not the position's current one, alike, so a caller learns nothing
- * about which.
+ * The caller a session token makes: the position, with the generation of the
+ * binding the token proved. It is the position caller every operation
+ * accepts, as a sender, a mailbox's owner or an acker.
+ */
+export type SessionCaller = {
+  readonly kind: "position";
+  readonly position: PositionId;
+  readonly generation: number;
+};
+
+/**
+ * A presented token that does not speak for a session: a malformed text, a
+ * wrong authentication code, an unknown position, a position never bound, or
+ * a generation it has not bound, alike, so a caller learns nothing about
+ * which.
  */
 export type SessionTokenInvalid = { readonly code: "session_token_invalid" };
+
+/**
+ * A token whose authentication code is right but whose generation a later
+ * binding replaced. Only the key could make such a token, and it was given to
+ * the session that held the position, so telling it apart tells a forger
+ * nothing; it tells that session to stop.
+ */
+export type SessionReplaced = { readonly code: "session_replaced" };
+
+export type SessionTokenError = SessionTokenInvalid | SessionReplaced;
 
 /** What authenticating a token needs of the host: its storage, and the secrets that hold the credential key. */
 export type SessionTokenHost = Pick<Host, "storage" | "secrets">;
@@ -46,11 +69,13 @@ export function signSessionToken(key: CredentialKey, token: SessionToken): Promi
 }
 
 /**
- * The position and generation a presented session token speaks for, when its
- * authentication code is right under the host's credential key and its
- * generation is the one bound now. Anything else is `session_token_invalid`,
- * the same for every way it can be wrong: a token of an earlier binding is
- * refused once a later one replaces it.
+ * The caller a presented session token makes, when its authentication code
+ * is right under the host's credential key and its generation is the one
+ * bound now. A token whose code is right but whose generation a later binding
+ * replaced is `session_replaced`. Anything else is `session_token_invalid`,
+ * the same for every way it can be wrong.
+ *
+ * This is the one place a session token becomes a caller.
  *
  * Throws when the host holds no usable credential key: a set-up fault is not
  * a wrong token.
@@ -58,10 +83,26 @@ export function signSessionToken(key: CredentialKey, token: SessionToken): Promi
 export async function authenticateSessionToken(
   host: SessionTokenHost,
   presented: Secret<string>,
-): Promise<Result<SessionToken, SessionTokenInvalid>> {
+): Promise<Result<SessionCaller, SessionTokenError>> {
   const key = await CredentialKey.fetch(host.secrets);
   const token = await key.verify({ kind: "session_token", text: presented, subject: sessionTokenSubject });
   if (!token.ok) return err({ code: "session_token_invalid" });
-  const { model } = await host.storage.transaction((tx) => load(tx, Position, token.value.position));
-  return model.admits(token.value.generation) ? ok(token.value) : err({ code: "session_token_invalid" });
+  const { position, generation } = token.value;
+  const standing = await standingOf(host, token.value);
+  switch (standing) {
+    case "current":
+      return ok({ kind: "position", position, generation });
+    case "replaced":
+      return err({ code: "session_replaced" });
+    case "unbound":
+      return err({ code: "session_token_invalid" });
+    default:
+      return unreachable(standing);
+  }
+}
+
+/** Where the session a checked token names stands, read from its position's stream in a transaction of its own. */
+export async function standingOf(host: Pick<Host, "storage">, session: SessionToken): Promise<SessionStanding> {
+  const { model } = await host.storage.transaction((tx) => load(tx, Position, session.position));
+  return model.standing(session.generation);
 }

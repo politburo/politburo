@@ -122,8 +122,23 @@ export {
   type ReceiveError,
   type ReceiveMail,
   receiveMail,
+  type WaitingMail,
 } from "./mailbox/mailbox.ts";
-export type { CallerError, MailboxCaller } from "./mailbox-caller/mailbox-caller.ts";
+export type {
+  CallerError,
+  MailboxCaller,
+  MailboxTokenCaller,
+  ReceiveCaller,
+} from "./mailbox-caller/mailbox-caller.ts";
+export {
+  checkMailboxToken,
+  issueMailboxToken,
+  MAILBOX_TOKEN_LIFETIME,
+  type MailboxToken,
+  type MailboxTokenError,
+  type MailboxTokenHost,
+  type MailboxTokenInvalid,
+} from "./mailbox-token/mailbox-token.ts";
 export {
   type DeliveryEntry,
   Message,
@@ -170,10 +185,14 @@ export {
   type PositionState,
   type SessionBound,
   type SessionBoundPayload,
+  type SessionStanding,
 } from "./position/position.ts";
 export {
   authenticateSessionToken,
+  type SessionCaller,
+  type SessionReplaced,
   type SessionToken,
+  type SessionTokenError,
   type SessionTokenHost,
   type SessionTokenInvalid,
 } from "./position/session-token.ts";

@@ -2,8 +2,8 @@ import { err, ok, type Result } from "../result/result.ts";
 import { Secret } from "../secret/secret.ts";
 import type { Secrets } from "../secrets/secrets.ts";
 
-// Credentials the core issues to agents, enrolment codes and session tokens,
-// are computed, not stored: a credential is a subject and a message
+// Credentials the core issues to agents, enrolment codes, session tokens and
+// mailbox tokens, are computed, not stored: a credential is a subject and a message
 // authentication code over it, under a key the host holds outside storage. A
 // retry can then give the same credential again, and no table holds a
 // credential or a hash of one, so a copy of the database reveals none.
@@ -20,14 +20,15 @@ export const CREDENTIAL_KEY_MIN_BYTES = 32;
  * credential of one kind is never accepted as another. Each kind reads its
  * subject in its own way, so the kind is not in the text.
  */
-export type CredentialKind = "enrolment_code" | "session_token";
+export type CredentialKind = "enrolment_code" | "session_token" | "mailbox_token";
 
 /** One error for every way a presented credential can be wrong, so a caller learns nothing about which. */
 export type CredentialInvalid = { readonly code: "credential_invalid" };
 
 /**
  * How a kind reads the subject of a presented credential: an enrolment code's
- * is its id, a session token's the position's id and the generation. It must
+ * is its id, a session token's the position's id and the generation, a
+ * mailbox token's those and the last instant it is valid. It must
  * accept exactly one text for each value, so that one credential has one text.
  */
 export type SubjectReader<T> = (subject: string) => Result<T, { readonly code: string }>;
