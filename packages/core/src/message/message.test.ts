@@ -1,0 +1,724 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  BUILD,
+  bound,
+  created,
+  ELSEWHERE,
+  LEAD,
+  type MessageWorld,
+  messageWorld,
+  PROD,
+  sendingAt,
+  teamApplied,
+  WORKER,
+} from "../../test-support/message/message-world.ts";
+import { command, firstOwnerBound, made } from "../../test-support/topology/topology-world.ts";
+import { deliveryId } from "../delivery-id/delivery-id.ts";
+import { MESSAGE_BODY_MAX_BYTES } from "../message-body/message-body.ts";
+import { messageId } from "../message-id/message-id.ts";
+import { MESSAGE_REFERENCE_MAX_LENGTH } from "../message-reference/message-reference.ts";
+import { positionId } from "../position-id/position-id.ts";
+import type { RoleBound } from "../role-bindings/role-bindings.ts";
+import { instant } from "../time/time.ts";
+import { topologyName } from "../topology-document/topology-names.ts";
+import type { SendMessage } from "./message.ts";
+
+// Given a topology, its positions and its owners, when SendMessage, then the
+// message, its deliveries, its body, the notices, or a refusal that stores
+// nothing.
+
+let world: MessageWorld;
+beforeEach(async () => {
+  world = messageWorld();
+  await world.given(
+    teamApplied(),
+    created(LEAD, "lead"),
+    created(WORKER, "worker"),
+    firstOwnerBound("ada"),
+    bound(LEAD, 1),
+    teamApplied("prod", { lead: ELSEWHERE, worker: "position-8" }),
+    created(ELSEWHERE, "lead", "prod"),
+    firstOwnerBound("grace", "prod"),
+    bound(ELSEWHERE, 1),
+  );
+});
+afterEach(() => world.dispose());
+
+/** How many events the world is given before each test. */
+const GIVEN = 9;
+const BODY = "Ship the release notes by noon, then tell me what is left.";
+
+/** The lead, in its first session, directs the worker. */
+function send(overrides: Partial<SendMessage> = {}): SendMessage {
+  return {
+    commandId: command("send"),
+    topology: BUILD,
+    sender: { kind: "position", position: LEAD, generation: 1 },
+    to: { kind: "position", position: WORKER },
+    kind: "direct",
+    body: BODY,
+    ...overrides,
+  };
+}
+
+function ownerBound(person: string): RoleBound {
+  return {
+    type: "RoleBound",
+    v: 1,
+    stream: { kind: "role-bindings", id: "build" },
+    assertedBy: { kind: "person", id: "ada" },
+    occurredAt: made(instant(700)),
+    commandId: command(`bind-${person}`),
+    payload: { person, role: "owner", boundBy: { kind: "person", id: "ada" } },
+  };
+}
+
+const LEAD_DIRECTS = {
+  actedAs: "position",
+  topology: "build",
+  topologyVersion: 1,
+  membership: { role: "lead", team: "payments" },
+  grantKind: "direct",
+};
+
+/** What a refused send leaves: nothing but its outcome. */
+async function expectNothingStored(): Promise<void> {
+  expect(await world.log()).toHaveLength(GIVEN);
+  expect(await world.bodies()).toEqual([]);
+  expect(world.notices()).toEqual([]);
+}
+
+describe("a send from a position to a position it may reach", () => {
+  it("stores one MessageStored on the message's stream, with the stamp the check gave", async () => {
+    await world.send(send(), sendingAt(5_000));
+
+    const [stored] = (await world.log()).slice(GIVEN);
+    expect(stored).toEqual({
+      type: "MessageStored",
+      v: 1,
+      stream: { kind: "message", id: "id-1" },
+      streamVersion: 1,
+      sequence: GIVEN + 1,
+      assertedBy: { kind: "control_plane" },
+      occurredAt: 5_000,
+      recordedAt: 5_000,
+      commandId: "send",
+      payload: {
+        sender: { kind: "position", position: LEAD, generation: 1 },
+        to: { kind: "position", position: WORKER },
+        kind: "direct",
+        stamp: LEAD_DIRECTS,
+        bodyBytes: BODY.length,
+        deliveries: [{ delivery: "id-2", recipient: { kind: "position", position: WORKER } }],
+      },
+    });
+  });
+
+  it("stores one DeliveryCreated on the delivery's stream after it, in the same command, with the same stamp", async () => {
+    await world.send(send(), sendingAt(5_000));
+
+    const events = (await world.log()).slice(GIVEN);
+    expect(events.map((event) => event.type)).toEqual(["MessageStored", "DeliveryCreated"]);
+    expect(events[1]).toEqual({
+      type: "DeliveryCreated",
+      v: 1,
+      stream: { kind: "delivery", id: "id-2" },
+      streamVersion: 1,
+      sequence: GIVEN + 2,
+      assertedBy: { kind: "control_plane" },
+      occurredAt: 5_000,
+      recordedAt: 5_000,
+      commandId: "send",
+      payload: {
+        message: "id-1",
+        recipient: { kind: "position", position: WORKER },
+        sender: { kind: "position", position: LEAD, generation: 1 },
+        kind: "direct",
+        stamp: LEAD_DIRECTS,
+        bodyBytes: BODY.length,
+      },
+    });
+    expect(await world.outcomes()).toContainEqual({
+      command_id: "send",
+      command_name: "SendMessage",
+      outcome: JSON.stringify({ kind: "events", first: GIVEN + 1, last: GIVEN + 2 }),
+    });
+  });
+
+  it("returns the message's id and its delivery", async () => {
+    const result = await world.send(send(), sendingAt(5_000));
+
+    expect(result).toEqual({
+      ok: true,
+      value: { message: "id-1", deliveries: [{ delivery: "id-2", recipient: { kind: "position", position: WORKER } }] },
+    });
+  });
+
+  it("leaves the message stored and the delivery created, as loaded", async () => {
+    await world.send(send(), sendingAt(5_000));
+
+    const message = await world.loadMessage(made(messageId("id-1")));
+    expect(message.model.state).toMatchObject({ status: "stored", stamp: LEAD_DIRECTS });
+    expect(message.version).toBe(1);
+    const delivery = await world.loadDelivery(made(deliveryId("id-2")));
+    expect(delivery.model.state).toEqual({
+      status: "created",
+      message: "id-1",
+      recipient: { kind: "position", position: WORKER },
+      sender: { kind: "position", position: LEAD, generation: 1 },
+      kind: "direct",
+      stamp: LEAD_DIRECTS,
+      bodyBytes: BODY.length,
+    });
+  });
+
+  it("reaches a position that has no session: its mail waits", async () => {
+    // The worker was created and never bound.
+    const result = await world.send(send(), sendingAt(5_000));
+
+    expect(result.ok).toBe(true);
+  });
+
+  it("records only what the event's schema holds, whatever else the command's parties carry", async () => {
+    await world.send(
+      send({
+        sender: { kind: "position", position: LEAD, generation: 1, ...{ name: "lead" } },
+        to: { kind: "position", position: WORKER, ...{ note: "x" } },
+      }),
+      sendingAt(5_000),
+    );
+
+    const [stored] = (await world.log()).slice(GIVEN);
+    expect(stored?.payload).toMatchObject({
+      sender: { kind: "position", position: LEAD, generation: 1 },
+      to: { kind: "position", position: WORKER },
+    });
+    expect(Object.keys(Object(stored?.payload.sender))).toEqual(["kind", "position", "generation"]);
+    expect(Object.keys(Object(stored?.payload.to))).toEqual(["kind", "position"]);
+  });
+
+  it("allows an inform from the worker to the lead under the worker's message grant", async () => {
+    await world.given(bound(WORKER, 1));
+
+    const result = await world.send(
+      send({
+        sender: { kind: "position", position: WORKER, generation: 1 },
+        to: { kind: "position", position: LEAD },
+        kind: "inform",
+      }),
+      sendingAt(5_000),
+    );
+
+    expect(result.ok).toBe(true);
+    const [stored] = (await world.log()).slice(GIVEN + 1);
+    expect(stored?.payload.stamp).toEqual({
+      actedAs: "position",
+      topology: "build",
+      topologyVersion: 1,
+      membership: { role: "worker", team: "payments" },
+      grantKind: "message",
+    });
+  });
+});
+
+describe("the body of a message", () => {
+  it("is stored in its own table, keyed by the message's id, in the send's transaction", async () => {
+    await world.send(send(), sendingAt(5_000));
+
+    expect(await world.bodies()).toEqual([{ message_id: "id-1", body: BODY, recorded_at: 5_000 }]);
+    expect(await world.body(made(messageId("id-1")))).toBe(BODY);
+  });
+
+  it("is in no event, no outcome and no other table: only its size in bytes is in the log", async () => {
+    await world.send(send(), sendingAt(5_000));
+
+    const values = await world.everyValue();
+    // The search can find what it looks for: the message's id is stored, in the log and the bodies table.
+    expect(values.some((value) => typeof value === "string" && value.includes('"id-1"'))).toBe(true);
+    for (const part of [BODY, BODY.slice(0, 12), BODY.slice(-12), "release notes"]) {
+      // Once, in the bodies table's one row, and nowhere else.
+      expect(values.filter((value) => typeof value === "string" && value.includes(part))).toEqual([BODY]);
+    }
+  });
+
+  it("is counted in bytes of UTF-8, not characters", async () => {
+    await world.send(send({ body: "é€😀" }), sendingAt(5_000));
+
+    const [stored] = (await world.log()).slice(GIVEN);
+    expect(stored?.payload.bodyBytes).toBe(2 + 3 + 4);
+  });
+
+  it("may be 64 KiB of UTF-8, and is refused one byte past it", async () => {
+    // Two bytes a character, so a count of characters would allow twice as much.
+    const atBound = "é".repeat(MESSAGE_BODY_MAX_BYTES / 2);
+    expect(MESSAGE_BODY_MAX_BYTES).toBe(65_536);
+
+    const allowed = await world.send(send({ body: atBound }), sendingAt(5_000));
+    const refused = await world.send(
+      send({ commandId: command("past"), body: `${atBound}a` }),
+      sendingAt(6_000, "past"),
+    );
+
+    expect(allowed.ok).toBe(true);
+    expect(refused).toEqual({ ok: false, error: { code: "message_body_too_large" } });
+    expect(await world.bodies()).toHaveLength(1);
+  });
+
+  it("is refused when it is not well-formed text, which has no UTF-8", async () => {
+    const result = await world.send(send({ body: "half \uD800 a pair" }), sendingAt(5_000));
+
+    expect(result).toEqual({ ok: false, error: { code: "message_body_invalid" } });
+    await expectNothingStored();
+  });
+});
+
+describe("the reference of a message", () => {
+  const BASE = "https://example.com/";
+
+  it("is recorded on the message and the delivery as it is given", async () => {
+    const reference = "https://example.com/issues/42?view=full#top";
+    await world.send(send({ reference }), sendingAt(5_000));
+
+    const events = (await world.log()).slice(GIVEN);
+    expect(events.map((event) => event.payload.reference)).toEqual([reference, reference]);
+  });
+
+  it("is absent from both events when the send gives none", async () => {
+    await world.send(send(), sendingAt(5_000));
+
+    const events = (await world.log()).slice(GIVEN);
+    expect(events.map((event) => Object.hasOwn(event.payload, "reference"))).toEqual([false, false]);
+  });
+
+  it("may be 2,048 characters, and is refused one past it", async () => {
+    const atBound = BASE + "a".repeat(MESSAGE_REFERENCE_MAX_LENGTH - BASE.length);
+    expect(atBound).toHaveLength(2_048);
+
+    const allowed = await world.send(send({ reference: atBound }), sendingAt(5_000));
+    const refused = await world.send(
+      send({ commandId: command("past"), reference: `${atBound}a` }),
+      sendingAt(6_000, "past"),
+    );
+
+    expect(allowed.ok).toBe(true);
+    expect(refused).toEqual({ ok: false, error: { code: "message_reference_invalid" } });
+  });
+
+  it.each([
+    ["no scheme", "example.com/issues/42"],
+    ["a space", "https://example.com/issues 42"],
+    ["a bare percent", "https://example.com/100%"],
+    ["text outside ASCII", "https://example.com/é"],
+    ["nothing", ""],
+  ])("is refused when it is not a URI: %s", async (_case, reference) => {
+    const result = await world.send(send({ reference }), sendingAt(5_000));
+
+    expect(result).toEqual({ ok: false, error: { code: "message_reference_invalid" } });
+    await expectNothingStored();
+  });
+
+  it("may be any scheme's URI, as an opaque reference", async () => {
+    const result = await world.send(send({ reference: "urn:isbn:0451450523" }), sendingAt(5_000));
+
+    expect(result.ok).toBe(true);
+  });
+});
+
+describe("the notice after a send", () => {
+  it("tells the host's notify that the position addressed has mail, after the send commits", async () => {
+    await world.send(send(), sendingAt(5_000));
+
+    expect(world.notices()).toEqual([WORKER]);
+  });
+
+  it("is not given for a refused send", async () => {
+    await world.send(
+      send({ kind: "direct", sender: { kind: "position", position: LEAD, generation: 2 } }),
+      sendingAt(5_000),
+    );
+
+    expect(world.notices()).toEqual([]);
+  });
+
+  it("is never given for a person's mailbox", async () => {
+    const result = await world.send(
+      send({ kind: "inform", to: { kind: "person_role", role: "owner" } }),
+      sendingAt(5_000),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(world.notices()).toEqual([]);
+  });
+});
+
+describe("a refused send", () => {
+  it("is send_not_authorised for a direct without the grant, and stores nothing but its outcome", async () => {
+    await world.given(bound(WORKER, 1));
+    const refused = send({
+      sender: { kind: "position", position: WORKER, generation: 1 },
+      to: { kind: "position", position: LEAD },
+    });
+
+    const result = await world.send(refused, sendingAt(5_000));
+
+    expect(result).toEqual({ ok: false, error: { code: "send_not_authorised", grantKind: "direct" } });
+    expect(await world.log()).toHaveLength(GIVEN + 1);
+    expect(await world.bodies()).toEqual([]);
+    expect(world.notices()).toEqual([]);
+    expect(await world.outcomes()).toEqual([
+      {
+        command_id: "send",
+        command_name: "SendMessage",
+        outcome: JSON.stringify({
+          kind: "error",
+          error: {
+            code: "send_not_authorised",
+            grantKind: "direct",
+            sender: { kind: "position", position: WORKER, generation: 1 },
+          },
+        }),
+      },
+    ]);
+  });
+
+  it("is message_sender_not_current for a generation the position's binding has moved past", async () => {
+    await world.given(bound(LEAD, 2));
+
+    const result = await world.send(send(), sendingAt(5_000));
+
+    expect(result).toEqual({ ok: false, error: { code: "message_sender_not_current" } });
+    expect(await world.log()).toHaveLength(GIVEN + 1);
+    expect(await world.bodies()).toEqual([]);
+  });
+
+  it("is message_sender_not_current for a generation not yet bound, and for a position never bound", async () => {
+    const ahead = await world.send(
+      send({ sender: { kind: "position", position: LEAD, generation: 2 } }),
+      sendingAt(5_000),
+    );
+    const unbound = await world.send(
+      send({
+        commandId: command("unbound"),
+        sender: { kind: "position", position: WORKER, generation: 1 },
+        to: { kind: "position", position: LEAD },
+        kind: "inform",
+      }),
+      sendingAt(6_000),
+    );
+
+    expect([ahead, unbound]).toEqual([
+      { ok: false, error: { code: "message_sender_not_current" } },
+      { ok: false, error: { code: "message_sender_not_current" } },
+    ]);
+    await expectNothingStored();
+  });
+
+  it("is message_sender_unknown for a sender of another topology than the send names, and one never created", async () => {
+    const elsewhere = await world.send(
+      send({ sender: { kind: "position", position: ELSEWHERE, generation: 1 } }),
+      sendingAt(5_000),
+    );
+    const never = await world.send(
+      send({
+        commandId: command("never"),
+        sender: { kind: "position", position: made(positionId("position-7")), generation: 1 },
+      }),
+      sendingAt(6_000),
+    );
+
+    expect([elsewhere, never]).toEqual([
+      { ok: false, error: { code: "message_sender_unknown" } },
+      { ok: false, error: { code: "message_sender_unknown" } },
+    ]);
+    await expectNothingStored();
+  });
+
+  it("is message_recipient_unknown for a recipient never created and one of another topology, alike", async () => {
+    const never = await world.send(
+      send({ to: { kind: "position", position: made(positionId("position-7")) } }),
+      sendingAt(5_000),
+    );
+    const elsewhere = await world.send(
+      send({ commandId: command("elsewhere"), to: { kind: "position", position: ELSEWHERE } }),
+      sendingAt(6_000),
+    );
+
+    expect([never, elsewhere]).toEqual([
+      { ok: false, error: { code: "message_recipient_unknown" } },
+      { ok: false, error: { code: "message_recipient_unknown" } },
+    ]);
+    await expectNothingStored();
+  });
+
+  it("is message_recipient_unknown for a person role no one holds", async () => {
+    // A topology applied with no role bindings, as no log holds today.
+    await world.given(
+      teamApplied("test", { lead: "position-5", worker: "position-6" }),
+      created("position-5", "lead", "test"),
+      bound("position-5", 1),
+    );
+
+    const result = await world.send(
+      send({
+        topology: made(topologyName("test")),
+        sender: { kind: "position", position: made(positionId("position-5")), generation: 1 },
+        to: { kind: "person_role", role: "owner" },
+        kind: "inform",
+      }),
+      sendingAt(5_000),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: "message_recipient_unknown" } });
+    expect(await world.bodies()).toEqual([]);
+  });
+
+  it("is send_not_authorised for a person holding no role, who learns nothing of the topology's positions", async () => {
+    const lin = { kind: "person", person: "lin" } as const;
+
+    const known = await world.send(send({ sender: lin }), sendingAt(5_000));
+    const unknown = await world.send(
+      send({
+        commandId: command("unknown"),
+        sender: lin,
+        to: { kind: "position", position: made(positionId("position-7")) },
+      }),
+      sendingAt(6_000),
+    );
+
+    expect([known, unknown]).toEqual([
+      { ok: false, error: { code: "send_not_authorised", grantKind: "direct" } },
+      { ok: false, error: { code: "send_not_authorised", grantKind: "direct" } },
+    ]);
+    await expectNothingStored();
+  });
+
+  it("stays refused on a retry, and stores nothing then either", async () => {
+    await world.given(bound(LEAD, 2));
+    const first = await world.send(send(), sendingAt(5_000));
+
+    const again = await world.send(
+      send({ sender: { kind: "position", position: LEAD, generation: 2 } }),
+      sendingAt(6_000),
+    );
+
+    expect(again).toEqual(first);
+    expect(await world.bodies()).toEqual([]);
+  });
+});
+
+describe("sending the same command twice", () => {
+  it("stores one message and one body, and returns the same message id", async () => {
+    const first = await world.send(send(), sendingAt(5_000));
+
+    // A later time, other new ids and another body: the stored outcome decides.
+    const again = await world.send(send({ body: "something else" }), {
+      now: made(instant(9_000)),
+      newId: () => "id-9",
+    });
+
+    expect(again).toEqual(first);
+    expect(first.ok && first.value.message).toBe("id-1");
+    expect(await world.log()).toHaveLength(GIVEN + 2);
+    expect(await world.bodies()).toEqual([{ message_id: "id-1", body: BODY, recorded_at: 5_000 }]);
+  });
+
+  it("notifies again, since a notice is only a hint and the first may have been lost", async () => {
+    await world.send(send(), sendingAt(5_000));
+
+    await world.send(send(), sendingAt(6_000));
+
+    expect(world.notices()).toEqual([WORKER, WORKER]);
+  });
+
+  it("throws when another sender retries a stored message's command id, and stores nothing", async () => {
+    await world.send(send(), sendingAt(5_000));
+
+    await expect(world.send(send({ sender: { kind: "person", person: "ada" } }), sendingAt(6_000))).rejects.toThrow(
+      /Command id send was handled for sender position position-1, and sent again by person ada/,
+    );
+    expect(await world.log()).toHaveLength(GIVEN + 2);
+    expect(world.notices()).toEqual([WORKER]);
+  });
+
+  it("throws when another sender retries a refused send's command id", async () => {
+    await world.given(bound(WORKER, 1));
+    await world.send(
+      send({ sender: { kind: "position", position: WORKER, generation: 1 }, to: { kind: "position", position: LEAD } }),
+      sendingAt(5_000),
+    );
+
+    await expect(world.send(send(), sendingAt(6_000))).rejects.toThrow(
+      /Command id send was handled for sender position position-2, and sent again by position position-1/,
+    );
+  });
+
+  it("returns the first outcome to the same position's next session, whose generation differs", async () => {
+    const first = await world.send(send(), sendingAt(5_000));
+    await world.given(bound(LEAD, 2));
+
+    const again = await world.send(
+      send({ sender: { kind: "position", position: LEAD, generation: 2 } }),
+      sendingAt(6_000),
+    );
+
+    expect(again).toEqual(first);
+  });
+});
+
+describe("a send to the owners of a topology", () => {
+  beforeEach(async () => {
+    await world.given(ownerBound("grace"));
+  });
+
+  it("makes one delivery for each person holding the role at the time of the send, in the order bound", async () => {
+    const result = await world.send(
+      send({ kind: "inform", to: { kind: "person_role", role: "owner" } }),
+      sendingAt(5_000),
+    );
+
+    const recipients = [
+      { kind: "person", person: "ada", role: "owner" },
+      { kind: "person", person: "grace", role: "owner" },
+    ];
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        message: "id-1",
+        deliveries: [
+          { delivery: "id-2", recipient: recipients[0] },
+          { delivery: "id-3", recipient: recipients[1] },
+        ],
+      },
+    });
+    const events = (await world.log()).slice(GIVEN + 1);
+    expect(events.map((event) => [event.type, event.stream.id, event.payload.recipient])).toEqual([
+      ["MessageStored", "id-1", undefined],
+      ["DeliveryCreated", "id-2", recipients[0]],
+      ["DeliveryCreated", "id-3", recipients[1]],
+    ]);
+    expect(events[0]?.payload).toMatchObject({
+      to: { kind: "person_role", role: "owner" },
+      stamp: {
+        actedAs: "position",
+        topology: "build",
+        topologyVersion: 1,
+        membership: { role: "lead", team: "payments" },
+        grantKind: "message",
+      },
+    });
+  });
+
+  it("gives a person bound afterwards no delivery of it", async () => {
+    await world.send(send({ kind: "inform", to: { kind: "person_role", role: "owner" } }), sendingAt(5_000));
+
+    await world.given(ownerBound("lin"));
+
+    const { state } = (await world.loadMessage(made(messageId("id-1")))).model;
+    if (state.status !== "stored") throw new Error("Expected the message stored");
+    expect(state.deliveries.map(({ recipient }) => recipient.kind === "person" && recipient.person)).toEqual([
+      "ada",
+      "grace",
+    ]);
+    const deliveredTo = (await world.log())
+      .filter((event) => event.type === "DeliveryCreated")
+      .map((event) => event.payload.recipient);
+    expect(deliveredTo).not.toContainEqual({ kind: "person", person: "lin", role: "owner" });
+  });
+
+  it("is refused for a direct: no position may direct a person", async () => {
+    const result = await world.send(
+      send({ kind: "direct", to: { kind: "person_role", role: "owner" } }),
+      sendingAt(5_000),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: "send_not_authorised", grantKind: "direct" } });
+  });
+});
+
+describe("an owner's send", () => {
+  const ADA = { kind: "person", person: "ada" } as const;
+
+  it("to a position of their topology is stamped as a person's", async () => {
+    const result = await world.send(send({ sender: ADA }), sendingAt(5_000));
+
+    expect(result.ok).toBe(true);
+    const [stored, delivered] = (await world.log()).slice(GIVEN);
+    const stamp = {
+      actedAs: "person",
+      topology: "build",
+      topologyVersion: 1,
+      person: "ada",
+      role: "owner",
+      grantKind: "direct",
+    };
+    expect(stored?.payload).toMatchObject({ sender: ADA, stamp });
+    expect(delivered?.payload).toMatchObject({ sender: ADA, stamp });
+  });
+
+  it("to a position of another topology is refused, and stores nothing", async () => {
+    const result = await world.send(
+      send({ sender: ADA, to: { kind: "position", position: ELSEWHERE } }),
+      sendingAt(5_000),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: "message_recipient_unknown" } });
+    await expectNothingStored();
+  });
+
+  it("naming another topology, where they hold no role, is refused as any sender without a grant", async () => {
+    const result = await world.send(
+      send({ topology: PROD, sender: ADA, to: { kind: "position", position: ELSEWHERE } }),
+      sendingAt(5_000),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: "send_not_authorised", grantKind: "direct" } });
+  });
+
+  it("to the owners is refused: no grant reaches people from a person", async () => {
+    const result = await world.send(
+      send({ sender: ADA, kind: "inform", to: { kind: "person_role", role: "owner" } }),
+      sendingAt(5_000),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: "send_not_authorised", grantKind: "message" } });
+  });
+});
+
+describe("ids the call context gave already in use", () => {
+  it("throws for a message id already stored, and stores nothing", async () => {
+    await world.send(send(), sendingAt(5_000));
+
+    await expect(world.send(send({ commandId: command("again") }), sendingAt(6_000))).rejects.toThrow(
+      /Message id-1 is already stored: the call context gave an id already in use/,
+    );
+    expect(await world.log()).toHaveLength(GIVEN + 2);
+    expect(await world.bodies()).toHaveLength(1);
+  });
+
+  it("throws for a delivery id already created, and keeps no message, delivery or body of the send", async () => {
+    await world.send(send(), sendingAt(5_000, "earlier"));
+    // The delivery the next send makes takes the id of the one made above.
+    let issued = 0;
+    const reused = { now: made(instant(6_000)), newId: () => (issued++ === 0 ? "fresh" : "earlier-2") };
+
+    await expect(world.send(send({ commandId: command("again") }), reused)).rejects.toThrow(
+      /Policy CreateDeliveries was refused delivery_already_created on MessageStored in message\/fresh/,
+    );
+    expect(await world.log()).toHaveLength(GIVEN + 2);
+    expect(await world.bodies()).toEqual([{ message_id: "earlier-1", body: BODY, recorded_at: 5_000 }]);
+    expect(await world.outcomes()).toHaveLength(1);
+    expect(world.notices()).toEqual([WORKER]);
+  });
+
+  it("refuses to load a message stream with a second MessageStored", async () => {
+    await world.send(send(), sendingAt(5_000));
+    const [stored] = (await world.log()).slice(GIVEN);
+    if (stored === undefined) throw new Error("Expected the message stored");
+    const { streamVersion: _version, sequence: _sequence, recordedAt: _at, ...event } = stored;
+    await world.given(event);
+
+    await expect(world.loadMessage(made(messageId("id-1")))).rejects.toThrow(
+      /MessageStored cannot follow a message that is stored, in message\/id-1 at stream version 2/,
+    );
+  });
+});
