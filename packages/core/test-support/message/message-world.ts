@@ -231,7 +231,7 @@ export function bound(position: string, generation: number): SessionBound {
   };
 }
 
-/** Bytes read as the UTF-8 text they hold, and any other value as it is. */
+/** Bytes read as the UTF-8 text they hold, as the body's reader reads them, and any other value as it is. */
 function asText(value: SqlValue): SqlValue {
-  return value instanceof Uint8Array ? new TextDecoder().decode(value) : value;
+  return value instanceof Uint8Array ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(value) : value;
 }

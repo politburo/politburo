@@ -48,6 +48,15 @@ describe("the bodies table", () => {
     expect(await world.body(MESSAGE)).toBe(body);
   });
 
+  it("stores a body as its UTF-8, in a BLOB", async () => {
+    await world.inTransaction((_core, tx) => storeMessageBody(tx, { message: MESSAGE, body: "hé", recordedAt: AT }));
+
+    const rows = await world.inTransaction((_core, tx) =>
+      tx.query("SELECT typeof(body) AS kind, body FROM message_bodies", []),
+    );
+    expect(rows).toEqual([{ kind: "blob", body: new Uint8Array([0x68, 0xc3, 0xa9]) }]);
+  });
+
   it("refuses a second body for one message, and the transaction keeps neither", async () => {
     await expect(
       world.inTransaction(async (_core, tx) => {

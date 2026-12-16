@@ -95,7 +95,9 @@ export async function readMessageBody(tx: StorageTransaction, message: MessageId
 function decodeBody(bytes: Uint8Array): string | undefined {
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return undefined;
+  } catch (error) {
+    // A fatal decoder throws a TypeError for bytes that are not UTF-8; anything else is a bug.
+    if (error instanceof TypeError) return undefined;
+    throw error;
   }
 }

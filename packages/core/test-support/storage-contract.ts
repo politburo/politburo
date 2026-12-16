@@ -20,6 +20,20 @@ export function describeStorageContract(name: string, open: () => Storage): void
       expect(rows).toEqual([{ id: "n1", body: "hello" }]);
     });
 
+    it("returns a BLOB as a Uint8Array holding the bytes written, a zero byte included", async () => {
+      const storage = open();
+      const bytes = new Uint8Array([0x61, 0x00, 0x62, 0xff]);
+      await storage.transaction(async (tx) => {
+        await tx.exec("CREATE TABLE note (id TEXT PRIMARY KEY, body BLOB NOT NULL)", []);
+        await tx.exec("INSERT INTO note (id, body) VALUES (?, ?)", ["n1", bytes]);
+      });
+
+      const [row] = await storage.transaction((tx) => tx.query("SELECT body FROM note WHERE id = ?", ["n1"]));
+
+      expect(row?.body).toBeInstanceOf(Uint8Array);
+      expect(row?.body).toEqual(bytes);
+    });
+
     it("returns every column as its own key, whatever its name", async () => {
       const storage = open();
 
