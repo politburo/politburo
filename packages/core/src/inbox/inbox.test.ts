@@ -15,7 +15,7 @@ import {
   WORKER,
 } from "../../test-support/message/message-world.ts";
 import { command, firstOwnerBound, GIVEN_AT, made } from "../../test-support/topology/topology-world.ts";
-import type { DeliveryEvent, DeliveryHandedOver } from "../delivery/delivery.ts";
+import type { DeliveryEvent } from "../delivery/delivery.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { SendMessage } from "../message/message.ts";
 import type { MessageRecipient } from "../message-party/message-party.ts";
@@ -24,7 +24,7 @@ import type { Projector } from "../projection/projection.ts";
 import type { RoleBound } from "../role-bindings/role-bindings.ts";
 import type { SqlValue } from "../storage/storage.ts";
 import { type Instant, instant } from "../time/time.ts";
-import type { InboxEntry, InboxPage, Mailbox } from "./inbox.ts";
+import type { InboxEntry, InboxPage, InboxState, Mailbox } from "./inbox.ts";
 
 // Given a topology, its positions and its owners, when messages are sent or
 // delivery events are projected, then what each mailbox lists, page by page,
@@ -266,6 +266,136 @@ describe("a page of a mailbox", () => {
   });
 });
 
+const THE_WORKER = { kind: "position", position: WORKER, generation: 1 } as const;
+
+/** The worker fetches `id`, acks receipt of it, and then processing when `processed`. */
+async function workedOn(id: string, through: "fetched" | "receipt" | "processed"): Promise<void> {
+  const fetched = await world.fetch(
+    { topology: BUILD, caller: THE_WORKER, delivery: delivery(id) },
+    sendingAt(6_000, `fetch-${id}`),
+  );
+  if (!fetched.ok) throw new Error(`The fetch was refused: ${fetched.error.code}`);
+  if (through === "fetched") return;
+  const ack = { commandId: command(`receipt-${id}`), delivery: delivery(id), topology: BUILD, caller: THE_WORKER };
+  const receipt = await world.ackReceipt(ack, sendingAt(7_000));
+  if (!receipt.ok) throw new Error(`The receipt was refused: ${receipt.error.code}`);
+  if (through === "receipt") return;
+  const processed = await world.ackProcessing(
+    { ...ack, commandId: command(`processing-${id}`), outcome: "finished" },
+    sendingAt(8_000),
+  );
+  if (!processed.ok) throw new Error(`The processing ack was refused: ${processed.error.code}`);
+}
+
+describe("a mailbox's outstanding mail", () => {
+  it("is every delivery with no processing ack, in cursor order, whatever else it has", async () => {
+    for (const id of ["a", "b", "c", "d"]) await sent(send({ commandId: command(id) }), id);
+    await workedOn("b-2", "fetched");
+    await workedOn("c-2", "receipt");
+    await workedOn("d-2", "processed");
+
+    expect((await world.inbox(WORKERS)).entries.map((entry) => [entry.delivery, entry.state])).toEqual([
+      ["a-2", "created"],
+      ["b-2", "handed_over"],
+      ["c-2", "receipt_acked"],
+      ["d-2", "processing_acked"],
+    ]);
+    const outstanding = await world.outstanding(WORKERS);
+    expect(ids(outstanding)).toEqual(["a-2", "b-2", "c-2"]);
+    expect(outstanding.next).toBe(await cursorOf("c-2"));
+    expect(outstanding.entries).toEqual((await world.inbox(WORKERS)).entries.slice(0, 3));
+  });
+
+  it("leaves out a delivery processed since the last read, and an empty page keeps the cursor", async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    await sent(send({ commandId: command("b") }), "b");
+    const first = await world.outstanding(WORKERS, { limit: 1 });
+    expect(ids(first)).toEqual(["a-2"]);
+
+    await workedOn("b-2", "processed");
+
+    expect(await world.outstanding(WORKERS, { after: first.next })).toEqual({ entries: [], next: first.next });
+    expect(ids(await world.outstanding(WORKERS))).toEqual(["a-2"]);
+  });
+
+  it("is a mailbox's own: a person's and another position's are apart", async () => {
+    await sent(leadInformsOwners("owners"), "o");
+    await sent(send({ commandId: command("w") }), "w");
+
+    expect(ids(await world.outstanding(ADAS))).toEqual(["o-2"]);
+    expect(ids(await world.outstanding(WORKERS))).toEqual(["w-2"]);
+    expect(await world.outstanding(LEADS)).toEqual({ entries: [], next: 0 });
+  });
+
+  describe("with 101 deliveries outstanding behind one processed", () => {
+    beforeEach(async () => {
+      await world.given(
+        deliveryCreated("done", { kind: "position", position: WORKER }),
+        ...processedEvents("done"),
+        ...Array.from({ length: 101 }, (_, index) =>
+          deliveryCreated(`d-${index + 1}`, { kind: "position", position: WORKER }),
+        ),
+      );
+      await rebuildOnNextOpen();
+    });
+
+    it("holds at most 100, and the next page holds the 101st", async () => {
+      const full = await world.outstanding(WORKERS, { limit: 100 });
+      expect(full.entries).toHaveLength(100);
+      expect(full.entries[0]?.delivery).toBe("d-1");
+      expect(full.entries.at(-1)?.delivery).toBe("d-100");
+
+      expect(ids(await world.outstanding(WORKERS, { after: full.next, limit: 100 }))).toEqual(["d-101"]);
+    });
+
+    it.each([101, 0])("refuses a limit of %d", async (limit) => {
+      await expect(world.outstanding(WORKERS, { limit })).rejects.toThrow(/Inbox limit out of range/);
+    });
+
+    it("refuses a cursor of -1", async () => {
+      await expect(world.outstanding(WORKERS, { after: -1 })).rejects.toThrow(/Inbox cursor out of range/);
+    });
+  });
+
+  it("is read through the partial index of deliveries not yet processed", async () => {
+    expect(await world.query("SELECT sql FROM sqlite_schema WHERE name = 'inbox_outstanding'", [])).toEqual([
+      { sql: "CREATE INDEX inbox_outstanding ON inbox (mailbox, sequence) WHERE state <> 'processing_acked'" },
+    ]);
+    const plan = await world.query(
+      "EXPLAIN QUERY PLAN SELECT * FROM inbox WHERE mailbox = ? AND sequence > ? AND state <> 'processing_acked' ORDER BY sequence LIMIT ?",
+      [JSON.stringify(["position", WORKER]), 0, 100],
+    );
+    expect(plan.map((row) => row.detail)).toEqual([expect.stringContaining("USING INDEX inbox_outstanding")]);
+  });
+});
+
+/** A handover, a receipt and a processing ack of `id` by the worker's first session. */
+function processedEvents(id: string): readonly DeliveryEvent[] {
+  const envelope = (step: string) => ({
+    stream: { kind: "delivery", id },
+    occurredAt: made(instant(6_000)),
+    commandId: command(`${step}-${id}`),
+  });
+  const worker = { kind: "position", id: WORKER } as const;
+  return [
+    {
+      ...envelope("fetch"),
+      type: "DeliveryHandedOver",
+      v: 1,
+      assertedBy: { kind: "control_plane" },
+      payload: { route: "fetch", generation: 1 },
+    },
+    { ...envelope("receipt"), type: "ReceiptAcked", v: 1, assertedBy: worker, payload: { generation: 1 } },
+    {
+      ...envelope("processing"),
+      type: "ProcessingAcked",
+      v: 1,
+      assertedBy: worker,
+      payload: { outcome: "declined", generation: 1 },
+    },
+  ];
+}
+
 describe("a position's mailbox and a person's", () => {
   it("each list only their own deliveries, though the person's id is the position's", async () => {
     await world.given(ownerBound(WORKER));
@@ -295,9 +425,23 @@ const RECIPIENTS: readonly MessageRecipient[] = [
 const MAILBOXES: readonly Mailbox[] = [LEADS, WORKERS, { kind: "person", person: LEAD }, ADAS];
 
 /**
+ * How far one delivery went: up to two handovers, then a receipt when it was
+ * handed over, then a processing ack when it was acked, then one more
+ * handover when it was handed over at all, which a later receive or fetch
+ * makes. Each later step only where the one before it came, as the delivery
+ * decides.
+ */
+const lifecycle = fc
+  .tuple(fc.nat(2), fc.boolean(), fc.boolean(), fc.boolean())
+  .map(([handovers, receipt, processing, again]) => {
+    const acked = handovers > 0 && receipt;
+    return { handovers, receipt: acked, processing: acked && processing, again: handovers > 0 && again };
+  });
+
+/**
  * Deliveries with distinct ids, each to one of the recipients, at increasing
- * sequence numbers with gaps, and up to two handovers of each, later in the
- * log than every creation.
+ * sequence numbers with gaps, and each delivery's later events, as its
+ * lifecycle draws them, later in the log than every creation.
  */
 const deliveries = fc
   .uniqueArray(
@@ -305,7 +449,7 @@ const deliveries = fc
       fc.stringMatching(/^[a-z0-9]{1,6}$/),
       fc.nat(RECIPIENTS.length - 1),
       fc.integer({ min: 1, max: 3 }),
-      fc.nat(2),
+      lifecycle,
     ),
     {
       minLength: 1,
@@ -320,27 +464,59 @@ const deliveries = fc
       const event = deliveryCreated(id, RECIPIENTS[recipient] ?? RECIPIENTS[0] ?? fail());
       return { ...event, streamVersion: 1, sequence, recordedAt: event.occurredAt };
     });
-    const handedOver = drawn.flatMap(([id, , , handovers]) =>
-      Array.from({ length: handovers }, (_, index): StoredEvent => {
+    const later = drawn.flatMap(([id, recipient, , steps]) =>
+      laterEvents(id, (RECIPIENTS[recipient] ?? fail()).kind, steps).map((event, index): StoredEvent => {
         sequence += 1;
-        const event = deliveryHandedOver(id, index);
         return { ...event, streamVersion: index + 2, sequence, recordedAt: event.occurredAt };
       }),
     );
-    return [...created, ...handedOver];
+    return [...created, ...later];
   });
 
-/** The `index`th handover of `id`, by a receive. */
-function deliveryHandedOver(id: string, index: number): DeliveryHandedOver {
-  return {
+/** The events after `id`'s creation that its lifecycle drew, as a recipient of `kind` would record them. */
+function laterEvents(
+  id: string,
+  kind: MessageRecipient["kind"],
+  steps: {
+    readonly handovers: number;
+    readonly receipt: boolean;
+    readonly processing: boolean;
+    readonly again: boolean;
+  },
+): readonly DeliveryEvent[] {
+  const session = kind === "position" ? { generation: 1 } : {};
+  const asserter =
+    kind === "position" ? ({ kind: "position", id: LEAD } as const) : ({ kind: "person", id: "ada" } as const);
+  const envelope = (step: string) => ({
+    stream: { kind: "delivery", id },
+    occurredAt: made(instant(6_000)),
+    commandId: command(`${step}-${id}`),
+  });
+  const handover = (index: number): DeliveryEvent => ({
+    ...envelope(`receive-${index}`),
     type: "DeliveryHandedOver",
     v: 1,
-    stream: { kind: "delivery", id },
     assertedBy: { kind: "control_plane" },
-    occurredAt: made(instant(6_000 + index)),
-    commandId: command(`receive-${id}-${index}`),
-    payload: { route: "receive" },
-  };
+    payload: { route: "receive", ...session },
+  });
+  return [
+    ...Array.from({ length: steps.handovers }, (_, index) => handover(index)),
+    ...(steps.receipt
+      ? [{ ...envelope("receipt"), type: "ReceiptAcked", v: 1, assertedBy: asserter, payload: session } as const]
+      : []),
+    ...(steps.processing
+      ? [
+          {
+            ...envelope("processing"),
+            type: "ProcessingAcked",
+            v: 1,
+            assertedBy: asserter,
+            payload: { outcome: "finished", ...session },
+          } as const,
+        ]
+      : []),
+    ...(steps.again ? [handover(steps.handovers)] : []),
+  ];
 }
 
 /**
@@ -368,11 +544,27 @@ function fail(): never {
   throw new Error("No recipient");
 }
 
-/** What each mailbox should list, read from the events alone: its own, by sequence number, handed over once any handover came. */
+/** The deliveries that have an event of `type`. */
+function having(events: readonly StoredEvent[], type: DeliveryEvent["type"]): ReadonlySet<string> {
+  return new Set(events.filter((event) => event.type === type).map((event) => event.stream.id));
+}
+
+/**
+ * What each mailbox should list, read from the events alone: its own, by
+ * sequence number, in the furthest state any of its events reached.
+ */
 function expected(events: readonly StoredEvent[]): readonly InboxPage[] {
-  const handedOver = new Set(
-    events.filter((event) => event.type === "DeliveryHandedOver").map((event) => event.stream.id),
-  );
+  const handedOver = having(events, "DeliveryHandedOver");
+  const receipts = having(events, "ReceiptAcked");
+  const processed = having(events, "ProcessingAcked");
+  const stateOf = (id: string): InboxState =>
+    processed.has(id)
+      ? "processing_acked"
+      : receipts.has(id)
+        ? "receipt_acked"
+        : handedOver.has(id)
+          ? "handed_over"
+          : "created";
   return MAILBOXES.map((mailbox) => {
     const entries = events
       .filter((event) => event.type === "DeliveryCreated")
@@ -389,11 +581,17 @@ function expected(events: readonly StoredEvent[]): readonly InboxPage[] {
           kind: delivered.payload.kind,
           bodyBytes: delivered.payload.bodyBytes,
           createdAt: event.occurredAt,
-          state: handedOver.has(event.stream.id) ? "handed_over" : "created",
+          state: stateOf(event.stream.id),
         }),
       );
     return { entries, next: entries.at(-1)?.cursor ?? 0 };
   });
+}
+
+/** The page of a mailbox's outstanding mail that a page of its whole inbox holds. */
+function outstandingOf(page: InboxPage): InboxPage {
+  const entries = page.entries.filter((entry) => entry.state !== "processing_acked");
+  return { entries, next: entries.at(-1)?.cursor ?? 0 };
 }
 
 function recipientOf(event: StoredEvent): MessageRecipient {
@@ -416,6 +614,7 @@ describe("the inbox's projector", () => {
         await core.projectEvents(tx, { projectors: [core.inboxProjector], events });
         const pages: InboxPage[] = [];
         for (const mailbox of MAILBOXES) pages.push(await core.readInbox(tx, { mailbox, after: 0, limit: 100 }));
+        for (const mailbox of MAILBOXES) pages.push(await core.readOutstanding(tx, { mailbox, after: 0, limit: 100 }));
         return pages;
       }
       await fc.assert(
@@ -428,7 +627,8 @@ describe("the inbox's projector", () => {
             const first = await projectAndRead(interleaved(events, oneOrder));
             const second = await projectAndRead(interleaved(events, another));
             expect(second).toEqual(first);
-            expect(first).toEqual(expected(events));
+            const inbox = expected(events);
+            expect(first).toEqual([...inbox, ...inbox.map(outstandingOf)]);
           },
         ),
       );

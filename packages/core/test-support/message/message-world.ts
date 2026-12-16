@@ -91,6 +91,8 @@ export interface MessageWorld {
   bodies(): Promise<readonly Readonly<Record<string, SqlValue>>[]>;
   /** One read of a mailbox through the core's own query: from the start and a full page unless told otherwise. */
   inbox(mailbox: Mailbox, page?: { readonly after?: number; readonly limit?: number }): Promise<InboxPage>;
+  /** One read of a mailbox's outstanding mail through the core's own query, paged as `inbox` is. */
+  outstanding(mailbox: Mailbox, page?: { readonly after?: number; readonly limit?: number }): Promise<InboxPage>;
   /** Runs one statement behind the core's back. */
   exec(sql: string, params?: readonly SqlValue[]): Promise<void>;
   /** Every row a query returns, behind the core's back. */
@@ -190,6 +192,12 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
       call((loaded, { storage }) =>
         storage.transaction((tx) =>
           loaded.readInbox(tx, { mailbox, after: page.after ?? 0, limit: page.limit ?? loaded.INBOX_PAGE_MAX }),
+        ),
+      ),
+    outstanding: (mailbox, page = {}) =>
+      call((loaded, { storage }) =>
+        storage.transaction((tx) =>
+          loaded.readOutstanding(tx, { mailbox, after: page.after ?? 0, limit: page.limit ?? loaded.INBOX_PAGE_MAX }),
         ),
       ),
     exec: (sql, params = []) => call((_loaded, { storage }) => storage.transaction((tx) => tx.exec(sql, params))),

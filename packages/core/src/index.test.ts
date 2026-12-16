@@ -69,6 +69,7 @@ const VALUES = [
   "readInbox",
   "readLog",
   "readMessageBody",
+  "readOutstanding",
   "readStream",
   "rebuildProjector",
   "receiveMail",

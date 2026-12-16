@@ -11,6 +11,7 @@ import { positionId } from "../position-id/position-id.ts";
 import { RoleBindings, type RoleBindingsEvent } from "../role-bindings/role-bindings.ts";
 import { instant } from "../time/time.ts";
 import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
 import {
   type AckProcessing,
   type AckReceipt,
@@ -708,6 +709,157 @@ describe("the delivery's fold over processing acks", () => {
 
     expect(() => deliveryOf(...ACKED_BY_WORKER, personal)).toThrow(
       "ProcessingAcked by a session of another kind than its delivery's recipient",
+    );
+  });
+});
+
+/** One thing that happens to a delivery: a handover, an ack, or, for a position, a later session bound. */
+type Step =
+  | { readonly kind: "handover" }
+  | { readonly kind: "receipt" }
+  | { readonly kind: "processing"; readonly outcome: ProcessingOutcome }
+  | { readonly kind: "rebind" };
+
+const STEPS = fc.array(
+  fc.oneof(
+    fc.constant({ kind: "handover" } as const),
+    fc.constant({ kind: "receipt" } as const),
+    fc
+      .constantFrom<ProcessingOutcome>("finished", "declined", "blocked")
+      .map((outcome) => ({ kind: "processing", outcome }) as const),
+    fc.constant({ kind: "rebind" } as const),
+  ),
+  { maxLength: 12 },
+);
+
+/**
+ * A delivery's life as the rules in the design read it, kept apart from the
+ * model: which steps would be recorded, the events they record, and the
+ * state they leave. A handover is always recorded; a receipt needs a
+ * handover, no processing ack, and no receipt from the same session; a
+ * processing ack needs the current session's receipt and none before it.
+ */
+function lifeOf(to: "position" | "person", steps: readonly Step[]) {
+  let generation = 1;
+  let handedOver = false;
+  let receipt: number | "person" | undefined;
+  let outcome: ProcessingOutcome | undefined;
+  const session = (): { readonly generation?: number } => (to === "position" ? { generation } : {});
+  const by = to === "position" ? ({ kind: "position", id: WORKER } as const) : ({ kind: "person", id: "ada" } as const);
+  const events: DeliveryEvent[] = [];
+  const recorded: boolean[] = [];
+  for (const [index, step] of steps.entries()) {
+    const envelope = {
+      stream: { kind: "delivery", id: DELIVERY },
+      occurredAt: made(instant(6_000 + index)),
+      commandId: command(`step-${index}`),
+    };
+    const current = to === "position" ? generation : "person";
+    switch (step.kind) {
+      case "rebind":
+        if (to === "position") generation += 1;
+        recorded.push(false);
+        continue;
+      case "handover":
+        events.push({
+          ...envelope,
+          type: "DeliveryHandedOver",
+          v: 1,
+          assertedBy: { kind: "control_plane" },
+          payload: { route: "fetch", ...session() },
+        });
+        handedOver = true;
+        recorded.push(true);
+        continue;
+      case "receipt": {
+        const allowed = handedOver && outcome === undefined && receipt !== current;
+        if (allowed) {
+          events.push({ ...envelope, type: "ReceiptAcked", v: 1, assertedBy: by, payload: session() });
+          receipt = current;
+        }
+        recorded.push(allowed);
+        continue;
+      }
+      case "processing": {
+        const allowed = outcome === undefined && receipt === current;
+        if (allowed) {
+          events.push({
+            ...envelope,
+            type: "ProcessingAcked",
+            v: 1,
+            assertedBy: by,
+            payload: { outcome: step.outcome, ...session() },
+          });
+          outcome = step.outcome;
+        }
+        recorded.push(allowed);
+        continue;
+      }
+      default:
+        unreachable(step);
+    }
+  }
+  const created = createdEvent(to === "position" ? TO_WORKER : CREATE.recipient);
+  const receiptPayload = receipt === undefined || receipt === "person" ? {} : { generation: receipt };
+  const state =
+    outcome !== undefined
+      ? { status: "processing_acked", ...created.payload, outcome }
+      : receipt !== undefined
+        ? { status: "receipt_acked", ...created.payload, receipt: receiptPayload }
+        : { status: handedOver ? "handed_over" : "created", ...created.payload };
+  return { created, events, recorded, state, generation };
+}
+
+describe("the delivery's fold over its whole life", () => {
+  it("gives the state the rules give for any order of handovers, acks and later sessions", () => {
+    fc.assert(
+      fc.property(fc.constantFrom<"position" | "person">("position", "person"), STEPS, (to, steps) => {
+        const life = lifeOf(to, steps);
+
+        expect(deliveryOf(life.created, ...life.events).state).toEqual(life.state);
+      }),
+    );
+  });
+
+  it("decides each ack as the rules do, step by step, and records what they record", () => {
+    fc.assert(
+      fc.property(fc.constantFrom<"position" | "person">("position", "person"), STEPS, (to, steps) => {
+        const life = lifeOf(to, steps);
+        const events: DeliveryEvent[] = [life.created];
+        let generation = 1;
+        steps.forEach((step, index) => {
+          const caller: MailboxCaller = to === "position" ? { kind: "position", position: WORKER, generation } : ADA;
+          const reading: CallerReading =
+            to === "position"
+              ? {
+                  kind: "position",
+                  position: positionOf(
+                    created(WORKER, "worker"),
+                    ...Array.from({ length: generation }, (_, each) => bound(WORKER, each + 1)),
+                  ),
+                }
+              : ADA_READING;
+          const context = { now: made(instant(6_000 + index)), newId: () => "unused" };
+          const ack = { commandId: command(`step-${index}`), delivery: DELIVERY, topology: BUILD, caller };
+          const delivery = deliveryOf(...events);
+          const decided =
+            step.kind === "handover"
+              ? delivery.handOver({ ...ack, route: "fetch" }, reading, context)
+              : step.kind === "receipt"
+                ? delivery.ackReceipt(ack, reading, context)
+                : step.kind === "processing"
+                  ? delivery.ackProcessing({ ...ack, outcome: step.outcome }, reading, context)
+                  : undefined;
+          if (step.kind === "rebind") {
+            if (to === "position") generation += 1;
+            return;
+          }
+          expect(decided?.ok).toBe(life.recorded[index]);
+          if (decided?.ok) events.push(...decided.value);
+        });
+
+        expect(events.slice(1)).toEqual(life.events);
+      }),
     );
   });
 });

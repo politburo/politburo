@@ -101,10 +101,12 @@ export {
   INBOX_PAGE_MAX,
   type InboxEntry,
   type InboxPage,
+  type InboxRead,
   type InboxState,
   inboxProjector,
   type Mailbox,
   readInbox,
+  readOutstanding,
 } from "./inbox/inbox.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";

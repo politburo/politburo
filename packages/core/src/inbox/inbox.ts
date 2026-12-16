@@ -109,17 +109,42 @@ export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
  * inbox parses what its caller asked for first. Throws on a row that does not
  * parse: only the inbox's projector writes the table.
  */
-export async function readInbox(
+export function readInbox(tx: StorageTransaction, read: InboxRead): Promise<InboxPage> {
+  return readPage(tx, { read, where: "" });
+}
+
+/**
+ * The outstanding mail in `mailbox` after `after`: its deliveries with no
+ * processing ack, whatever else they have, in the order of their
+ * `DeliveryCreated` sequence numbers, at most `limit`, read and paged as
+ * {@link readInbox} reads and pages. A page's `next` is the cursor of its
+ * last entry, or the cursor given when there is none, so a delivery
+ * processed between two reads is not returned by the second and moves no
+ * cursor.
+ *
+ * Throws as {@link readInbox} does.
+ */
+export function readOutstanding(tx: StorageTransaction, read: InboxRead): Promise<InboxPage> {
+  // The state is a constant of the code written into the text, not a bound
+  // value, so SQLite can match the condition of the partial index
+  // `inbox_outstanding` when it prepares the statement, on any build.
+  return readPage(tx, { read, where: ` AND state <> '${INBOX_STATES.processing_acked}'` });
+}
+
+/** One read of a mailbox: from the cursor `after`, at most `limit` deliveries. */
+export type InboxRead = { readonly mailbox: Mailbox; readonly after: number; readonly limit: number };
+
+async function readPage(
   tx: StorageTransaction,
-  read: { readonly mailbox: Mailbox; readonly after: number; readonly limit: number },
+  page: { readonly read: InboxRead; readonly where: string },
 ): Promise<InboxPage> {
-  const { mailbox, after, limit } = read;
+  const { mailbox, after, limit } = page.read;
   if (!Number.isSafeInteger(after) || after < 0) throw new RangeError(`Inbox cursor out of range: after ${after}`);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > INBOX_PAGE_MAX) {
     throw new RangeError(`Inbox limit out of range: ${limit}, not 1 to ${INBOX_PAGE_MAX}`);
   }
   const rows = await tx.query(
-    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND sequence > ? ORDER BY sequence LIMIT ?`,
+    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND sequence > ?${page.where} ORDER BY sequence LIMIT ?`,
     [mailboxKey(mailbox), after, limit],
   );
   const entries = rows.map(parseRow);
