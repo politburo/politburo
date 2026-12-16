@@ -1,12 +1,15 @@
 import type { Caller, Identity } from "../src/identity/identity.ts";
 
-const BEARER = /^Bearer (\S+)$/;
+const PERSON = /^Person (\S+)$/;
 
 /**
  * The fake host's identity. A test says which credential stands for which
- * person, and a request carries one as `Authorization: Bearer <credential>`,
- * which is how the minimum version's owner token is sent. Any other request
- * gives none. The core sees only the caller.
+ * person, and a request carries one as `Authorization: Person <credential>`.
+ * Any other request gives none. The core sees only the caller.
+ *
+ * Not `Bearer`: the HTTP boundary reads a bearer token as an agent's and does
+ * not ask identity about such a request, so a host's credential for a person
+ * travels some other way.
  */
 export class FakeIdentity implements Identity {
   readonly #people = new Map<string, Caller>();
@@ -22,7 +25,7 @@ export class FakeIdentity implements Identity {
   }
 
   identify(request: Request): Promise<Caller> {
-    const credential = BEARER.exec(request.headers.get("authorization") ?? "")?.[1];
+    const credential = PERSON.exec(request.headers.get("authorization") ?? "")?.[1];
     const caller = credential === undefined ? undefined : this.#people.get(credential);
     return Promise.resolve(caller ?? { kind: "none" });
   }
@@ -30,5 +33,10 @@ export class FakeIdentity implements Identity {
 
 /** A request that carries `credential` the way {@link FakeIdentity} reads it. */
 export function requestWith(credential: string): Request {
-  return new Request("https://workspace.invalid/", { headers: { authorization: `Bearer ${credential}` } });
+  return new Request("https://workspace.invalid/", { headers: { authorization: personAuthorization(credential) } });
+}
+
+/** The `Authorization` header value that carries `credential` the way {@link FakeIdentity} reads it. */
+export function personAuthorization(credential: string): string {
+  return `Person ${credential}`;
 }

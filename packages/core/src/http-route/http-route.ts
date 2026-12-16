@@ -1,0 +1,176 @@
+import type { z } from "zod";
+import type { CallContext } from "../handler/call-context.ts";
+import type { Host } from "../host/host.ts";
+import type { CallerRefusal, CallerRule } from "../http-caller/http-caller.ts";
+import type { JsonObject } from "../json/json.ts";
+import { type DomainError, err, ok, type Result } from "../result/result.ts";
+
+// One operation as an HTTP route: its caller worked out, its body read within
+// a bound and parsed by its schema, the operation run, and its answer made
+// plain JSON. Nothing the caller can send reaches a throw: each way a request
+// can be wrong is a refusal with a stable code.
+
+/** The most bytes a request body may hold: 1 MiB. A message body of 64 KiB fits with JSON escaping. */
+export const REQUEST_BODY_MAX_BYTES = 1_048_576;
+
+/**
+ * The deepest a request body's arrays and objects may nest, the top one
+ * counting as 1. Parsing and schemas recurse as deep as their input, so a
+ * deeper body is refused before it is parsed. A topology document at its own
+ * depth bound nests far less than this.
+ */
+export const REQUEST_DEPTH_MAX = 64;
+
+/** Where in the body an input that does not parse went wrong: object keys and array indexes, from the top. */
+export type InputPath = readonly (string | number)[];
+
+/** What the route itself refuses, before the operation runs. */
+export type RouteRefusal =
+  /** The body holds more than {@link REQUEST_BODY_MAX_BYTES}. */
+  | { readonly code: "request_body_too_large" }
+  /** The body nests deeper than {@link REQUEST_DEPTH_MAX}. */
+  | { readonly code: "request_body_too_deep" }
+  /** The body is not UTF-8 JSON text. */
+  | { readonly code: "request_body_not_json" }
+  /** The body is JSON, but not the operation's input: `path` says where the first fault is. */
+  | { readonly code: "request_invalid"; readonly path: InputPath };
+
+/**
+ * One operation, as the boundary serves it. Its refusals are the caller
+ * rule's, the route's own and the operation's, so the table of statuses can
+ * be checked against every route.
+ */
+export interface Route<E extends DomainError> {
+  serve(call: {
+    readonly operation: string;
+    readonly request: Request;
+    readonly host: Host;
+    readonly context: CallContext;
+  }): Promise<Result<JsonObject, E | RouteRefusal>>;
+}
+
+/** What a route's operation is given: the caller its rule worked out, the parsed input, and the call. */
+export type RouteCall<C, I> = {
+  /** The route's name, which scopes the command ids it stores. */
+  readonly operation: string;
+  readonly caller: C;
+  readonly input: I;
+  readonly context: CallContext;
+};
+
+/**
+ * A route: who may call it, the schema its body must parse by, the
+ * operation, and how the operation's value becomes the answer. `answer` is
+ * the one place a `Secret` the operation returns is revealed, into the
+ * answer's text.
+ */
+export function route<C, R extends CallerRefusal, I, O, E extends DomainError>(definition: {
+  readonly caller: CallerRule<C, R>;
+  readonly input: z.ZodType<I>;
+  readonly run: (host: Host, call: RouteCall<C, I>) => Promise<Result<O, E>>;
+  readonly answer: (value: O) => JsonObject;
+}): Route<R | E> {
+  return {
+    async serve({ operation, request, host, context }) {
+      const caller = await definition.caller.resolve(request, host);
+      if (!caller.ok) return caller;
+      const body = await readJson(request);
+      if (!body.ok) return body;
+      const input = definition.input.safeParse(body.value);
+      if (!input.success) return err({ code: "request_invalid", path: firstPath(input.error) });
+      const done = await definition.run(host, { operation, caller: caller.value, input: input.data, context });
+      return done.ok ? ok(definition.answer(done.value)) : done;
+    },
+  };
+}
+
+/**
+ * The body as JSON: read up to the bound and no further, decoded as UTF-8,
+ * its depth checked, then parsed. The bound is checked on the bytes read,
+ * never on a `Content-Length` the caller sets.
+ */
+async function readJson(
+  request: Request,
+): Promise<Result<unknown, Exclude<RouteRefusal, { code: "request_invalid" }>>> {
+  const bytes = await readBytes(request);
+  if (!bytes.ok) return bytes;
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes.value);
+  } catch (error) {
+    if (error instanceof TypeError) return err({ code: "request_body_not_json" });
+    throw error;
+  }
+  if (!nestsWithin(text, REQUEST_DEPTH_MAX)) return err({ code: "request_body_too_deep" });
+  try {
+    return ok(JSON.parse(text));
+  } catch (error) {
+    if (error instanceof SyntaxError) return err({ code: "request_body_not_json" });
+    throw error;
+  }
+}
+
+async function readBytes(request: Request): Promise<Result<Uint8Array, { readonly code: "request_body_too_large" }>> {
+  if (request.body === null) return ok(new Uint8Array(0));
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (let read = await reader.read(); !read.done; read = await reader.read()) {
+    length += read.value.byteLength;
+    if (length > REQUEST_BODY_MAX_BYTES) {
+      // Stop reading: the rest is never pulled.
+      await reader.cancel();
+      return err({ code: "request_body_too_large" });
+    }
+    chunks.push(read.value);
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return ok(bytes);
+}
+
+/**
+ * Whether the arrays and objects in a JSON text nest no deeper than `max`,
+ * counted by a scan of the text, which recurses into nothing. Brackets inside
+ * strings are not counted. For a text that is not JSON the answer is only
+ * approximate; parsing it then refuses it.
+ */
+export function nestsWithin(text: string, max: number): boolean {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === "[" || char === "{") {
+      depth += 1;
+      if (depth > max) return false;
+    } else if (char === "]" || char === "}") {
+      depth -= 1;
+    }
+  }
+  return true;
+}
+
+// The path of the first issue Zod reports, with the first unknown key named
+// in it, since Zod reports unknown keys at the object that holds them.
+function firstPath(error: z.ZodError): InputPath {
+  const [issue] = error.issues;
+  if (issue === undefined) throw new Error("A schema refused an input without an issue");
+  const path = issue.path.map((segment) => {
+    // JSON has no symbol keys, so a schema over parsed JSON reports none.
+    if (typeof segment === "symbol") throw new Error("A request's schema reported a symbol key");
+    return segment;
+  });
+  const [key] = issue.code === "unrecognized_keys" ? issue.keys : [];
+  return key === undefined ? path : [...path, key];
+}
