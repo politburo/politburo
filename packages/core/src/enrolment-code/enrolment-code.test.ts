@@ -6,13 +6,15 @@ import {
   positionCreated,
 } from "../../test-support/enrolment-code/enrolment-code-world.ts";
 import { FakeSecrets } from "../../test-support/fake-secrets.ts";
-import { command, made } from "../../test-support/topology/topology-world.ts";
+import { command, firstOwnerBound, made } from "../../test-support/topology/topology-world.ts";
 import { CREDENTIAL_KEY_NAME, CredentialKey } from "../credential/credential.ts";
 import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { CommandId } from "../event/event.ts";
 import { Position } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
+import { RoleBindings, type RoleBound } from "../role-bindings/role-bindings.ts";
 import { type Duration, duration, instant } from "../time/time.ts";
+import { topologyName } from "../topology-document/topology-names.ts";
 import { EnrolmentCode, type EnrolmentCodeIssued, type IssueEnrolmentCode } from "./enrolment-code.ts";
 
 // Given events, when IssueEnrolmentCode, then the event, the code text and
@@ -22,7 +24,7 @@ import { EnrolmentCode, type EnrolmentCodeIssued, type IssueEnrolmentCode } from
 let world: EnrolmentCodeWorld;
 beforeEach(async () => {
   world = enrolmentCodeWorld();
-  await world.given(positionCreated("position-1"));
+  await world.given(positionCreated("position-1"), firstOwnerBound("ada"));
 });
 afterEach(() => world.dispose());
 
@@ -30,6 +32,7 @@ const HOUR = 3_600_000;
 const MINUTE = 60_000;
 const WEEK = 7 * 24 * HOUR;
 const INVALID = { ok: false, error: { code: "enrolment_code_invalid" } };
+const BUILD = made(topologyName("build"));
 
 function lifetime(milliseconds: number): Duration {
   return made(duration(milliseconds));
@@ -38,6 +41,7 @@ function lifetime(milliseconds: number): Duration {
 function issue(overrides: Partial<IssueEnrolmentCode> = {}): IssueEnrolmentCode {
   return {
     commandId: command("issue"),
+    topology: BUILD,
     position: made(positionId("position-1")),
     issuedBy: { kind: "person", id: "ada" },
     ...overrides,
@@ -79,13 +83,13 @@ describe("issuing a code for a created position", () => {
   it("appends one EnrolmentCodeIssued in the code's own stream, asserted by the person who issued it", async () => {
     await world.issue(issue(), issuingAt(5_000));
 
-    expect((await world.log()).slice(1)).toEqual([
+    expect((await world.log()).slice(2)).toEqual([
       {
         type: "EnrolmentCodeIssued",
         v: 1,
         stream: { kind: "enrolment-code", id: "code-1" },
         streamVersion: 1,
-        sequence: 2,
+        sequence: 3,
         assertedBy: { kind: "person", id: "ada" },
         occurredAt: 5_000,
         recordedAt: 5_000,
@@ -121,7 +125,7 @@ describe("issuing a code for a created position", () => {
   it("records only the issuer's kind and id, whatever else the command's issuer carries", async () => {
     await world.issue(issue({ issuedBy: { kind: "person", id: "ada", ...{ name: "Ada" } } }), issuingAt(5_000));
 
-    const [, event] = await world.log();
+    const [, , event] = await world.log();
     expect(event?.payload).toEqual({
       position: "position-1",
       expiresAt: 5_000 + HOUR,
@@ -143,7 +147,7 @@ describe("issuing a code for a created position", () => {
       ...first.value,
       text: first.value.text.reveal(),
     });
-    expect(await world.log()).toHaveLength(2);
+    expect(await world.log()).toHaveLength(3);
   });
 
   it("stores no code text, and no part of its code, in any table", async () => {
@@ -189,7 +193,7 @@ describe("the lifetime of a code", () => {
   it("appends nothing when it is refused", async () => {
     await expiryFor(WEEK + 1);
 
-    expect(await world.log()).toHaveLength(1);
+    expect(await world.log()).toHaveLength(2);
   });
 });
 
@@ -198,7 +202,7 @@ describe("issuing a code for a position never created", () => {
     const result = await world.issue(issue({ position: made(positionId("position-2")) }), issuingAt(5_000));
 
     expect(result).toEqual({ ok: false, error: { code: "position_unknown" } });
-    expect(await world.log()).toHaveLength(1);
+    expect(await world.log()).toHaveLength(2);
   });
 
   it("is refused before the lifetime is looked at", async () => {
@@ -211,16 +215,154 @@ describe("issuing a code for a position never created", () => {
   });
 });
 
+describe("who may issue a code", () => {
+  const BO = { kind: "person", id: "bo" } as const;
+
+  /** The RoleBound an owner's BindRole would have recorded, binding `person` as an owner of `topology`. */
+  function boundByAda(person: string, topology = "build"): RoleBound {
+    return {
+      ...firstOwnerBound(person, topology),
+      assertedBy: { kind: "person", id: "ada" },
+      commandId: command(`bind-${person}`),
+      payload: { person, role: "owner", boundBy: { kind: "person", id: "ada" } },
+    };
+  }
+
+  it("is an owner of the topology the command names: anyone else is enrolment_code_not_owner, storing nothing", async () => {
+    const result = await world.issue(issue({ issuedBy: BO }), issuingAt(5_000));
+
+    expect(result).toEqual({ ok: false, error: { code: "enrolment_code_not_owner" } });
+    expect(await world.log()).toHaveLength(2);
+    expect((await world.everyValue()).filter((value) => typeof value === "string" && value.includes("code-1"))).toEqual(
+      [],
+    );
+  });
+
+  it("is judged before anything about the position or the lifetime", async () => {
+    const unknown = await world.issue(
+      issue({ commandId: command("unknown"), issuedBy: BO, position: made(positionId("position-2")) }),
+      issuingAt(5_000),
+    );
+    const tooLong = await world.issue(
+      issue({ commandId: command("too-long"), issuedBy: BO, lifetime: lifetime(WEEK + 1) }),
+      issuingAt(5_000),
+    );
+
+    expect(unknown).toEqual({ ok: false, error: { code: "enrolment_code_not_owner" } });
+    expect(tooLong).toEqual({ ok: false, error: { code: "enrolment_code_not_owner" } });
+  });
+
+  it("is any owner, not only the first", async () => {
+    await world.given(boundByAda("bo"));
+
+    const result = await world.issue(issue({ issuedBy: BO }), issuingAt(5_000));
+
+    expect(result.ok && result.value.position).toBe("position-1");
+  });
+
+  it("is no one in a topology with no bindings", async () => {
+    const unowned = enrolmentCodeWorld();
+    try {
+      await unowned.given(positionCreated("position-1"));
+
+      expect(await unowned.issue(issue(), issuingAt(5_000))).toEqual({
+        ok: false,
+        error: { code: "enrolment_code_not_owner" },
+      });
+    } finally {
+      unowned.dispose();
+    }
+  });
+
+  it("is judged on the bindings of the topology the command names, so owning another topology does not do", async () => {
+    await world.given(boundByAda("bo", "prod"));
+
+    // Named as build, whose owner bo is not.
+    expect(await world.issue(issue({ issuedBy: BO }), issuingAt(5_000))).toEqual({
+      ok: false,
+      error: { code: "enrolment_code_not_owner" },
+    });
+    // Named as prod, which bo owns: position-1 is not one of its positions, which is all bo learns.
+    expect(
+      await world.issue(
+        issue({ commandId: command("as-prod"), issuedBy: BO, topology: made(topologyName("prod")) }),
+        issuingAt(5_000),
+      ),
+    ).toEqual({ ok: false, error: { code: "position_unknown" } });
+    expect(await world.log()).toHaveLength(3);
+  });
+});
+
+describe("retrying an issue under the same command id", () => {
+  const BO = { kind: "person", id: "bo" } as const;
+
+  it("throws for another issuer, giving nothing of the code the first issued", async () => {
+    await world.issue(issue(), issuingAt(5_000));
+
+    await expect(world.issue(issue({ issuedBy: BO }), issuingAt(6_000))).rejects.toThrow(
+      /Command id issue was handled for issuer ada, and sent again by bo/,
+    );
+    expect(await world.log()).toHaveLength(3);
+  });
+
+  it("throws for another issuer, giving nothing of the refusal the first was given", async () => {
+    // Ada, an owner, learns the position is unknown; bo, who is not, must not learn it by reusing her command id.
+    await world.issue(issue({ position: made(positionId("position-2")) }), issuingAt(5_000));
+
+    await expect(
+      world.issue(issue({ position: made(positionId("position-2")), issuedBy: BO }), issuingAt(6_000)),
+    ).rejects.toThrow(/Command id issue was handled for issuer ada, and sent again by bo/);
+  });
+
+  it("reads a stored refusal's issuer as a person's id, and throws on one that is not", async () => {
+    await world.recordRefusal({
+      commandId: command("stored"),
+      commandName: "IssueEnrolmentCode",
+      error: { code: "position_unknown", issuer: "ada" },
+    });
+    await world.recordRefusal({
+      commandId: command("corrupt"),
+      commandName: "IssueEnrolmentCode",
+      error: { code: "position_unknown", issuer: "" },
+    });
+
+    expect(await world.issue(issue({ commandId: command("stored") }), issuingAt(6_000))).toEqual({
+      ok: false,
+      error: { code: "position_unknown" },
+    });
+    await expect(world.issue(issue({ commandId: command("corrupt") }), issuingAt(6_000))).rejects.toThrow(
+      /The stored error of IssueEnrolmentCode does not parse/,
+    );
+  });
+
+  it("gives the same issuer the same refusal, even once they have become an owner", async () => {
+    const first = await world.issue(issue({ issuedBy: BO }), issuingAt(5_000));
+    await world.given({
+      ...firstOwnerBound("bo"),
+      assertedBy: { kind: "person", id: "ada" },
+      commandId: command("bind-bo"),
+      payload: { person: "bo", role: "owner", boundBy: { kind: "person", id: "ada" } },
+    });
+
+    const again = await world.issue(issue({ issuedBy: BO }), issuingAt(6_000));
+
+    expect([first, again]).toEqual([
+      { ok: false, error: { code: "enrolment_code_not_owner" } },
+      { ok: false, error: { code: "enrolment_code_not_owner" } },
+    ]);
+  });
+});
+
 describe("issuing with no credential key", () => {
   it("throws, naming the secret, and stores nothing: a fault in the host's set-up", async () => {
     const bare = enrolmentCodeWorld(new Map());
     try {
-      await bare.given(positionCreated("position-1"));
+      await bare.given(positionCreated("position-1"), firstOwnerBound("ada"));
 
       await expect(bare.issue(issue(), issuingAt(5_000))).rejects.toThrow(
         /The host holds no secret named credential_key/,
       );
-      expect((await bare.log()).map((event) => event.type)).toEqual(["PositionCreated"]);
+      expect((await bare.log()).map((event) => event.type)).toEqual(["PositionCreated", "RoleBound"]);
       expect(await bare.everyValue()).not.toContain("issue");
     } finally {
       bare.dispose();
@@ -240,14 +382,18 @@ describe("deciding an issue", () => {
     await expect(world.issue(issue(), issuingAt(5_000))).rejects.toThrow(
       /EnrolmentCode code-1 is already issued: the call context gave an id already in use/,
     );
-    expect(await world.log()).toHaveLength(2);
+    expect(await world.log()).toHaveLength(3);
   });
 
   it("throws when it would record an event its own schema refuses, such as an empty issuer id", () => {
+    // Bindings naming the empty id as an owner, which a load would refuse, so the decision gets past the owner check.
+    const bindings = RoleBindings.fromEvents([
+      { ...firstOwnerBound(""), streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
+    ]);
     const decide = () =>
       EnrolmentCode.fromEvents([]).issue(
         { ...issue({ issuedBy: { kind: "person", id: "" } }), code: CODE },
-        POSITION,
+        { position: POSITION, bindings },
         issuingAt(5_000),
       );
 
@@ -319,7 +465,7 @@ describe("checking a code", () => {
   it("refuses a code made with another key, for the same id in the same state", async () => {
     const other = enrolmentCodeWorld(new Map([["credential_key", "another-key-also-32-bytes-long!!"]]));
     try {
-      await other.given(positionCreated("position-1"));
+      await other.given(positionCreated("position-1"), firstOwnerBound("ada"));
       const foreign = await issuedText(other);
       await issuedText();
 

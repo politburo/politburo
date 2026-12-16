@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { type AuthoritySource, authoriseSend, type SendParty } from "../../src/authority/authority.ts";
+import {
+  type AuthoritySource,
+  authoriseSend,
+  type PersonParty,
+  type PositionParty,
+} from "../../src/authority/authority.ts";
 import type { Grant } from "../../src/grant-set/grant-set.ts";
 import type { MessageKind } from "../../src/message-kind/message-kind.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
@@ -12,7 +17,8 @@ import { at, command, made, type TopologyWorld, topologyWorld } from "../topolog
 // Given this project's own topology file applied, when a send between two of
 // its positions is checked against the recorded grant set, then the stamp, or
 // the refusal once the grant that allowed it is removed. The parties are read
-// from the positions the apply created, as Delivery will read them.
+// from the positions the apply created, and a person's roles from the
+// topology's role bindings, as Delivery will read them.
 
 const FILE = new URL("../../../../topology/build.yaml", import.meta.url);
 
@@ -22,12 +28,21 @@ beforeEach(() => {
 });
 afterEach(() => world.dispose());
 
+/** A person as a sender, with the roles the topology's loaded bindings give them. */
+async function person(id: string): Promise<PersonParty> {
+  const topology = made(topologyName("build"));
+  const { state } = (await world.loadRoleBindings(topology)).model;
+  const roles =
+    state.status === "bound" ? state.bindings.filter((each) => each.person === id).map(({ role }) => role) : [];
+  return { kind: "person", topology, person: id, roles };
+}
+
 /** The applied topology and two of its positions: the first builder and the lead. */
 async function build(): Promise<{
   readonly source: AuthoritySource;
-  readonly builder: SendParty;
-  readonly otherBuilder: SendParty;
-  readonly lead: SendParty;
+  readonly builder: PositionParty;
+  readonly otherBuilder: PositionParty;
+  readonly lead: PositionParty;
 }> {
   const name = made(topologyName("build"));
   await world.when(
@@ -42,11 +57,11 @@ async function build(): Promise<{
   );
   const { state } = (await world.load(name)).model;
   if (state.status !== "applied") throw new Error("Expected the topology to be applied");
-  const party = async (id: string): Promise<SendParty> => {
+  const party = async (id: string): Promise<PositionParty> => {
     const position = (await world.loadPosition(made(positionId(id)))).model.state;
     if (position.status === "absent") throw new Error(`Expected ${id} to be created`);
     const { topology, topologyVersion, role, team } = position;
-    return { topology, topologyVersion, memberships: [{ role, team }] };
+    return { kind: "position", topology, topologyVersion, memberships: [{ role, team }] };
   };
   // position-1 to position-3 are the builders and position-4 the lead, in the document's order of keys.
   return {
@@ -75,7 +90,13 @@ describe("sends in this project's topology, topology/build.yaml", () => {
     const role = from === "lead" ? "lead" : "worker";
 
     expect(authoriseSend(parties.source, send)).toEqual(
-      ok({ topology: "build", topologyVersion: 1, membership: { role, team: "politburo" }, grantKind }),
+      ok({
+        actedAs: "position",
+        topology: "build",
+        topologyVersion: 1,
+        membership: { role, team: "politburo" },
+        grantKind,
+      }),
     );
     const removed = (grant: Grant) => grant.kind === grantKind && grant.holder.role === role;
     const grants = parties.source.grants.filter((grant) => !removed(grant));
@@ -113,5 +134,51 @@ describe("sends in this project's topology, topology/build.yaml", () => {
     expect(authoriseSend(source, { sender: builder, recipient: otherBuilder, kind: "inform" })).toEqual(
       err({ code: "send_not_authorised", grantKind: "message" }),
     );
+  });
+});
+
+describe("people in this project's topology", () => {
+  const owners = { kind: "person_role", topology: made(topologyName("build")), role: "owner" } as const;
+
+  it("lets the person who applied it, its first owner, direct and inform the lead and every builder", async () => {
+    const { source, lead, builder, otherBuilder } = await build();
+    const owner = await person("owner");
+
+    expect(owner.roles).toEqual(["owner"]);
+    for (const recipient of [lead, builder, otherBuilder]) {
+      for (const kind of ["direct", "inform"] as const) {
+        expect(authoriseSend(source, { sender: owner, recipient, kind })).toEqual(
+          ok({
+            actedAs: "person",
+            topology: "build",
+            topologyVersion: 1,
+            person: "owner",
+            role: "owner",
+            grantKind: grantKindOf(kind),
+          }),
+        );
+      }
+    }
+  });
+
+  it("refuses every send from a person bound to no role", async () => {
+    const { source, lead } = await build();
+    const stranger = await person("stranger");
+
+    expect(stranger.roles).toEqual([]);
+    expect(authoriseSend(source, { sender: stranger, recipient: lead, kind: "inform" })).toEqual(
+      err({ code: "send_not_authorised", grantKind: "message" }),
+    );
+  });
+
+  it("lets the lead and a builder message the owners, and neither direct them", async () => {
+    const { source, lead, builder } = await build();
+
+    for (const sender of [lead, builder]) {
+      expect(authoriseSend(source, { sender, recipient: owners, kind: "inform" }).ok).toBe(true);
+      expect(authoriseSend(source, { sender, recipient: owners, kind: "direct" })).toEqual(
+        err({ code: "send_not_authorised", grantKind: "direct" }),
+      );
+    }
   });
 });

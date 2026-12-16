@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   at,
   command,
+  firstOwnerBound,
   made,
   noNewIds,
   type TopologyWorld,
@@ -197,23 +198,100 @@ describe("the base version", () => {
   });
 
   it("is a conflict when it is behind or ahead of the applied version", async () => {
-    await world.given(applied());
+    await world.given(applied(), firstOwnerBound("ada"));
 
     const behind = await world.when(apply({ commandId: command("behind"), baseVersion: 0 }), noNewIds(5_000));
     const ahead = await world.when(apply({ commandId: command("ahead"), baseVersion: 2 }), noNewIds(5_000));
 
     expect(behind).toEqual(err({ code: "topology_version_conflict", current: 1 }));
     expect(ahead).toEqual(err({ code: "topology_version_conflict", current: 1 }));
-    expect(await world.log()).toHaveLength(1);
+    expect(await world.log()).toHaveLength(2);
   });
 
   it("is refused as a re-apply when it names the applied version, until re-apply is built", async () => {
-    await world.given(applied());
+    await world.given(applied(), firstOwnerBound("ada"));
 
     const result = await world.when(apply({ baseVersion: 1 }), noNewIds(5_000));
 
     expect(result).toEqual(err({ code: "topology_reapply_not_supported" }));
-    expect(await world.log()).toHaveLength(1);
+    expect(await world.log()).toHaveLength(2);
+  });
+});
+
+describe("who may apply a topology", () => {
+  it("is anyone the host identified for a first apply, which makes them the first owner", async () => {
+    const result = await world.when(apply({ appliedBy: { kind: "person", id: "bo" } }), at(5_000));
+
+    expect(result.ok).toBe(true);
+    expect((await world.loadRoleBindings(BUILD)).model.holds("bo", "owner")).toBe(true);
+  });
+
+  it("is an owner once the topology exists: anyone else is topology_not_owner, appending nothing", async () => {
+    await world.given(applied(), firstOwnerBound("ada"));
+
+    const result = await world.when(
+      apply({ appliedBy: { kind: "person", id: "bo" }, baseVersion: 1 }),
+      noNewIds(5_000),
+    );
+
+    expect(result).toEqual(err({ code: "topology_not_owner" }));
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("is judged before the base version, so a person who is not an owner learns nothing of the topology's version", async () => {
+    await world.given(applied(), firstOwnerBound("ada"));
+
+    for (const baseVersion of [0, 1, 2]) {
+      const result = await world.when(
+        apply({ commandId: command(`apply-${baseVersion}`), appliedBy: { kind: "person", id: "bo" }, baseVersion }),
+        noNewIds(5_000),
+      );
+
+      expect(result).toEqual(err({ code: "topology_not_owner" }));
+    }
+  });
+
+  it("is judged before the document is read, so a document with faults is refused as not_owner too", async () => {
+    await world.given(applied(), firstOwnerBound("ada"));
+
+    const result = await world.when(
+      apply({ appliedBy: { kind: "person", id: "bo" }, baseVersion: 1, document: {} }),
+      noNewIds(5_000),
+    );
+
+    expect(result).toEqual(err({ code: "topology_not_owner" }));
+  });
+
+  it("is any owner, not only the first: a person an owner bound may apply", async () => {
+    await world.given(applied(), firstOwnerBound("ada"));
+    await world.bind(
+      { commandId: command("bind"), topology: BUILD, person: "bo", role: "owner", boundBy: ADA },
+      noNewIds(4_000),
+    );
+
+    const result = await world.when(
+      apply({ appliedBy: { kind: "person", id: "bo" }, baseVersion: 1 }),
+      noNewIds(5_000),
+    );
+
+    // Past the owner check, to the answer an owner gets until re-apply is built.
+    expect(result).toEqual(err({ code: "topology_reapply_not_supported" }));
+  });
+
+  it("is no one for a topology with no bindings, such as one applied before role bindings existed", async () => {
+    await world.given(applied());
+
+    const result = await world.when(apply({ baseVersion: 1 }), noNewIds(5_000));
+
+    expect(result).toEqual(err({ code: "topology_not_owner" }));
+  });
+
+  it("is judged on the topology's own bindings, not another topology's", async () => {
+    await world.given(applied(), firstOwnerBound("ada", "prod"));
+
+    const result = await world.when(apply({ baseVersion: 1 }), noNewIds(5_000));
+
+    expect(result).toEqual(err({ code: "topology_not_owner" }));
   });
 });
 

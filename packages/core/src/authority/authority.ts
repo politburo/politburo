@@ -1,17 +1,20 @@
 import { type GrantSet, type RoleInTeam, reaches, sameRoleInTeam } from "../grant-set/grant-set.ts";
 import type { MessageKind } from "../message-kind/message-kind.ts";
+import { PEOPLE_OVER_POSITIONS, POSITIONS_OVER_PEOPLE } from "../person-grants/person-grants.ts";
 import { err, ok, type Result } from "../result/result.ts";
+import type { PersonRole } from "../role-bindings/role-bindings.ts";
 import type { NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import type { GrantKind } from "../topology-document/topology-roles.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
-// Whether one position may send a message of a kind to another, decided from
-// the recorded grant set of their topology alone, the set the charter is
-// generated from. A pure function, not a model: it reads no stream and
-// records nothing. The send command, which Delivery (package 5) adds, is to
-// call it, record the stamp it gives on the message, and store nothing for a
-// refused send.
+// Whether a sender may send a message of a kind to a recipient, decided from
+// the recorded grant set of their topology and the grants between people's
+// roles and positions that every topology has built in: the grants the
+// charter is generated from. A pure function, not a model: it reads no stream
+// and records nothing. The send command, which Delivery (package 5) adds, is
+// to call it, record the stamp it gives on the message, and store nothing for
+// a refused send.
 
 /** What the check reads: an applied version of a topology and the grant set it recorded. An applied topology's state is one. */
 export type AuthoritySource = {
@@ -21,79 +24,184 @@ export type AuthoritySource = {
 };
 
 /**
- * A sender or a recipient as the check sees it: the topology and version its
- * position belongs to, and the roles it holds in teams there. One membership
- * today, as a position's state records it; a list, so several need no change.
- * The check trusts what it is given: a caller takes all three from the
- * position's loaded state, never from what a request says of itself.
+ * A position as the check sees it: the topology and version it belongs to,
+ * and the roles it holds in teams there. One membership today, as a
+ * position's state records it; a list, so several need no change. The check
+ * trusts what it is given: a caller takes all three from the position's
+ * loaded state, never from what a request says of itself.
  */
-export type SendParty = {
+export type PositionParty = {
+  readonly kind: "position";
   readonly topology: TopologyName;
   readonly topologyVersion: number;
   readonly memberships: readonly RoleInTeam[];
 };
 
+/**
+ * A person sending: the person's id, and the roles they hold in the topology.
+ * A caller reads the roles from the topology's loaded role bindings, never
+ * from a request, as it reads a position's memberships from its state.
+ */
+export type PersonParty = {
+  readonly kind: "person";
+  readonly topology: TopologyName;
+  readonly person: string;
+  readonly roles: readonly PersonRole[];
+};
+
+/** The holders of one person role in a topology, as a recipient: a person is addressed by role, never by name. */
+export type PersonRoleParty = {
+  readonly kind: "person_role";
+  readonly topology: TopologyName;
+  readonly role: PersonRole;
+};
+
+/** Who may send: a position or a person. */
+export type Sender = PositionParty | PersonParty;
+
+/** Who may be sent to: a position or the holders of a person role. */
+export type Recipient = PositionParty | PersonRoleParty;
+
+/** Any party to a send. */
+export type SendParty = Sender | Recipient;
+
 /** One send to be checked: who sends, to whom, and the kind of message. */
-export type Send = { readonly sender: SendParty; readonly recipient: SendParty; readonly kind: MessageKind };
+export type Send = { readonly sender: Sender; readonly recipient: Recipient; readonly kind: MessageKind };
 
 /**
  * What an allowed send relied on, for Delivery to record on the message: the
- * topology and its version, the membership the sender acted under and the
- * kind of grant used. Plain JSON. A reference to the membership's own event
- * joins it when memberships have events (package 13).
+ * topology and its version, who the sender acted as and the kind of grant
+ * used. A position acted under a membership, its team and role; a person
+ * acted under a person role, and is named by id. Plain JSON. A reference to
+ * the membership's own event joins it when memberships have events (package
+ * 13).
  */
-export type AuthorityStamp = {
-  readonly topology: TopologyName;
-  readonly topologyVersion: number;
-  readonly membership: RoleInTeam;
-  readonly grantKind: GrantKind;
-};
+export type AuthorityStamp =
+  | {
+      readonly actedAs: "position";
+      readonly topology: TopologyName;
+      readonly topologyVersion: number;
+      readonly membership: RoleInTeam;
+      readonly grantKind: GrantKind;
+    }
+  | {
+      readonly actedAs: "person";
+      readonly topology: TopologyName;
+      readonly topologyVersion: number;
+      readonly person: string;
+      readonly role: PersonRole;
+      readonly grantKind: GrantKind;
+    };
 
 /** Every refused send, whatever the reason: no grant of the kind needed reaches the recipient. */
 export type SendNotAuthorised = { readonly code: "send_not_authorised"; readonly grantKind: GrantKind };
 
 /**
- * Decide a send. It is allowed when any one of the sender's memberships holds
- * a grant of the kind the message needs whose scope reaches any one of the
- * recipient's memberships: a union, with no deny rules. When several of the
- * sender's memberships would do, the stamp names the first in its list. A
+ * Decide a send. It is allowed when any one of the sender's holdings (a
+ * position's memberships, a person's roles) holds a grant of the kind the
+ * message needs that reaches any one of the recipient's holdings: a union,
+ * with no deny rules. The grants are the recorded set and the built-in grants
+ * between people's roles and positions, read through one rule. When several
+ * holdings would do, the stamp names the first in the sender's list. A
  * recipient in another topology is refused, since bridges do not exist yet.
  *
- * Throws when the source is not the sender's topology at the version both
- * parties belong to: that is a caller passing the wrong grant set, or a
- * position left at an earlier version, which re-apply must never leave.
+ * Throws when the source is not the sender's topology, or a position party
+ * is not at the source's version: that is a caller passing the wrong grant
+ * set, or a position left at an earlier version, which re-apply must never
+ * leave. A person's roles are not versioned with the topology.
  */
 export function authoriseSend(source: AuthoritySource, send: Send): Result<AuthorityStamp, SendNotAuthorised> {
   const topology = source.document.topology;
   const { sender, recipient } = send;
-  if (sender.topology !== topology || sender.topologyVersion !== source.version) {
+  if (sender.topology !== topology || (sender.kind === "position" && sender.topologyVersion !== source.version)) {
+    const at = sender.kind === "position" ? `${sender.topology} version ${sender.topologyVersion}` : sender.topology;
     throw new Error(
-      `The authority check was given topology ${topology} version ${source.version} for a sender in ${sender.topology} version ${sender.topologyVersion}`,
+      `The authority check was given topology ${topology} version ${source.version} for a sender in ${at}`,
     );
   }
   const grantKind = grantKindFor(send.kind);
   const refused = err({ code: "send_not_authorised", grantKind });
   if (recipient.topology !== topology) return refused;
-  if (recipient.topologyVersion !== source.version) {
+  if (recipient.kind === "position" && recipient.topologyVersion !== source.version) {
     throw new Error(
       `The authority check was given topology ${topology} version ${source.version} for a recipient at version ${recipient.topologyVersion}`,
     );
   }
-  const membership = sender.memberships.find((held) =>
-    source.grants.some(
-      (grant) =>
-        grant.kind === grantKind &&
-        sameRoleInTeam(grant.holder, held) &&
-        recipient.memberships.some((target) => reaches(grant, target)),
+  const grants = entitlements(source.grants).filter((grant) => grant.kind === grantKind);
+  const targets = holdings(recipient);
+  const allowed = (holding: Holding): boolean =>
+    grants.some((grant) => grant.heldBy(holding) && targets.some((target) => grant.reaches(target)));
+  const topologyVersion = source.version;
+  switch (sender.kind) {
+    case "position": {
+      const membership = sender.memberships.find((each) => allowed({ kind: "membership", membership: each }));
+      if (membership === undefined) return refused;
+      const { role, team } = membership;
+      return ok({ actedAs: "position", topology, topologyVersion, membership: { role, team }, grantKind });
+    }
+    case "person": {
+      const role = sender.roles.find((each) => allowed({ kind: "person_role", role: each }));
+      if (role === undefined) return refused;
+      return ok({ actedAs: "person", topology, topologyVersion, person: sender.person, role, grantKind });
+    }
+    default:
+      return unreachable(sender);
+  }
+}
+
+/** What holds a grant and what a grant reaches: a role held in a team, or a role held by people. */
+type Holding =
+  | { readonly kind: "membership"; readonly membership: RoleInTeam }
+  | { readonly kind: "person_role"; readonly role: PersonRole };
+
+/** One grant, recorded or built in, as the check reads it: its kind, whom it is held by and whom it reaches. */
+interface Entitlement {
+  readonly kind: GrantKind;
+  readonly heldBy: (holding: Holding) => boolean;
+  readonly reaches: (target: Holding) => boolean;
+}
+
+/**
+ * Every grant of the topology: the recorded set, whose scopes the one reach
+ * rule reads, then the built-in grants of people's roles over every position
+ * and of every position over people's roles.
+ */
+function entitlements(grants: GrantSet): readonly Entitlement[] {
+  return [
+    ...grants.map(
+      (grant): Entitlement => ({
+        kind: grant.kind,
+        heldBy: (holding) => holding.kind === "membership" && sameRoleInTeam(grant.holder, holding.membership),
+        reaches: (target) => target.kind === "membership" && reaches(grant, target.membership),
+      }),
     ),
-  );
-  if (membership === undefined) return refused;
-  return ok({
-    topology,
-    topologyVersion: source.version,
-    membership: { role: membership.role, team: membership.team },
-    grantKind,
-  });
+    ...PEOPLE_OVER_POSITIONS.map(
+      ({ role, kind }): Entitlement => ({
+        kind,
+        heldBy: (holding) => holding.kind === "person_role" && holding.role === role,
+        reaches: (target) => target.kind === "membership",
+      }),
+    ),
+    ...POSITIONS_OVER_PEOPLE.map(
+      ({ role, kind }): Entitlement => ({
+        kind,
+        heldBy: (holding) => holding.kind === "membership",
+        reaches: (target) => target.kind === "person_role" && target.role === role,
+      }),
+    ),
+  ];
+}
+
+/** What a recipient holds, as grants see it. */
+function holdings(party: Recipient): readonly Holding[] {
+  switch (party.kind) {
+    case "position":
+      return party.memberships.map((membership) => ({ kind: "membership", membership }));
+    case "person_role":
+      return [{ kind: "person_role", role: party.role }];
+    default:
+      return unreachable(party);
+  }
 }
 
 /** The grant a message of each kind needs. Neither implies the other, as in the grant set. */

@@ -3,8 +3,9 @@ import { enrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.t
 import type { StoredEvent } from "../../src/event/event.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
 import { duration, instant } from "../../src/time/time.ts";
+import { topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
-import { command, made } from "../topology/topology-world.ts";
+import { command, firstOwnerBound, made } from "../topology/topology-world.ts";
 import {
   type EnrolmentCodeWorld,
   enrolmentCodeWorld,
@@ -27,10 +28,11 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 async function writtenByThisVersion(): Promise<StoredEvent> {
-  await world.given(topologyApplied(), positionCreated("position-1"));
+  await world.given(topologyApplied(), positionCreated("position-1"), firstOwnerBound("ada"));
   const issued = await world.issue(
     {
       commandId: command("issue"),
+      topology: made(topologyName("build")),
       position: made(positionId("position-1")),
       lifetime: made(duration(30 * 60_000)),
       issuedBy: { kind: "person", id: "ada" },
@@ -55,12 +57,12 @@ describe("the stored EnrolmentCodeRedeemed v1", () => {
   it("is what the code writes now, field for field but for its place in the log", async () => {
     const written = await writtenByThisVersion();
 
-    // A report-in now reads its position's applied topology, so the scenario
-    // that writes the event begins with one more event than when the fixture
-    // was written. Its sequence is the scenario's, not the code's: one more,
-    // and every other field exact.
+    // A report-in now reads its position's applied topology, and issuing the
+    // code needs an owner of it, so the scenario that writes the event begins
+    // with two more events than when the fixture was written. Its sequence is
+    // the scenario's, not the code's: two more, and every other field exact.
     const fixture = eventFixture(written);
-    expect(written.sequence).toBe(fixture.sequence + 1);
+    expect(written.sequence).toBe(fixture.sequence + 2);
     expect({ ...fixture, sequence: written.sequence }).toEqual(written);
   });
 

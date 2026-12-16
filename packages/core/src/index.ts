@@ -2,7 +2,12 @@ export {
   type AuthoritySource,
   type AuthorityStamp,
   authoriseSend,
+  type PersonParty,
+  type PersonRoleParty,
+  type PositionParty,
+  type Recipient,
   type Send,
+  type Sender,
   type SendNotAuthorised,
   type SendParty,
 } from "./authority/authority.ts";
@@ -24,6 +29,7 @@ export {
   type EnrolmentCodeState,
   type IssuedEnrolmentCode,
   type IssueEnrolmentCode,
+  type IssueRefusal,
   type Issuer,
   type RedeemEnrolmentCode,
   type RedeemError,
@@ -70,6 +76,11 @@ export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./jso
 export type { MessageKind } from "./message-kind/message-kind.ts";
 export { type EventBody, type Loaded, load, type ModelClass } from "./model/model.ts";
 export { type Notify, silentNotify } from "./notify/notify.ts";
+export {
+  PEOPLE_OVER_POSITIONS,
+  type PersonRoleGrant,
+  POSITIONS_OVER_PEOPLE,
+} from "./person-grants/person-grants.ts";
 export {
   type BindSession,
   type CreatePosition,

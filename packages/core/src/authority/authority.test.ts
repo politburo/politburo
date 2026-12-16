@@ -7,9 +7,20 @@ import { type Grant, grantSet, type RoleInTeam } from "../grant-set/grant-set.ts
 import type { JsonObject } from "../json/json.ts";
 import type { MessageKind } from "../message-kind/message-kind.ts";
 import { err, ok } from "../result/result.ts";
+import type { PersonRole } from "../role-bindings/role-bindings.ts";
 import { type NormalisedTopology, normaliseTopology } from "../topology-document/topology-document.ts";
 import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
-import { type AuthoritySource, type AuthorityStamp, authoriseSend, type Send, type SendParty } from "./authority.ts";
+import {
+  type AuthoritySource,
+  type AuthorityStamp,
+  authoriseSend,
+  type PersonParty,
+  type PersonRoleParty,
+  type PositionParty,
+  type Recipient,
+  type Send,
+  type Sender,
+} from "./authority.ts";
 
 // Given an applied topology's grant set, a sender, a recipient and a message
 // kind, when the send is checked, then the stamp it relied on or the refusal.
@@ -32,8 +43,31 @@ function member(role: string, team: string): RoleInTeam {
 function party(
   memberships: readonly RoleInTeam[],
   { topology = "build", version = 1 }: { readonly topology?: string; readonly version?: number } = {},
-): SendParty {
-  return { topology: made(topologyName(topology)), topologyVersion: version, memberships };
+): PositionParty {
+  return { kind: "position", topology: made(topologyName(topology)), topologyVersion: version, memberships };
+}
+
+/** A person who holds `roles` in a topology, "build" unless told otherwise. */
+function person(
+  roles: readonly PersonRole[],
+  { topology = "build", id = "ada" }: { readonly topology?: string; readonly id?: string } = {},
+): PersonParty {
+  return { kind: "person", topology: made(topologyName(topology)), person: id, roles };
+}
+
+/** The owners of a topology, "build" unless told otherwise, as a recipient. */
+function owners(topology = "build"): PersonRoleParty {
+  return { kind: "person_role", topology: made(topologyName(topology)), role: "owner" };
+}
+
+/** The stamp of a send by `id` as an owner of "build" at version 1. */
+function asOwner(grantKind: "direct" | "message", id = "ada") {
+  return ok({ actedAs: "person", topology: "build", topologyVersion: 1, person: id, role: "owner", grantKind });
+}
+
+/** The stamp of a send by a position under `membership` in "build" at version 1. */
+function asPosition(membership: RoleInTeam, grantKind: "direct" | "message") {
+  return ok({ actedAs: "position", topology: "build", topologyVersion: 1, membership, grantKind });
 }
 
 /** A send between two single memberships of the topology "build" at version 1. */
@@ -73,7 +107,13 @@ describe("a send", () => {
         kind: "direct",
       }),
     ).toEqual(
-      ok({ topology: "build", topologyVersion: 3, membership: { role: "lead", team: "a" }, grantKind: "direct" }),
+      ok({
+        actedAs: "position",
+        topology: "build",
+        topologyVersion: 3,
+        membership: { role: "lead", team: "a" },
+        grantKind: "direct",
+      }),
     );
   });
 
@@ -85,7 +125,7 @@ describe("a send", () => {
 
     expect(authoriseSend(source, send({ from: lead, to: worker, kind: "direct" }))).toEqual(refused("direct"));
     expect(authoriseSend(source, send({ from: lead, to: worker, kind: "inform" }))).toEqual(
-      ok({ topology: "build", topologyVersion: 1, membership: lead, grantKind: "message" }),
+      ok({ actedAs: "position", topology: "build", topologyVersion: 1, membership: lead, grantKind: "message" }),
     );
   });
 
@@ -97,7 +137,7 @@ describe("a send", () => {
 
     expect(authoriseSend(source, send({ from: lead, to: worker, kind: "inform" }))).toEqual(refused("message"));
     expect(authoriseSend(source, send({ from: lead, to: worker, kind: "direct" }))).toEqual(
-      ok({ topology: "build", topologyVersion: 1, membership: lead, grantKind: "direct" }),
+      ok({ actedAs: "position", topology: "build", topologyVersion: 1, membership: lead, grantKind: "direct" }),
     );
   });
 
@@ -148,7 +188,7 @@ describe("a send", () => {
     const lead = member("lead", "a");
 
     expect(authoriseSend(source, send({ from: lead, to: lead, kind: "direct" }))).toEqual(
-      ok({ topology: "build", topologyVersion: 1, membership: lead, grantKind: "direct" }),
+      ok({ actedAs: "position", topology: "build", topologyVersion: 1, membership: lead, grantKind: "direct" }),
     );
   });
 
@@ -164,7 +204,7 @@ describe("a send", () => {
     const unreached: Send = { ...reached, recipient: party([member("worker", "a"), member("worker", "a/b")]) };
 
     expect(authoriseSend(source, reached)).toEqual(
-      ok({ topology: "build", topologyVersion: 1, membership: worker, grantKind: "message" }),
+      ok({ actedAs: "position", topology: "build", topologyVersion: 1, membership: worker, grantKind: "message" }),
     );
     expect(authoriseSend(source, unreached)).toEqual(refused("message"));
   });
@@ -176,15 +216,15 @@ describe("a send", () => {
     const recipient = party([member("worker", "a/b")]);
 
     expect(authoriseSend(source, { sender: party([worker, lead]), recipient, kind: "direct" })).toEqual(
-      ok({ topology: "build", topologyVersion: 1, membership: lead, grantKind: "direct" }),
+      ok({ actedAs: "position", topology: "build", topologyVersion: 1, membership: lead, grantKind: "direct" }),
     );
     // a's worker and lead both message a's lead: the first in the list is named.
     const both = party([member("lead", "a")]);
     expect(authoriseSend(source, { sender: party([worker, lead]), recipient: both, kind: "inform" })).toEqual(
-      ok({ topology: "build", topologyVersion: 1, membership: worker, grantKind: "message" }),
+      ok({ actedAs: "position", topology: "build", topologyVersion: 1, membership: worker, grantKind: "message" }),
     );
     expect(authoriseSend(source, { sender: party([lead, worker]), recipient: both, kind: "inform" })).toEqual(
-      ok({ topology: "build", topologyVersion: 1, membership: lead, grantKind: "message" }),
+      ok({ actedAs: "position", topology: "build", topologyVersion: 1, membership: lead, grantKind: "message" }),
     );
   });
 
@@ -309,7 +349,7 @@ describe("the design's authority example", () => {
     const grantKind = kindOf(kind);
 
     expect(authoriseSend(source, send({ from: sender, to: recipient, kind }))).toEqual(
-      ok({ topology: "build", topologyVersion: 1, membership: sender, grantKind }),
+      ok({ actedAs: "position", topology: "build", topologyVersion: 1, membership: sender, grantKind }),
     );
     const removed = without(source, (grant) => grant.kind === grantKind && grant.holder.role === sender.role);
     expect(removed.grants).toHaveLength(source.grants.length - 1);
@@ -335,6 +375,130 @@ describe("the design's authority example", () => {
     expect(authoriseSend(source, send({ from: worker, to: worker, kind: "direct" }))).toEqual(refused("direct"));
     expect(authoriseSend(source, send({ from: worker, to: lead, kind: "inform" }))).toEqual(refused("message"));
     expect(authoriseSend(source, send({ from: supervisor, to: lead, kind: "direct" }))).toEqual(refused("direct"));
+  });
+});
+
+describe("a send from a person", () => {
+  // a holds a lead and two workers, and a/b below it holds a worker.
+  const teams = {
+    a: { lead: { role: "lead" }, w: { role: "worker", count: 2 }, teams: { b: { w: { role: "worker" } } } },
+  };
+  const memberships = [member("lead", "a"), member("worker", "a"), member("worker", "a/b")];
+
+  it("is allowed from an owner to every position of the topology, of either kind, with a stamp naming the person and the role", () => {
+    const source = applied(teams);
+
+    for (const target of memberships) {
+      expect(authoriseSend(source, { sender: person(["owner"]), recipient: party([target]), kind: "direct" })).toEqual(
+        asOwner("direct"),
+      );
+      expect(authoriseSend(source, { sender: person(["owner"]), recipient: party([target]), kind: "inform" })).toEqual(
+        asOwner("message"),
+      );
+    }
+  });
+
+  it("is allowed from an owner by a grant built in, not recorded: an empty grant set allows it too", () => {
+    const source = without(applied(teams), () => true);
+
+    expect(source.grants).toEqual([]);
+    expect(
+      authoriseSend(source, {
+        sender: person(["owner"], { id: "bo" }),
+        recipient: party([member("worker", "a/b")]),
+        kind: "direct",
+      }),
+    ).toEqual(asOwner("direct", "bo"));
+  });
+
+  it("is refused from a person holding no role, of either kind, to any recipient", () => {
+    const source = applied(teams);
+
+    for (const recipient of [...memberships.map((each) => party([each])), owners()]) {
+      expect(authoriseSend(source, { sender: person([]), recipient, kind: "direct" })).toEqual(refused("direct"));
+      expect(authoriseSend(source, { sender: person([]), recipient, kind: "inform" })).toEqual(refused("message"));
+    }
+  });
+
+  it("is refused from an owner to a position of another topology", () => {
+    const source = applied(teams);
+
+    expect(
+      authoriseSend(source, {
+        sender: person(["owner"]),
+        recipient: party([member("worker", "a")], { topology: "prod" }),
+        kind: "direct",
+      }),
+    ).toEqual(refused("direct"));
+  });
+
+  it("is refused to the owners, from an owner too: no grant reaches people from a person", () => {
+    const source = applied(teams);
+
+    expect(authoriseSend(source, { sender: person(["owner"]), recipient: owners(), kind: "inform" })).toEqual(
+      refused("message"),
+    );
+    expect(authoriseSend(source, { sender: person(["owner"]), recipient: owners(), kind: "direct" })).toEqual(
+      refused("direct"),
+    );
+  });
+
+  it("throws when the grant set is not of the topology the person's roles were read from", () => {
+    const source = applied(teams);
+
+    expect(() =>
+      authoriseSend(source, {
+        sender: person(["owner"], { topology: "prod" }),
+        recipient: party([member("worker", "a")]),
+        kind: "direct",
+      }),
+    ).toThrow("for a sender in prod");
+  });
+});
+
+describe("a send to people", () => {
+  const teams = {
+    a: { lead: { role: "lead" }, w: { role: "worker", count: 2 }, teams: { b: { w: { role: "worker" } } } },
+  };
+  const memberships = [member("lead", "a"), member("worker", "a"), member("worker", "a/b")];
+
+  it("is allowed from every position to its topology's owners as an inform, with the position's stamp", () => {
+    const source = applied(teams);
+
+    for (const sender of memberships) {
+      expect(authoriseSend(source, { sender: party([sender]), recipient: owners(), kind: "inform" })).toEqual(
+        asPosition(sender, "message"),
+      );
+    }
+  });
+
+  it("is refused from every position to the owners as a directive: no position directs a person", () => {
+    const source = applied(teams);
+
+    for (const sender of memberships) {
+      expect(authoriseSend(source, { sender: party([sender]), recipient: owners(), kind: "direct" })).toEqual(
+        refused("direct"),
+      );
+    }
+  });
+
+  it("is allowed to the owners by a grant built in, not recorded: an empty grant set allows it too", () => {
+    const source = without(applied(teams), () => true);
+
+    expect(
+      authoriseSend(source, { sender: party([member("worker", "a/b")]), recipient: owners(), kind: "inform" }),
+    ).toEqual(asPosition(member("worker", "a/b"), "message"));
+  });
+
+  it("is refused to the owners of another topology, and from a position with no membership", () => {
+    const source = applied(teams);
+
+    expect(
+      authoriseSend(source, { sender: party([member("lead", "a")]), recipient: owners("prod"), kind: "inform" }),
+    ).toEqual(refused("message"));
+    expect(authoriseSend(source, { sender: party([]), recipient: owners(), kind: "inform" })).toEqual(
+      refused("message"),
+    );
   });
 });
 
@@ -366,23 +530,51 @@ describe("the check and the charter, over any valid topology", () => {
             expect(inform.ok).toBe(names(charterOf(a).mayMessage, b));
             // B's charter names among those who only message it a sender that may inform it and not direct it.
             expect(inform.ok && !direct.ok).toBe(names(charterOf(b).messagedOnlyBy, a));
-            if (direct.ok) expect(direct.value.membership).toEqual(a);
-            if (inform.ok) expect(inform.value.membership).toEqual(a);
+            if (direct.ok) expect(direct.value).toEqual(asPosition(a, "direct").value);
+            if (inform.ok) expect(inform.value).toEqual(asPosition(a, "message").value);
           }
+          // Between the position and the owners, each way, against the charter's lists of people.
+          const charter = charterOf(a);
+          const ownerDirects = authoriseSend(source, {
+            sender: person(["owner"]),
+            recipient: party([a]),
+            kind: "direct",
+          });
+          const ownerInforms = authoriseSend(source, {
+            sender: person(["owner"]),
+            recipient: party([a]),
+            kind: "inform",
+          });
+          const directsOwners = authoriseSend(source, { sender: party([a]), recipient: owners(), kind: "direct" });
+          const informsOwners = authoriseSend(source, { sender: party([a]), recipient: owners(), kind: "inform" });
+
+          expect(ownerDirects.ok).toBe(charter.directedByPeople.includes("owner"));
+          expect(ownerInforms.ok && !ownerDirects.ok).toBe(charter.messagedOnlyByPeople.includes("owner"));
+          expect(directsOwners.ok).toBe(charter.mayDirectPeople.includes("owner"));
+          expect(informsOwners.ok).toBe(charter.mayMessagePeople.includes("owner"));
         }
       }),
     );
   }, 30_000);
 
-  it("allow a send between lists of memberships exactly when some pair of them is allowed, and name the first sender membership that is", () => {
+  it("allow a send between lists exactly when some pair of them is allowed, and name the first sender holding that is, for positions and people alike", () => {
     fc.assert(
       fc.property(
         trees,
         roles,
-        fc.array(fc.nat(), { maxLength: 4 }),
-        fc.array(fc.nat(), { maxLength: 4 }),
+        fc.oneof(
+          fc.record({ kind: fc.constant("position"), picks: fc.array(fc.nat(), { maxLength: 4 }) }),
+          fc.record({
+            kind: fc.constant("person"),
+            roles: fc.array(fc.constant<PersonRole>("owner"), { maxLength: 4 }),
+          }),
+        ),
+        fc.oneof(
+          fc.record({ kind: fc.constant("position"), picks: fc.array(fc.nat(), { maxLength: 4 }) }),
+          fc.record({ kind: fc.constant("person_role") }),
+        ),
         fc.constantFrom<MessageKind>("direct", "inform"),
-        (teams, declared, senderPicks, recipientPicks, kind) => {
+        (teams, declared, from, to, kind) => {
           const document = made(normaliseTopology({ topology: "build", teams: asFile(teams), roles: declared }));
           const source = { version: 1, document, grants: grantSet(document) };
           const held = heldRoles(document);
@@ -391,24 +583,23 @@ describe("the check and the charter, over any valid topology", () => {
               const each = held[at % held.length];
               return each === undefined ? [] : [each];
             });
-          const senders = pick(senderPicks);
-          const recipients = pick(recipientPicks);
+          const sender: Sender = from.kind === "position" ? party(pick(from.picks)) : person(from.roles);
+          const recipients: readonly Recipient[] =
+            to.kind === "position" ? pick(to.picks).map((each) => party([each])) : [owners()];
+          const recipient: Recipient = to.kind === "position" ? party(pick(to.picks)) : owners();
+          const grantKind = kind === "direct" ? "direct" : "message";
+          const reachesOne = (one: Sender): boolean =>
+            recipients.some((each) => authoriseSend(source, { sender: one, recipient: each, kind }).ok);
 
-          const result = authoriseSend(source, { sender: party(senders), recipient: party(recipients), kind });
+          const result = authoriseSend(source, { sender, recipient, kind });
 
-          const first = senders.find((a) =>
-            recipients.some((b) => authoriseSend(source, send({ from: a, to: b, kind })).ok),
-          );
-          expect(result).toEqual(
-            first === undefined
-              ? refused(kind === "direct" ? "direct" : "message")
-              : ok({
-                  topology: "build",
-                  topologyVersion: 1,
-                  membership: first,
-                  grantKind: kind === "direct" ? "direct" : "message",
-                }),
-          );
+          if (sender.kind === "position") {
+            const first = sender.memberships.find((a) => reachesOne(party([a])));
+            expect(result).toEqual(first === undefined ? refused(grantKind) : asPosition(first, grantKind));
+          } else {
+            const first = sender.roles.find((role) => reachesOne(person([role])));
+            expect(result).toEqual(first === undefined ? refused(grantKind) : asOwner(grantKind));
+          }
         },
       ),
     );

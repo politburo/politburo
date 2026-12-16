@@ -7,10 +7,11 @@ import {
   topologyApplied,
 } from "../../test-support/enrolment-code/enrolment-code-world.ts";
 import { FakeSecrets } from "../../test-support/fake-secrets.ts";
-import { command, made, noNewIds } from "../../test-support/topology/topology-world.ts";
+import { command, firstOwnerBound, made, noNewIds } from "../../test-support/topology/topology-world.ts";
 import { CREDENTIAL_KEY_NAME, CredentialKey } from "../credential/credential.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { instant } from "../time/time.ts";
+import { topologyName } from "../topology-document/topology-names.ts";
 import { sessionTokenSubject } from "./session-token.ts";
 
 // Given a position and the report-ins that bound it, when a session token is
@@ -20,7 +21,12 @@ import { sessionTokenSubject } from "./session-token.ts";
 let world: EnrolmentCodeWorld;
 beforeEach(async () => {
   world = enrolmentCodeWorld();
-  await world.given(topologyApplied(), positionCreated("position-1"), positionCreated("position-2"));
+  await world.given(
+    topologyApplied(),
+    positionCreated("position-1"),
+    positionCreated("position-2"),
+    firstOwnerBound("ada"),
+  );
 });
 afterEach(() => world.dispose());
 
@@ -31,6 +37,7 @@ async function boundToken(name: string, position = "position-1"): Promise<string
   const issued = await world.issue(
     {
       commandId: command(`issue-${name}`),
+      topology: made(topologyName("build")),
       position: made(positionId(position)),
       issuedBy: { kind: "person", id: "ada" },
     },

@@ -3,13 +3,15 @@ import { type EnrolmentCodeId, enrolmentCodeId } from "../enrolment-code-id/enro
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
-import type { Caller } from "../identity/identity.ts";
+import { type Caller, isPersonId } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import type { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
+import type { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { Secret } from "../secret/secret.ts";
 import { addDuration, type Duration, duration, type Instant, instant } from "../time/time.ts";
+import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // A single-use code that lets a session report in to one position. It has a
@@ -20,7 +22,7 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // it is redeemed, not an event. Redeeming it is the control plane's decision,
 // recorded once: a code is used up by its first report-in.
 
-/** Who issued a code: a person the host identified. Who may is for the authority check and the operations layer. */
+/** Who issued a code: a person the host identified, who must be an owner of the position's topology. */
 export type Issuer = Extract<Caller, { readonly kind: "person" }>;
 
 export type EnrolmentCodeIssuedPayload = {
@@ -82,14 +84,28 @@ export type EnrolmentCodeState =
   | ({ readonly status: "redeemed" } & EnrolmentCodeIssuedPayload);
 
 export type EnrolmentCodeError =
-  /** The position named was never created. */
+  /** The person issuing is not an owner of the topology the command names. */
+  | { readonly code: "enrolment_code_not_owner" }
+  /** The position named was never created, or is not a position of the topology the command names. */
   | { readonly code: "position_unknown" }
   /** The lifetime asked for is outside {@link ENROLMENT_CODE_LIFETIME_MIN} to {@link ENROLMENT_CODE_LIFETIME_MAX}. */
   | { readonly code: "enrolment_code_lifetime_out_of_range" };
 
-export const enrolmentCodeError: z.ZodType<EnrolmentCodeError> = z.discriminatedUnion("code", [
-  z.strictObject({ code: z.literal("position_unknown") }),
-  z.strictObject({ code: z.literal("enrolment_code_lifetime_out_of_range") }),
+/**
+ * A refusal to issue as the code decides and stores it: the error, with the
+ * id of the person who asked. The id is not secret, and lets a retry of the
+ * command be checked against the issuer it carries, as a code issued is
+ * through its event's issuer, so a refusal judged for one person is never
+ * given to another.
+ */
+export type IssueRefusal = EnrolmentCodeError & { readonly issuer: string };
+
+const refusedIssuer = z.string().refine(isPersonId, "not a person's id");
+
+export const issueRefusal: z.ZodType<IssueRefusal> = z.discriminatedUnion("code", [
+  z.strictObject({ code: z.literal("enrolment_code_not_owner"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("position_unknown"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("enrolment_code_lifetime_out_of_range"), issuer: refusedIssuer }),
 ]);
 
 /**
@@ -142,11 +158,15 @@ export const ENROLMENT_CODE_LIFETIME_MIN: Duration = minutes(1);
 export const ENROLMENT_CODE_LIFETIME_MAX: Duration = minutes(7 * 24 * 60);
 
 /**
- * Issue a single-use code for `position`, lasting `lifetime` from the call's
- * time, or {@link ENROLMENT_CODE_LIFETIME_DEFAULT} when absent. The code's
- * text is returned once, by `issueEnrolmentCode`, and again on a retry.
+ * Issue a single-use code for `position`, a position of `topology`, lasting
+ * `lifetime` from the call's time, or {@link ENROLMENT_CODE_LIFETIME_DEFAULT}
+ * when absent. The code's text is returned once, by `issueEnrolmentCode`, and
+ * again on a retry. The command names the topology so the handler can declare
+ * the stream of its role bindings before anything is loaded: only an owner
+ * of the topology may issue a code for one of its positions.
  */
 export type IssueEnrolmentCode = Command & {
+  readonly topology: TopologyName;
   readonly position: PositionId;
   readonly lifetime?: Duration;
   readonly issuedBy: Issuer;
@@ -183,8 +203,20 @@ export class EnrolmentCode {
     return events.reduce((code, event) => code.#evolve(event), new EnrolmentCode({ status: "absent" }));
   }
 
-  /** Issue this code for the position the command names, which `position` is, loaded from its stream. */
-  issue(command: IssueEnrolmentCodeAs, position: Position, context: CallContext): Decision<EnrolmentCodeError> {
+  /**
+   * Issue this code for the position the command names, which `position` is,
+   * loaded from its stream, with `bindings`, the role bindings of the topology
+   * the command names. The issuer is judged first: one who is not an owner of
+   * that topology is `enrolment_code_not_owner`, and learns nothing of the
+   * position. An owner is told `position_unknown` for a position never
+   * created and for one of another topology alike, so an owner of one
+   * topology learns nothing of another's positions.
+   */
+  issue(
+    command: IssueEnrolmentCodeAs,
+    { position, bindings }: { readonly position: Position; readonly bindings: RoleBindings },
+    context: CallContext,
+  ): Decision<IssueRefusal> {
     switch (this.state.status) {
       case "absent":
         break;
@@ -195,19 +227,22 @@ export class EnrolmentCode {
       default:
         return unreachable(this.state);
     }
+    const issuer = command.issuedBy.id;
+    if (!bindings.holds(issuer, "owner")) return err({ code: "enrolment_code_not_owner", issuer });
     switch (position.state.status) {
       case "absent":
-        return err({ code: "position_unknown" });
+        return err({ code: "position_unknown", issuer });
       case "created":
       case "bound":
         // A bound position takes a code too: its redemption replaces the session.
+        if (position.state.topology !== command.topology) return err({ code: "position_unknown", issuer });
         break;
       default:
         return unreachable(position.state);
     }
     const lifetime = command.lifetime ?? ENROLMENT_CODE_LIFETIME_DEFAULT;
     if (lifetime < ENROLMENT_CODE_LIFETIME_MIN || lifetime > ENROLMENT_CODE_LIFETIME_MAX) {
-      return err({ code: "enrolment_code_lifetime_out_of_range" });
+      return err({ code: "enrolment_code_lifetime_out_of_range", issuer });
     }
     const payload: EnrolmentCodeIssuedPayload = {
       position: command.position,
