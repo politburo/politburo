@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { asFile, roles, trees } from "../../test-support/topology/arbitrary-topology.ts";
+import { made } from "../../test-support/topology/topology-world.ts";
 import type { JsonArray } from "../json/json.ts";
 import { parsePlainJson } from "../json/plain-json.ts";
 import {
@@ -8,7 +9,8 @@ import {
   normaliseTopology,
   storedNormalisedTopology,
 } from "../topology-document/topology-document.ts";
-import { type GrantSet, grantSet, storedGrantSet } from "./grant-set.ts";
+import { parseTeamPath, roleName } from "../topology-document/topology-names.ts";
+import { type Grant, type GrantSet, grantSet, reaches, sameRoleInTeam, storedGrantSet } from "./grant-set.ts";
 
 // Given a topology file, when it is normalised and its grant set worked out,
 // then the grants an apply would record.
@@ -247,6 +249,39 @@ describe("a grant set", () => {
     const topology = normalised({ topology: "build", teams: { a: { w: { role: "worker" } } } });
 
     expect(() => grantSet({ ...topology, roles: [] })).toThrow("does not define: worker");
+  });
+});
+
+describe("whether a grant reaches a role in a team", () => {
+  const at = (role: string, team: string) => ({ role: made(roleName(role)), team: made(parseTeamPath(team)) });
+  const grant = (teams: readonly string[], roles?: readonly string[]): Grant => ({
+    kind: "message",
+    holder: at("h", "a"),
+    scope: {
+      teams: teams.map((team) => made(parseTeamPath(team))),
+      ...(roles === undefined ? {} : { roles: roles.map((role) => made(roleName(role))) }),
+    },
+  });
+
+  it("reaches every role in a team its scope names, when the scope names no roles", () => {
+    expect(reaches(grant(["a", "a/b"]), at("worker", "a/b"))).toBe(true);
+    expect(reaches(grant(["a", "a/b"]), at("lead", "a"))).toBe(true);
+  });
+
+  it("reaches no role in a team its scope leaves out, whatever the roles", () => {
+    expect(reaches(grant(["a"]), at("worker", "a/b"))).toBe(false);
+    expect(reaches(grant(["a"], ["worker"]), at("worker", "a/b"))).toBe(false);
+  });
+
+  it("reaches only the roles its scope names, in the teams it names", () => {
+    expect(reaches(grant(["a"], ["lead", "worker"]), at("worker", "a"))).toBe(true);
+    expect(reaches(grant(["a"], ["lead"]), at("worker", "a"))).toBe(false);
+  });
+
+  it("holds a role in a team the same as another only when both the role and the team match", () => {
+    expect(sameRoleInTeam(at("lead", "a"), at("lead", "a"))).toBe(true);
+    expect(sameRoleInTeam(at("lead", "a"), at("lead", "a/b"))).toBe(false);
+    expect(sameRoleInTeam(at("lead", "a"), at("worker", "a"))).toBe(false);
   });
 });
 

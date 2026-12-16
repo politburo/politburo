@@ -1,4 +1,4 @@
-import type { Grant, GrantSet } from "../grant-set/grant-set.ts";
+import { type GrantSet, type RoleInTeam, reaches, sameRoleInTeam } from "../grant-set/grant-set.ts";
 import { compareText, distinct, type NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import type { GrantKind } from "../topology-document/topology-roles.ts";
@@ -9,9 +9,6 @@ import type { GrantKind } from "../topology-document/topology-roles.ts";
 // what a session is told and what the control plane enforces cannot drift.
 // It is not stored: report-in builds it again from the applied topology, and
 // the binding records only its version.
-
-/** A role as held in one team: whom a charter names. Never a position, as in the grant set. */
-export type RoleInTeam = { readonly role: RoleName; readonly team: TeamPath };
 
 /** What a charter is built from: an applied version of a topology, with the grant set it recorded. */
 export type CharterSource = {
@@ -59,7 +56,7 @@ export function buildCharter(source: CharterSource, membership: RoleInTeam): Cha
       source.grants.filter((grant) => grant.kind === kind && reaches(grant, membership)).map(({ holder }) => holder),
     );
   const reached = (kind: GrantKind): readonly RoleInTeam[] => {
-    const own = source.grants.filter((grant) => grant.kind === kind && same(grant.holder, membership));
+    const own = source.grants.filter((grant) => grant.kind === kind && sameRoleInTeam(grant.holder, membership));
     return held.filter((target) => own.some((grant) => reaches(grant, target)));
   };
   const directedBy = holders("direct");
@@ -69,22 +66,14 @@ export function buildCharter(source: CharterSource, membership: RoleInTeam): Cha
     team: membership.team,
     role: membership.role,
     directedBy,
-    messagedOnlyBy: holders("message").filter((holder) => !directedBy.some((director) => same(director, holder))),
+    messagedOnlyBy: holders("message").filter(
+      (holder) => !directedBy.some((director) => sameRoleInTeam(director, holder)),
+    ),
     mayDirect: reached("direct"),
     mayMessage: reached("message"),
     mayReadThreadsOf: reached("read_threads"),
   };
   return { ...data, text: charterText(data) };
-}
-
-/** Whether a grant's scope reaches a role in a team: the team is in it, and the role too when the scope names roles. */
-function reaches(grant: Grant, target: RoleInTeam): boolean {
-  const { teams, roles } = grant.scope;
-  return teams.includes(target.team) && (roles === undefined || roles.includes(target.role));
-}
-
-function same(a: RoleInTeam, b: RoleInTeam): boolean {
-  return a.team === b.team && a.role === b.role;
 }
 
 function compareRolesInTeams(a: RoleInTeam, b: RoleInTeam): number {
@@ -106,7 +95,7 @@ function charterText(charter: Omit<Charter, "text">): string {
       ? "none"
       : list
           .map((each) =>
-            same(each, charter)
+            sameRoleInTeam(each, charter)
               ? `${each.role} in ${each.team} (your own role and team)`
               : `${each.role} in ${each.team}`,
           )

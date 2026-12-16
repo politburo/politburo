@@ -1,5 +1,13 @@
+export {
+  type AuthoritySource,
+  type AuthorityStamp,
+  authoriseSend,
+  type Send,
+  type SendNotAuthorised,
+  type SendParty,
+} from "./authority/authority.ts";
 export type { Brand } from "./brand/brand.ts";
-export { buildCharter, type Charter, type CharterSource, type RoleInTeam } from "./charter/charter.ts";
+export { buildCharter, type Charter, type CharterSource } from "./charter/charter.ts";
 export { CREDENTIAL_KEY_MIN_BYTES, CREDENTIAL_KEY_NAME } from "./credential/credential.ts";
 export {
   ENROLMENT_CODE_LIFETIME_DEFAULT,
@@ -43,6 +51,7 @@ export {
   type GrantSet,
   grantSet,
   type ResolvedScope,
+  type RoleInTeam,
 } from "./grant-set/grant-set.ts";
 export type { CallContext } from "./handler/call-context.ts";
 export {
@@ -58,6 +67,7 @@ export { ID_MAX_LENGTH, type Id, type IdConstructor, type IdError, idConstructor
 export type { Caller, Identity } from "./identity/identity.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
+export type { MessageKind } from "./message-kind/message-kind.ts";
 export { type EventBody, type Loaded, load, type ModelClass } from "./model/model.ts";
 export { type Notify, silentNotify } from "./notify/notify.ts";
 export {

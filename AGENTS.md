@@ -160,7 +160,7 @@ Events are permanent, so these rules matter more than the rest.
 - **Every projector has two tests.** The same events in two arrival orders give the same answer, and so does a rebuild after the projected tables are deleted.
 - **No `.only`, and a skipped test states its reason.**
 - **Vitest's `toEqual` ignores `#private` fields,** so two instances of a class that keeps its state in one compare equal whatever they hold. A model keeps its state in a public `readonly state` field, which tests compare.
-- **A property-based test uses `fast-check`.** Check that a property can fail: break the code it covers and see a counterexample. One that goes through the harness makes a call per step for each of a hundred runs, which passes in two seconds locally and timed out at Vitest's five-second default on CI: give it its own timeout.
+- **A property-based test uses `fast-check`.** Check that a property can fail: break the code it covers and see a counterexample. A break that survives may only be rare in what the generators make: the authority check's list property missed a stamp naming the last allowed membership instead of the first until its lists could hold four entries. Break each branch the property claims to cover, and widen the generator before deciding the property cannot see it. One that goes through the harness makes a call per step for each of a hundred runs, which passes in two seconds locally and timed out at Vitest's five-second default on CI: give it its own timeout.
 
 ## How work is done
 

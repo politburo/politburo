@@ -1,4 +1,6 @@
 import fc from "fast-check";
+import type { RoleInTeam } from "../../src/grant-set/grant-set.ts";
+import type { NormalisedTopology } from "../../src/topology-document/topology-document.ts";
 
 // A random tree of teams holding positions in a few roles, and random grants
 // for those roles, as a topology file states them. Team names start with "t"
@@ -58,4 +60,11 @@ export function asFile(teams: TeamTrees): Record<string, unknown> {
       tree.teams === undefined ? { ...tree.positions } : { ...tree.positions, teams: asFile(tree.teams) },
     ]),
   );
+}
+
+/** Every role held in a team by a topology's positions, once each, in the order of the first position holding it. */
+export function heldRoles(document: NormalisedTopology): readonly RoleInTeam[] {
+  const held = new Map<string, RoleInTeam>();
+  for (const { role, team } of document.positions) held.set(`${role} in ${team}`, { role, team });
+  return [...held.values()];
 }

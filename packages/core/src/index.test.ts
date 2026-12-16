@@ -21,6 +21,7 @@ const VALUES = [
   "appendEvents",
   "applyTopology",
   "authenticateSessionToken",
+  "authoriseSend",
   "buildCharter",
   "checkEnrolmentCode",
   "commandId",
