@@ -119,8 +119,9 @@ const handOverHandler: Handler<HandOverDelivery, HandOverError> = {
  * and hands each over again.
  *
  * A later session that binds the position while a receive is handing over
- * stops it: the handovers already recorded stand, since each claims only
- * that something asked, and the receive is refused as
+ * stops it at the next handover: the receive returns the notices of the
+ * deliveries handed over before it, with the cursor after the last, as their
+ * handovers record. Refused at the first, it is refused as
  * `mailbox_session_not_current`.
  */
 export async function receiveMail(
@@ -138,20 +139,21 @@ export async function receiveMail(
   });
   if (!page.ok) return page;
   // One after another: each handover is a command, and a later one must not start before an earlier commits.
-  for (const entry of page.value.entries) {
-    const handed = await handOver(host, { request, delivery: entry.delivery, route: "receive", context });
+  const notices: MailNotice[] = [];
+  for (const { delivery, message, cursor } of page.value.entries) {
+    const handed = await handOver(host, { request, delivery, route: "receive", context });
     if (!handed.ok) {
       // The inbox listed the delivery in this caller's mailbox, so only the caller can be refused.
       if (handed.error.code === "delivery_unknown") {
-        throw new Error(`Delivery ${entry.delivery} is in the inbox of a caller its delivery does not name`);
+        throw new Error(`Delivery ${delivery} is in the inbox of a caller its delivery does not name`);
       }
-      return err(handed.error);
+      // A later session holds the position now. What was handed over is returned, as its handovers record.
+      if (notices.length === 0) return err(handed.error);
+      break;
     }
+    notices.push({ delivery, message, cursor });
   }
-  return ok({
-    notices: page.value.entries.map(({ delivery, message, cursor }) => ({ delivery, message, cursor })),
-    next: page.value.next,
-  });
+  return ok({ notices, next: notices.at(-1)?.cursor ?? page.value.next });
 }
 
 /**

@@ -81,9 +81,7 @@ export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
         return;
       case "DeliveryHandedOver":
         // Only from created: a later handover leaves the state, and so will one after an ack.
-        await tx.exec("UPDATE inbox SET state = 'handed_over' WHERE delivery_id = ? AND state = 'created'", [
-          event.stream.id,
-        ]);
+        await updateState(tx, { delivery: event.stream.id, from: "created", to: "handed_over" });
         return;
       default:
         return unreachable(event);
@@ -183,6 +181,19 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
   );
 }
 
+async function updateState(
+  tx: StorageTransaction,
+  change: { readonly delivery: string; readonly from: InboxState; readonly to: InboxState },
+): Promise<void> {
+  // Through the reader's parser first, as a row inserted is, so no state is written that could not be read.
+  storedState.parse(change.to);
+  await tx.exec("UPDATE inbox SET state = ? WHERE delivery_id = ? AND state = ?", [
+    change.to,
+    change.delivery,
+    change.from,
+  ]);
+}
+
 function branded<T>(make: (text: string) => Result<T, { readonly code: string }>): z.ZodType<T, string> {
   return z.string().transform((input, context) => {
     const made = make(input);
@@ -192,8 +203,11 @@ function branded<T>(make: (text: string) => Result<T, { readonly code: string }>
   });
 }
 
+// A Record, so the compiler refuses it when a state is missing.
+const INBOX_STATES: Readonly<Record<InboxState, InboxState>> = { created: "created", handed_over: "handed_over" };
+
 // A text column, not a CHECK constraint, so a later state needs no new schema step.
-const storedState: z.ZodType<InboxState> = z.enum(["created", "handed_over"]);
+const storedState: z.ZodType<InboxState> = z.enum(INBOX_STATES);
 
 const inboxRow = z.object({
   sequence: z.int().min(1),

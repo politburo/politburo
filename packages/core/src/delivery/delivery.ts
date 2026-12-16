@@ -76,6 +76,13 @@ export type DeliveryHandedOverPayload = {
 export type DeliveryHandedOver = NewEvent<"DeliveryHandedOver", 1, DeliveryHandedOverPayload>;
 export type DeliveryEvent = DeliveryCreated | DeliveryHandedOver;
 
+// A Record, so the compiler refuses it when a route is missing.
+const HANDOVER_ROUTES: Readonly<Record<HandoverRoute, HandoverRoute>> = {
+  receive: "receive",
+  fetch: "fetch",
+  report_in: "report_in",
+};
+
 const deliveryEvents = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("DeliveryCreated"),
@@ -99,7 +106,7 @@ const deliveryEvents = z.discriminatedUnion("type", [
     type: z.literal("DeliveryHandedOver"),
     v: z.literal(1),
     payload: z.strictObject({
-      route: z.enum(["receive", "fetch", "report_in"]),
+      route: z.enum(HANDOVER_ROUTES),
       generation: z.int().min(1).exactOptional(),
     }),
   }),

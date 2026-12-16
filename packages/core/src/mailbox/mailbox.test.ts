@@ -294,18 +294,19 @@ describe("who may receive", () => {
     });
   });
 
-  it("stops at a later session bound while it hands over, keeping the handovers already recorded", async () => {
-    await sent(send({ commandId: command("b") }), "b");
-
-    const answer = await world.unopened(async (core, host) => {
+  /**
+   * Receives as the worker's first session, with a later session bound
+   * before the receive's `bindBefore`th transaction: the first is the read,
+   * and each handover one more.
+   */
+  async function receiveReplacedAt(bindBefore: number) {
+    return world.unopened(async (core, host) => {
       await core.openWorkspace(host.storage, { at: made(core.instant(6_000)) });
       let transactions = 0;
-      // The receive's read is the first transaction and each handover one more:
-      // a later session binds the worker after the first handover commits.
       const storage: Storage = {
         transaction: async (work) => {
           transactions += 1;
-          if (transactions === 3) {
+          if (transactions === bindBefore) {
             await host.storage.transaction(async (tx) => {
               const appended = await core.appendEvents(tx, {
                 stream: { kind: "position", id: WORKER },
@@ -321,9 +322,25 @@ describe("who may receive", () => {
       };
       return core.receiveMail({ storage }, { request: receiving(THE_WORKER), context: sendingAt(6_000, "receive") });
     });
+  }
+
+  it("stops at a later session bound while it hands over, returning what it handed over before", async () => {
+    await sent(send({ commandId: command("b") }), "b");
+
+    const answer = await receiveReplacedAt(3);
+
+    expect(answer).toEqual({
+      ok: true,
+      value: { notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }], next: GIVEN + 2 },
+    });
+    expect((await handovers()).map((each) => each.stream.id)).toEqual(["id-2"]);
+  });
+
+  it("is refused when a later session is bound before its first handover", async () => {
+    const answer = await receiveReplacedAt(2);
 
     expect(answer).toEqual({ ok: false, error: { code: "mailbox_session_not_current" } });
-    expect((await handovers()).map((each) => each.stream.id)).toEqual(["id-2"]);
+    expect(await handovers()).toEqual([]);
   });
 
   it("throws on a delivery the inbox lists in a mailbox its delivery does not name, a corrupt row", async () => {
