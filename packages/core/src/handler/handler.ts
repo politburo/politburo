@@ -37,6 +37,17 @@ export interface Handler<C extends Command, E extends DomainError & JsonObject> 
   decide(models: ModelLoader, command: C, context: CallContext): Promise<Result<readonly NewEvent[], E>>;
   /** Run on the events this handler's decision appends, in the same transaction. None when absent. */
   readonly policies?: readonly Policy[];
+  /**
+   * Writes what the command carries that is kept outside the log, such as a
+   * message's body, to its own tables. `handle` calls it in the command's
+   * transaction once the decision has succeeded and its events and its
+   * policies' events are appended, before the outcome is stored. It is never
+   * called for a refusal, nor on a retry, which replays the stored outcome,
+   * so content is written once or not at all; a throw rolls back the whole
+   * command. The decision stays pure: it checks the content and records what
+   * the log keeps of it, and this writes it. None when absent.
+   */
+  storeContent?(tx: StorageTransaction, command: C, context: CallContext): Promise<void>;
 }
 
 /**
@@ -88,7 +99,8 @@ export interface Policy<Body extends EventBody = EventBody> {
  * Events are appended in the order the decision returned them, each to the
  * stream it names, at the version the stream was loaded at. The handler's
  * policies then run on them, and their events are appended after: see
- * {@link Policy}.
+ * {@link Policy}. Then the handler stores the command's content, if it has
+ * any: see {@link Handler.storeContent}.
  *
  * Throws, as bugs in the handler or a policy: a load of a stream not declared
  * as read, an event for a stream not declared as written or not loaded, an
@@ -112,6 +124,7 @@ export function handle<C extends Command, E extends DomainError & JsonObject>(
     const result = decided.ok
       ? ok(await appendAndFollow(tx, { handler, command, context, streams, events: decided.value }))
       : err(parseError(handler, decided.error, "returned"));
+    if (result.ok) await handler.storeContent?.(tx, command, context);
     await recordOutcome(tx, {
       commandId: command.commandId,
       commandName: handler.name,
