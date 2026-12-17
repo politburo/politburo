@@ -22,7 +22,13 @@ type SessionOperation =
 type PersonMailOperation = "send" | "receive" | "fetch" | "ack_receipt" | "ack_processing";
 
 /** The routes a person's commands call, with the owner token. */
-type PersonOperation = "apply_topology" | "issue_enrolment_code" | "bind_role" | "unbind_role" | PersonMailOperation;
+type PersonOperation =
+  | "apply_topology"
+  | "issue_enrolment_code"
+  | "bind_role"
+  | "unbind_role"
+  | "list_positions"
+  | PersonMailOperation;
 
 /** Every refusal one of the named routes can give, its caller rule's and the route's own included. */
 type RefusalOf<Name extends OperationName> = {
@@ -115,6 +121,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   role_binding_limit_reached: `The topology holds the most role bindings it may, ${ROLE_BINDINGS_MAX}: unbind one first.`,
   role_binding_last_owner:
     "A topology always keeps an owner, and this is its last: bind another owner first, then unbind this one.",
+  position_list_not_owner:
+    "Only an owner of the topology may list its positions: check --topology or POLITBURO_TOPOLOGY, and the owner token, or ask an owner to bind you with bind-role.",
 };
 
 /** Who a command acts as: a session with its token, or a person with the owner token. */

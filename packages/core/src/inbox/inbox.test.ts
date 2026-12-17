@@ -701,9 +701,9 @@ describe("rebuilding the inbox", () => {
     const [leads, ...rest] = await everyMailbox();
     expect(ids(leads ?? fail())).toEqual(["b-2", "given"]);
     expect(rest).toEqual(before.slice(1));
-    expect(await world.query("SELECT projector, version, rebuilt_at FROM projector_versions")).toEqual([
-      { projector: "inbox", version: 1, rebuilt_at: GIVEN_AT },
-    ]);
+    expect(
+      await world.query("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
+    ).toEqual([{ projector: "inbox", version: 1, rebuilt_at: GIVEN_AT }]);
   });
 
   // A rebuild reads the log 500 events at a time.

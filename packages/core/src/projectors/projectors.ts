@@ -1,4 +1,5 @@
 import { inboxProjector } from "../inbox/inbox.ts";
+import { positionListProjector } from "../position-list/position-list.ts";
 import type { Projector } from "../projection/projection.ts";
 
 // Every query model's projector. `handle` projects each command's events
@@ -6,4 +7,4 @@ import type { Projector } from "../projection/projection.ts";
 // changed, so a projector left out of this list is never kept up to date.
 
 /** The projectors of the core's query models. */
-export const PROJECTORS: readonly Projector[] = [inboxProjector];
+export const PROJECTORS: readonly Projector[] = [inboxProjector, positionListProjector];

@@ -49,6 +49,7 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   ack_processing: "ackProcessing",
   issue_mailbox_token: "issueMailboxToken",
   heartbeat: "recordContact",
+  list_positions: "listPositions",
 };
 
 /**
@@ -102,13 +103,15 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "authenticateSessionToken",
   "checkEnrolmentCode",
   "checkMailboxToken",
-  // Reads an operation makes: receive reads the inbox, report-in the outstanding mail, fetch the body.
-  // `lastHeardFrom` is the read of the table the caller rules write, for the
-  // listing of positions with their presence, which is not built yet.
+  // Reads an operation makes: receive reads the inbox, report-in the outstanding mail, fetch the body,
+  // and listing positions the position list and when each was last heard from.
   "lastHeardFrom",
   "readInbox",
   "readMessageBody",
   "readOutstanding",
+  "readPositionList",
+  // Presence, computed from a last contact when asked: listing positions computes it, as wake will.
+  "presenceOf",
 ];
 
 /**

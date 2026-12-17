@@ -144,6 +144,11 @@ export {
   issuedMailboxTokenAnswer,
   issueEnrolmentCodeRequest,
   issueMailboxTokenRequest,
+  type ListedPositionAnswer,
+  type ListedPositionsAnswer,
+  type ListPositionsRequest,
+  listedPositionsAnswer,
+  listPositionsRequest,
   type MessageSenderEarlierSession,
   type OperationName,
   type OperationRefusal,
@@ -191,7 +196,14 @@ export {
 } from "./inbox/inbox.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
-export { type LastHeard, lastHeardFrom, recordContact } from "./last-heard/last-heard.ts";
+export {
+  type LastHeard,
+  lastHeardFrom,
+  PRESENCE_WINDOW,
+  type Presence,
+  presenceOf,
+  recordContact,
+} from "./last-heard/last-heard.ts";
 export {
   ackProcessing,
   ackReceipt,
@@ -279,6 +291,21 @@ export {
   type SessionTokenInvalid,
 } from "./position/session-token.ts";
 export { type PositionId, positionId } from "./position-id/position-id.ts";
+export {
+  type ListedPosition,
+  type ListPositions,
+  listPositions,
+  type PositionList,
+  type PositionListError,
+} from "./position-list/list-positions.ts";
+export {
+  POSITION_LIST_PAGE_MAX,
+  type PositionListEntry,
+  type PositionListPage,
+  type PositionListRead,
+  positionListProjector,
+  readPositionList,
+} from "./position-list/position-list.ts";
 export { openProjections, type Projector, projectEvents, rebuildProjector } from "./projection/projection.ts";
 export { PROJECTORS } from "./projectors/projectors.ts";
 export {

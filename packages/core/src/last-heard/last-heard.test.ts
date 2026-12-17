@@ -17,7 +17,7 @@ import { MAILBOX_TOKEN_LIFETIME } from "../mailbox-token/mailbox-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import type { SqlValue } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
-import type { LastHeard } from "./last-heard.ts";
+import { type LastHeard, PRESENCE_WINDOW, presenceOf } from "./last-heard.ts";
 
 // When the control plane last heard from a position's session: the table
 // through its own writer and reader, then every way a call over HTTP records
@@ -375,5 +375,53 @@ describe("no contact over HTTP", () => {
 
     expect(refusal(again)).toEqual({ code: "enrolment_code_used" });
     expect(await lastHeard(position)).toEqual(heard(1, REPORTED_AT, made(positionId(position))));
+  });
+});
+
+describe("presence", () => {
+  const HEARD_AT = 100_000;
+  const at = (milliseconds: number) => made(instant(milliseconds));
+
+  it("is a window of 15 minutes", () => {
+    expect(PRESENCE_WINDOW).toBe(900_000);
+  });
+
+  it.each([
+    ["heard from just now", HEARD_AT, true],
+    ["at the window's end", HEARD_AT + 900_000, true],
+    ["a millisecond past the window", HEARD_AT + 900_001, false],
+    ["long after", HEARD_AT + 86_400_000, false],
+  ])("for the current binding's session %s, gives the time, present %s", (_name, now, present) => {
+    expect(presenceOf({ generation: 2, heard: heard(2, HEARD_AT), now: at(now) })).toEqual({
+      lastHeardAt: HEARD_AT,
+      present,
+    });
+  });
+
+  it("is not present, with no time, when the binding's session was never heard from", () => {
+    const presence = presenceOf({ generation: 1, heard: undefined, now: at(HEARD_AT) });
+
+    expect(presence).toEqual({ present: false });
+    expect(Object.hasOwn(presence, "lastHeardAt")).toBe(false);
+  });
+
+  it("is not present, with no time, for a position with no session bound and no contact", () => {
+    expect(presenceOf({ generation: undefined, heard: undefined, now: at(HEARD_AT) })).toEqual({ present: false });
+  });
+
+  it("is not present, with no time, when the last contact is an earlier session's, however recent", () => {
+    const presence = presenceOf({ generation: 2, heard: heard(1, HEARD_AT), now: at(HEARD_AT) });
+
+    expect(presence).toEqual({ present: false });
+    expect(Object.hasOwn(presence, "lastHeardAt")).toBe(false);
+  });
+
+  it.each([
+    ["a later generation than the binding's", 2, 3],
+    ["any generation for a position never bound", undefined, 1],
+  ])("throws on a contact of %s", (_name, generation, contact) => {
+    expect(() => presenceOf({ generation, heard: heard(contact, HEARD_AT), now: at(HEARD_AT) })).toThrow(
+      /past its binding's/,
+    );
   });
 });

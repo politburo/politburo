@@ -44,6 +44,11 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * a plain table, not an event: a contact changes no model. The HTTP boundary
  * writes it for every call it accepts under a session token or a mailbox
  * token, and for report-in. See `last-heard`.
+ *
+ * Step 8 is the position list: one row per position, keyed by the log
+ * sequence number of its `PositionCreated`, with its topology, key, team and
+ * role, and the generation of its latest binding, null while none is bound.
+ * See `position-list`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -155,6 +160,22 @@ END`,
   generation INTEGER NOT NULL,
   heard_at INTEGER NOT NULL
 )`,
+    ],
+  },
+  {
+    step: 8,
+    name: "position_list",
+    statements: [
+      `CREATE TABLE position_list (
+  sequence INTEGER PRIMARY KEY,
+  position_id TEXT NOT NULL UNIQUE,
+  topology TEXT NOT NULL,
+  key TEXT NOT NULL,
+  team TEXT NOT NULL,
+  role TEXT NOT NULL,
+  generation INTEGER
+)`,
+      "CREATE INDEX position_list_by_topology ON position_list (topology, sequence)",
     ],
   },
 ];
