@@ -156,6 +156,49 @@ describe("the Worker's call to the object", () => {
     ]);
   });
 
+  it("leaves out the caller's Content-Length, which a body cut at the bound no longer has", async () => {
+    spies();
+    const tries = stubs([thrown({ retryable: true })]);
+    const size = REQUEST_BODY_MAX_BYTES + 100;
+    const request = new Request(`${ORIGIN}/w/reset-alpha/v1/apply_topology`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": String(size) },
+      body: new Uint8Array(size).fill(0x20),
+    });
+    expect(request.headers.get("content-length")).toBe(String(size));
+
+    await callObject({ request, url: new URL(`${ORIGIN}/v1/apply_topology`), stub: tries.stub });
+
+    expect(tries.seen.map(({ headers }) => headers)).toEqual([
+      { "content-type": "application/json" },
+      { "content-type": "application/json" },
+    ]);
+  });
+
+  it("does not ask again for a caller that went away before the first try threw, and logs no fault", async () => {
+    const { notices, faults } = spies();
+    const going = new AbortController();
+    let made = 0;
+    const stub = (): ObjectStub => {
+      made += 1;
+      return {
+        fetch: async () => {
+          going.abort();
+          throw thrown({ retryable: true });
+        },
+      };
+    };
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest({ signal: going.signal }), url: URL_TO_OBJECT, stub }),
+    );
+
+    expect(answer.status).toBe(503);
+    expect(made).toBe(1);
+    expect(notices).toHaveBeenCalledTimes(1);
+    expect(faults).not.toHaveBeenCalled();
+  });
+
   it("passes the caller's signal to both tries, so a caller going away reaches the object either time", async () => {
     spies();
     const going = new AbortController();

@@ -35,7 +35,8 @@ export function afterThrow(error: unknown): "ask_again" | "answer" {
  * That is logged as a notice, not a fault. If the second try throws as well,
  * the answer is 503 `host_unavailable` with `Retry-After`, logged as a notice
  * too. Any other throw, at either try, is a fault: logged as one and
- * answered 500. Every command is safe to send again under its command id,
+ * answered 500. A caller that went away before the first try threw is not
+ * asked for again. Every command is safe to send again under its command id,
  * and a receive asked again hands over what is still outstanding, so a
  * handover a cut-off call recorded stays recorded and is handed over again.
  */
@@ -55,7 +56,11 @@ export async function callObject(given: {
     logFault("the Worker", error);
     return faultResponse();
   }
-  const { method, headers, signal } = request;
+  const { method, signal } = request;
+  // The body sent may be shorter than the one given, cut at the core's bound
+  // and a byte, so its length is left for the runtime to set.
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
   const ask = (): Promise<Response> =>
     stub().fetch(new Request(url, { method, headers, signal, body: body === null ? null : body.slice() }));
   try {
@@ -64,6 +69,12 @@ export async function callObject(given: {
     if (afterThrow(first) === "answer") {
       logFault("the Worker", first);
       return faultResponse();
+    }
+    // A caller already gone hears nothing, and a try with its aborted signal
+    // would only throw again.
+    if (signal.aborted) {
+      logNotice(`the workspace's object was cut off during ${operation}, after its caller went away`, first);
+      return unavailableResponse();
     }
     logNotice(`the workspace's object was cut off during ${operation}; asking it once more`, first);
     try {

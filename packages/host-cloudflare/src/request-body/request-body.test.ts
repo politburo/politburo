@@ -77,4 +77,26 @@ describe("reading a request's body once", () => {
     });
     expect(seen.cancelled).toBe(true);
   });
+
+  it("leaves a body past the bound with its Content-Length for the core to refuse, through the Worker", async () => {
+    const workspace = "body-beta";
+    const owner = { authorization: `Owner ${env.OWNER_TOKEN ?? ""}`, "content-type": "application/json" };
+    await exports.default.fetch(
+      new Request(`${ORIGIN}/w/${workspace}/v1/no_such_operation`, { method: "POST", headers: owner, body: "{}" }),
+    );
+    const size = REQUEST_BODY_MAX_BYTES + 5_000;
+
+    const response = await exports.default.fetch(
+      new Request(`${ORIGIN}/w/${workspace}/v1/apply_topology`, {
+        method: "POST",
+        headers: { ...owner, "content-length": String(size) },
+        body: new Uint8Array(size).fill(32),
+      }),
+    );
+
+    expect({ status: response.status, body: await response.json() }).toEqual({
+      status: 413,
+      body: { error: { code: "request_body_too_large" } },
+    });
+  });
 });
