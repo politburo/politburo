@@ -396,6 +396,20 @@ describe("enrol's endings", () => {
     expect(stateOf("acme", lead).generation).toBe(2);
   });
 
+  it("replaces state a later generation kept from another server", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const file = join(home, "sessions", "acme", `${lead}.json`);
+    expect((await enrolWith(await issue("payments/lead"))).exit).toBe(EXIT.ok);
+    const fromElsewhere = { ...stateOf("acme", lead), server: "https://other.example.org", generation: 7 };
+    writeFileSync(file, JSON.stringify(fromElsewhere), { mode: 0o600 });
+
+    const ran = await enrolWith(await issue("payments/lead"));
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(stateOf("acme", lead)).toMatchObject({ server: server.url, generation: 2 });
+  });
+
   it("writes a refusal as JSON with --json", async () => {
     const ran = await enrolWith("nobody.0000", "--json");
 

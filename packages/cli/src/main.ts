@@ -51,6 +51,11 @@ switch (launch.kind) {
     });
     const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
     for (const signal of signals) process.on(signal, () => child.kill(signal));
+    child.on("error", (error) => {
+      const reason = "code" in error && typeof error.code === "string" ? error.code : error.name;
+      process.stderr.write(`politburo: the CLI could not start itself again to use the proxy (${reason}).\n`);
+      process.exitCode = EXIT.fault;
+    });
     child.on("exit", (code, signal) => {
       if (signal !== null) {
         for (const forwarded of signals) process.removeAllListeners(forwarded);

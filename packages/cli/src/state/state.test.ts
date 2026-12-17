@@ -204,4 +204,34 @@ describe("finding the state a command acts as", () => {
       error: { code: "state_position_invalid" },
     });
   });
+
+  it("passes over a file whose name is not a position id", async () => {
+    const home = join(root, "home");
+    await writeState(home, STATE);
+    writeFileSync(join(home, "sessions", "acme", ".json"), "{}");
+    writeFileSync(join(home, "sessions", "acme", "not an id.json"), "{}");
+
+    expect(revealed(await findState({ home, workspace: "acme", position: undefined }))).toEqual({
+      ok: true,
+      value: STORED,
+    });
+  });
+
+  it("refuses state found under another workspace's or position's name", async () => {
+    const home = join(root, "home");
+    await writeState(home, STATE);
+    const kept = readFileSync(stateFile(home, { workspace: "acme", position: "lead-1" }), "utf8");
+    mkdirSync(join(home, "sessions", "other"), { recursive: true });
+    writeFileSync(join(home, "sessions", "other", "lead-1.json"), kept);
+    writeFileSync(join(home, "sessions", "acme", "worker-1.json"), kept);
+
+    expect(await findState({ home, workspace: "other", position: undefined })).toEqual({
+      ok: false,
+      error: { code: "state_unreadable", file: join(home, "sessions", "other", "lead-1.json") },
+    });
+    expect(await findState({ home, workspace: "acme", position: "worker-1" })).toEqual({
+      ok: false,
+      error: { code: "state_unreadable", file: join(home, "sessions", "acme", "worker-1.json") },
+    });
+  });
 });

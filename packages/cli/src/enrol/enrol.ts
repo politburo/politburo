@@ -99,7 +99,9 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
   // A code already redeemed gives its own session back, so an old code run
   // again would put a replaced session's tokens over the current one's.
   const kept = await readState(stateFile(home, state.value));
-  if (kept.ok && kept.value.generation > state.value.generation) {
+  // Generations count within one server's workspace: state kept from another
+  // server is no later session of this one.
+  if (kept.ok && kept.value.server === state.value.server && kept.value.generation > state.value.generation) {
     return failCall(io, { json, failure: { kind: "stop", code: "session_replaced" } });
   }
   let file: string;

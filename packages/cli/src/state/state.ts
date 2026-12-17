@@ -160,7 +160,7 @@ export async function findState(given: {
   if (position !== undefined) {
     // A name that is not an id could reach outside the folder.
     if (!positionId(position).ok) return err({ code: "state_position_invalid" });
-    return readState(stateFile(home, { workspace, position }));
+    return readStateOf(home, { workspace, position });
   }
   const folder = workspaceFolder(home, workspace);
   let names: readonly string[];
@@ -172,11 +172,26 @@ export async function findState(given: {
   const positions = names
     .filter((name) => name.endsWith(".json"))
     .map((name) => name.slice(0, -".json".length))
+    .filter((name) => positionId(name).ok)
     .sort();
   const [only, ...others] = positions;
   if (only === undefined) return err({ code: "state_absent", file: folder });
   if (others.length > 0) return err({ code: "state_ambiguous", positions });
-  return readState(stateFile(home, { workspace, position: only }));
+  return readStateOf(home, { workspace, position: only });
+}
+
+// A file copied or moved to another name holds another session's tokens, so the
+// state must name the workspace and position it was found under.
+async function readStateOf(
+  home: string,
+  at: { readonly workspace: string; readonly position: string },
+): Promise<Result<SessionState, StateError>> {
+  const file = stateFile(home, at);
+  const read = await readState(file);
+  if (read.ok && (read.value.workspace !== at.workspace || read.value.position !== at.position)) {
+    return err({ code: "state_unreadable", file });
+  }
+  return read;
 }
 
 // Only "no such file" is absence; any other failure to read is a state that cannot be used.
