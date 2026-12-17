@@ -1,0 +1,225 @@
+import { createHash } from "node:crypto";
+import { open } from "node:fs/promises";
+import {
+  type AppliedTopologyAnswer,
+  appliedTopologyAnswer,
+  ok,
+  parsePlainJson,
+  REQUEST_BODY_MAX_BYTES,
+  type Result,
+  type TopologyName,
+  topologyName,
+} from "@politburo/core";
+import type { Document } from "yaml";
+import { parseOptionsAndOne } from "../arguments/arguments.ts";
+import { callRetrying } from "../client/client.ts";
+import { type UsageError, usage } from "../configuration/configuration.ts";
+import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import { failCall, failUsage } from "../failure/failure.ts";
+import { type Io, utf8Text } from "../io/io.ts";
+import { errorCode } from "../state/state.ts";
+import { visibleJson, visibleLine } from "../visible/visible.ts";
+import { openOwner } from "./owner.ts";
+
+// `politburo apply <file>`: reads a topology file, YAML or JSON, and applies
+// it. The core never reads YAML: the CLI parses the file and sends the
+// document as JSON, and the core judges what it holds. The topology applied
+// is the one the document names, since the core refuses a document that names
+// another.
+
+const OPTIONS = {
+  url: { type: "string" },
+  workspace: { type: "string" },
+  json: { type: "boolean" },
+  "base-version": { type: "string" },
+  fresh: { type: "boolean" },
+} as const;
+
+/**
+ * The largest topology file read, in bytes: the most the server reads of a
+ * request (`REQUEST_BODY_MAX_BYTES`), so a file the server could take as JSON
+ * is never refused here, and a larger one is refused before it is parsed.
+ */
+export const TOPOLOGY_FILE_MAX_BYTES: number = REQUEST_BODY_MAX_BYTES;
+
+/**
+ * The most times an anchored value may appear in a YAML file, where it stands
+ * and through its aliases, each alias weighted by the aliases inside what it
+ * names (the reader's `maxAliasCount`): so a few lines cannot expand into
+ * more than the server takes. An anchor and 99 aliases of it are read.
+ */
+export const YAML_ALIAS_APPEARANCES_MAX = 100;
+
+export async function apply(io: Io, args: readonly string[]): Promise<ExitCode> {
+  const options = parseOptionsAndOne({ args, options: OPTIONS, what: "the topology file's path" });
+  const json = options.ok ? options.value.values.json === true : args.includes("--json");
+  if (!options.ok) return failUsage(io, { json, message: options.error.message });
+  const { values, argument: path } = options.value;
+
+  const baseVersion = baseVersionFrom(values["base-version"]);
+  if (!baseVersion.ok) return failUsage(io, { json, message: baseVersion.error.message });
+  const document = await documentFrom(path);
+  if (!document.ok) return failUsage(io, { json, message: document.error.message });
+  const owner = await openOwner(io, values);
+  if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
+
+  const request = { topology: document.value.topology, baseVersion: baseVersion.value, document: document.value.json };
+  const result = await callRetrying(
+    {
+      server: owner.value.server,
+      operation: "apply_topology",
+      body: { commandId: values.fresh === true ? io.newCommandId() : contentCommandId(request), ...request },
+      credential: owner.value.credential,
+      answer: appliedTopologyAnswer,
+    },
+    io.sleep,
+  );
+  if (result.kind !== "ok") return failCall(io, { json, failure: result });
+  io.stdout(json ? `${visibleJson(result.value)}\n` : describe(result.value));
+  return EXIT.ok;
+}
+
+/**
+ * The command id of an apply, made from what it sends: a SHA-256 over the
+ * topology, the base version and the document, as 64 hex digits, which is an
+ * id. So running apply again with the same file and base, after an answer
+ * that never arrived, is a retry, and the server gives back what it did the
+ * first time rather than refusing the topology as already applied; a changed
+ * file or base is a new command. A refusal is stored like any outcome, so
+ * the same file and base get the same refusal again: `--fresh` sends a new
+ * id instead, for a re-run after its cause is put right. No option names the
+ * id itself, since one id reused for an edited file would give back the first
+ * file's answer as if the second were applied.
+ */
+export function contentCommandId(request: {
+  readonly topology: string;
+  readonly baseVersion: number;
+  readonly document: unknown;
+}): string {
+  return createHash("sha256")
+    .update(JSON.stringify([request.topology, request.baseVersion, request.document]))
+    .digest("hex");
+}
+
+function baseVersionFrom(given: string | undefined): Result<number, UsageError> {
+  if (given === undefined) return ok(0);
+  const version = /^\d{1,15}$/.test(given) ? Number(given) : undefined;
+  return version === undefined
+    ? usage("--base-version is the version the apply replaces, a whole number: 0 for a first apply.")
+    : ok(version);
+}
+
+/** The document a topology file holds, as plain JSON, and the topology it names. */
+async function documentFrom(
+  path: string,
+): Promise<Result<{ readonly json: unknown; readonly topology: TopologyName }, UsageError>> {
+  // The path is never repeated: it was given as an argument.
+  const bytes = await readAtMost(path, TOPOLOGY_FILE_MAX_BYTES);
+  if (bytes.kind === "unreadable") return usage(`The topology file cannot be read (${bytes.code}).`);
+  if (bytes.kind === "too_large") {
+    return usage(`The topology file is larger than ${TOPOLOGY_FILE_MAX_BYTES} bytes, more than the server takes.`);
+  }
+  const text = utf8Text(bytes.bytes);
+  if (text === undefined) return usage("The topology file is not UTF-8 text.");
+  // Loaded here, not at the top, so every other command starts without it.
+  const { isAlias, isNode, parseDocument, visit } = await import("yaml");
+  // YAML 1.2 reads JSON as well, so one reader serves both. A warning, such
+  // as a tag the reader does not know, is refused like an error: what the
+  // file meant is then unclear, and the reader would print it otherwise.
+  const parsed = parseDocument(text);
+  const fault = parsed.errors[0] ?? parsed.warnings[0];
+  if (fault !== undefined) {
+    const at = fault.linePos?.[0];
+    const where = at === undefined ? "" : ` at line ${at.line}, column ${at.col}`;
+    return usage(`The topology file is not YAML or JSON (${fault.code}${where}).`);
+  }
+  // An alias with no anchor before it reads as no error, and fails only as
+  // the value is built, with the same kind of error as the alias bound.
+  if (hasUnresolvedAlias(parsed, { isAlias, isNode, visit }))
+    return usage("The topology file uses an alias with no anchor before it.");
+  let value: unknown;
+  try {
+    value = parsed.toJS({ maxAliasCount: YAML_ALIAS_APPEARANCES_MAX });
+  } catch (error) {
+    // The reader's own guard against an alias bomb is a plain ReferenceError.
+    if (error instanceof ReferenceError) {
+      return usage(
+        `The topology file repeats an anchored value more than ${YAML_ALIAS_APPEARANCES_MAX} times through aliases.`,
+      );
+    }
+    throw error;
+  }
+  // YAML can hold what JSON cannot (an infinity, binary, a value that holds
+  // itself), which would change or vanish on the way to the server.
+  const plain = parsePlainJson(value);
+  if (!plain.ok) {
+    return usage(`The topology file holds ${plain.error.reason} at ${plain.error.path}, which JSON cannot carry.`);
+  }
+  const named = topologyOf(plain.value);
+  if (named === undefined) {
+    return usage("The topology file must name its topology at the top, as `topology: <name>`, a name the core takes.");
+  }
+  return ok({ json: plain.value, topology: named });
+}
+
+function hasUnresolvedAlias(
+  document: Document,
+  reader: Pick<typeof import("yaml"), "isAlias" | "isNode" | "visit">,
+): boolean {
+  const { isAlias, isNode, visit } = reader;
+  const anchors = new Set<string>();
+  let unresolved = false;
+  // Nodes are visited in the document's order, a collection before what it holds.
+  visit(document, (_key, node) => {
+    if (isAlias(node) && !anchors.has(node.source)) unresolved = true;
+    else if (isNode(node) && node.anchor !== undefined) anchors.add(node.anchor);
+  });
+  return unresolved;
+}
+
+function topologyOf(document: unknown): TopologyName | undefined {
+  // A list has no own `topology`: plain JSON allows a list no property of its own.
+  if (typeof document !== "object" || document === null) return undefined;
+  const named: unknown = Object.hasOwn(document, "topology") ? Reflect.get(document, "topology") : undefined;
+  if (typeof named !== "string") return undefined;
+  const name = topologyName(named);
+  return name.ok ? name.value : undefined;
+}
+
+type Read =
+  | { readonly kind: "read"; readonly bytes: Uint8Array }
+  | { readonly kind: "too_large" }
+  | { readonly kind: "unreadable"; readonly code: string };
+
+/** Reads a file up to `max` bytes, and one more to tell a file of `max` from a larger one, which is not read further. */
+async function readAtMost(path: string, max: number): Promise<Read> {
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(path, "r");
+  } catch (error) {
+    return { kind: "unreadable", code: errorCode(error) };
+  }
+  try {
+    const buffer = new Uint8Array(max + 1);
+    let filled = 0;
+    while (filled < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, null);
+      if (bytesRead === 0) break;
+      filled += bytesRead;
+    }
+    return filled > max ? { kind: "too_large" } : { kind: "read", bytes: buffer.subarray(0, filled) };
+  } catch (error) {
+    return { kind: "unreadable", code: errorCode(error) };
+  } finally {
+    await handle.close();
+  }
+}
+
+// The version, then a line per position: its id, which issue-code takes, and its key.
+function describe(applied: AppliedTopologyAnswer): string {
+  return [
+    `Applied topology ${visibleLine(applied.topology)} at version ${applied.version}.`,
+    ...applied.positions.map((position) => `${visibleLine(position.id)} ${visibleLine(position.key)}`),
+    "",
+  ].join("\n");
+}

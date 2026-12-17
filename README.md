@@ -29,6 +29,51 @@ Design stage, with the repository scaffold being built. The design is in [docs/d
 | [AGENTS.md](AGENTS.md) | Rules for people and agents changing this repository. Use the Node version in `.nvmrc`, run `pnpm install`, then `pnpm check` |
 | [LICENSE](LICENSE) | Apache License 2.0 |
 
+## Using the CLI from a checkout
+
+The command line runs from source with no build step, on the Node versions `engines` admits (22.21 or later in the 22 line, 24, or 26 and later). After `pnpm install`, run it as `node packages/cli/src/main.ts <command>`; `help` lists every command and its options. The examples below call that `politburo`, as with `alias politburo="node $PWD/packages/cli/src/main.ts"`.
+
+Every command that calls the server reads where it is from the environment; `--url` and `--workspace` override them. The URL is the server's base, without `/w/<workspace>`, and must be `https:` unless the server is on the loopback.
+
+```sh
+export POLITBURO_URL=https://politburo.example.org
+export POLITBURO_WORKSPACE=acme
+```
+
+### A person: apply a topology, issue codes, bind roles
+
+A person's commands carry the owner token. It comes from `POLITBURO_OWNER_TOKEN`, or from standard input when that is unset, never from an argument, and the CLI prints it nowhere.
+
+```sh
+read -rs POLITBURO_OWNER_TOKEN && export POLITBURO_OWNER_TOKEN
+export POLITBURO_TOPOLOGY=build
+
+politburo apply topology/build.yaml          # the version, then "<position id> <key>" per position
+politburo issue-code <position id> > code    # the code alone on standard output; its expiry on standard error
+politburo bind-role --person <user id>       # --role owner is the default and the one role so far
+politburo unbind-role --person <user id>
+```
+
+`apply` reads YAML or JSON and applies the topology the file names. Running it again with the same file is a retry, so a lost answer costs nothing; after a refusal whose cause you have put right, run it with `--fresh`. `issue-code` prints the enrolment code, the one secret the CLI prints, so it can go straight to the session that is to report in; each run issues a new code, or the same one again with the same `--command-id`. A code is used once and lasts an hour.
+
+### A session: enrol, then send, read and listen
+
+A session enrols once with a code, and the CLI keeps its tokens in a file only its user can read, under `POLITBURO_HOME` (`~/.politburo` by default). The code comes from `POLITBURO_ENROLMENT_CODE` or standard input.
+
+```sh
+politburo enrol < code                       # prints the position, its charter and the mail waiting
+politburo send --to <position id> --body "Ship the release notes."
+politburo send --to-owners --kind inform < note.txt
+politburo inbox                              # "<delivery> <message> <cursor>" per notice, without waiting
+politburo read <delivery>                    # kind, sender and reference, then the body
+politburo ack <delivery>                     # receipt; add --finished, --declined or --blocked for processing
+politburo listen                             # a line per notice as mail arrives, until interrupted
+```
+
+`listen` keeps its cursor after each line, so run again it carries on where it stopped; `--once` ends it after the first notices, for a monitor that arms it again. `--json` gives one JSON object per answer for scripts. Exit codes are 0 done, 1 refused, 2 a usage error, 3 this session must stop (a later session holds its position), and 4 a fault or a network failure.
+
+A proxy named in the environment (`HTTPS_PROXY` or `HTTP_PROXY`) carries every call, as a cloud session needs; the CLI starts itself again with Node's `NODE_USE_ENV_PROXY` for it. A plain-HTTP call to a server on the loopback goes through that proxy too, unless `NO_PROXY` covers the loopback.
+
 ## On the name
 
 A politburo is a small standing committee that sets direction for a much larger organisation and passes it down through a defined hierarchy. That is the shape of this system. The name is inherited from an earlier open source project by the same author, a desired-state language for provisioning and orchestrating servers.

@@ -2,6 +2,7 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from "no
 // Default imports: the lint rule against type assertions reads `import { a as b }` as one.
 import https from "node:https";
 import type { AddressInfo } from "node:net";
+import { personAuthorization } from "../fake-identity.ts";
 import { holdReceive } from "../waiting-receive.ts";
 import { type Answer, type HttpWorld, httpWorld, ORIGIN } from "./http-world.ts";
 
@@ -145,13 +146,14 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
     }
     const { workspace, core } = routed;
     const served = world(workspace);
+    const passed = asPerson(headers);
     const ask = (): Promise<Answer> =>
       inTurn(() =>
         served.send(
           () =>
             new Request(`${ORIGIN}${core}`, {
               method: read.method,
-              headers,
+              headers: passed,
               ...(read.method === "GET" || read.method === "HEAD" ? {} : { body: bytes }),
             }),
           options.now?.(),
@@ -208,6 +210,19 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
       for (const made of worlds.values()) made.dispose();
     },
   };
+}
+
+// A deployed host takes a person's credential as `Owner <token>` (see the
+// Cloudflare host's owner identity); the fake identity behind the world reads
+// `Person <credential>`. The server passes the one on as the other, so a
+// client sends what a deployed host takes, and a test signs the token in with
+// `world(...).host.identity.signIn(token, person)`. What `seen` records is
+// the header as the client sent it.
+const OWNER = /^Owner +(\S+)$/i;
+
+function asPerson(headers: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+  const credential = OWNER.exec(headers.authorization ?? "")?.[1];
+  return credential === undefined ? headers : { ...headers, authorization: personAuthorization(credential) };
 }
 
 function write(response: ServerResponse, answer: { readonly status: number; readonly body: unknown }): void {

@@ -13,6 +13,8 @@ export const ENV = {
   home: "POLITBURO_HOME",
   position: "POLITBURO_POSITION",
   listenWait: "POLITBURO_LISTEN_WAIT",
+  ownerToken: "POLITBURO_OWNER_TOKEN",
+  topology: "POLITBURO_TOPOLOGY",
 } as const;
 
 /** A command used wrongly, with a message for the person or agent who ran it. It never holds a secret. */

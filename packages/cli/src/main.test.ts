@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -102,7 +102,8 @@ describe("the entry point", () => {
     expect([enrolled.exit, enrolled.stderr]).toEqual([EXIT.ok, ""]);
     expect(enrolled.stdout).toMatch(/^Enrolled as position /);
     expect(enrolled.stdout).not.toContain(code);
-  });
+    // Two processes, each starting Node and stripping the types: seconds under a full run's load.
+  }, 30_000);
 
   it("sends, lists, reads and acks mail from the checkout with no build step", async () => {
     const server = await serve();
@@ -149,6 +150,26 @@ describe("the entry point", () => {
       "ack_processing",
     ]);
     // Seven processes, each starting Node and stripping the types: seconds under a full run's load.
+  }, 30_000);
+
+  it("applies a YAML topology file and issues a code from the checkout, the owner token on standard input", async () => {
+    const server = await serve();
+    const token = "owner-token-for-the-spawned-test-5e2a91c7";
+    server.world("acme").host.identity.signIn(token, "ada");
+    const file = join(folder, "build.yaml");
+    writeFileSync(file, "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_TOPOLOGY: "build" };
+
+    const applied = await politburo(["apply", file], env, { stdin: `${token}\n` });
+    const lead = applied.stdout.split("\n")[1]?.split(" ")[0] ?? "";
+    const issued = await politburo(["issue-code", lead], env, { stdin: `${token}\n` });
+
+    expect([applied.exit, applied.stderr]).toEqual([EXIT.ok, ""]);
+    expect(applied.stdout).toMatch(/^Applied topology build at version 1\.\n\S+ payments\/lead\n$/);
+    expect(issued.exit).toBe(EXIT.ok);
+    expect(issued.stdout).toMatch(/^[A-Za-z0-9_-]+\.[0-9a-f]{64}\n$/);
+    expect(issued.stderr).toMatch(/^The code for position \S+ expires at \S+\. It is used once\.\n$/);
+    expect(`${applied.stdout}${applied.stderr}${issued.stdout}${issued.stderr}`).not.toContain(token);
   }, 30_000);
 
   it("ends listen cleanly, with exit 0, on an interrupt during a held receive", async () => {

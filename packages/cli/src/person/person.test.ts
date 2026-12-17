@@ -1,0 +1,756 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer, roleBindingAnswer } from "@politburo/core";
+import {
+  type Interception,
+  type LoopbackServer,
+  loopbackServer,
+  type SeenRequest,
+} from "@politburo/core/test-support/http-server";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EXIT } from "../exit-code/exit-code.ts";
+import type { Io } from "../io/io.ts";
+import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
+import { run } from "../run/run.ts";
+import { contentCommandId, TOPOLOGY_FILE_MAX_BYTES, YAML_ALIAS_APPEARANCES_MAX } from "./apply.ts";
+
+// A person's commands, `apply`, `issue-code`, `bind-role` and `unbind-role`,
+// run in-process against the core over real HTTP on the loopback, with the
+// fake host behind it. The CLI sends the owner token as `Authorization:
+// Owner <token>`, as a deployed host takes it; the loopback server passes it
+// to the fake identity, where each test signs the token in.
+
+/** Ada's owner token: as long as a deployed host requires, 32 bytes or more. */
+const ADA_TOKEN = "ada-owner-token-for-tests-only-7f3c9a1e5b";
+const BEA_TOKEN = "bea-owner-token-for-tests-only-2d8e4b6a0c";
+
+const YAML_TEAM = `# The payments team.
+topology: build
+teams:
+  payments:
+    lead: { role: lead }
+    worker: { role: worker }
+`;
+const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+
+// Every byte the commands wrote, but the codes issue-code printed to standard
+// output, which is the one secret the CLI prints; every secret given or kept;
+// and ids that are printed, for the search at the end.
+const written: string[] = [];
+const secrets = new Set<string>([ADA_TOKEN, BEA_TOKEN]);
+const printedIds = new Set<string>();
+
+let server: LoopbackServer;
+let root: string;
+let interceptions: ((seen: SeenRequest, count: number) => Interception | undefined)[];
+
+beforeEach(async () => {
+  interceptions = [];
+  server = await loopbackServer({
+    intercept: (seen, count) => interceptions.map((intercept) => intercept(seen, count)).find(Boolean),
+  });
+  server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
+  server.world("acme").host.identity.signIn(BEA_TOKEN, "bea");
+  root = mkdtempSync(join(tmpdir(), "politburo-person-"));
+});
+afterEach(async () => {
+  await server.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+let ids = 0;
+
+type Ran = {
+  readonly exit: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly stdinRead: boolean;
+  /** The command ids the command made. */
+  readonly made: readonly string[];
+};
+
+type Given = {
+  readonly env?: Readonly<Record<string, string>>;
+  readonly stdin?: string | Uint8Array;
+  readonly stdinIsTerminal?: boolean;
+  /** Whether `print` finds standard output closed. */
+  readonly stdoutClosed?: boolean;
+};
+
+/** Runs the CLI in-process as Ada, with her owner token in the environment unless `given.env` says otherwise. */
+async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
+  let stdout = "";
+  let stderr = "";
+  let stdinRead = false;
+  const made: string[] = [];
+  // issue-code's standard output holds the code, on purpose, and is kept out of the search.
+  const searched = argv[0] !== "issue-code";
+  const io: Io = {
+    argv,
+    env: {
+      POLITBURO_URL: server.url,
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: join(root, "home"),
+      POLITBURO_OWNER_TOKEN: ADA_TOKEN,
+      ...given.env,
+    },
+    stdinIsTerminal: given.stdinIsTerminal ?? false,
+    stdin: () => {
+      stdinRead = true;
+      const input = given.stdin ?? "";
+      return Promise.resolve(typeof input === "string" ? new TextEncoder().encode(input) : input);
+    },
+    stdout: (text) => {
+      stdout += text;
+      if (searched) written.push(text);
+    },
+    print: (text) => {
+      if (given.stdoutClosed === true) return Promise.resolve("closed");
+      io.stdout(text);
+      return Promise.resolve("written");
+    },
+    stdoutIsTerminal: false,
+    stderr: (text) => {
+      stderr += text;
+      written.push(text);
+    },
+    home: join(root, "user-home"),
+    sleep: () => Promise.resolve(),
+    now: () => 10_000,
+    interrupt: new AbortController().signal,
+    newCommandId: () => {
+      ids += 1;
+      const id = `command-${ids}`;
+      made.push(id);
+      return id;
+    },
+  };
+  const exit = await run(io, "0.0.0-test");
+  return { exit, stdout, stderr, stdinRead, made };
+}
+
+/** Writes a file in the test's folder and gives its path. */
+function file(name: string, content: string | Uint8Array): string {
+  const path = join(root, name);
+  writeFileSync(path, content);
+  return path;
+}
+
+function callsTo(operation: string, from = 0): readonly SeenRequest[] {
+  return server.seen.slice(from).filter((seen) => seen.path === `/w/acme/v1/${operation}`);
+}
+
+function bodyOf(seen: SeenRequest | undefined): Record<string, unknown> {
+  const value: unknown = JSON.parse(seen?.body ?? "null");
+  if (typeof value !== "object" || value === null) throw new Error("Not an object");
+  return Object.fromEntries(Object.entries(value));
+}
+
+/** Applies the team with `politburo apply`, expecting success, and gives each position's id by key. */
+async function applied(): Promise<Readonly<Record<string, string>>> {
+  const ran = await cli(["apply", file("team.yaml", YAML_TEAM)]);
+  expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+  const positions: Record<string, string> = {};
+  for (const line of ran.stdout.trimEnd().split("\n").slice(1)) {
+    const [id = "", key = ""] = line.split(" ");
+    positions[key] = id;
+    printedIds.add(id);
+  }
+  return positions;
+}
+
+/** Issues a code with `politburo issue-code`, expecting success, and gives the code printed. */
+async function issued(position: string, ...argv: string[]): Promise<string> {
+  const ran = await cli(["issue-code", position, "--topology", "build", ...argv]);
+  expect(ran.exit).toBe(EXIT.ok);
+  const code = ran.stdout.trimEnd();
+  secrets.add(code);
+  return code;
+}
+
+describe("apply", () => {
+  it("applies a YAML file to the topology it names, as Ada, and prints the version and each position", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+
+    const ran = await cli(["apply", path]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const [call] = callsTo("apply_topology");
+    expect(call?.headers.authorization).toBe(`Owner ${ADA_TOKEN}`);
+    const request = { topology: "build", baseVersion: 0, document: TEAM };
+    expect(bodyOf(call)).toEqual({ commandId: contentCommandId(request), ...request });
+    expect(contentCommandId(request)).toMatch(/^[0-9a-f]{64}$/);
+    expect(ran.made).toEqual([]);
+    const match = /^Applied topology build at version 1\.\n(\S+) payments\/lead\n(\S+) payments\/worker\n$/.exec(
+      ran.stdout,
+    );
+    const [, lead = "", worker = ""] = match ?? [];
+    const [event] = (await server.world("acme").log()).filter((each) => each.type === "TopologyApplied");
+    expect(event?.payload).toMatchObject({
+      positions: [
+        { key: "payments/lead", id: lead },
+        { key: "payments/worker", id: worker },
+      ],
+    });
+    printedIds.add(lead);
+    printedIds.add(worker);
+  });
+
+  it("applies a JSON file the same way", async () => {
+    const ran = await cli(["apply", file("team.json", JSON.stringify(TEAM, null, "\t")), "--json"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(bodyOf(callsTo("apply_topology")[0]).document).toEqual(TEAM);
+    const answer = appliedTopologyAnswer.parse(JSON.parse(ran.stdout));
+    expect(answer).toMatchObject({ topology: "build", version: 1 });
+    expect(answer.positions).toHaveLength(2);
+  });
+
+  it("is a retry when run again with the same file after the answer was lost, and applies once", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+    // Every attempt of the first run is served and its answer lost.
+    interceptions.push((seen) => (seen.path.endsWith("/apply_topology") ? { kind: "lose" } : undefined));
+
+    const lost = await cli(["apply", path]);
+    interceptions.length = 0;
+    const again = await cli(["apply", path]);
+
+    expect(lost.exit).toBe(EXIT.fault);
+    expect(lost.stderr).toContain("Running the command again is safe.");
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toMatch(/^Applied topology build at version 1\.\n/);
+    const ids = callsTo("apply_topology").map((call) => bodyOf(call).commandId);
+    expect(new Set(ids).size).toBe(1);
+    const applies = (await server.world("acme").log()).filter((event) => event.type === "TopologyApplied");
+    expect(applies).toHaveLength(1);
+  });
+
+  it("is a new command for a changed file or base, refused with the code, its fields and a sentence", async () => {
+    await applied();
+    const changed = file("changed.yaml", `${YAML_TEAM}    reviewer: { role: worker }\n`);
+
+    const stale = await cli(["apply", changed]);
+    const current = await cli(["apply", changed, "--base-version", "1"]);
+
+    expect([stale.exit, stale.stdout, stale.stderr]).toEqual([
+      EXIT.refused,
+      "",
+      `politburo: refused: topology_version_conflict {"current":1}\n${REFUSAL_SENTENCES.topology_version_conflict}\n`,
+    ]);
+    expect([current.exit, current.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: topology_reapply_not_supported\n${REFUSAL_SENTENCES.topology_reapply_not_supported}\n`,
+    ]);
+    const ids = callsTo("apply_topology").map((call) => bodyOf(call).commandId);
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it("sends the base --base-version names", async () => {
+    const ran = await cli(["apply", file("team.yaml", YAML_TEAM), "--base-version", "7"]);
+
+    expect(bodyOf(callsTo("apply_topology")[0]).baseVersion).toBe(7);
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: topology_version_conflict {"current":0}\n${REFUSAL_SENTENCES.topology_version_conflict}\n`,
+    ]);
+  });
+
+  it("sends a new command id with --fresh, so a stored refusal is judged again once its cause is put right", async () => {
+    await applied();
+    const path = file("team.yaml", YAML_TEAM);
+    // Bea is no owner: her apply of the existing topology is refused, and the refusal stored.
+    const asBea = { env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN } };
+    const refused = await cli(["apply", path, "--base-version", "1"], asBea);
+    expect(await cli(["bind-role", "--topology", "build", "--person", "bea"])).toMatchObject({ exit: EXIT.ok });
+
+    const replayed = await cli(["apply", path, "--base-version", "1"], asBea);
+    const fresh = await cli(["apply", path, "--base-version", "1", "--fresh"], asBea);
+
+    expect([refused.stderr, replayed.stderr].map((stderr) => stderr.split("\n")[0])).toEqual([
+      "politburo: refused: topology_not_owner",
+      "politburo: refused: topology_not_owner",
+    ]);
+    expect(fresh.stderr.split("\n")[0]).toBe("politburo: refused: topology_reapply_not_supported");
+    expect(bodyOf(callsTo("apply_topology").at(-1)).commandId).toBe(fresh.made[0]);
+    expect(fresh.made).toHaveLength(1);
+  });
+
+  it("shows the control characters in what the server answers instead of passing them to the terminal", async () => {
+    const result = { topology: "build\u001b", version: 1, positions: [{ key: "payments/lead\u009b", id: "p\u0007" }] };
+    interceptions.push(() => ({ kind: "answer", status: 200, body: JSON.stringify({ result }) }));
+
+    const ran = await cli(["apply", file("team.yaml", YAML_TEAM)]);
+
+    expect([ran.exit, ran.stdout]).toEqual([
+      EXIT.ok,
+      "Applied topology build\\x1b at version 1.\np\\x07 payments/lead\\u009b\n",
+    ]);
+    const json = await cli(["apply", file("team.yaml", YAML_TEAM), "--json"]);
+    expect(json.stdout).toBe(
+      '{"topology":"build\\u001b","version":1,"positions":[{"key":"payments/lead\\u009b","id":"p\\u0007"}]}\n',
+    );
+  });
+
+  it("prints every fault of a document the core refuses", async () => {
+    const ran = await cli([
+      "apply",
+      file("bad.yaml", "topology: build\nteams:\n  payments:\n    lead: { rol: lead }\n"),
+    ]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    const [first = "", second, ...rest] = ran.stderr.split("\n");
+    expect(first).toMatch(/^politburo: refused: topology_invalid \{"issues":\[.+\]\}$/);
+    expect([second, ...rest]).toEqual([REFUSAL_SENTENCES.topology_invalid, ""]);
+  });
+
+  describe("reading the file", () => {
+    it("reads a file of exactly the bound, and refuses one byte more before calling or reading the token", async () => {
+      const head = `${YAML_TEAM}#`;
+      const padded = (size: number): string => `${head}${"x".repeat(size - head.length - 1)}\n`;
+      const at = file("at.yaml", padded(TOPOLOGY_FILE_MAX_BYTES));
+      const past = file("past.yaml", padded(TOPOLOGY_FILE_MAX_BYTES + 1));
+      expect([readFileSync(at).length, readFileSync(past).length]).toEqual([
+        TOPOLOGY_FILE_MAX_BYTES,
+        TOPOLOGY_FILE_MAX_BYTES + 1,
+      ]);
+      const fromStdin = { env: { POLITBURO_OWNER_TOKEN: "" }, stdin: ADA_TOKEN };
+
+      const refused = await cli(["apply", past], fromStdin);
+      const read = await cli(["apply", at], fromStdin);
+
+      expect([refused.exit, refused.stdinRead, refused.stderr]).toEqual([
+        EXIT.usage,
+        false,
+        `politburo: The topology file is larger than ${TOPOLOGY_FILE_MAX_BYTES} bytes, more than the server takes.\n`,
+      ]);
+      expect([read.exit, read.stderr]).toEqual([EXIT.ok, ""]);
+      expect(callsTo("apply_topology")).toHaveLength(1);
+    });
+
+    it.each([
+      ["a file that cannot be read", undefined, "The topology file cannot be read (ENOENT)."],
+      ["a file that is not UTF-8", new Uint8Array([0x74, 0xff, 0x0a]), "The topology file is not UTF-8 text."],
+      ["text that is not YAML", "topology: build\n  teams: [\n", "The topology file is not YAML or JSON ("],
+      ["a key given twice", "topology: build\ntopology: other\n", "(DUPLICATE_KEY at line 2, column 1)"],
+      ["two documents", "topology: build\n---\ntopology: other\n", "(MULTIPLE_DOCS"],
+      ["a tag the reader does not know", "topology: !secret build\n", "(TAG_RESOLVE_FAILED"],
+      [
+        "an anchored value repeated past the bound",
+        `topology: build\na: &a [x]\nb: [${Array.from({ length: YAML_ALIAS_APPEARANCES_MAX }, () => "*a").join(", ")}]\n`,
+        `The topology file repeats an anchored value more than ${YAML_ALIAS_APPEARANCES_MAX} times through aliases.`,
+      ],
+      ["an infinity", "topology: build\ncount: .inf\n", "holds a number that is not finite at $.count"],
+      ["binary", "topology: build\nx: !!binary aGVsbG8=\n", "holds not a plain object at $.x"],
+      ["a value that holds itself", "topology: build\nx: &x [*x]\n", "holds a value that contains itself at $.x"],
+      ["an alias with no anchor", "topology: build\nteams: *nowhere\n", "uses an alias with no anchor before it"],
+      ["an alias before its anchor", "topology: build\na: *x\nb: &x 1\n", "uses an alias with no anchor before it"],
+      ["no topology named", "teams: {}\n", "must name its topology"],
+      ["a topology name the core does not take", "topology: 'two words'\n", "must name its topology"],
+      ["a list at the top", "- topology: build\n", "must name its topology"],
+      ["an empty file", "", "must name its topology"],
+    ])("is a usage error, calling nothing and reading no token, for %s", async (_case, content, message) => {
+      const path = content === undefined ? join(root, "absent.yaml") : file("topology.yaml", content);
+
+      const ran = await cli(["apply", path], { env: { POLITBURO_OWNER_TOKEN: "" }, stdin: ADA_TOKEN });
+
+      expect([ran.exit, ran.stdout, ran.stdinRead]).toEqual([EXIT.usage, "", false]);
+      expect(ran.stderr).toContain(message);
+      expect(ran.stderr).not.toContain(root);
+      expect(server.seen).toEqual([]);
+    });
+
+    it("reads an anchored value that appears exactly as often as the bound", async () => {
+      const aliases = Array.from({ length: YAML_ALIAS_APPEARANCES_MAX - 1 }, () => "*a").join(", ");
+      const content = `${YAML_TEAM}x: &a [y]\nz: [${aliases}]\n`;
+
+      const ran = await cli(["apply", file("aliases.yaml", content)]);
+
+      // Read and sent: the core refuses the keys it does not know.
+      expect(ran.stderr).toMatch(/^politburo: refused: topology_invalid /);
+    });
+  });
+
+  it("is a usage error, calling nothing, for no file, two files, or an option given wrongly", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+    const cases: readonly (readonly [readonly string[], string])[] = [
+      [[], "takes one argument, the topology file's path"],
+      [[path, "pasted.secret"], "takes one argument, the topology file's path"],
+      [[path, "--base-version", "-1"], "--base-version"],
+      [[path, "--base-version", "one"], "--base-version is the version"],
+      [[path, "--base-version", "1.5"], "--base-version is the version"],
+      [[path, "--command-id", "x"], "An unknown option: --command-id."],
+    ];
+    for (const [argv, message] of cases) {
+      const ran = await cli(["apply", ...argv]);
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+      expect(ran.stderr).toContain(message);
+      expect(ran.stderr).not.toContain("pasted");
+    }
+    expect(server.seen).toEqual([]);
+  });
+});
+
+describe("the owner token", () => {
+  it("is read from standard input when the environment has none, trimmed", async () => {
+    const ran = await cli(["apply", file("team.yaml", YAML_TEAM)], {
+      env: { POLITBURO_OWNER_TOKEN: "" },
+      stdin: `  ${ADA_TOKEN}\n`,
+    });
+
+    expect([ran.exit, ran.stdinRead]).toEqual([EXIT.ok, true]);
+    expect(callsTo("apply_topology")[0]?.headers.authorization).toBe(`Owner ${ADA_TOKEN}`);
+  });
+
+  it("is taken from the environment before standard input, which is not read", async () => {
+    const ran = await cli(["apply", file("team.yaml", YAML_TEAM)], { stdin: BEA_TOKEN });
+
+    expect([ran.exit, ran.stdinRead]).toEqual([EXIT.ok, false]);
+    expect(callsTo("apply_topology")[0]?.headers.authorization).toBe(`Owner ${ADA_TOKEN}`);
+  });
+
+  it("is a usage error, rather than a silent wait, with none in the environment and a terminal for standard input", async () => {
+    const ran = await cli(["apply", file("team.yaml", YAML_TEAM)], {
+      env: { POLITBURO_OWNER_TOKEN: "" },
+      stdinIsTerminal: true,
+    });
+
+    expect([ran.exit, ran.stdinRead, ran.stderr]).toEqual([
+      EXIT.usage,
+      false,
+      "politburo: No owner token: set POLITBURO_OWNER_TOKEN or give the token on standard input.\n",
+    ]);
+    expect(server.seen).toEqual([]);
+  });
+
+  it("is a usage error, calling nothing, when standard input holds none, or text that is not UTF-8", async () => {
+    for (const stdin of ["", " \n", new Uint8Array([0xff, 0xfe])]) {
+      const ran = await cli(["bind-role", "--topology", "build", "--person", "bea"], {
+        env: { POLITBURO_OWNER_TOKEN: "" },
+        stdin,
+      });
+      expect([ran.exit, ran.stderr]).toEqual([
+        EXIT.usage,
+        "politburo: No owner token: set POLITBURO_OWNER_TOKEN or give the token on standard input.\n",
+      ]);
+    }
+    expect(server.seen).toEqual([]);
+  });
+
+  it("is a usage error, calling nothing and repeating nothing, when it holds a space or a control character", async () => {
+    for (const token of ["two halves", "line\u0007bell", "café-token"]) {
+      const ran = await cli(["bind-role", "--topology", "build", "--person", "bea"], {
+        env: { POLITBURO_OWNER_TOKEN: token },
+      });
+      expect([ran.exit, ran.stderr]).toEqual([
+        EXIT.usage,
+        "politburo: The owner token holds a space or a character a header cannot carry: check what was given.\n",
+      ]);
+    }
+    expect(server.seen).toEqual([]);
+  });
+
+  it("is refused, with the code and a sentence, when the server does not take it", async () => {
+    const wrong = "not-an-owner-token-anyone-signed-in-0001";
+    secrets.add(wrong);
+
+    const ran = await cli(["apply", file("team.yaml", YAML_TEAM)], { env: { POLITBURO_OWNER_TOKEN: wrong } });
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: caller_unidentified\n${REFUSAL_SENTENCES.caller_unidentified}\n`,
+    ]);
+  });
+
+  it("is never sent to a server over plain HTTP that is not the loopback", async () => {
+    const ran = await cli(["apply", file("team.yaml", YAML_TEAM)], {
+      env: { POLITBURO_URL: "http://politburo.example.org", POLITBURO_OWNER_TOKEN: "" },
+      stdin: ADA_TOKEN,
+    });
+
+    expect([ran.exit, ran.stdinRead]).toEqual([EXIT.usage, false]);
+    expect(ran.stderr).toContain("must be https:");
+  });
+});
+
+describe("issue-code", () => {
+  it("prints the code alone on standard output, and its expiry on standard error, and the code enrols", async () => {
+    const positions = await applied();
+    const lead = positions["payments/lead"] ?? "";
+
+    const ran = await cli(["issue-code", lead, "--topology", "build"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toMatch(/^[A-Za-z0-9_-]+\.[0-9a-f]{64}\n$/);
+    const code = ran.stdout.trimEnd();
+    secrets.add(code);
+    const [call] = callsTo("issue_enrolment_code");
+    expect(call?.headers.authorization).toBe(`Owner ${ADA_TOKEN}`);
+    expect(bodyOf(call)).toEqual({ commandId: ran.made[0], topology: "build", position: lead });
+    expect(ran.stderr).toBe(
+      `The code for position ${lead} expires at ${new Date(10_000 + 3_600_000).toISOString()}. It is used once.\n`,
+    );
+    expect(ran.stderr).not.toContain(code);
+    const enrolled = await cli(["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } });
+    expect(enrolled.exit).toBe(EXIT.ok);
+    expect(enrolled.stdout).toContain(`Enrolled as position ${lead} (payments/lead)`);
+  });
+
+  it("takes the topology from POLITBURO_TOPOLOGY when --topology is not given", async () => {
+    const positions = await applied();
+
+    const ran = await cli(["issue-code", positions["payments/worker"] ?? ""], {
+      env: { POLITBURO_TOPOLOGY: "build" },
+    });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    secrets.add(ran.stdout.trimEnd());
+    expect(bodyOf(callsTo("issue_enrolment_code")[0]).topology).toBe("build");
+  });
+
+  it("issues a new code on each run, and the same code again for the same --command-id", async () => {
+    const positions = await applied();
+    const lead = positions["payments/lead"] ?? "";
+
+    const first = await issued(lead);
+    const second = await issued(lead);
+    const named = await issued(lead, "--command-id", "lead-code");
+    const again = await issued(lead, "--command-id", "lead-code");
+
+    expect(new Set([first, second, named]).size).toBe(3);
+    expect(again).toBe(named);
+    expect((await server.world("acme").log()).filter((event) => event.type === "EnrolmentCodeIssued")).toHaveLength(3);
+  });
+
+  it("prints the whole answer, the code in it, on standard output alone with --json", async () => {
+    const positions = await applied();
+
+    const ran = await cli(["issue-code", positions["payments/lead"] ?? "", "--topology", "build", "--json"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const answer = issuedEnrolmentCodeAnswer.parse(JSON.parse(ran.stdout));
+    secrets.add(answer.code);
+    expect(answer).toMatchObject({ position: positions["payments/lead"], expiresAt: 10_000 + 3_600_000 });
+  });
+
+  it("ends with the fault code, printing no code anywhere, when standard output does not take it", async () => {
+    const positions = await applied();
+    const argv = ["issue-code", positions["payments/lead"] ?? "", "--topology", "build"];
+
+    const plain = await cli(argv, { stdoutClosed: true });
+    const named = await cli([...argv, "--command-id", "lost-code"], { stdoutClosed: true });
+    const json = await cli([...argv, "--json"], { stdoutClosed: true });
+    const again = await issued(positions["payments/lead"] ?? "", "--command-id", "lost-code");
+
+    expect([plain.exit, plain.stdout, plain.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: the code was issued but could not be written to standard output. Run issue-code again for a new code.\n",
+    ]);
+    expect([named.exit, named.stdout, named.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: the code was issued but could not be written to standard output. Run issue-code again for a new code, or with the same --command-id for this one.\n",
+    ]);
+    expect([json.exit, json.stdout, json.stderr]).toEqual([EXIT.fault, "", '{"error":{"code":"not_printed"}}\n']);
+    expect(again).toMatch(/^[A-Za-z0-9_-]+\.[0-9a-f]{64}$/);
+  });
+
+  it("shows an expiry past what a date holds as milliseconds", async () => {
+    const result = { id: "c-1", position: "p", expiresAt: 9e15, code: "c-1.0123456789abcdef0123456789abcdef" };
+    interceptions.push(() => ({ kind: "answer", status: 200, body: JSON.stringify({ result }) }));
+
+    const ran = await cli(["issue-code", "p", "--topology", "build"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, `${result.code}\n`]);
+    expect(ran.stderr).toBe(
+      "The code for position p expires at 9000000000000000 milliseconds after the epoch. It is used once.\n",
+    );
+  });
+
+  it("prints no code, and is a usage error, when --command-id was used for another position", async () => {
+    const positions = await applied();
+    await issued(positions["payments/lead"] ?? "", "--command-id", "one-code");
+
+    const ran = await cli([
+      "issue-code",
+      positions["payments/worker"] ?? "",
+      "--topology",
+      "build",
+      "--command-id",
+      "one-code",
+    ]);
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.usage,
+      "",
+      "politburo: That --command-id issued a code for another position: give a new id, or none.\n",
+    ]);
+  });
+
+  it("is refused, with the code and a sentence, for a position of no topology", async () => {
+    await applied();
+
+    const ran = await cli(["issue-code", "no-such-position", "--topology", "build"]);
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.refused,
+      "",
+      `politburo: refused: position_unknown\n${REFUSAL_SENTENCES.position_unknown}\n`,
+    ]);
+  });
+
+  it("is refused for a person who is not an owner of the topology", async () => {
+    const positions = await applied();
+
+    const ran = await cli(["issue-code", positions["payments/lead"] ?? "", "--topology", "build"], {
+      env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN },
+    });
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: enrolment_code_not_owner\n${REFUSAL_SENTENCES.enrolment_code_not_owner}\n`,
+    ]);
+  });
+
+  it("is a usage error, calling nothing and repeating nothing, for a position, topology or id given wrongly", async () => {
+    const cases: readonly (readonly [readonly string[], Readonly<Record<string, string>>, string])[] = [
+      [[], {}, "takes one argument, a position id"],
+      [["lead", "pasted.secret"], {}, "takes one argument, a position id"],
+      [["pasted.secret", "--topology", "build"], {}, "A position id is"],
+      [["lead"], {}, "No topology: set POLITBURO_TOPOLOGY or pass --topology."],
+      [["lead", "--topology", "pasted.secret"], {}, "A topology's name is"],
+      [["lead"], { POLITBURO_TOPOLOGY: "pasted.secret" }, "A topology's name is"],
+      [["lead", "--topology", "build", "--command-id", "pasted.secret"], {}, "--command-id takes an id"],
+    ];
+    for (const [argv, env, message] of cases) {
+      const ran = await cli(["issue-code", ...argv], { env });
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+      expect(ran.stderr).toContain(message);
+      expect(ran.stderr).not.toContain("pasted");
+    }
+    expect(server.seen).toEqual([]);
+  });
+});
+
+describe("bind-role and unbind-role", () => {
+  it("binds a person as an owner, who can then issue codes, and unbinds them, who then cannot", async () => {
+    const positions = await applied();
+    const lead = positions["payments/lead"] ?? "";
+
+    const bound = await cli(["bind-role", "--topology", "build", "--person", "bea"]);
+    const asBea = await cli(["issue-code", lead, "--topology", "build"], { env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN } });
+    const unbound = await cli(["unbind-role", "--topology", "build", "--person", "bea", "--role", "owner"]);
+    const asBeaAfter = await cli(["issue-code", lead, "--topology", "build"], {
+      env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN },
+    });
+
+    expect([bound.exit, bound.stdout, bound.stderr]).toEqual([
+      EXIT.ok,
+      "Bound bea to role owner in topology build.\n",
+      "",
+    ]);
+    expect(bodyOf(callsTo("bind_role")[0])).toEqual({
+      commandId: bound.made[0],
+      topology: "build",
+      person: "bea",
+      role: "owner",
+    });
+    expect(callsTo("bind_role")[0]?.headers.authorization).toBe(`Owner ${ADA_TOKEN}`);
+    expect(asBea.exit).toBe(EXIT.ok);
+    printedIds.add("Bound bea");
+    secrets.add(asBea.stdout.trimEnd());
+    expect([unbound.exit, unbound.stdout]).toEqual([EXIT.ok, "Unbound bea from role owner in topology build.\n"]);
+    expect(bodyOf(callsTo("unbind_role")[0])).toEqual({
+      commandId: unbound.made[0],
+      topology: "build",
+      person: "bea",
+      role: "owner",
+    });
+    expect(asBeaAfter.exit).toBe(EXIT.refused);
+  });
+
+  it("prints the binding as JSON with --json, the topology from POLITBURO_TOPOLOGY", async () => {
+    await applied();
+
+    const ran = await cli(["bind-role", "--person", "bea", "--json"], { env: { POLITBURO_TOPOLOGY: "build" } });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(roleBindingAnswer.parse(JSON.parse(ran.stdout))).toEqual({
+      topology: "build",
+      person: "bea",
+      role: "owner",
+    });
+  });
+
+  it("shows the control characters in a person's id instead of passing them to the terminal", async () => {
+    await applied();
+
+    const ran = await cli(["bind-role", "--topology", "build", "--person", "eve\u001b[2J\u009b"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, "Bound eve\\x1b[2J\\u009b to role owner in topology build.\n"]);
+    const json = await cli(["unbind-role", "--topology", "build", "--person", "eve\u001b[2J\u009b", "--json"]);
+    expect(json.stdout).toBe('{"topology":"build","person":"eve\\u001b[2J\\u009b","role":"owner"}\n');
+  });
+
+  it("is refused, with the code and a sentence, for a change already made, and for the last owner", async () => {
+    await applied();
+
+    const again = await cli(["bind-role", "--topology", "build", "--person", "ada"]);
+    const notBound = await cli(["unbind-role", "--topology", "build", "--person", "bea"]);
+    const last = await cli(["unbind-role", "--topology", "build", "--person", "ada"]);
+
+    expect([again.exit, again.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: role_binding_already_bound\n${REFUSAL_SENTENCES.role_binding_already_bound}\n`,
+    ]);
+    expect([notBound.exit, notBound.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: role_binding_not_bound\n${REFUSAL_SENTENCES.role_binding_not_bound}\n`,
+    ]);
+    expect([last.exit, last.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: role_binding_last_owner\n${REFUSAL_SENTENCES.role_binding_last_owner}\n`,
+    ]);
+  });
+
+  it("is a usage error, calling nothing, for a person, role or topology given wrongly, or an argument", async () => {
+    const cases: readonly (readonly [readonly string[], string])[] = [
+      [["--topology", "build"], "Name the person with --person <id>"],
+      [["--topology", "build", "--person", ""], "Name the person with --person <id>"],
+      [["--topology", "build", "--person", "bea", "--role", "admin"], "--role is owner"],
+      [["--person", "bea"], "No topology"],
+      [["--topology", "build", "--person", "bea", "pasted.secret"], "takes no arguments"],
+    ];
+    for (const command of ["bind-role", "unbind-role"]) {
+      for (const [argv, message] of cases) {
+        const ran = await cli([command, ...argv]);
+        expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+        expect(ran.stderr).toContain(message);
+        expect(ran.stderr).not.toContain("pasted");
+      }
+    }
+    expect(server.seen).toEqual([]);
+  });
+});
+
+// The search covers every byte every test above wrote to either stream, but
+// the codes issue-code printed to standard output on purpose. It first finds
+// ids that are printed, so a search that finds nothing is not a search that
+// could not find anything.
+afterAll(() => {
+  const everything = written.join("");
+  expect(printedIds.size).toBeGreaterThan(2);
+  for (const id of printedIds) expect(everything).toContain(id);
+  expect(secrets.size).toBeGreaterThan(5);
+  for (const secret of secrets) {
+    expect(everything).not.toContain(secret);
+    // No part of it either: every run of 16 characters of its secret part,
+    // a code's authentication code, or the owner token whole.
+    const mac = secret.slice(secret.lastIndexOf(".") + 1);
+    expect(mac.length).toBeGreaterThanOrEqual(32);
+    for (let start = 0; start + 16 <= mac.length; start += 1) {
+      expect(everything).not.toContain(mac.slice(start, start + 16));
+    }
+  }
+});

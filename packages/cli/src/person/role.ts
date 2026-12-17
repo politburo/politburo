@@ -1,0 +1,88 @@
+import { type OperationName, roleBindingAnswer } from "@politburo/core";
+import { parseOptions } from "../arguments/arguments.ts";
+import { callRetrying } from "../client/client.ts";
+import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import { failCall, failUsage } from "../failure/failure.ts";
+import type { Io } from "../io/io.ts";
+import { visibleJson, visibleLine } from "../visible/visible.ts";
+import { openOwner, topologyFrom } from "./owner.ts";
+
+// `politburo bind-role` and `unbind-role`: an owner of a topology binds a
+// person to a role in it, or unbinds them. The person is named by their
+// workspace user id, as the host's identity names them. Each run is one call
+// under a new command id: a run whose answer was lost made its change, and
+// running it again is refused as `role_binding_already_bound` or
+// `role_binding_not_bound`, which says the change is already there.
+
+const OPTIONS = {
+  url: { type: "string" },
+  workspace: { type: "string" },
+  json: { type: "boolean" },
+  topology: { type: "string" },
+  person: { type: "string" },
+  role: { type: "string" },
+} as const;
+
+/** The roles a person can hold, as the core takes them: `owner` alone in the minimum version. */
+const ROLES: ReadonlySet<string> = new Set(["owner"]);
+
+/** Which of the two a run is: the route it calls, and the words its line uses. */
+type Change = {
+  readonly operation: OperationName & ("bind_role" | "unbind_role");
+  readonly done: string;
+  readonly relation: string;
+};
+
+const BIND: Change = { operation: "bind_role", done: "Bound", relation: "to" };
+const UNBIND: Change = { operation: "unbind_role", done: "Unbound", relation: "from" };
+
+export function bindRole(io: Io, args: readonly string[]): Promise<ExitCode> {
+  return changeRole(io, { args, change: BIND });
+}
+
+export function unbindRole(io: Io, args: readonly string[]): Promise<ExitCode> {
+  return changeRole(io, { args, change: UNBIND });
+}
+
+async function changeRole(
+  io: Io,
+  given: { readonly args: readonly string[]; readonly change: Change },
+): Promise<ExitCode> {
+  const { args, change } = given;
+  const options = parseOptions(args, OPTIONS);
+  const json = options.ok ? options.value.json === true : args.includes("--json");
+  if (!options.ok) return failUsage(io, { json, message: options.error.message });
+  const values = options.value;
+
+  const topology = topologyFrom(io, values.topology);
+  if (!topology.ok) return failUsage(io, { json, message: topology.error.message });
+  // Any text: whether it is a person's id is the server's to judge.
+  const person = values.person;
+  if (person === undefined || person === "") {
+    return failUsage(io, { json, message: "Name the person with --person <id>, their workspace user id." });
+  }
+  const role = values.role ?? "owner";
+  if (!ROLES.has(role)) return failUsage(io, { json, message: "--role is owner, the one role a person holds so far." });
+  const owner = await openOwner(io, values);
+  if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
+
+  const result = await callRetrying(
+    {
+      server: owner.value.server,
+      operation: change.operation,
+      body: { commandId: io.newCommandId(), topology: topology.value, person, role },
+      credential: owner.value.credential,
+      answer: roleBindingAnswer,
+    },
+    io.sleep,
+  );
+  if (result.kind !== "ok") return failCall(io, { json, failure: result });
+  const binding = result.value;
+  // The person's id is any text a caller gave, so it is shown with its control characters escaped.
+  io.stdout(
+    json
+      ? `${visibleJson(binding)}\n`
+      : `${change.done} ${visibleLine(binding.person)} ${change.relation} role ${visibleLine(binding.role)} in topology ${visibleLine(binding.topology)}.\n`,
+  );
+  return EXIT.ok;
+}

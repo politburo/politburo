@@ -1,13 +1,13 @@
-import type { BoundaryRefusal, OperationName, Operations } from "@politburo/core";
+import { type BoundaryRefusal, type OperationName, type Operations, ROLE_BINDINGS_MAX } from "@politburo/core";
 
 // What a person or an agent is told after a refusal: one plain sentence per
 // code, saying what to do. The table is typed over every code the routes a
-// session's commands call can give, as the core's table of operations
-// declares them, so a code the core adds to one of those routes and this
-// table lacks fails to compile. A code the table has no sentence for, such as
-// one from a newer server, is printed alone.
+// session's commands and a person's commands call can give, as the core's
+// table of operations declares them, so a code the core adds to one of those
+// routes and this table lacks fails to compile. A code the table has no
+// sentence for, such as one from a newer server, is printed alone.
 
-/** The routes a session's commands call. A person's commands add theirs when they come. */
+/** The routes a session's commands call. */
 type SessionOperation =
   | "report_in"
   | "send"
@@ -16,6 +16,9 @@ type SessionOperation =
   | "ack_receipt"
   | "ack_processing"
   | "issue_mailbox_token";
+
+/** The routes a person's commands call, with the owner token. */
+type PersonOperation = "apply_topology" | "issue_enrolment_code" | "bind_role" | "unbind_role";
 
 /** Every refusal one of the named routes can give, its caller rule's and the route's own included. */
 type RefusalOf<Name extends OperationName> = {
@@ -26,11 +29,11 @@ type RefusalOf<Name extends OperationName> = {
     : never;
 }[Name];
 
-/** Every code a session's commands can be answered with, the boundary's own before any route included. */
-export type SessionRefusalCode = RefusalOf<SessionOperation>["code"] | BoundaryRefusal["code"];
+/** Every code the CLI's commands can be answered with, the boundary's own before any route included. */
+export type RefusalCode = RefusalOf<SessionOperation | PersonOperation>["code"] | BoundaryRefusal["code"];
 
 /** One sentence for each code, without its code, ending with a full stop. */
-export const REFUSAL_SENTENCES: Readonly<Record<SessionRefusalCode, string>> = {
+export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   route_unknown:
     "The server has no such route: check that POLITBURO_URL is the server's base URL, without /w/<workspace>, and that the server runs a version of Politburo with this command.",
   method_not_allowed: "The server refused the call's method, which this CLI does not choose: report it as a bug.",
@@ -41,8 +44,10 @@ export const REFUSAL_SENTENCES: Readonly<Record<SessionRefusalCode, string>> = {
   request_body_not_json: "The server did not read the call as JSON, which this CLI always sends: report it as a bug.",
   request_invalid:
     "The server did not take a value in the call, at the path shown: check the ids and options given, or update the CLI to the server's version.",
-  caller_unidentified: "The server did not know who is calling: enrol again to get a session token.",
-  caller_not_allowed: "This route is not for a session: a person's commands call it.",
+  caller_unidentified:
+    "The server did not know who is calling: a session enrols again to get a session token, and a person checks the owner token given in POLITBURO_OWNER_TOKEN or on standard input.",
+  caller_not_allowed:
+    "This route is not for this kind of caller: a session's commands and a person's commands call different routes, so report it as a bug.",
   session_token_invalid:
     "The server did not take the session token: check POLITBURO_URL and the workspace are the ones the session enrolled at, or enrol again.",
   session_replaced: "A later session has reported in for this position, so this one must stop working as it.",
@@ -80,6 +85,31 @@ export const REFUSAL_SENTENCES: Readonly<Record<SessionRefusalCode, string>> = {
     "This session has not acked receipt of the delivery: run politburo ack with the delivery id first, then ack processing.",
   delivery_processing_already_acked:
     "Processing of the delivery has already been acked, which ends it: nothing more is needed.",
+  topology_invalid:
+    "The topology file has faults, each listed with its code and path: put them right and apply again, which is a new command once the file changes.",
+  topology_not_owner:
+    "Only an owner of the topology may apply it once it exists: ask an owner to bind you with bind-role, then apply again with --fresh.",
+  topology_version_conflict:
+    "The topology is at another version than --base-version names, shown as current: pass the current version as --base-version.",
+  topology_reapply_not_supported:
+    "The topology has been applied already, and applying it again over a running topology is not built yet.",
+  topology_name_mismatch:
+    "The topology file names another topology than the one applied, which this CLI does not send: report it as a bug.",
+  enrolment_code_not_owner:
+    "Only an owner of the topology may issue its codes: check --topology or POLITBURO_TOPOLOGY, or ask an owner to bind you with bind-role.",
+  position_unknown:
+    "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
+  enrolment_code_lifetime_out_of_range:
+    "The server refused the code's lifetime, which this CLI does not choose: report it as a bug.",
+  role_binding_not_owner:
+    "Only an owner of the topology may bind and unbind its roles: check --topology or POLITBURO_TOPOLOGY, and the owner token.",
+  role_binding_person_invalid:
+    "The person is not a workspace user id the server takes: give 1 to 256 characters of well-formed text.",
+  role_binding_already_bound: "The person already holds that role in this topology: nothing more is needed.",
+  role_binding_not_bound: "The person does not hold that role in this topology: nothing more is needed.",
+  role_binding_limit_reached: `The topology holds the most role bindings it may, ${ROLE_BINDINGS_MAX}: unbind one first.`,
+  role_binding_last_owner:
+    "A topology always keeps an owner, and this is its last: bind another owner first, then unbind this one.",
 };
 
 /** The sentence for a code, or `undefined` for a code the table does not have. */
