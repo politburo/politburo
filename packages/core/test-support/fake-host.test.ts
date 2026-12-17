@@ -138,3 +138,50 @@ describe("fake host over a SQLite file: calls started together in one transactio
     expect(stored).toEqual([]);
   });
 });
+
+// node:sqlite binds a zero-length byte array differently on different Node
+// lines, and even by how the array was made, so what the fake host does with
+// one is pinned here, not in the contract. The core refuses an empty message
+// body before storage (`message_body_empty`), so no host need hold one; this
+// keeps the difference in view should anything else bind an empty BLOB. Only
+// the lines seen are pinned: 22, which CI runs, and 26.
+describe("fake host over a SQLite file: a zero-length byte array", () => {
+  const nodeLine = Number(process.versions.node.split(".")[0]);
+  const seen = nodeLine === 22 || nodeLine === 26;
+  const stored = [{ kind: "blob", size: 0, body: new Uint8Array(0) }];
+
+  it.skipIf(!seen)("binds a new empty array as an empty BLOB, on every line seen", async () => {
+    const storage = open();
+
+    const rows = await storage.transaction(async (tx) => {
+      await tx.exec("CREATE TABLE note (body BLOB NOT NULL)", []);
+      await tx.exec("INSERT INTO note (body) VALUES (?)", [new Uint8Array(0)]);
+      return tx.query("SELECT typeof(body) AS kind, length(body) AS size, body FROM note", []);
+    });
+
+    expect(rows).toEqual(stored);
+  });
+
+  // The array TextEncoder gives for an empty text, which a body's writer
+  // would bind: Node 22 binds it as NULL, so the column's NOT NULL refuses it.
+  it.skipIf(!seen)("binds the UTF-8 of an empty text as NULL on Node 22, and as an empty BLOB on 26", async () => {
+    const storage = open();
+    await storage.transaction((tx) => tx.exec("CREATE TABLE note (body BLOB NOT NULL)", []));
+
+    const insert = storage.transaction((tx) =>
+      tx.exec("INSERT INTO note (body) VALUES (?)", [new TextEncoder().encode("")]),
+    );
+
+    if (nodeLine === 22) {
+      await expect(insert).rejects.toThrow(/NOT NULL constraint failed/);
+      expect(await storage.transaction((tx) => tx.query("SELECT body FROM note", []))).toEqual([]);
+    } else {
+      await insert;
+      expect(
+        await storage.transaction((tx) =>
+          tx.query("SELECT typeof(body) AS kind, length(body) AS size, body FROM note", []),
+        ),
+      ).toEqual(stored);
+    }
+  });
+});

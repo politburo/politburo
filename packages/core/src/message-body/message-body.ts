@@ -16,6 +16,12 @@ export const MESSAGE_BODY_MAX_BYTES = 65_536;
 
 /** Why a text cannot be a message's body. */
 export type MessageBodyError =
+  /**
+   * It is empty: no bytes at all. A message with nothing in it tells its
+   * recipient nothing, and hosts differ on whether they can store an empty
+   * BLOB. A body of whitespace alone is a body.
+   */
+  | { readonly code: "message_body_empty" }
   /** Its UTF-8 is longer than {@link MESSAGE_BODY_MAX_BYTES}. */
   | { readonly code: "message_body_too_large" }
   /** It is not well-formed UTF-16: a lone surrogate has no UTF-8, and storage would keep it as U+FFFD. */
@@ -25,6 +31,7 @@ export type MessageBodyError =
 export function measureBody(body: string): Result<number, MessageBodyError> {
   if (!body.isWellFormed()) return err({ code: "message_body_invalid" });
   const bytes = new TextEncoder().encode(body).byteLength;
+  if (bytes === 0) return err({ code: "message_body_empty" });
   return bytes > MESSAGE_BODY_MAX_BYTES ? err({ code: "message_body_too_large" }) : ok(bytes);
 }
 
@@ -37,10 +44,12 @@ const bodyRow = z.object({
   }),
   // Its UTF-8, as a BLOB, so no binding that reads TEXT as a C string can cut
   // it short at an embedded NUL. Decoded strictly: bytes that are not UTF-8
-  // are corruption.
+  // are corruption. An empty body is read, though no send stores one now: a
+  // host that could store one did so for sends made before they were
+  // refused, and a fact stored is never retracted.
   body: z.instanceof(Uint8Array).transform((bytes, context) => {
     const decoded = decodeBody(bytes);
-    if (decoded !== undefined && measureBody(decoded).ok) return decoded;
+    if (decoded !== undefined && bytes.byteLength <= MESSAGE_BODY_MAX_BYTES) return decoded;
     context.issues.push({ code: "custom", input: bytes, message: "not a message's body" });
     return z.NEVER;
   }),
@@ -52,23 +61,27 @@ const bodyRow = z.object({
  * through the parser {@link readMessageBody} uses before it is written, so a
  * body is never stored that could not be read. Throws, writing nothing, on a
  * body that is not one (see {@link measureBody}), which the send's decision
- * has already refused, and when the message has a body already: the table's
- * key refuses it, and the transaction rolls back.
+ * has already refused, so an empty body never reaches a host's binding, and
+ * when the message has a body already: the table's key refuses it, and the
+ * transaction rolls back.
  */
 export async function storeMessageBody(
   tx: StorageTransaction,
   stored: { readonly message: MessageId; readonly body: string; readonly recordedAt: Instant },
 ): Promise<void> {
+  const measured = measureBody(stored.body);
+  if (!measured.ok) throw new Error(`The body of message ${stored.message} is not one: ${measured.error.code}`);
   const row = {
     message_id: stored.message,
     body: new TextEncoder().encode(stored.body),
     recorded_at: stored.recordedAt,
   };
+  // The measure above refuses a lone surrogate, which would encode as U+FFFD
+  // and read back different, so a row that parses reads back the body given.
   const readable = bodyRow.safeParse(row);
-  // A lone surrogate encodes as U+FFFD, so a body that reads back different is not one.
-  if (!readable.success || readable.data.body !== stored.body) {
+  if (!readable.success) {
     throw new Error(
-      `The body of message ${stored.message} could not be read back${readable.success ? " unchanged" : `:\n${z.prettifyError(readable.error)}`}`,
+      `The body of message ${stored.message} could not be read back:\n${z.prettifyError(readable.error)}`,
     );
   }
   await tx.exec("INSERT INTO message_bodies (message_id, body, recorded_at) VALUES (?, ?, ?)", [

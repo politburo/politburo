@@ -426,7 +426,8 @@ export const sendRequest: z.ZodType<SendRequest> = z.strictObject({
     z.strictObject({ kind: z.literal("person_role"), role: storedPersonRole }),
   ]),
   kind: storedMessageKind,
-  // Any text: its size and form are the send's to judge, as `message_body_too_large` and `message_body_invalid`.
+  // Any text, the empty text too: its size and form are the send's to judge, as
+  // `message_body_empty`, `message_body_too_large` and `message_body_invalid`.
   body: z.string(),
   // Any text: whether it is a reference is the send's to judge, as `message_reference_invalid`.
   reference: z.string().exactOptional(),

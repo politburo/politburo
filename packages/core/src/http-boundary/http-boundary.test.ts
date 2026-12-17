@@ -549,6 +549,7 @@ describe("refusals", () => {
       | "message_sender_earlier_session"
       | "message_recipient_unknown"
       | "send_not_authorised"
+      | "message_body_empty"
       | "message_body_too_large"
       | "message_body_invalid"
       | "message_reference_invalid"

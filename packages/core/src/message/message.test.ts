@@ -265,6 +265,35 @@ describe("the body of a message", () => {
     expect(await world.bodies()).toHaveLength(1);
   });
 
+  it("may be one byte, and is refused at none, before anything is stored", async () => {
+    const allowed = await world.send(send({ body: "a" }), sendingAt(5_000));
+    const refused = await world.send(send({ commandId: command("empty"), body: "" }), sendingAt(6_000, "empty"));
+
+    expect(allowed.ok).toBe(true);
+    expect(refused).toEqual({ ok: false, error: { code: "message_body_empty" } });
+    expect(await world.log()).toHaveLength(GIVEN + 2);
+    expect(await world.bodies()).toEqual([{ message_id: "id-1", body: "a", recorded_at: 5_000 }]);
+  });
+
+  it("stays refused when empty on a retry, from the stored refusal", async () => {
+    const first = await world.send(send({ body: "" }), sendingAt(5_000));
+
+    const again = await world.send(send({ body: "" }), sendingAt(6_000, "retry"));
+
+    expect(first).toEqual({ ok: false, error: { code: "message_body_empty" } });
+    expect(again).toEqual(first);
+    await expectNothingStored();
+  });
+
+  it("is stored as given when it is whitespace alone", async () => {
+    const body = " \n\t ";
+
+    const result = await world.send(send({ body }), sendingAt(5_000));
+
+    expect(result.ok).toBe(true);
+    expect(await world.body(made(messageId("id-1")))).toBe(body);
+  });
+
   it("is refused when it is not well-formed text, which has no UTF-8", async () => {
     const result = await world.send(send({ body: "half \uD800 a pair" }), sendingAt(5_000));
 

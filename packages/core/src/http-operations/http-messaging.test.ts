@@ -608,6 +608,9 @@ describe("refusals", () => {
       error: { code: "message_sender_unknown" },
     });
     expect(
+      refusal(await send(from, toPosition(lead.position), { commandId: "empty", kind: "inform", body: "" })),
+    ).toEqual({ status: 422, error: { code: "message_body_empty" } });
+    expect(
       refusal(
         await send(from, toPosition(lead.position), { commandId: "large", kind: "inform", body: "x".repeat(65_537) }),
       ),
