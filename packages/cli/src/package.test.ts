@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -12,8 +12,8 @@ import { run } from "./run/run.ts";
 // against the core over real HTTP on the loopback: an owner applies a
 // topology file and issues two codes, two sessions enrol, one sends, the
 // other's `listen` prints the notice from a held receive, and it reads and
-// acks. Each run has its own environment and state folder; nothing is set up
-// through the server's routes directly.
+// acks; then a person's own mail both ways. Each run has its own environment
+// and state folder; nothing is set up through the server's routes directly.
 
 const OWNER_TOKEN = "owner-token-for-the-package-path-test-9c41e7";
 /** How long the server holds a waiting receive at most, in real time. */
@@ -142,19 +142,80 @@ it("runs the package's path: apply, two codes, two enrols, a send, listen's noti
       "ack_processing",
     ]),
   );
+  expectNoSecret({
+    printed: [delivery],
+    secrets: [OWNER_TOKEN, ...codes, tokensIn("lead", lead), tokensIn("worker", worker)].flat(),
+  });
+});
+
+it("runs a person's mail both ways with the CLI alone: the owner to a position, and a position to the owners", async () => {
+  const owner = { POLITBURO_OWNER_TOKEN: OWNER_TOKEN, POLITBURO_TOPOLOGY: "build" };
+  const topology = join(root, "build.yaml");
+  writeFileSync(topology, "topology: build\nteams:\n  payments:\n    worker: { role: worker }\n");
+  const applied = await as("owner", ["apply", topology], owner);
+  expect(applied.exit).toBe(EXIT.ok);
+  const worker = applied.stdout.trimEnd().split("\n")[1]?.split(" ")[0] ?? "";
+  const code = await as("owner", ["issue-code", worker], owner);
+  const enrolled = await as("worker", ["enrol"], { POLITBURO_ENROLMENT_CODE: code.stdout.trimEnd() });
+  expect([code.exit, enrolled.exit]).toEqual([EXIT.ok, EXIT.ok]);
+
+  // The owner directs the position, and the session lists, reads and acks it.
+  const directed = await as("owner", ["send", "--as-person", "--to", worker, "--body", "Cut the release."], owner);
+  expect([directed.exit, directed.stderr]).toEqual([EXIT.ok, ""]);
+  const listed = await as("worker", ["inbox"]);
+  const [toWorker = "", noticed = ""] = listed.stdout.trimEnd().split(" ");
+  expect([listed.exit, noticed]).toEqual([EXIT.ok, directed.stdout.trimEnd()]);
+  const read = await as("worker", ["read", toWorker]);
+  expect([read.exit, read.stdout]).toEqual([EXIT.ok, "kind: direct\nfrom: person ada\n\nCut the release."]);
+  const workerAcks = [await as("worker", ["ack", toWorker]), await as("worker", ["ack", toWorker, "--finished"])];
+  expect(workerAcks.map((ran) => ran.exit)).toEqual([EXIT.ok, EXIT.ok]);
+
+  // The session tells the owners, and the owner lists, reads and acks it, keeping nothing on disk.
+  const told = await as("worker", ["send", "--to-owners", "--kind", "inform", "--body", "Released."]);
+  expect([told.exit, told.stderr]).toEqual([EXIT.ok, ""]);
+  const inbox = await as("owner", ["inbox", "--as-person"], owner);
+  const [toOwner = "", message = "", cursor = ""] = inbox.stdout.trimEnd().split(" ");
+  expect([inbox.exit, message]).toEqual([EXIT.ok, told.stdout.trimEnd()]);
+  expect(inbox.stderr).toBe(
+    `politburo: next cursor ${cursor}: run inbox --as-person --after ${cursor} to list only mail that comes after this.\n`,
+  );
+  const ownerRead = await as("owner", ["read", "--as-person", toOwner], owner);
+  expect([ownerRead.exit, ownerRead.stdout]).toEqual([
+    EXIT.ok,
+    `kind: inform\nfrom: position ${worker} (generation 1)\n\nReleased.`,
+  ]);
+  const receipt = await as("owner", ["ack", "--as-person", toOwner], owner);
+  const processed = await as("owner", ["ack", "--as-person", toOwner, "--finished"], owner);
+  expect([receipt.exit, receipt.stdout]).toEqual([EXIT.ok, `Acked receipt of ${toOwner}.\n`]);
+  expect([processed.exit, processed.stdout]).toEqual([EXIT.ok, `Acked processing of ${toOwner}: finished.\n`]);
+  const after = await as("owner", ["inbox", "--as-person", "--after", cursor], owner);
+  expect([after.exit, after.stdout]).toEqual([EXIT.ok, ""]);
+  expect(existsSync(join(root, "owner"))).toBe(false);
+
+  expectNoSecret({
+    printed: [toWorker, toOwner],
+    secrets: [OWNER_TOKEN, code.stdout.trimEnd(), ...tokensIn("worker", worker)],
+  });
+}, 20_000);
+
+/**
+ * Searches everything every run wrote, but issue-code's standard output, for
+ * each secret, whole and every run of 16 characters of its secret part (a
+ * code's or token's authentication code, the owner token whole), after
+ * checking the same search finds ids that were printed.
+ */
+function expectNoSecret(given: { readonly printed: readonly string[]; readonly secrets: readonly string[] }): void {
   const everything = written.join("");
-  expect(everything).toContain(delivery);
-  const kept = [tokensIn("lead", lead), tokensIn("worker", worker)].flat();
-  for (const secret of [OWNER_TOKEN, ...codes, ...kept]) {
+  for (const id of given.printed) expect(everything).toContain(id);
+  for (const secret of given.secrets) {
     expect(everything).not.toContain(secret);
-    // Every run of 16 characters of its secret part: a code's or token's authentication code, the owner token whole.
     const mac = secret.slice(secret.lastIndexOf(".") + 1);
     expect(mac.length).toBeGreaterThanOrEqual(32);
     for (let start = 0; start + 16 <= mac.length; start += 1) {
       expect(everything).not.toContain(mac.slice(start, start + 16));
     }
   }
-});
+}
 
 /** The session and mailbox tokens kept in the state of `who`'s position. */
 function tokensIn(who: string, position: string): readonly string[] {

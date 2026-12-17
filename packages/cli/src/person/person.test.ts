@@ -462,6 +462,25 @@ describe("the owner token", () => {
     ]);
   });
 
+  it.each([
+    ["apply", () => ["apply", file("team.yaml", YAML_TEAM)]],
+    ["issue-code", () => ["issue-code", "p-1", "--topology", "build"]],
+    ["bind-role", () => ["bind-role", "--person", "bea", "--topology", "build"]],
+  ])("%s prints a stop as the refusal it is, since a person holds no position to stop", async (_, argv) => {
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 401,
+      body: JSON.stringify({ error: { code: "session_replaced", stop: true } }),
+    }));
+
+    const ran = await cli(argv());
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: session_replaced\n${REFUSAL_SENTENCES.session_replaced}\n`,
+    ]);
+  });
+
   it("is never sent to a server over plain HTTP that is not the loopback", async () => {
     const ran = await cli(["apply", file("team.yaml", YAML_TEAM)], {
       env: { POLITBURO_URL: "http://politburo.example.org", POLITBURO_OWNER_TOKEN: "" },

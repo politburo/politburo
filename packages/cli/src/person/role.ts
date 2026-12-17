@@ -76,7 +76,7 @@ async function changeRole(
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result });
+  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
   const binding = result.value;
   // The person's id is any text a caller gave, so it is shown with its control characters escaped.
   io.stdout(

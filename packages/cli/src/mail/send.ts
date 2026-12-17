@@ -7,16 +7,18 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { errorCode } from "../state/state.ts";
-import { openSession, SESSION_OPTIONS } from "./session.ts";
+import { callerOf, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./mailbox.ts";
 
-// `politburo send`: sends a message from the session, to a position or to
-// its topology's owners. The body comes from exactly one of an option, a
+// `politburo send`: sends a message from the session, or with `--as-person`
+// from a person with the owner token, to a position or to the topology's
+// owners. The body comes from exactly one of an option, a
 // file or standard input, so a long or awkward body need not pass through a
 // shell's quoting, and it is sent exactly as given: nothing is trimmed and
-// nothing is re-encoded.
+// nothing is re-encoded. A person whose token comes on standard input gives
+// the body by an option or a file, since the two would run together.
 
 const OPTIONS = {
-  ...SESSION_OPTIONS,
+  ...MAIL_OPTIONS,
   to: { type: "string" },
   "to-owners": { type: "boolean" },
   kind: { type: "string" },
@@ -40,12 +42,19 @@ export async function send(io: Io, args: readonly string[]): Promise<ExitCode> {
   if (given > 1) {
     return failUsage(io, { json, message: "Give the body once: by --body, --body-file or standard input." });
   }
+  if (given === 0 && ownerTokenOnStdin(io, values)) {
+    return failUsage(io, {
+      json,
+      message:
+        "Standard input carries the owner token when POLITBURO_OWNER_TOKEN is unset: give the body by --body or --body-file.",
+    });
+  }
   if (given === 0 && io.stdinIsTerminal) {
     // A terminal would wait, without a word, for an end of input a person rarely thinks to type.
     return failUsage(io, { json, message: "No body: give it by --body, --body-file or standard input." });
   }
-  const session = await openSession(io, values);
-  if (!session.ok) return failUsage(io, { json, message: session.error.message });
+  const mailbox = await openMailbox(io, values);
+  if (!mailbox.ok) return failUsage(io, { json, message: mailbox.error.message });
   const body = await bodyFrom(io, values);
   if (!body.ok) return failUsage(io, { json, message: body.error.message });
   // An empty message carries nothing, and a standard input closed by mistake would send one.
@@ -54,7 +63,7 @@ export async function send(io: Io, args: readonly string[]): Promise<ExitCode> {
   const request = {
     // Made once, so every retry of this invocation carries it and the server stores one message.
     commandId: io.newCommandId(),
-    topology: session.value.state.topology,
+    topology: mailbox.value.topology,
     to: to.value,
     kind,
     body: body.value,
@@ -62,15 +71,17 @@ export async function send(io: Io, args: readonly string[]): Promise<ExitCode> {
   };
   const result = await callRetrying(
     {
-      server: session.value.server,
+      server: mailbox.value.server,
       operation: "send",
       body: request,
-      credential: session.value.credential,
+      credential: mailbox.value.credential,
       answer: sentAnswer,
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result, rerun: "may_repeat" });
+  if (result.kind !== "ok") {
+    return failCall(io, { json, failure: result, rerun: "may_repeat", caller: callerOf(values) });
+  }
   io.stdout(json ? `${JSON.stringify(result.value)}\n` : `${result.value.message}\n`);
   return EXIT.ok;
 }

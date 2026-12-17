@@ -56,6 +56,20 @@ politburo unbind-role --person <user id>
 
 `apply` reads YAML or JSON and applies the topology the file names. Running it again with the same file is a retry, so a lost answer costs nothing; after a refusal whose cause you have put right, run it with `--fresh`. `issue-code` prints the enrolment code, the one secret the CLI prints, so it can go straight to the session that is to report in; each run issues a new code, or the same one again with the same `--command-id`. A code is used once and lasts an hour.
 
+### A person: their own mail
+
+A person sends and reads their own mail with the session's mail commands and `--as-person`, which acts as the person the owner token names, in the topology from `--topology` or `POLITBURO_TOPOLOGY`. It is never assumed: without `--as-person` the commands act as an enrolled session, even in a shell that holds an owner token.
+
+```sh
+politburo send --as-person --to <position id> --body "Cut the release."
+politburo inbox --as-person                  # "<delivery> <message> <cursor>" per notice, from cursor 0
+politburo inbox --as-person --after <cursor> # only what came after; the cursor to pass next goes to standard error
+politburo read --as-person <delivery>
+politburo ack --as-person <delivery>         # receipt; add --finished, --declined or --blocked for processing
+```
+
+Nothing is kept on disk for a person, so the cursor is yours to pass; `--advance`, `--all` and `--position` are a session's. An owner directs and messages the topology's positions, and no person sends to people. When the token comes on standard input, a send's body comes from `--body` or `--body-file`. `listen` is a session's command: a person is never notified.
+
 ### A session: enrol, then send, read and listen
 
 A session enrols once with a code, and the CLI keeps its tokens in a file only its user can read, under `POLITBURO_HOME` (`~/.politburo` by default). The code comes from `POLITBURO_ENROLMENT_CODE` or standard input.

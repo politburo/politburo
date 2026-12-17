@@ -1,17 +1,25 @@
-import { type ReceivedAnswer, receivedAnswer, unreachable } from "@politburo/core";
+import { ok, type ReceivedAnswer, type Result, receivedAnswer, unreachable } from "@politburo/core";
 import { parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
+import { type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { keepCursor } from "../state/state.ts";
-import { openSession, SESSION_OPTIONS } from "./session.ts";
+import { callerOf, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
 // `politburo inbox`: lists the notices in the session's mailbox after its
 // saved cursor, without waiting. It reads; `listen` owns the cursor, so the
-// cursor is kept only when asked, with `--advance`.
+// cursor is kept only when asked, with `--advance`. With `--as-person` it
+// lists a person's mailbox after `--after`, 0 when absent, and says the
+// cursor to pass next: a person keeps no state, so the cursor is theirs.
 
-const OPTIONS = { ...SESSION_OPTIONS, advance: { type: "boolean" }, all: { type: "boolean" } } as const;
+const OPTIONS = {
+  ...MAIL_OPTIONS,
+  advance: { type: "boolean" },
+  all: { type: "boolean" },
+  after: { type: "string" },
+} as const;
 
 /**
  * The most receives one inbox makes: ten pages of at most 100 notices. It
@@ -26,33 +34,29 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const values = options.value;
-  // Reading from the start and keeping where it ended could move the cursor `listen` relies on.
-  if (values.all === true && values.advance === true) {
-    return failUsage(io, {
-      json,
-      message: "--all reads from the start and keeps no cursor: give it without --advance.",
-    });
-  }
-  const session = await openSession(io, values);
-  if (!session.ok) return failUsage(io, { json, message: session.error.message });
-  const { server, state, credential, home } = session.value;
+  const caller = callerOf(values);
+  const start = startOf(values);
+  if (!start.ok) return failUsage(io, { json, message: start.error.message });
+  const mailbox = await openMailbox(io, values);
+  if (!mailbox.ok) return failUsage(io, { json, message: mailbox.error.message });
+  const { server, topology, credential } = mailbox.value;
 
   const notices: Notice[] = [];
-  let next = values.all === true ? 0 : state.cursor;
+  let next = start.value ?? (mailbox.value.caller === "session" ? mailbox.value.session.state.cursor : 0);
   let more = false;
   for (let receives = 1; ; receives += 1) {
     const result = await callRetrying(
       {
         server,
         operation: "receive",
-        body: { topology: state.topology, after: next },
+        body: { topology, after: next },
         credential,
         answer: receivedAnswer,
       },
       io.sleep,
     );
     // What was received before a failure is not printed: the cursor did not move, and inbox again shows it.
-    if (result.kind !== "ok") return failCall(io, { json, failure: result });
+    if (result.kind !== "ok") return failCall(io, { json, failure: result, caller });
     notices.push(...result.value.notices);
     next = result.value.next;
     if (result.value.notices.length === 0) break;
@@ -67,6 +71,18 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
       ? `${JSON.stringify({ notices, next, more })}\n`
       : notices.map((notice) => `${notice.delivery} ${notice.message} ${notice.cursor}\n`).join(""),
   );
+  if (mailbox.value.caller === "person") {
+    // A person keeps no state, so the cursor to read on from is told, whether more may wait or not.
+    if (!json) {
+      io.stderr(
+        more
+          ? `politburo: more mail may wait after cursor ${next}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox --as-person --after ${next} to read on.\n`
+          : `politburo: next cursor ${next}: run inbox --as-person --after ${next} to list only mail that comes after this.\n`,
+      );
+    }
+    return EXIT.ok;
+  }
+  const { home, state } = mailbox.value.session;
   if (more && !json) {
     // `--all` reads from 0 whatever the saved cursor, so neither reading on nor keeping the cursor follows from it.
     const then =
@@ -96,4 +112,40 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
     default:
       return unreachable(kept);
   }
+}
+
+/**
+ * The cursor to list from that the options name, or `undefined` for a
+ * session's saved one, and the options that do not go together. A person
+ * lists from `--after`, 0 when absent, and keeps nothing, so `--advance` and
+ * `--all` are a session's; `--after` is a person's, since a session's
+ * cursor is the one it keeps.
+ */
+function startOf(values: {
+  readonly "as-person"?: boolean | undefined;
+  readonly advance?: boolean | undefined;
+  readonly all?: boolean | undefined;
+  readonly after?: string | undefined;
+}): Result<number | undefined, UsageError> {
+  if (callerOf(values) === "person") {
+    if (values.advance === true || values.all === true) {
+      return usage(
+        "--advance and --all are a session's, which keeps a cursor: a person keeps none, and lists from --after, 0 when absent.",
+      );
+    }
+    if (values.after === undefined) return ok(0);
+    // Digits only, so `1e3`, `0x10` or ` 7` is not read as a number; not repeated, since it was given as an argument.
+    const after = /^[0-9]+$/.test(values.after) ? Number(values.after) : Number.NaN;
+    return Number.isSafeInteger(after)
+      ? ok(after)
+      : usage("--after takes a cursor: a whole number of 0 or more, as inbox prints.");
+  }
+  if (values.after !== undefined) {
+    return usage("--after is for --as-person: a session lists from its saved cursor, or from the start with --all.");
+  }
+  // Reading from the start and keeping where it ended could move the cursor `listen` relies on.
+  if (values.all === true && values.advance === true) {
+    return usage("--all reads from the start and keeps no cursor: give it without --advance.");
+  }
+  return ok(values.all === true ? 0 : undefined);
 }

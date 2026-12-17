@@ -5,35 +5,35 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
-import { openSession, SESSION_OPTIONS } from "./session.ts";
+import { callerOf, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
 // `politburo read <delivery>`: fetches the message of one delivery in the
-// session's mailbox and prints a short header, then the body as the sender
+// session's mailbox, or with `--as-person` the person's, and prints a short header, then the body as the sender
 // sent it. Fetching hands the delivery over; it acks nothing.
 
 export async function read(io: Io, args: readonly string[]): Promise<ExitCode> {
-  const options = parseOptionsAndOne({ args, options: SESSION_OPTIONS, what: "a delivery id" });
+  const options = parseOptionsAndOne({ args, options: MAIL_OPTIONS, what: "a delivery id" });
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const delivery = deliveryId(options.value.argument);
   // Not repeated: what was given may be a secret pasted in the wrong place.
   if (!delivery.ok)
     return failUsage(io, { json, message: "That is not a delivery id: inbox prints them first on each line." });
-  const session = await openSession(io, options.value.values);
-  if (!session.ok) return failUsage(io, { json, message: session.error.message });
-  const { server, state, credential } = session.value;
+  const mailbox = await openMailbox(io, options.value.values);
+  if (!mailbox.ok) return failUsage(io, { json, message: mailbox.error.message });
+  const { server, topology, credential } = mailbox.value;
 
   const result = await callRetrying(
     {
       server,
       operation: "fetch",
-      body: { topology: state.topology, delivery: delivery.value },
+      body: { topology, delivery: delivery.value },
       credential,
       answer: fetchedAnswer,
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result });
+  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: callerOf(options.value.values) });
   io.stdout(
     json ? `${visibleJson(result.value)}\n` : describe(result.value, io.stdoutIsTerminal ? "terminal" : "pipe_or_file"),
   );
