@@ -1,0 +1,115 @@
+import { readFile } from "node:fs/promises";
+import { ok, positionId, type Result, type SendRequest, sentAnswer } from "@politburo/core";
+import { parseOptions } from "../arguments/arguments.ts";
+import { callRetrying } from "../client/client.ts";
+import { type UsageError, usage } from "../configuration/configuration.ts";
+import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import { failCall, failUsage } from "../failure/failure.ts";
+import { type Io, utf8Text } from "../io/io.ts";
+import { errorCode } from "../state/state.ts";
+import { openSession, SESSION_OPTIONS } from "./session.ts";
+
+// `politburo send`: sends a message from the session, to a position or to
+// its topology's owners. The body comes from exactly one of an option, a
+// file or standard input, so a long or awkward body need not pass through a
+// shell's quoting, and it is sent exactly as given: nothing is trimmed and
+// nothing is re-encoded.
+
+const OPTIONS = {
+  ...SESSION_OPTIONS,
+  to: { type: "string" },
+  "to-owners": { type: "boolean" },
+  kind: { type: "string" },
+  body: { type: "string" },
+  "body-file": { type: "string" },
+  reference: { type: "string" },
+} as const;
+
+export async function send(io: Io, args: readonly string[]): Promise<ExitCode> {
+  const options = parseOptions(args, OPTIONS);
+  const json = options.ok ? options.value.json === true : args.includes("--json");
+  if (!options.ok) return failUsage(io, { json, message: options.error.message });
+  const values = options.value;
+
+  const to = addressee(values);
+  if (!to.ok) return failUsage(io, { json, message: to.error.message });
+  const kind = values.kind ?? "direct";
+  if (kind !== "direct" && kind !== "inform") return failUsage(io, { json, message: "--kind is direct or inform." });
+  // Checked before standard input is read, so a usage error never waits on it.
+  const given = [values.body, values["body-file"]].filter((source) => source !== undefined).length;
+  if (given > 1) {
+    return failUsage(io, { json, message: "Give the body once: by --body, --body-file or standard input." });
+  }
+  if (given === 0 && io.stdinIsTerminal) {
+    // A terminal would wait, without a word, for an end of input a person rarely thinks to type.
+    return failUsage(io, { json, message: "No body: give it by --body, --body-file or standard input." });
+  }
+  const session = await openSession(io, values);
+  if (!session.ok) return failUsage(io, { json, message: session.error.message });
+  const body = await bodyFrom(io, values);
+  if (!body.ok) return failUsage(io, { json, message: body.error.message });
+  // An empty message carries nothing, and a standard input closed by mistake would send one.
+  if (body.value === "") return failUsage(io, { json, message: "The body is empty: give the message's text." });
+
+  const request = {
+    // Made once, so every retry of this invocation carries it and the server stores one message.
+    commandId: io.newCommandId(),
+    topology: session.value.state.topology,
+    to: to.value,
+    kind,
+    body: body.value,
+    ...(values.reference === undefined ? {} : { reference: values.reference }),
+  };
+  const result = await callRetrying(
+    {
+      server: session.value.server,
+      operation: "send",
+      body: request,
+      credential: session.value.credential,
+      answer: sentAnswer,
+    },
+    io.sleep,
+  );
+  if (result.kind !== "ok") return failCall(io, { json, failure: result, rerun: "may_repeat" });
+  io.stdout(json ? `${JSON.stringify(result.value)}\n` : `${result.value.message}\n`);
+  return EXIT.ok;
+}
+
+function addressee(values: {
+  readonly to?: string | undefined;
+  readonly "to-owners"?: boolean | undefined;
+}): Result<SendRequest["to"], UsageError> {
+  const owners = values["to-owners"] === true;
+  if ((values.to === undefined) === !owners) {
+    return usage("Name the recipient once: --to <position> or --to-owners.");
+  }
+  if (owners) return ok({ kind: "person_role", role: "owner" });
+  const position = positionId(values.to ?? "");
+  return position.ok
+    ? ok({ kind: "position", position: position.value })
+    : usage("--to takes a position id: 1 to 64 ASCII letters, digits, '_' and '-'.");
+}
+
+/** The body from `--body`, `--body-file` or standard input, whichever was given, as UTF-8 text exactly. */
+async function bodyFrom(
+  io: Io,
+  values: { readonly body?: string | undefined; readonly "body-file"?: string | undefined },
+): Promise<Result<string, UsageError>> {
+  if (values.body !== undefined) return ok(values.body);
+  let bytes: Uint8Array;
+  const file = values["body-file"];
+  if (file === undefined) {
+    bytes = await io.stdin();
+  } else {
+    try {
+      bytes = await readFile(file);
+    } catch (error) {
+      // The path is not repeated: it was given as an argument.
+      return usage(`The body file cannot be read (${errorCode(error)}).`);
+    }
+  }
+  const text = utf8Text(bytes);
+  return text === undefined
+    ? usage(`The body ${file === undefined ? "on standard input" : "file"} is not UTF-8 text.`)
+    : ok(text);
+}

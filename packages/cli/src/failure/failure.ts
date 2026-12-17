@@ -2,6 +2,7 @@ import { unreachable } from "@politburo/core";
 import type { CallResult } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
+import { refusalSentence } from "../refusal/refusal.ts";
 
 // How a command ends when it did not do its work: a line on standard error
 // for a person, or one JSON object there with `--json`, and the exit code
@@ -20,26 +21,30 @@ export function failUsage(io: Io, given: { readonly json: boolean; readonly mess
 }
 
 /**
- * Writes how a call failed and gives its exit code. `hints` adds a line for
- * a person after a refusal whose code it names.
+ * Whether running a command again after a fault or a network failure is
+ * safe: `safe` when a re-run changes nothing twice, as for a read or a call
+ * whose id is the same on every run; `may_repeat` for a send, whose new
+ * command id on a re-run makes it a new message if the first was stored.
+ */
+export type Rerun = "safe" | "may_repeat";
+
+/**
+ * Writes how a call failed and gives its exit code. A refusal or a stop is
+ * written as its code, then, for a person, the sentence the table of
+ * refusals has for it, or the code alone for one it lacks.
  */
 export function failCall(
   io: Io,
-  given: {
-    readonly json: boolean;
-    readonly failure: CallFailure;
-    readonly hints?: Readonly<Record<string, string>>;
-  },
+  given: { readonly json: boolean; readonly failure: CallFailure; readonly rerun?: Rerun },
 ): ExitCode {
-  const { json, failure, hints = {} } = given;
+  const { json, failure, rerun = "safe" } = given;
   switch (failure.kind) {
     case "refused": {
-      const hint = Object.hasOwn(hints, failure.code) ? hints[failure.code] : undefined;
       const fields = Object.keys(failure.fields).length === 0 ? "" : ` ${JSON.stringify(failure.fields)}`;
       io.stderr(
         json
           ? `${JSON.stringify({ error: { ...failure.fields, code: failure.code } })}\n`
-          : `politburo: refused: ${failure.code}${fields}\n${hint === undefined ? "" : `${hint}\n`}`,
+          : `politburo: refused: ${failure.code}${fields}\n${sentenceLine(failure.code)}`,
       );
       return EXIT.refused;
     }
@@ -47,7 +52,7 @@ export function failCall(
       io.stderr(
         json
           ? `${JSON.stringify({ error: { code: failure.code, stop: true } })}\n`
-          : `politburo: this session must stop (${failure.code}): a later session holds its position.\n`,
+          : `politburo: this session must stop (${failure.code}).\n${refusalSentence(failure.code) ?? "A later session holds its position."}\n`,
       );
       return EXIT.stop;
     case "fault":
@@ -55,10 +60,21 @@ export function failCall(
       io.stderr(
         json
           ? `${JSON.stringify({ error: failure.kind === "fault" ? { code: "fault", status: failure.status, reason: failure.reason } : { code: "network", reason: failure.reason } })}\n`
-          : `politburo: ${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. Running the command again is safe.\n`,
+          : `politburo: ${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${RERUN[rerun]}\n`,
       );
       return EXIT.fault;
     default:
       return unreachable(failure);
   }
+}
+
+const RERUN: Readonly<Record<Rerun, string>> = {
+  safe: "Running the command again is safe.",
+  may_repeat:
+    "The message may have been stored: running send again sends it under a new command id, so check with the recipient first.",
+};
+
+function sentenceLine(code: string): string {
+  const sentence = refusalSentence(code);
+  return sentence === undefined ? "" : `${sentence}\n`;
 }

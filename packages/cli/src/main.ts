@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { text } from "node:stream/consumers";
+import { buffer } from "node:stream/consumers";
 import { setTimeout } from "node:timers/promises";
 import { unreachable } from "@politburo/core";
 import { EXIT } from "./exit-code/exit-code.ts";
@@ -15,7 +16,7 @@ import { callsServer, run } from "./run/run.ts";
 
 // A command that calls no server, such as `version`, runs here whatever the proxy.
 const launch: ProxyLaunch = callsServer(process.argv[2])
-  ? proxyLaunch({ env: process.env, execArgv: process.execArgv, version: process.versions.node })
+  ? proxyLaunch({ env: process.env, execArgv: process.execArgv })
   : { kind: "direct" };
 switch (launch.kind) {
   case "direct": {
@@ -28,12 +29,14 @@ switch (launch.kind) {
       {
         argv: process.argv.slice(2),
         env: process.env,
-        stdin: () => text(process.stdin),
+        stdin: async () => new Uint8Array(await buffer(process.stdin)),
         stdinIsTerminal: process.stdin.isTTY === true,
         stdout: (written) => process.stdout.write(written),
+        stdoutIsTerminal: process.stdout.isTTY === true,
         stderr: (written) => process.stderr.write(written),
         home: homedir(),
         sleep: (milliseconds) => setTimeout(milliseconds),
+        newCommandId: () => randomUUID(),
       },
       version,
     );
@@ -66,12 +69,6 @@ switch (launch.kind) {
     });
     break;
   }
-  case "unsupported":
-    process.stderr.write(
-      `politburo: a proxy is named in the environment, and Node ${launch.version} cannot send calls through it. Use Node 22.21 or later, or 24 or later.\n`,
-    );
-    process.exitCode = EXIT.fault;
-    break;
   default:
     unreachable(launch);
 }

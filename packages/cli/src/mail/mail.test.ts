@@ -1,0 +1,1078 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  appliedTopologyAnswer,
+  fetchedAnswer,
+  issuedEnrolmentCodeAnswer,
+  REFUSALS,
+  receivedAnswer,
+  sentAnswer,
+} from "@politburo/core";
+import {
+  type Interception,
+  type LoopbackServer,
+  loopbackServer,
+  type SeenRequest,
+} from "@politburo/core/test-support/http-server";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EXIT } from "../exit-code/exit-code.ts";
+import type { Io } from "../io/io.ts";
+import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
+import { run } from "../run/run.ts";
+import { INBOX_RECEIVES_MAX } from "./inbox.ts";
+
+// `politburo send`, `inbox`, `read` and `ack` run in-process against the
+// core over real HTTP on the loopback, with the fake host behind it. Each
+// test applies a topology through the routes, enrols the sessions it needs
+// with `politburo enrol`, each into a state folder of its own, then runs the
+// commands as those sessions.
+
+const ADA = { person: "ada-credential" } as const;
+const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+
+// Every byte the commands wrote, across every test in this file, every secret
+// they were given or kept, and ids that are printed, for the search at the end.
+const written: string[] = [];
+const secrets = new Set<string>();
+const printedIds = new Set<string>();
+
+let server: LoopbackServer;
+let root: string;
+let interceptions: ((seen: SeenRequest, count: number) => Interception | undefined)[];
+
+beforeEach(async () => {
+  interceptions = [];
+  server = await loopbackServer({
+    intercept: (seen, count) => interceptions.map((intercept) => intercept(seen, count)).find(Boolean),
+  });
+  root = mkdtempSync(join(tmpdir(), "politburo-mail-"));
+});
+afterEach(async () => {
+  await server.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+let ids = 0;
+const nextId = (prefix: string): string => {
+  ids += 1;
+  return `${prefix}-${ids}`;
+};
+
+type Ran = {
+  readonly exit: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly stdinRead: boolean;
+  readonly waits: readonly number[];
+  /** The command ids the command made. */
+  readonly made: readonly string[];
+};
+
+type Given = {
+  readonly env?: Readonly<Record<string, string>>;
+  readonly stdin?: string | Uint8Array;
+  readonly stdinIsTerminal?: boolean;
+  readonly stdoutIsTerminal?: boolean;
+};
+
+/** Runs the CLI in-process with the state folder, arguments, environment and standard input given. */
+async function cli(home: string, argv: readonly string[], given: Given = {}): Promise<Ran> {
+  let stdout = "";
+  let stderr = "";
+  let stdinRead = false;
+  const waits: number[] = [];
+  const made: string[] = [];
+  const io: Io = {
+    argv,
+    env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: home, ...given.env },
+    stdinIsTerminal: given.stdinIsTerminal ?? false,
+    stdin: () => {
+      stdinRead = true;
+      const input = given.stdin ?? "";
+      return Promise.resolve(typeof input === "string" ? new TextEncoder().encode(input) : input);
+    },
+    stdout: (text) => {
+      stdout += text;
+      written.push(text);
+    },
+    stdoutIsTerminal: given.stdoutIsTerminal ?? false,
+    stderr: (text) => {
+      stderr += text;
+      written.push(text);
+    },
+    home: join(root, "user-home"),
+    sleep: (milliseconds) => {
+      waits.push(milliseconds);
+      return Promise.resolve();
+    },
+    newCommandId: () => {
+      const id = nextId("command");
+      made.push(id);
+      return id;
+    },
+  };
+  const exit = await run(io, "0.0.0-test");
+  return { exit, stdout, stderr, stdinRead, waits, made };
+}
+
+function resultOf(answer: { readonly status: number; readonly body: unknown }): unknown {
+  const body = answer.body;
+  if (answer.status !== 200 || typeof body !== "object" || body === null || !("result" in body)) {
+    throw new Error(`Expected a result, got ${answer.status} ${JSON.stringify(body)}`);
+  }
+  return body.result;
+}
+
+/** A session enrolled by `politburo enrol` into a state folder of its own, and a way to run commands as it. */
+type Session = {
+  readonly position: string;
+  readonly home: string;
+  readonly file: string;
+  readonly token: string;
+  readonly as: (argv: readonly string[], given?: Given) => Promise<Ran>;
+};
+
+/** A workspace with the team applied by Ada, and a way to enrol a session for each of its positions. */
+async function workspace() {
+  const world = server.world("acme");
+  world.host.identity.signIn(ADA.person, "ada");
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: nextId("apply"), topology: "build", baseVersion: 0, document: TEAM },
+        ADA,
+      ),
+    ),
+  );
+  const positionOf = (key: string): string => {
+    const found = applied.positions.find((position) => position.key === key);
+    if (found === undefined) throw new Error(`No position ${key}`);
+    return found.id;
+  };
+  const enrol = async (key: string, name: string = key.replace("payments/", "")): Promise<Session> => {
+    const position = positionOf(key);
+    const issued = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await world.post("issue_enrolment_code", { commandId: nextId("issue"), topology: "build", position }, ADA),
+      ),
+    );
+    secrets.add(issued.code);
+    const home = join(root, name);
+    const enrolled = await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: issued.code } });
+    expect(enrolled.exit).toBe(EXIT.ok);
+    const file = join(home, "sessions", "acme", `${position}.json`);
+    const state = stateIn(file);
+    printedIds.add(position);
+    return { position, home, file, token: state.sessionToken, as: (argv, given) => cli(home, argv, given) };
+  };
+  return { world, positionOf, enrol };
+}
+
+/** The state in a file, its tokens noted for the search. */
+function stateIn(file: string): {
+  readonly sessionToken: string;
+  readonly cursor: number;
+  readonly generation: number;
+} {
+  const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (typeof value !== "object" || value === null) throw new Error("State is not an object");
+  if (!("sessionToken" in value) || typeof value.sessionToken !== "string") throw new Error("No session token");
+  if (!("cursor" in value) || typeof value.cursor !== "number") throw new Error("No cursor");
+  if (!("generation" in value) || typeof value.generation !== "number") throw new Error("No generation");
+  secrets.add(value.sessionToken);
+  if ("mailboxToken" in value && typeof value.mailboxToken === "object" && value.mailboxToken !== null) {
+    if ("text" in value.mailboxToken && typeof value.mailboxToken.text === "string") {
+      secrets.add(value.mailboxToken.text);
+    }
+  }
+  return { sessionToken: value.sessionToken, cursor: value.cursor, generation: value.generation };
+}
+
+/** The calls to one operation the server has seen since `from`. */
+function callsTo(operation: string, from = 0): readonly SeenRequest[] {
+  return server.seen.slice(from).filter((seen) => seen.path === `/w/acme/v1/${operation}`);
+}
+
+function bodyOf(seen: SeenRequest | undefined): Record<string, unknown> {
+  const value: unknown = JSON.parse(seen?.body ?? "null");
+  if (typeof value !== "object" || value === null) throw new Error("Not an object");
+  return Object.fromEntries(Object.entries(value));
+}
+
+/** Sends from `session` with `politburo send`, expecting success, and gives the message id printed. */
+async function sent(session: Session, argv: readonly string[], given?: Given): Promise<string> {
+  const ran = await session.as(["send", ...argv], given);
+  expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+  const message = ran.stdout.trimEnd();
+  printedIds.add(message);
+  return message;
+}
+
+/** The deliveries `session`'s inbox lists, from its saved cursor. */
+async function inboxOf(session: Session, ...argv: string[]): Promise<readonly string[]> {
+  const ran = await session.as(["inbox", ...argv]);
+  expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+  return ran.stdout
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => line.split(" ")[0] ?? "");
+}
+
+describe("send", () => {
+  it("sends a direct to a position, the body from --body, and prints the message id", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+
+    const ran = await lead.as(["send", "--to", worker.position, "--body", "Ship the release notes."]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toMatch(/^[A-Za-z0-9][A-Za-z0-9_-]*\n$/);
+    const [call] = callsTo("send");
+    expect(call?.headers.authorization).toBe(`Bearer ${lead.token}`);
+    expect(bodyOf(call)).toEqual({
+      commandId: ran.made[0],
+      topology: "build",
+      to: { kind: "position", position: worker.position },
+      kind: "direct",
+      body: "Ship the release notes.",
+    });
+    expect(ran.made).toHaveLength(1);
+    const [delivery] = await inboxOf(worker);
+    const read = await worker.as(["read", delivery ?? "", "--json"]);
+    expect(fetchedAnswer.parse(JSON.parse(read.stdout))).toMatchObject({
+      kind: "direct",
+      sender: { kind: "position", position: lead.position, generation: 1 },
+      body: "Ship the release notes.",
+    });
+    printedIds.add(ran.stdout.trimEnd());
+  });
+
+  it("sends an inform to the topology's owners, the body from standard input", async () => {
+    const { world, enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+
+    const message = await sent(worker, ["--to-owners", "--kind", "inform"], { stdin: "Blocked: needs a person.\n" });
+
+    expect(bodyOf(callsTo("send")[0])).toMatchObject({
+      to: { kind: "person_role", role: "owner" },
+      kind: "inform",
+      body: "Blocked: needs a person.\n",
+    });
+    const received = receivedAnswer.parse(resultOf(await world.post("receive", { topology: "build", after: 0 }, ADA)));
+    expect(received.notices.map((notice) => notice.message)).toEqual([message]);
+  });
+
+  it("sends a body from a file exactly as its bytes are, and a reference", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const body = "\uFEFFLine one\r\n\ttabbed\u0000nul \u{1F680}\n\n  trailing  ";
+    const file = join(root, "body.txt");
+    writeFileSync(file, body, "utf8");
+
+    await sent(lead, ["--to", worker.position, "--body-file", file, "--reference", "https://example.org/pulls/7"]);
+
+    const [delivery] = await inboxOf(worker);
+    const read = await worker.as(["read", delivery ?? "", "--json"]);
+    expect(fetchedAnswer.parse(JSON.parse(read.stdout))).toMatchObject({
+      body,
+      reference: "https://example.org/pulls/7",
+    });
+  });
+
+  it("prints the message and its deliveries as JSON with --json", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+
+    const ran = await lead.as(["send", "--to", worker.position, "--body", "One.", "--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    const answer = sentAnswer.parse(JSON.parse(ran.stdout));
+    expect(answer.deliveries).toHaveLength(1);
+    expect(await inboxOf(worker)).toEqual(answer.deliveries);
+  });
+
+  it("retries a send whose answer was lost under the same command id, and stores one message", async () => {
+    const { world, enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const before = server.seen.length;
+    interceptions.push((_seen, count) => (count === before + 1 ? { kind: "lose" } : undefined));
+
+    const ran = await lead.as(["send", "--to", worker.position, "--body", "Once."]);
+
+    expect([ran.exit, ran.waits, ran.made.length]).toEqual([EXIT.ok, [1_000], 1]);
+    const calls = callsTo("send", before).map(bodyOf);
+    expect(calls).toEqual([calls[0], calls[0]]);
+    const stored = (await world.log()).filter((event) => event.type === "MessageStored");
+    expect(stored.map((event) => event.stream.id)).toEqual([ran.stdout.trimEnd()]);
+    expect(await inboxOf(worker)).toHaveLength(1);
+  });
+
+  it("gives two separate sends two command ids, and stores two messages", async () => {
+    const { world, enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+
+    const first = await sent(lead, ["--to", worker.position, "--body", "Same."]);
+    const second = await sent(lead, ["--to", worker.position, "--body", "Same."]);
+
+    const ids = callsTo("send").map((call) => bodyOf(call).commandId);
+    expect(new Set(ids).size).toBe(2);
+    expect(first).not.toBe(second);
+    expect((await world.log()).filter((event) => event.type === "MessageStored")).toHaveLength(2);
+  });
+
+  it("is refused, with the code and a sentence, when the topology does not let the session send it", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+
+    const ran = await worker.as(["send", "--to", lead.position, "--body", "Do this."]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(ran.stderr).toBe(
+      `politburo: refused: send_not_authorised {"grantKind":"direct"}\n${REFUSAL_SENTENCES.send_not_authorised}\n`,
+    );
+  });
+
+  it("is a usage error, calling nothing and reading no standard input, for a recipient or kind given wrongly", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const before = server.seen.length;
+    const cases: readonly (readonly [readonly string[], string])[] = [
+      [["--body", "x"], "Name the recipient once"],
+      [["--to", lead.position, "--to-owners", "--body", "x"], "Name the recipient once"],
+      [["--to", "pasted.secret", "--body", "x"], "--to takes a position id"],
+      [["--to-owners", "--kind", "order", "--body", "x"], "--kind is direct or inform."],
+      [["--to-owners", "--body", "x", "--body-file", "y"], "Give the body once"],
+    ];
+    for (const [argv, message] of cases) {
+      const ran = await lead.as(["send", ...argv]);
+      expect([ran.exit, ran.stdout, ran.stdinRead]).toEqual([EXIT.usage, "", false]);
+      expect(ran.stderr).toContain(message);
+      expect(ran.stderr).not.toContain("pasted");
+    }
+    expect(server.seen.length).toBe(before);
+  });
+
+  it("takes the last of a repeated --body, as Node's parser does", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+
+    await sent(worker, ["--to-owners", "--kind", "inform", "--body", "x", "--body", "y"]);
+
+    expect(bodyOf(callsTo("send")[0]).body).toBe("y");
+  });
+
+  it("is a usage error, rather than a silent wait, with no body and a terminal for standard input", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const before = server.seen.length;
+
+    const ran = await lead.as(["send", "--to-owners"], { stdinIsTerminal: true });
+
+    expect([ran.exit, ran.stdinRead, server.seen.length]).toEqual([EXIT.usage, false, before]);
+    expect(ran.stderr).toContain("No body");
+  });
+
+  it("is a usage error, calling nothing, for an empty body from any source", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const before = server.seen.length;
+    const file = join(root, "empty.txt");
+    writeFileSync(file, "");
+
+    for (const [argv, given] of [
+      [["--body", ""], {}],
+      [["--body-file", file], {}],
+      [[], { stdin: "" }],
+    ] as const) {
+      const ran = await worker.as(["send", "--to-owners", "--kind", "inform", ...argv], given);
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.usage, "politburo: The body is empty: give the message's text.\n"]);
+    }
+    expect(server.seen.length).toBe(before);
+  });
+
+  it("sends a body of one space, which is text", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+
+    await sent(worker, ["--to-owners", "--kind", "inform"], { stdin: " " });
+
+    expect(bodyOf(callsTo("send")[0]).body).toBe(" ");
+  });
+
+  it("is a usage error for a body that is not UTF-8, or a body file that cannot be read, naming no path", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const before = server.seen.length;
+    const file = join(root, "not-utf8.bin");
+    writeFileSync(file, Uint8Array.of(0x48, 0xff, 0x49));
+
+    const fromStdin = await lead.as(["send", "--to-owners"], { stdin: Uint8Array.of(0xc3, 0x28) });
+    const fromFile = await lead.as(["send", "--to-owners", "--body-file", file]);
+    const missing = await lead.as(["send", "--to-owners", "--body-file", join(root, "secret-name")]);
+
+    expect([fromStdin.exit, fromFile.exit, missing.exit]).toEqual([EXIT.usage, EXIT.usage, EXIT.usage]);
+    expect(fromStdin.stderr).toBe("politburo: The body on standard input is not UTF-8 text.\n");
+    expect(fromFile.stderr).toBe("politburo: The body file is not UTF-8 text.\n");
+    expect(missing.stderr).toBe("politburo: The body file cannot be read (ENOENT).\n");
+    expect(server.seen.length).toBe(before);
+  });
+
+  it("prints message_sender_earlier_session as a refusal, not a stop", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    interceptions.push((seen) =>
+      seen.path.endsWith("/send")
+        ? { kind: "answer", status: 409, body: JSON.stringify({ error: { code: "message_sender_earlier_session" } }) }
+        : undefined,
+    );
+
+    const ran = await lead.as(["send", "--to-owners", "--kind", "inform", "--body", "x"]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toBe(
+      `politburo: refused: message_sender_earlier_session\n${REFUSAL_SENTENCES.message_sender_earlier_session}\n`,
+    );
+  });
+});
+
+describe("inbox", () => {
+  it("lists one line per notice after the saved cursor, and keeps the cursor where it was", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const first = await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const second = await sent(lead, ["--to", worker.position, "--body", "Two."]);
+    const cursor = stateIn(worker.file).cursor;
+
+    const ran = await worker.as(["inbox"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const lines = ran.stdout
+      .trimEnd()
+      .split("\n")
+      .map((line) => line.split(" "));
+    expect(lines.map((line) => line[1])).toEqual([first, second]);
+    for (const line of lines) {
+      expect(line).toHaveLength(3);
+      expect(Number(line[2])).toBeGreaterThan(cursor);
+      printedIds.add(line[0] ?? "");
+    }
+    expect(bodyOf(callsTo("receive")[0])).toEqual({ topology: "build", after: cursor });
+    expect(callsTo("receive")[0]?.headers.authorization).toBe(`Bearer ${worker.token}`);
+    expect(stateIn(worker.file).cursor).toBe(cursor);
+    expect((await worker.as(["inbox"])).stdout).toBe(ran.stdout);
+  });
+
+  it("prints nothing when no mail waits", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+
+    const ran = await worker.as(["inbox"]);
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([EXIT.ok, "", ""]);
+    expect(callsTo("receive")).toHaveLength(1);
+  });
+
+  it("keeps the cursor after what it listed with --advance, so the next lists only newer mail", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [old] = await inboxOf(worker);
+
+    const advanced = await worker.as(["inbox", "--advance"]);
+    const newer = await sent(lead, ["--to", worker.position, "--body", "Two."]);
+    const after = await worker.as(["inbox"]);
+
+    expect(advanced.exit).toBe(EXIT.ok);
+    expect(advanced.stdout.split(" ")[0]).toBe(old);
+    expect(stateIn(worker.file).cursor).toBe(Number(advanced.stdout.trimEnd().split(" ")[2]));
+    expect(after.stdout.trimEnd().split(" ")[1]).toBe(newer);
+  });
+
+  it("reads from the start with --all, whatever the saved cursor", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    await worker.as(["inbox", "--advance"]);
+    expect(await inboxOf(worker)).toEqual([]);
+    const cursor = stateIn(worker.file).cursor;
+    const before = server.seen.length;
+
+    const all = await inboxOf(worker, "--all");
+
+    expect(all).toHaveLength(1);
+    expect(bodyOf(callsTo("receive", before)[0]).after).toBe(0);
+    expect(stateIn(worker.file).cursor).toBe(cursor);
+  });
+
+  it("is a usage error with --all and --advance together", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const before = server.seen.length;
+
+    const ran = await worker.as(["inbox", "--all", "--advance"]);
+
+    expect([ran.exit, server.seen.length]).toEqual([EXIT.usage, before]);
+    expect(ran.stderr).toContain("--all reads from the start");
+  });
+
+  it("prints the notices, the next cursor and whether more may wait as JSON with --json", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const message = await sent(lead, ["--to", worker.position, "--body", "One."]);
+
+    const ran = await worker.as(["inbox", "--json"]);
+
+    const printed: unknown = JSON.parse(ran.stdout);
+    expect(printed).toEqual({
+      notices: [{ delivery: expect.any(String), message, cursor: expect.any(Number) }],
+      next: expect.any(Number),
+      more: false,
+    });
+  });
+
+  /** Answers every receive with one notice per cursor until `last`, then nothing. */
+  function mailUntil(last: number): void {
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive")) return undefined;
+      const after = Number(bodyOf(seen).after);
+      const notices =
+        after < last ? [{ delivery: `delivery-${after + 1}`, message: `message-${after + 1}`, cursor: after + 1 }] : [];
+      return {
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify({ result: { notices, next: notices.at(-1)?.cursor ?? after } }),
+      };
+    });
+  }
+
+  it("pages until a receive returns nothing, up to the bound: at the bound it needs no more", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const cursor = stateIn(worker.file).cursor;
+    // Pages with mail, then the empty one that ends it: the bound's last receive.
+    mailUntil(cursor + INBOX_RECEIVES_MAX - 1);
+    const before = server.seen.length;
+
+    const ran = await worker.as(["inbox", "--advance"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(callsTo("receive", before)).toHaveLength(INBOX_RECEIVES_MAX);
+    expect(ran.stdout.trimEnd().split("\n")).toHaveLength(INBOX_RECEIVES_MAX - 1);
+    expect(stateIn(worker.file).cursor).toBe(cursor + INBOX_RECEIVES_MAX - 1);
+  });
+
+  it("stops at the bound with mail still coming, and says more may wait", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const cursor = stateIn(worker.file).cursor;
+    mailUntil(cursor + INBOX_RECEIVES_MAX);
+    const before = server.seen.length;
+
+    const unadvanced = await worker.as(["inbox"]);
+    const ran = await worker.as(["inbox", "--advance"]);
+    const json = await worker.as(["inbox", "--json"]);
+    expect(unadvanced.stderr).toBe(
+      `politburo: more mail may wait after cursor ${cursor + INBOX_RECEIVES_MAX}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox --advance to keep the cursor past them, then run it again.\n`,
+    );
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(callsTo("receive", before)).toHaveLength(2 * INBOX_RECEIVES_MAX + 1);
+    expect(ran.stdout.trimEnd().split("\n")).toHaveLength(INBOX_RECEIVES_MAX);
+    expect(ran.stderr).toBe(
+      `politburo: more mail may wait after cursor ${cursor + INBOX_RECEIVES_MAX}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox again to read on.\n`,
+    );
+    expect(stateIn(worker.file).cursor).toBe(cursor + INBOX_RECEIVES_MAX);
+    // The next inbox starts where the last stopped, and finds the page after it empty.
+    expect(JSON.parse(json.stdout)).toEqual({ notices: [], next: cursor + INBOX_RECEIVES_MAX, more: false });
+    // A read from the start stops at the bound too, and reading on from there would not be reading from the saved cursor.
+    const all = await worker.as(["inbox", "--all"]);
+    expect(all.stderr).toContain(
+      `inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox without --all to read from the saved cursor.\n`,
+    );
+  });
+
+  it("keeps no cursor, and ends with the stop code, when a later session's state replaced it meanwhile", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const later = { ...JSON.parse(readFileSync(worker.file, "utf8")), generation: 2, cursor: 0 };
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/receive")) writeFileSync(worker.file, JSON.stringify(later), { mode: 0o600 });
+      return undefined;
+    });
+
+    const ran = await worker.as(["inbox", "--advance"]);
+
+    expect(ran.exit).toBe(EXIT.stop);
+    expect(ran.stderr).toContain("this session must stop (session_replaced)");
+    expect(JSON.parse(readFileSync(worker.file, "utf8"))).toEqual(later);
+  });
+
+  it("leaves a cursor another command moved further meanwhile, since a cursor never goes back", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const further = { ...JSON.parse(readFileSync(worker.file, "utf8")), cursor: 1_000_000 };
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/receive")) writeFileSync(worker.file, JSON.stringify(further), { mode: 0o600 });
+      return undefined;
+    });
+
+    const ran = await worker.as(["inbox", "--advance"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).not.toBe("");
+    expect(stateIn(worker.file).cursor).toBe(1_000_000);
+  });
+
+  it("keeps no cursor, and ends with the fault code, when the state was removed meanwhile", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/receive")) rmSync(worker.file);
+      return undefined;
+    });
+
+    const ran = await worker.as(["inbox", "--advance", "--json"]);
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(JSON.parse(ran.stderr)).toEqual({ error: { code: "state_not_kept", reason: "state_absent" } });
+    expect(() => readFileSync(worker.file)).toThrow();
+  });
+});
+
+describe("read", () => {
+  it("prints the kind, the sender and the reference, then the body exactly, with nothing after it", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const body = "First line.\r\n\u001b[2JNo newline at the end";
+    await sent(lead, ["--to", worker.position, "--reference", "https://example.org/pulls/7"], { stdin: body });
+    const [delivery] = await inboxOf(worker);
+
+    const ran = await worker.as(["read", delivery ?? ""]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(
+      `kind: direct\nfrom: position ${lead.position} (generation 1)\nreference: https://example.org/pulls/7\n\n${body}`,
+    );
+    expect(bodyOf(callsTo("fetch")[0])).toEqual({ topology: "build", delivery });
+    expect(callsTo("fetch")[0]?.headers.authorization).toBe(`Bearer ${worker.token}`);
+  });
+
+  it("shows control characters in the body as escapes on a terminal, keeping tabs and newlines", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position], { stdin: "a\tb\nc\u001b[2J\r\u007f\u0085\u0000 é" });
+    const [delivery] = await inboxOf(worker);
+
+    const ran = await worker.as(["read", delivery ?? ""], { stdoutIsTerminal: true });
+
+    expect(ran.stdout).toBe(
+      `kind: direct\nfrom: position ${lead.position} (generation 1)\n\na\tb\nc\\x1b[2J\\x0d\\x7f\\u0085\\x00 é`,
+    );
+  });
+
+  it("names a person who sent the message, with no reference line when there is none", async () => {
+    const { world, enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    resultOf(
+      await world.post(
+        "send",
+        {
+          commandId: nextId("send"),
+          topology: "build",
+          to: { kind: "position", position: worker.position },
+          kind: "inform",
+          body: "From a person.",
+        },
+        ADA,
+      ),
+    );
+    const [delivery] = await inboxOf(worker);
+
+    const ran = await worker.as(["read", delivery ?? ""]);
+
+    expect(ran.stdout).toBe("kind: inform\nfrom: person ada\n\nFrom a person.");
+  });
+
+  it("makes control characters in the header visible wherever it is printed", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    interceptions.push((seen) =>
+      seen.path.endsWith("/fetch")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({ result: fetchedLike({ kind: "person", person: "ada\nreference: x" }) }),
+          }
+        : undefined,
+    );
+
+    const ran = await worker.as(["read", "delivery-1"]);
+
+    expect(ran.stdout).toBe("kind: inform\nfrom: person ada\\x0areference: x\n\nBody.");
+  });
+
+  it("prints the whole answer as JSON with --json", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery] = await inboxOf(worker);
+
+    const ran = await worker.as(["read", delivery ?? "", "--json"]);
+
+    expect(JSON.parse(ran.stdout)).toEqual({
+      kind: "direct",
+      sender: { kind: "position", position: lead.position, generation: 1 },
+      stamp: expect.objectContaining({ actedAs: "position", topology: "build" }),
+      body: "One.",
+    });
+  });
+
+  it("escapes DEL and C1 controls in --json as well as C0, so the JSON is the same value with no control in it", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const body = "a\u001b[2J\u007f\u009b2J\u0085 é";
+    await sent(lead, ["--to", worker.position], { stdin: body });
+    const [delivery] = await inboxOf(worker);
+
+    const ran = await worker.as(["read", delivery ?? "", "--json"]);
+
+    expect(ran.stdout).not.toMatch(/\p{Cc}(?!$)/u);
+    expect(ran.stdout).toContain("\\u007f\\u009b2J\\u0085");
+    expect(fetchedAnswer.parse(JSON.parse(ran.stdout)).body).toBe(body);
+  });
+
+  it("is a usage error, repeating nothing, for no delivery, two, or one that is not an id", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const before = server.seen.length;
+
+    for (const argv of [["read"], ["read", "d-1", "d-2"], ["read", "pasted.secret"]]) {
+      const ran = await worker.as(argv);
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).not.toContain("pasted");
+    }
+    expect(server.seen.length).toBe(before);
+  });
+
+  it("is refused as delivery_unknown for a delivery not in the session's mailbox", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+
+    const ran = await worker.as(["read", "nobody-s-delivery"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: delivery_unknown\n${REFUSAL_SENTENCES.delivery_unknown}\n`,
+    ]);
+  });
+});
+
+function fetchedLike(sender: object): object {
+  return {
+    kind: "inform",
+    sender,
+    stamp: {
+      actedAs: "person",
+      topology: "build",
+      topologyVersion: 1,
+      person: "ada",
+      role: "owner",
+      grantKind: "message",
+    },
+    body: "Body.",
+  };
+}
+
+describe("ack", () => {
+  it("acks receipt, then processing with --finished, each under a command id of its own", async () => {
+    const { world, enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+
+    const receipt = await worker.as(["ack", delivery]);
+    const processing = await worker.as(["ack", delivery, "--finished"]);
+
+    expect([receipt.exit, receipt.stdout]).toEqual([EXIT.ok, `Acked receipt of ${delivery}.\n`]);
+    expect([processing.exit, processing.stdout]).toEqual([EXIT.ok, `Acked processing of ${delivery}: finished.\n`]);
+    expect(bodyOf(callsTo("ack_receipt")[0])).toEqual({ commandId: receipt.made[0], topology: "build", delivery });
+    expect(bodyOf(callsTo("ack_processing")[0])).toEqual({
+      commandId: processing.made[0],
+      topology: "build",
+      delivery,
+      outcome: "finished",
+    });
+    expect(receipt.made[0]).not.toBe(processing.made[0]);
+    expect(callsTo("ack_receipt")[0]?.headers.authorization).toBe(`Bearer ${worker.token}`);
+    const acks = (await world.log()).filter(
+      (event) => event.type === "ReceiptAcked" || event.type === "ProcessingAcked",
+    );
+    expect(acks.map((event) => [event.type, event.payload])).toEqual([
+      ["ReceiptAcked", { generation: 1 }],
+      ["ProcessingAcked", { outcome: "finished", generation: 1 }],
+    ]);
+  });
+
+  it("acks processing as declined or blocked, and prints the ack as JSON with --json", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    for (const outcome of ["declined", "blocked"] as const) {
+      await sent(lead, ["--to", worker.position, "--body", outcome]);
+      const delivery = (await inboxOf(worker, "--advance")).at(-1) ?? "";
+      await worker.as(["ack", delivery]);
+
+      const ran = await worker.as(["ack", delivery, `--${outcome}`, "--json"]);
+
+      expect(ran.exit).toBe(EXIT.ok);
+      expect(JSON.parse(ran.stdout)).toEqual({ delivery, acked: "processing", outcome });
+      expect(bodyOf(callsTo("ack_processing").at(-1)).outcome).toBe(outcome);
+    }
+  });
+
+  it("prints a receipt as JSON with --json", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+
+    const ran = await worker.as(["ack", delivery, "--json"]);
+
+    expect(JSON.parse(ran.stdout)).toEqual({ delivery, acked: "receipt" });
+  });
+
+  it("is a usage error with two outcomes, or a delivery that is not an id", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const before = server.seen.length;
+
+    const two = await worker.as(["ack", "d-1", "--finished", "--blocked"]);
+    const notId = await worker.as(["ack", "pasted.secret", "--declined"]);
+
+    expect([two.exit, notId.exit, server.seen.length]).toEqual([EXIT.usage, EXIT.usage, before]);
+    expect(two.stderr).toContain("at most one of --finished, --declined and --blocked");
+    expect(notId.stderr).not.toContain("pasted");
+  });
+
+  it("is refused as delivery_receipt_not_acked for processing before receipt", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+
+    const ran = await worker.as(["ack", delivery, "--finished"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: delivery_receipt_not_acked\n${REFUSAL_SENTENCES.delivery_receipt_not_acked}\n`,
+    ]);
+  });
+
+  it("retries an ack whose answer was lost under the same command id, and records one", async () => {
+    const { world, enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+    const before = server.seen.length;
+    interceptions.push((_seen, count) => (count === before + 1 ? { kind: "lose" } : undefined));
+
+    const ran = await worker.as(["ack", delivery]);
+
+    expect([ran.exit, ran.waits]).toEqual([EXIT.ok, [1_000]]);
+    const calls = callsTo("ack_receipt", before).map(bodyOf);
+    expect(calls).toEqual([calls[0], calls[0]]);
+    expect((await world.log()).filter((event) => event.type === "ReceiptAcked")).toHaveLength(1);
+  });
+});
+
+describe("a session's commands", () => {
+  const COMMANDS: readonly (readonly string[])[] = [
+    ["send", "--to-owners", "--body", "x"],
+    ["inbox"],
+    ["read", "d-1"],
+    ["ack", "d-1"],
+  ];
+
+  it.each(COMMANDS)("%s with no state says to enrol first", async (...argv) => {
+    const ran = await cli(join(root, "nobody"), argv);
+
+    expect([ran.exit, ran.stdout, server.seen.length]).toEqual([EXIT.usage, "", 0]);
+    expect(ran.stderr).toBe("politburo: No session has enrolled here in workspace acme: run politburo enrol first.\n");
+  });
+
+  it.each(COMMANDS)("%s with several positions enrolled asks which, and acts as the one named", async (...argv) => {
+    const { positionOf, world } = await workspace();
+    const home = join(root, "shared");
+    for (const key of ["payments/lead", "payments/worker"]) {
+      const issued = issuedEnrolmentCodeAnswer.parse(
+        resultOf(
+          await world.post(
+            "issue_enrolment_code",
+            { commandId: nextId("issue"), topology: "build", position: positionOf(key) },
+            ADA,
+          ),
+        ),
+      );
+      secrets.add(issued.code);
+      expect((await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: issued.code } })).exit).toBe(EXIT.ok);
+    }
+    const lead = positionOf("payments/lead");
+    const worker = positionOf("payments/worker");
+    const before = server.seen.length;
+
+    const unnamed = await cli(home, argv);
+    const named = await cli(home, argv, { env: { POLITBURO_POSITION: worker } });
+    const flagged = await cli(home, [...argv, "--position", lead]);
+
+    expect(unnamed.exit).toBe(EXIT.usage);
+    expect(unnamed.stderr).toBe(
+      `politburo: Several positions have enrolled here in workspace acme (${[lead, worker].sort().join(", ")}): name one with POLITBURO_POSITION or --position.\n`,
+    );
+    const tokens = server.seen.slice(before).map((seen) => seen.headers.authorization);
+    expect(tokens).toEqual([
+      `Bearer ${stateIn(join(home, "sessions", "acme", `${worker}.json`)).sessionToken}`,
+      `Bearer ${stateIn(join(home, "sessions", "acme", `${lead}.json`)).sessionToken}`,
+    ]);
+    expect(named.exit === EXIT.usage || flagged.exit === EXIT.usage).toBe(false);
+  });
+
+  it.each(COMMANDS)("%s refuses to send the token to another server than the one it enrolled at", async (...argv) => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const other = await loopbackServer();
+    try {
+      const ran = await worker.as(argv, { env: { POLITBURO_URL: other.url } });
+
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).toBe(
+        `politburo: This position's session enrolled at ${server.url}, not ${other.url}: point POLITBURO_URL or --url at the server it enrolled at, or enrol again.\n`,
+      );
+      expect(other.seen).toEqual([]);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it.each(COMMANDS)("%s ends with the stop code once a later session holds the position", async (...argv) => {
+    const { enrol } = await workspace();
+    const first = await enrol("payments/worker", "first");
+    await enrol("payments/worker", "second");
+
+    const ran = await first.as(argv);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
+    expect(ran.stderr).toBe(
+      `politburo: this session must stop (session_replaced).\n${REFUSAL_SENTENCES.session_replaced}\n`,
+    );
+  });
+
+  it("ends with the fault code after a fault, having tried three times with one command id", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const before = server.seen.length;
+    interceptions.push(() => ({ kind: "answer", status: 500, body: JSON.stringify({ error: { code: "fault" } }) }));
+
+    const ran = await worker.as(["send", "--to-owners", "--kind", "inform", "--body", "x"]);
+
+    expect([ran.exit, ran.waits, ran.made.length]).toEqual([EXIT.fault, [1_000, 3_000], 1]);
+    expect(new Set(callsTo("send", before).map((call) => bodyOf(call).commandId)).size).toBe(1);
+    // A re-run is a new command id, so a send does not say running it again is safe.
+    expect(ran.stderr).toBe(
+      "politburo: the server failed: the server answered 500 fault. The message may have been stored: running send again sends it under a new command id, so check with the recipient first.\n",
+    );
+    const read = await worker.as(["read", "d-1"]);
+    expect(read.stderr).toBe(
+      "politburo: the server failed: the server answered 500 fault. Running the command again is safe.\n",
+    );
+  });
+});
+
+describe("refusals", () => {
+  it.each(Object.entries(REFUSAL_SENTENCES))(
+    "prints %s as its code with one plain sentence",
+    async (code, sentence) => {
+      const { enrol } = await workspace();
+      const worker = await enrol("payments/worker");
+      const answer = Object.entries(REFUSALS).find(([known]) => known === code)?.[1];
+      if (answer === undefined) throw new Error(`No status for ${code}`);
+      interceptions.push((seen) =>
+        seen.path.endsWith("/ack_receipt")
+          ? {
+              kind: "answer",
+              status: answer.status,
+              body: JSON.stringify({ error: answer.stop === true ? { code, stop: true } : { code } }),
+            }
+          : undefined,
+      );
+
+      const ran = await worker.as(["ack", "d-1"]);
+
+      expect(sentence).toMatch(/^[A-Z][^\n]*\.$/);
+      if (answer.stop === true) {
+        expect([ran.exit, ran.stderr]).toEqual([
+          EXIT.stop,
+          `politburo: this session must stop (${code}).\n${sentence}\n`,
+        ]);
+      } else {
+        expect([ran.exit, ran.stderr]).toEqual([EXIT.refused, `politburo: refused: ${code}\n${sentence}\n`]);
+      }
+    },
+  );
+
+  it("prints a code the table has no sentence for alone", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    for (const code of ["a_newer_servers_code", "constructor"]) {
+      interceptions.splice(0, interceptions.length, () => ({
+        kind: "answer",
+        status: 409,
+        body: JSON.stringify({ error: { code } }),
+      }));
+
+      const ran = await worker.as(["ack", "d-1"]);
+
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.refused, `politburo: refused: ${code}\n`]);
+    }
+  });
+});
+
+// The search covers every byte every test above wrote to either stream. It
+// first finds ids that are printed, so a search that finds nothing is not a
+// search that could not find anything.
+afterAll(() => {
+  const everything = written.join("");
+  expect(printedIds.size).toBeGreaterThan(3);
+  for (const id of printedIds) expect(everything).toContain(id);
+  expect(secrets.size).toBeGreaterThan(3);
+  for (const secret of secrets) {
+    expect(everything).not.toContain(secret);
+    // No part of it either: every run of 16 characters of its authentication
+    // code, the secret part of a code or token, 64 bits each.
+    const mac = secret.slice(secret.lastIndexOf(".") + 1);
+    expect(mac.length).toBeGreaterThanOrEqual(32);
+    for (let start = 0; start + 16 <= mac.length; start += 1) {
+      expect(everything).not.toContain(mac.slice(start, start + 16));
+    }
+  }
+});

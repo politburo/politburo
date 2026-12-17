@@ -1,16 +1,17 @@
 import { type ReportedInAnswer, reportedInAnswer, Secret } from "@politburo/core";
+import type { z } from "zod";
 import { parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { ENV, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import { type Io, utf8Text } from "../io/io.ts";
 import {
-  parseState,
+  errorCode,
   readState,
   type SessionState,
   STATE_FORMAT,
-  type StoredState,
+  sessionStateFrom,
   stateFile,
   writeState,
 } from "../state/state.ts";
@@ -20,12 +21,19 @@ import {
 // environment or standard input, never an argument, which other processes
 // can read. A second enrol for the same position replaces its state.
 
-/** What a person is told after a refusal report-in can give. */
-const HINTS: Readonly<Record<string, string>> = {
-  enrolment_code_invalid: "The code is not one this workspace issued. Check the server, the workspace and the code.",
-  enrolment_code_used: "A code is used once. Ask an owner of the topology for a new one.",
-  enrolment_code_expired: "The code has expired. Ask an owner of the topology for a new one.",
+/** Report-in's answer with both tokens wrapped as they are read, so nothing after can print one by mistake. */
+type SessionAnswer = Omit<ReportedInAnswer, "token" | "mailboxToken"> & {
+  readonly token: Secret<string>;
+  readonly mailboxToken: { readonly text: Secret<string>; readonly validUntil: number };
 };
+
+const sessionAnswer: z.ZodType<SessionAnswer, unknown> = reportedInAnswer.transform(
+  ({ token, mailboxToken, ...rest }): SessionAnswer => ({
+    ...rest,
+    token: new Secret(token),
+    mailboxToken: { text: new Secret(mailboxToken.text), validUntil: mailboxToken.validUntil },
+  }),
+);
 
 /**
  * The command id of every report-in the CLI sends. The server scopes a
@@ -50,7 +58,9 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
   const given = io.env[ENV.enrolmentCode];
   // A terminal would wait, without a word, for an end of input a person rarely thinks to type.
   if ((given === undefined || given === "") && io.stdinIsTerminal) return failUsage(io, { json, message: missing });
-  const code = new Secret((given === undefined || given === "" ? await io.stdin() : given).trim());
+  // Text that is not UTF-8 cannot be a code, and is read as none.
+  const text = given === undefined || given === "" ? (utf8Text(await io.stdin()) ?? "") : given;
+  const code = new Secret(text.trim());
   if (code.reveal() === "") return failUsage(io, { json, message: missing });
 
   const result = await callRetrying(
@@ -59,11 +69,11 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
       operation: "report_in",
       body: { commandId: ENROL_COMMAND_ID, code: code.reveal() },
       credential: { kind: "none" },
-      answer: reportedInAnswer,
+      answer: sessionAnswer,
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result, hints: HINTS });
+  if (result.kind !== "ok") return failCall(io, { json, failure: result });
   const answer = result.value;
 
   // Each membership has its charter, naming the topology; report-in gives one today.
@@ -71,7 +81,7 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
   const state =
     topology === undefined
       ? undefined
-      : parseState({
+      : sessionStateFrom({
           format: STATE_FORMAT,
           server: server.value.base,
           workspace: server.value.workspace,
@@ -84,7 +94,7 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
           sessionToken: answer.token,
           mailboxToken: answer.mailboxToken,
           cursor: answer.mail.next,
-        } satisfies StoredState);
+        });
   if (state === undefined || !state.ok) {
     return failCall(io, {
       json,
@@ -108,8 +118,7 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
   try {
     file = await writeState(home, state.value);
   } catch (error) {
-    const reason =
-      error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "an error";
+    const reason = errorCode(error);
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason } })}\n`
@@ -122,13 +131,13 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
 }
 
 /** The whole answer, for a script, with neither token in it. */
-function withoutTokens(answer: ReportedInAnswer): object {
+function withoutTokens(answer: SessionAnswer): object {
   const { token: _session, mailboxToken, ...rest } = answer;
   return { ...rest, mailboxToken: { validUntil: mailboxToken.validUntil } };
 }
 
 // Lines an agent reads at the start of a session: who it is, its charter, and the mail waiting.
-function describe(answer: ReportedInAnswer, state: SessionState, file: string): string {
+function describe(answer: SessionAnswer, state: SessionState, file: string): string {
   const waiting = answer.mail.notices.length;
   const mail =
     waiting === 0

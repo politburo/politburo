@@ -112,12 +112,13 @@ async function cli(
     stdinIsTerminal: given.stdinIsTerminal ?? false,
     stdin: () => {
       stdinRead = true;
-      return Promise.resolve(given.stdin ?? "");
+      return Promise.resolve(new TextEncoder().encode(given.stdin ?? ""));
     },
     stdout: (text) => {
       stdout += text;
       written.push(text);
     },
+    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
       written.push(text);
@@ -126,6 +127,9 @@ async function cli(
     sleep: (milliseconds) => {
       waits.push(milliseconds);
       return Promise.resolve();
+    },
+    newCommandId: () => {
+      throw new Error("enrol sends the fixed command id");
     },
   };
   const exit = await run(io, "0.0.0-test");
@@ -374,7 +378,7 @@ describe("enrol's endings", () => {
 
     expect(ran.exit).toBe(EXIT.refused);
     expect(ran.stderr).toBe(
-      "politburo: refused: enrolment_code_used\nA code is used once. Ask an owner of the topology for a new one.\n",
+      "politburo: refused: enrolment_code_used\nA code is used once: ask an owner of the topology for a new one.\n",
     );
   });
 

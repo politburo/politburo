@@ -65,10 +65,14 @@ function withoutNodeWarnings(stderr: string): string {
 
 type Exited = { readonly exit: number; readonly stdout: string; readonly stderr: string };
 
-/** Runs `node main.ts` with exactly the environment given, besides PATH. */
-function politburo(argv: readonly string[], env: Readonly<Record<string, string>>): Promise<Exited> {
+/** Runs `node main.ts` with exactly the environment given, besides PATH, and standard input closed after `input.stdin`, or at once with no input. */
+function politburo(
+  argv: readonly string[],
+  env: Readonly<Record<string, string>>,
+  input?: { readonly stdin: string },
+): Promise<Exited> {
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       process.execPath,
       [MAIN, ...argv],
       { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 30_000 },
@@ -77,6 +81,7 @@ function politburo(argv: readonly string[], env: Readonly<Record<string, string>
         resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
       },
     );
+    child.stdin?.end(input === undefined ? "" : input.stdin);
   });
 }
 
@@ -97,6 +102,52 @@ describe("the entry point", () => {
     expect([enrolled.exit, enrolled.stderr]).toEqual([EXIT.ok, ""]);
     expect(enrolled.stdout).toMatch(/^Enrolled as position /);
     expect(enrolled.stdout).not.toContain(code);
+  });
+
+  it("sends, lists, reads and acks mail from the checkout with no build step", async () => {
+    const server = await serve();
+    const code = await codeFor(server);
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(folder, "state") };
+    expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+    const world = server.world("acme");
+    const lead = appliedTopologyAnswer.parse(
+      bodyResult(
+        (
+          await world.post(
+            "apply_topology",
+            { commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT },
+            ADA,
+          )
+        ).body,
+      ),
+    ).positions[0]?.id;
+    const direct = { commandId: "direct", topology: "build", to: { kind: "position", position: lead }, kind: "direct" };
+    expect((await world.post("send", { ...direct, body: "Ship it." }, ADA)).status).toBe(200);
+
+    const sent = await politburo(["send", "--to-owners", "--kind", "inform"], env, {
+      stdin: "Blocked:\nneeds a person.",
+    });
+    const listed = await politburo(["inbox"], env);
+    const delivery = listed.stdout.split(" ")[0] ?? "";
+    const read = await politburo(["read", delivery], env);
+    const receipt = await politburo(["ack", delivery], env);
+    const processing = await politburo(["ack", delivery, "--finished"], env);
+
+    expect([sent.exit, sent.stderr]).toEqual([EXIT.ok, ""]);
+    expect(sent.stdout).toMatch(/^\S+\n$/);
+    expect([listed.exit, listed.stderr]).toEqual([EXIT.ok, ""]);
+    expect(listed.stdout.trimEnd().split("\n")).toHaveLength(1);
+    expect([read.exit, read.stdout]).toEqual([EXIT.ok, "kind: direct\nfrom: person ada\n\nShip it."]);
+    expect([receipt.exit, processing.exit]).toEqual([EXIT.ok, EXIT.ok]);
+    expect(server.seen.map((seen) => seen.path.split("/").at(-1))).toEqual([
+      "report_in",
+      "send",
+      "receive",
+      "receive",
+      "fetch",
+      "ack_receipt",
+      "ack_processing",
+    ]);
   });
 
   it("ends with the usage code for a usage error", async () => {

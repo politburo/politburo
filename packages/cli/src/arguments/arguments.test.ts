@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseOptions, SERVER_OPTIONS } from "./arguments.ts";
+import { parseOptions, parseOptionsAndOne, SERVER_OPTIONS } from "./arguments.ts";
 
 describe("a command's options", () => {
   it("reads the options by their types", () => {
@@ -36,6 +36,14 @@ describe("a command's options", () => {
     expect(parsed).toEqual({ ok: false, error: { code: "usage", message: "An unknown option." } });
   });
 
+  it("says how to give a value that starts with a dash, which the parser reads as another option", () => {
+    expect(parseOptions(["--url", "-x"], SERVER_OPTIONS)).toEqual({
+      ok: false,
+      error: { code: "usage", message: "--url has a value that starts with '-': give it as --url=<value>." },
+    });
+    expect(parseOptions(["--url=-x"], SERVER_OPTIONS)).toEqual({ ok: true, value: { url: "-x" } });
+  });
+
   it("refuses an option missing its value, or a flag given one", () => {
     expect(parseOptions(["--url"], SERVER_OPTIONS)).toEqual({
       ok: false,
@@ -44,5 +52,39 @@ describe("a command's options", () => {
     const flag = parseOptions(["--json=pasted-secret"], SERVER_OPTIONS);
     expect(flag.ok).toBe(false);
     expect(JSON.stringify(flag)).not.toContain("pasted-secret");
+  });
+});
+
+describe("a command that takes one argument", () => {
+  it("reads the options and the argument, wherever it stands", () => {
+    for (const args of [
+      ["d-1", "--json"],
+      ["--json", "d-1"],
+      ["--json", "--", "d-1"],
+    ]) {
+      expect(parseOptionsAndOne({ args, options: SERVER_OPTIONS, what: "a delivery id" })).toEqual({
+        ok: true,
+        value: { values: { json: true }, argument: "d-1" },
+      });
+    }
+  });
+
+  it("refuses none, or more than one, without repeating any", () => {
+    const message = "This command takes one argument, a delivery id, and a secret is never given as one.";
+    expect(parseOptionsAndOne({ args: [], options: SERVER_OPTIONS, what: "a delivery id" })).toEqual({
+      ok: false,
+      error: { code: "usage", message },
+    });
+    const two = parseOptionsAndOne({ args: ["d-1", "pasted-secret"], options: SERVER_OPTIONS, what: "a delivery id" });
+    expect(two).toEqual({ ok: false, error: { code: "usage", message } });
+  });
+
+  it("refuses an unknown option as a command with no argument does", () => {
+    expect(
+      parseOptionsAndOne({ args: ["d-1", "--code=pasted-secret"], options: SERVER_OPTIONS, what: "a delivery id" }),
+    ).toEqual({
+      ok: false,
+      error: { code: "usage", message: "An unknown option: --code." },
+    });
   });
 });
