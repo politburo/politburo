@@ -8,5 +8,7 @@
     "lib": ["es2024", "esnext.disposable"],
     "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["src"]
+  // The smoke run's steps use web-standard APIs alone, and one of their tests
+  // runs in the Workers runtime.
+  "include": ["src", "tools/smoke/smoke-run.ts", "tools/smoke/smoke-run.test.ts"]
 }

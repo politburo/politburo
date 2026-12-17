@@ -1,0 +1,69 @@
+# @politburo/host-cloudflare
+
+The Cloudflare host for Politburo: a Worker that routes each request to its workspace, and one Durable Object per workspace with its built-in SQLite. The design is in [docs/design.md](../../docs/design.md), under "Runtime and deployment".
+
+- `src/` is the Worker. Its tests run in Cloudflare's Workers runtime, locally, with no account.
+- `wrangler.jsonc` is the Worker as the tests run it. It holds no detail of any deployment.
+- `wrangler.deploy.example.jsonc` is an example of a deployment's own configuration, which lives outside this repository.
+- `tools/smoke/` is the smoke run: the minimum version end to end over HTTP against a running Worker.
+
+## Deploying
+
+A deployment needs a Cloudflare account and a credential for it that Wrangler can use: `wrangler login`, or an API token in `CLOUDFLARE_API_TOKEN` (with `CLOUDFLARE_ACCOUNT_ID` when the token reaches more than one account). Wrangler is a development dependency of this package, pinned, so `pnpm install --frozen-lockfile` at the root installs it. Every command below runs from the root of a checkout.
+
+Wrangler loads `.env` and `.env.local` from the folder it runs in into its environment, so a credential may be kept in `packages/host-cloudflare/.env`. The repository ignores `.env`, `.env.*` and `.dev.vars` files, so such a file cannot be committed by mistake; still, keep credentials in a password manager or your shell's environment where you can.
+
+### 1. Write the deployment's configuration, outside the repository
+
+Copy the example to a folder of your own, outside the checkout, and give it the deployment's values: the Worker's name, its custom domain, `OWNER_PERSON_ID` and, if you want other than 50 seconds, `RECEIVE_HOLD_LIMIT_MS`.
+
+```sh
+mkdir -m 700 ~/politburo-deploy
+cp packages/host-cloudflare/wrangler.deploy.example.jsonc ~/politburo-deploy/politburo.jsonc
+```
+
+The file holds a deployment's details (its name, hostnames and settings), so it never goes in this repository, which is public. It holds no secret. The part marked "kept equal to wrangler.jsonc" is the Worker itself: the compatibility date, the Durable Object's binding and the migrations. When a change to this repository adds a migration to `wrangler.jsonc`, add the same migration to the deployment's file before deploying that change; a test keeps the example equal, but nothing can check a file outside the repository.
+
+### 2. Deploy
+
+```sh
+pnpm --dir packages/host-cloudflare run deploy-worker ~/politburo-deploy/politburo.jsonc
+```
+
+This is `wrangler deploy src/index.ts --config <file>`: the script names the Worker's entry point, so the file needs no `main` and can sit anywhere. Give the file's path absolute (a `~/` path is, once the shell expands it): the script runs in the package's folder, so a relative path is read from there, not from where you typed it. Anything after the file is passed to Wrangler. Add `--dry-run` to build the Worker and list its bindings without an account or an upload. Use `pnpm run deploy-worker`, not `pnpm deploy`, which is a pnpm command of its own.
+
+### 3. Set the two secrets
+
+Each secret is set with `wrangler secret put`, which reads the value from its input, so the value never appears in a command line, a shell history or a file in the repository. Wrangler trims the newline that `openssl` ends its output with. Setting a secret takes effect at once, as a new version of the deployed Worker.
+
+- **`DEPLOYMENT_SECRET`**: what each workspace's credential key is derived from. At least 32 bytes. Nobody needs to read it, so generate it straight into Wrangler:
+
+  ```sh
+  openssl rand -hex 32 | pnpm --dir packages/host-cloudflare exec wrangler secret put DEPLOYMENT_SECRET --config ~/politburo-deploy/politburo.jsonc
+  ```
+
+  Changing it ends every enrolment code and session token the deployment has issued, in every workspace, which is how they are all revoked at once. **Never set it back to an earlier value:** the codes and tokens issued under that value would check again.
+
+- **`OWNER_TOKEN`**: the owner's credential, sent as `Authorization: Owner <token>`. At least 32 bytes, with no whitespace in it. The owner needs to keep it, so generate it into your password manager, or into a file only you can read outside the repository, and pipe it from there:
+
+  ```sh
+  (umask 077; openssl rand -hex 32 > ~/politburo-deploy/owner-token)
+  pnpm --dir packages/host-cloudflare exec wrangler secret put OWNER_TOKEN --config ~/politburo-deploy/politburo.jsonc < ~/politburo-deploy/owner-token
+  ```
+
+Set `DEPLOYMENT_SECRET` first. Until `OWNER_TOKEN` is set nobody is the owner, so no workspace can be created; once it is, every operation that needs a workspace's credential key would be a fault without the deployment secret. Check that both are set, by name only, with `wrangler secret list --config <file>`. The settings `OWNER_PERSON_ID` and `RECEIVE_HOLD_LIMIT_MS` are not secrets; they are in the deployment's file, under `vars`, and are set by each deploy.
+
+### 4. Run the smoke run against it
+
+```sh
+POLITBURO_BASE_URL=https://politburo.example.org \
+POLITBURO_WORKSPACE=smoke \
+POLITBURO_OWNER_TOKEN="$(cat ~/politburo-deploy/owner-token)" \
+pnpm --dir packages/host-cloudflare run smoke
+```
+
+It runs the minimum version end to end over HTTP (apply, two codes, two sessions report in, a receive with no mail held for the wait it asked, a send that answers a waiting receive, fetch, both acks, a second report-in and `session_replaced`), then checks that a held receive whose client disconnects records no handover. It prints a record to paste into a pull request, which holds no token, code, secret or base URL, and exits non-zero at the first step that fails, naming it. The workspace it is given is created if it does not exist and keeps the run's test data, so give it a workspace kept for smoke runs. It needs a receive hold limit of 3 seconds or more, and a round trip to the Worker of half a second or less, which it measures: its pauses of a second must cover a request reaching its hold. The base URL is the Worker's https origin, with no path; plain http is taken only for a Worker on the same machine.
+
+Node 22's `fetch` ignores the proxy named by `HTTPS_PROXY`. From a cloud session that reaches the internet only through such a proxy, every request fails with a connection error; run the smoke run from a machine with direct access to the Worker.
+
+The smoke run is tested without an account: its steps in the Workers runtime through the Worker's own `fetch`, where every step passes, and the script itself with Node against Wrangler's local dev server. The local server cannot pass on a client's disconnect to the Worker, so there the run stops at the step that checks it; only a deployed Worker shows that step passing.

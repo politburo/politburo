@@ -8,5 +8,5 @@
     // cannot resolve, and TypeScript refuses an unresolved side-effect import.
     "noUncheckedSideEffectImports": false
   },
-  "include": ["vitest.config.ts"]
+  "include": ["vitest.config.ts", "vitest.tools.config.ts"]
 }
