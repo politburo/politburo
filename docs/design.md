@@ -1155,7 +1155,15 @@ Built 17 Dec 2026, with no account: everything a deployment needs from the repos
 - **Node 22's `fetch` ignores the proxy named by `HTTPS_PROXY`,** so the smoke run cannot reach a Worker from a cloud session whose only way out is such a proxy; it is run from a machine with direct access.
 - **A deployer's local files are ignored:** `.env`, `.env.*`, `.dev.vars` and `.dev.vars.*`. Wrangler loads `.env` and `.env.local` from the folder it runs in into its environment for every command, and reads `.dev.vars` for local development.
 
-The first deployed run is recorded here by the lead in a later change.
+**The first deployed run (17 Dec 2026).** The host was deployed to a custom domain with the one command above, the two secrets were set as described, and the smoke run was run against it from a machine with direct access. All 18 steps passed:
+
+- **A request reaches its workspace's object.** The object's name, which every request depends on and which had been seen only in the local runtime, is set in the deployed runtime.
+- **A receive is held.** A receive with no mail was held for the two seconds it asked and answered empty; a second was answered by a send from another connection about a second after it began to wait.
+- **A client's disconnect reaches the Worker.** A listener that asked to wait and then went away had no handover recorded for it: an ack of the message sent after it left was refused `delivery_not_handed_over`, and a receive from the same cursor returned that message once.
+- **A replaced session is told.** The first session of a position reported in again was answered 401 `session_replaced`.
+- **Round trips** were between 25 and 250 milliseconds, the first request to a new workspace the slowest.
+
+The run went straight to the Worker. Whether a held receive passes the proxy a cloud session sits behind is still to be shown, by the first slice's cross-account test.
 
 The Durable Object's SQLite differs from `node:sqlite` on Node 22 in ways the contract tests do not reach, found while building it (17 Dec 2026): it keeps text after an embedded NUL, where Node 22 cuts it; it stores a lone surrogate as three U+FFFD, where `node:sqlite` stores one, which the event store's refusal of such names covers either way; it returns an integer past 2^53 rounded to the nearest number rather than refusing it; and it refuses some functions, such as `sqlite_version()`. Foreign keys are on in both.
 
@@ -1557,6 +1565,7 @@ To test:
 | How the smoke run sees a handover | An ack of receipt for the delivery sent after the disconnect, which is `delivery_not_handed_over` when no handover was recorded, a second after the send: a hold the disconnect did not release would by then have been ended by the send's notice and served. Then a receive from the same cursor, which must return the mail once | 17 Dec 2026 |
 | Where the smoke run is tested | Its steps in the Workers runtime through `exports.default.fetch`, where every step passes and the record is searched for every credential the Worker gave; the script with Node against Wrangler's local dev server (`unstable_startWorker`, no `.env` read, nothing persisted), for its settings, exit codes and Node's `fetch`. The local server cannot pass a disconnect on, through Miniflare's entry worker, so a test there pins that the run stops at that check | 17 Dec 2026 |
 | A deployer's local files | `.env`, `.env.*`, `.dev.vars` and `.dev.vars.*` are ignored by git, since Wrangler reads them from the folder it runs in | 17 Dec 2026 |
+| Whether the deployed host behaves as the local runtime showed | It does. The first deployed run passed all 18 steps of the smoke run, which settles two things seen only locally: the object's name is set in the deployed runtime, and a client's disconnect aborts the held receive there. The deployment's own details stay outside the repository | 17 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 
