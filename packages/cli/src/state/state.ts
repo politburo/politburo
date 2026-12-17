@@ -235,40 +235,78 @@ function isAbsent(error: unknown): boolean {
 }
 
 /**
- * How keeping a new cursor ended: kept; not kept because the file now holds
- * another session of the position (a later enrol replaced it); or not kept
- * because the file could not be read or written, `reason` naming the error's
- * code.
+ * How keeping a change to a session's state ended: kept; not kept because the
+ * file now holds another session of the position (a later enrol replaced
+ * it); or not kept because the file could not be read or written, `reason`
+ * naming the error's code.
  */
-export type CursorKept =
+export type StateKept =
   | { readonly kind: "kept" }
   | { readonly kind: "replaced" }
   | { readonly kind: "not_kept"; readonly reason: string };
 
 /**
  * Keeps `cursor` in the position's state, if the file still holds the
- * session `state` was read as: the same server and generation. The file is
- * read again first, since an enrol may have replaced it while the command
- * ran, and writing the state read earlier would put a replaced session's
- * tokens over the current one's; a cursor the file already holds past
- * `cursor` is left as it is. This narrows the window to the moment between
- * reading and renaming; it is no lock, and an enrol renamed in that moment
- * is overwritten. A file gone or unreadable is not written
- * again: the session's state is whatever removed it.
+ * session `state` was read as (see {@link keepChange}); a cursor the file
+ * already holds past `cursor` is left as it is.
  */
-export async function keepCursor(given: {
+export function keepCursor(given: {
   readonly home: string;
   readonly state: SessionState;
   readonly cursor: number;
-}): Promise<CursorKept> {
+}): Promise<StateKept> {
   const { home, state, cursor } = given;
+  return keepChange({
+    home,
+    state,
+    // Another command, such as `listen`, may have moved it further meanwhile: a cursor never goes back.
+    change: (kept) => (cursor <= kept.cursor ? "unchanged" : { ...kept, cursor }),
+  });
+}
+
+/**
+ * Keeps a new mailbox token in the position's state, if the file still holds
+ * the session `state` was read as (see {@link keepChange}); a token the file
+ * already holds that is valid as long or longer is left as it is.
+ */
+export function keepMailboxToken(given: {
+  readonly home: string;
+  readonly state: SessionState;
+  readonly mailboxToken: SessionState["mailboxToken"];
+}): Promise<StateKept> {
+  const { home, state, mailboxToken } = given;
+  return keepChange({
+    home,
+    state,
+    change: (kept) =>
+      mailboxToken.validUntil <= kept.mailboxToken.validUntil ? "unchanged" : { ...kept, mailboxToken },
+  });
+}
+
+/**
+ * Writes `change` of the position's state, if the file still holds the
+ * session `state` was read as: the same server and generation. The file is
+ * read again first, since an enrol may have replaced it while the command
+ * ran, and writing the state read earlier would put a replaced session's
+ * tokens over the current one's; the change is made to what the file holds
+ * now. This narrows the window to the moment between reading and renaming;
+ * it is no lock, and an enrol renamed in that moment is overwritten. A file
+ * gone or unreadable is not written again: the session's state is whatever
+ * removed it.
+ */
+async function keepChange(given: {
+  readonly home: string;
+  readonly state: SessionState;
+  readonly change: (kept: SessionState) => SessionState | "unchanged";
+}): Promise<StateKept> {
+  const { home, state, change } = given;
   const kept = await findState({ home, workspace: state.workspace, position: state.position });
   if (!kept.ok) return { kind: "not_kept", reason: kept.error.code };
   if (kept.value.server !== state.server || kept.value.generation !== state.generation) return { kind: "replaced" };
-  // Another command, such as `listen`, may have moved it further meanwhile: a cursor never goes back.
-  if (cursor <= kept.value.cursor) return { kind: "kept" };
+  const changed = change(kept.value);
+  if (changed === "unchanged") return { kind: "kept" };
   try {
-    await writeState(home, { ...kept.value, cursor });
+    await writeState(home, changed);
   } catch (error) {
     return { kind: "not_kept", reason: errorCode(error) };
   }

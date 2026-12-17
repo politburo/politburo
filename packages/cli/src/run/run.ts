@@ -4,6 +4,7 @@ import { failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { ack } from "../mail/ack.ts";
 import { inbox } from "../mail/inbox.ts";
+import { LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN, listen } from "../mail/listen.ts";
 import { read } from "../mail/read.ts";
 import { send } from "../mail/send.ts";
 
@@ -11,7 +12,7 @@ import { send } from "../mail/send.ts";
 // rest are its options. The entry point gives the process's own streams and
 // environment; a test gives its own.
 
-const USAGE = `Usage: politburo <command> [options]
+const USAGE: string = `Usage: politburo <command> [options]
 
 Commands:
   enrol     Report in with an enrolment code and keep the session's state.
@@ -31,6 +32,13 @@ Commands:
   ack <delivery>
             Ack receipt; with --finished, --declined or --blocked,
             ack processing instead.
+  listen    Wait for mail and print a line for each notice as it arrives:
+            delivery, message, cursor. Keeps the cursor after each line,
+            so run again it carries on from there. Runs until interrupted.
+              --once          Exit after the first notices.
+              --wait <ms>     How long each receive may be held, from
+                              ${LISTEN_WAIT_MIN} to ${LISTEN_WAIT_MAX}. Default: POLITBURO_LISTEN_WAIT,
+                              else ${LISTEN_WAIT_DEFAULT}.
   version   Print the CLI's version.
   help      Print this text.
 
@@ -39,7 +47,7 @@ Options for a command that calls the server:
   --workspace <id>    The workspace. Default: POLITBURO_WORKSPACE.
   --json              Print JSON for scripts instead of lines for people.
 
-Options for send, inbox, read and ack:
+Options for send, inbox, read, ack and listen:
   --position <id>     Which enrolled position to act as, when a workspace
                       has several. Default: POLITBURO_POSITION.
 
@@ -47,14 +55,21 @@ State is kept in POLITBURO_HOME, else ~/.politburo.
 
 Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
-send, which may then send the message twice).
+send, which may then send the message twice). listen ends with 0 when
+interrupted, its cursor kept, and waits out faults and network failures
+instead of ending.
 `;
 
-const SERVER_COMMANDS: ReadonlySet<string> = new Set(["enrol", "send", "inbox", "read", "ack"]);
+const SERVER_COMMANDS: ReadonlySet<string> = new Set(["enrol", "send", "inbox", "read", "ack", "listen"]);
 
 /** Whether the command calls the server, and so needs the network as the environment names it. */
 export function callsServer(command: string | undefined): boolean {
   return command !== undefined && SERVER_COMMANDS.has(command);
+}
+
+/** Whether the command runs until it is stopped, and so ends by itself on a signal, keeping its state first. */
+export function endsOnSignal(command: string | undefined): boolean {
+  return command === "listen";
 }
 
 export async function run(io: Io, version: string): Promise<ExitCode> {
@@ -70,6 +85,8 @@ export async function run(io: Io, version: string): Promise<ExitCode> {
       return read(io, args);
     case "ack":
       return ack(io, args);
+    case "listen":
+      return listen(io, args);
     case "version":
     case "--version":
       io.stdout(`politburo ${version}\n`);

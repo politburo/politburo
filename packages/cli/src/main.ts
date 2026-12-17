@@ -8,7 +8,7 @@ import { setTimeout } from "node:timers/promises";
 import { unreachable } from "@politburo/core";
 import { EXIT } from "./exit-code/exit-code.ts";
 import { type ProxyLaunch, proxyLaunch, USE_ENV_PROXY } from "./proxy/proxy.ts";
-import { callsServer, run } from "./run/run.ts";
+import { callsServer, endsOnSignal, run } from "./run/run.ts";
 
 // The entry point. Runs from source: Node strips the types itself, so there
 // is no build step. It decides how to reach the network, then hands the
@@ -25,6 +25,22 @@ switch (launch.kind) {
       typeof manifest === "object" && manifest !== null && "version" in manifest && typeof manifest.version === "string"
         ? manifest.version
         : "unknown";
+    // A command that keeps running until stopped, `listen`, ends on an
+    // interrupt or a termination by itself, so it can keep its cursor first;
+    // every other command is ended by the signal as usual. Only the first is
+    // caught, so a second ends it at once if ending cleanly hangs. A hang-up is
+    // left alone: catching it would undo `nohup`, which ignores it.
+    const interrupt = new AbortController();
+    if (endsOnSignal(process.argv[2])) {
+      const signals = ["SIGINT", "SIGTERM"] as const;
+      const first = (): void => {
+        for (const signal of signals) process.removeListener(signal, first);
+        interrupt.abort();
+      };
+      for (const signal of signals) process.on(signal, first);
+      // A reader that went away is told to `print`'s caller; without a listener the stream's error would end the process.
+      process.stdout.on("error", () => {});
+    }
     process.exitCode = await run(
       {
         argv: process.argv.slice(2),
@@ -32,10 +48,20 @@ switch (launch.kind) {
         stdin: async () => new Uint8Array(await buffer(process.stdin)),
         stdinIsTerminal: process.stdin.isTTY === true,
         stdout: (written) => process.stdout.write(written),
+        print: (written) =>
+          new Promise((resolve) => {
+            process.stdout.write(written, (error) => resolve(error ? "closed" : "written"));
+          }),
         stdoutIsTerminal: process.stdout.isTTY === true,
         stderr: (written) => process.stderr.write(written),
         home: homedir(),
-        sleep: (milliseconds) => setTimeout(milliseconds),
+        // An interrupt ends a wait early, and the command looks at the interrupt next.
+        sleep: (milliseconds) =>
+          setTimeout(milliseconds, undefined, { signal: interrupt.signal }).catch((error: unknown) => {
+            if (!interrupt.signal.aborted) throw error;
+          }),
+        now: () => Date.now(),
+        interrupt: interrupt.signal,
         newCommandId: () => randomUUID(),
       },
       version,

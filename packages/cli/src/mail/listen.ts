@@ -1,0 +1,300 @@
+import {
+  issuedMailboxTokenAnswer,
+  ok,
+  RECEIVE_WAIT_MAX,
+  type ReceivedAnswer,
+  type Result,
+  receivedAnswer,
+  Secret,
+  unreachable,
+} from "@politburo/core";
+import { parseOptions } from "../arguments/arguments.ts";
+import { CALL_TIMEOUT_DEFAULT, type CallResult, call } from "../client/client.ts";
+import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
+import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import { type CallFailure, failCall, failUsage } from "../failure/failure.ts";
+import type { Io } from "../io/io.ts";
+import { keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
+import { visibleJson, visibleLine } from "../visible/visible.ts";
+import { openSession, SESSION_OPTIONS, type Session } from "./session.ts";
+
+// `politburo listen`: a loop of waiting receives with the session's mailbox
+// token, one at a time, that prints a line for each notice as mail arrives
+// and keeps the cursor after each line, so a stop and a start again neither
+// lose a notice nor print one twice, unless the stop falls between printing a
+// line and keeping its cursor, when that one line is printed again. It gets a
+// new mailbox token with the session token when its own runs out, ends with
+// the stop code when told to stop, and waits longer each time after a failure
+// or an empty answer that did not hold.
+
+const OPTIONS = { ...SESSION_OPTIONS, wait: { type: "string" }, once: { type: "boolean" } } as const;
+
+/**
+ * The wait each receive asks for, in milliseconds, unless `--wait` or
+ * `POLITBURO_LISTEN_WAIT` says otherwise: below the hold a host gives by
+ * default (50 seconds on the Cloudflare host), so the wait asked for, not the
+ * host's limit, ends a hold.
+ */
+export const LISTEN_WAIT_DEFAULT = 45_000;
+
+/** The shortest wait that may be asked for: an empty answer sooner than {@link HELD_MIN} did not hold. */
+export const LISTEN_WAIT_MIN = 1_000;
+
+/** The longest wait that may be asked for: the longest a receive takes. */
+export const LISTEN_WAIT_MAX: number = RECEIVE_WAIT_MAX;
+
+/**
+ * An empty answer that came back sooner than this, in milliseconds, did not
+ * hold: a host that has reached a cap answers at once, and asking again at
+ * once would only meet the cap again.
+ */
+export const HELD_MIN = 1_000;
+
+/** The first wait after a failure or an answer that did not hold, in milliseconds; each one after doubles it. */
+export const BACKOFF_FIRST = 1_000;
+
+/** The longest wait after failures, in milliseconds. */
+export const BACKOFF_MAX = 60_000;
+
+/** The wait before asking again after `failures` failures in a row, one or more. */
+export function backoff(failures: number): number {
+  return Math.min(BACKOFF_FIRST * 2 ** (failures - 1), BACKOFF_MAX);
+}
+
+type Notice = ReceivedAnswer["notices"][number];
+
+export async function listen(io: Io, args: readonly string[]): Promise<ExitCode> {
+  const options = parseOptions(args, OPTIONS);
+  const json = options.ok ? options.value.json === true : args.includes("--json");
+  if (!options.ok) return failUsage(io, { json, message: options.error.message });
+  const values = options.value;
+  // An empty variable is as good as none; an empty flag is a value given wrongly.
+  const environment = io.env[ENV.listenWait];
+  const wait =
+    values.wait !== undefined
+      ? waitFrom(values.wait)
+      : environment === undefined || environment === ""
+        ? ok(LISTEN_WAIT_DEFAULT)
+        : waitFrom(environment);
+  if (!wait.ok) return failUsage(io, { json, message: wait.error.message });
+  const session = await openSession(io, values);
+  if (!session.ok) return failUsage(io, { json, message: session.error.message });
+  return new Listener(io, { session: session.value, wait: wait.value, json, once: values.once === true }).run();
+}
+
+// The wait from a flag or the environment: whole milliseconds within the bounds.
+function waitFrom(given: string): Result<number, UsageError> {
+  const milliseconds = /^[0-9]{1,7}$/.test(given) ? Number(given) : Number.NaN;
+  if (!(milliseconds >= LISTEN_WAIT_MIN && milliseconds <= LISTEN_WAIT_MAX)) {
+    return usage(
+      `The wait is whole milliseconds from ${LISTEN_WAIT_MIN} to ${LISTEN_WAIT_MAX}, given by --wait or ${ENV.listenWait}.`,
+    );
+  }
+  return ok(milliseconds);
+}
+
+/** How one turn of the loop ended: go round again, or end with this exit code. */
+type Turn = { readonly kind: "again" } | { readonly kind: "end"; readonly exit: ExitCode };
+
+const AGAIN: Turn = { kind: "again" };
+
+// The loop's state: the session's state as last kept, with its newest mailbox
+// token and the cursor of the last notice printed, and the failures in a row.
+class Listener {
+  readonly #io: Io;
+  readonly #session: Session;
+  readonly #wait: number;
+  readonly #json: boolean;
+  readonly #once: boolean;
+  #state: SessionState;
+  #failures = 0;
+  // Whether the mailbox token in use was issued after the last receive was
+  // made, so a refusal of it is not met by asking for yet another. Any receive
+  // made, whatever its ending, makes it not fresh: a token issued before a long
+  // failure may have run out by the time the server answers.
+  #fresh = false;
+  // Whether the server refused the mailbox token, whatever the clock says of it.
+  #refused = false;
+
+  constructor(
+    io: Io,
+    given: {
+      readonly session: Session;
+      readonly wait: number;
+      readonly json: boolean;
+      readonly once: boolean;
+    },
+  ) {
+    this.#io = io;
+    this.#session = given.session;
+    this.#state = given.session.state;
+    this.#wait = given.wait;
+    this.#json = given.json;
+    this.#once = given.once;
+  }
+
+  async run(): Promise<ExitCode> {
+    for (;;) {
+      if (this.#io.interrupt.aborted) return EXIT.ok;
+      const turn = this.#needsToken() ? await this.#renew() : await this.#receive();
+      if (turn.kind === "end") return turn.exit;
+    }
+  }
+
+  // A token the server refused, or one that runs out before a hold of the whole
+  // wait would end, since the server holds a listener no longer than its token.
+  // A token just issued is used once whatever this machine's clock says of it:
+  // a clock far ahead of the server's would otherwise ask for token after token.
+  #needsToken(): boolean {
+    if (this.#refused) return true;
+    return !this.#fresh && this.#state.mailboxToken.validUntil - this.#io.now() < this.#wait;
+  }
+
+  async #renew(): Promise<Turn> {
+    const { server, credential, home } = this.#session;
+    // The session token, not the mailbox token: only a session may be issued one.
+    const result = await call({
+      server,
+      operation: "issue_mailbox_token",
+      body: {},
+      credential,
+      answer: issuedMailboxTokenAnswer,
+      signal: this.#io.interrupt,
+    });
+    if (result.kind !== "ok") return this.#failed(result);
+    const mailboxToken = { text: new Secret(result.value.text), validUntil: result.value.validUntil };
+    const kept = await keepMailboxToken({ home, state: this.#session.state, mailboxToken });
+    if (kept.kind !== "kept") return this.#notKept(kept, "the new mailbox token");
+    this.#state = { ...this.#state, mailboxToken };
+    this.#fresh = true;
+    this.#refused = false;
+    return AGAIN;
+  }
+
+  async #receive(): Promise<Turn> {
+    const { server } = this.#session;
+    const started = this.#io.now();
+    const result = await call({
+      server,
+      operation: "receive",
+      body: { topology: this.#state.topology, after: this.#state.cursor, wait: this.#wait },
+      credential: { kind: "bearer", token: this.#state.mailboxToken.text },
+      answer: receivedAnswer,
+      // The call lasts as long as its hold, and then as long as any other call.
+      timeout: this.#wait + CALL_TIMEOUT_DEFAULT,
+      signal: this.#io.interrupt,
+    });
+    // Measured before anything is kept, which takes time of its own.
+    const took = this.#io.now() - started;
+    const fresh = this.#fresh;
+    this.#fresh = false;
+    if (result.kind !== "ok") {
+      if (result.kind === "refused" && result.code === "mailbox_token_invalid" && !fresh) {
+        this.#refused = true;
+        return AGAIN;
+      }
+      return this.#failed(result);
+    }
+    const { notices, next } = result.value;
+    for (const notice of notices) {
+      if ((await this.#print(notice)) === "closed") return this.#closed();
+      const kept = await this.#keepCursor(notice.cursor);
+      if (kept.kind === "end") return kept;
+    }
+    const kept = await this.#keepCursor(next);
+    if (kept.kind === "end") return kept;
+    if (notices.length > 0) {
+      this.#failures = 0;
+      return this.#once ? { kind: "end", exit: EXIT.ok } : AGAIN;
+    }
+    if (took >= HELD_MIN) {
+      this.#failures = 0;
+      return AGAIN;
+    }
+    return this.#backOff({
+      code: "not_held",
+      line: "the server answered at once with no mail, which a busy host does",
+    });
+  }
+
+  #print(notice: Notice): Promise<"written" | "closed"> {
+    return this.#io.print(
+      this.#json
+        ? `${visibleJson(notice)}\n`
+        : `${visibleLine(`${notice.delivery} ${notice.message} ${notice.cursor}`)}\n`,
+    );
+  }
+
+  // Standard output is gone, so a notice may not have reached anyone: its cursor is not kept.
+  #closed(): Turn {
+    this.#io.stderr(
+      this.#json
+        ? `${JSON.stringify({ error: { code: "output_closed" } })}\n`
+        : "politburo: standard output closed before a notice was written; its cursor was not kept. Run listen again.\n",
+    );
+    return { kind: "end", exit: EXIT.fault };
+  }
+
+  async #keepCursor(cursor: number): Promise<Turn> {
+    const kept = await keepCursor({ home: this.#session.home, state: this.#session.state, cursor });
+    if (kept.kind !== "kept") return this.#notKept(kept, "the cursor");
+    if (cursor > this.#state.cursor) this.#state = { ...this.#state, cursor };
+    return AGAIN;
+  }
+
+  // A failure that ends listen, or one it waits out: a fault or a network
+  // failure, after which asking again may find the server answering. One that
+  // came from the interrupt ends it cleanly: the cursor was kept already.
+  async #failed(result: Exclude<CallResult<unknown>, { readonly kind: "ok" }>): Promise<Turn> {
+    if (this.#io.interrupt.aborted) return { kind: "end", exit: EXIT.ok };
+    switch (result.kind) {
+      case "refused":
+      case "stop":
+        return { kind: "end", exit: failCall(this.#io, { json: this.#json, failure: result }) };
+      case "fault":
+        return this.#backOff({ code: "fault", line: `the server failed: ${result.reason}`, failure: result });
+      case "network":
+        return this.#backOff({ code: "network", line: result.reason, failure: result });
+      default:
+        return unreachable(result);
+    }
+  }
+
+  async #backOff(why: {
+    readonly code: "fault" | "network" | "not_held";
+    readonly line: string;
+    readonly failure?: CallFailure;
+  }): Promise<Turn> {
+    this.#failures += 1;
+    const milliseconds = backoff(this.#failures);
+    const failure = why.failure?.kind === "fault" ? { status: why.failure.status, reason: why.failure.reason } : {};
+    const network = why.failure?.kind === "network" ? { reason: why.failure.reason } : {};
+    this.#io.stderr(
+      this.#json
+        ? `${JSON.stringify({ waiting: { code: why.code, ...failure, ...network, milliseconds } })}\n`
+        : `politburo: ${why.line}; asking again in ${milliseconds / 1_000} s.\n`,
+    );
+    await this.#io.sleep(milliseconds);
+    return AGAIN;
+  }
+
+  #notKept(kept: Exclude<StateKept, { readonly kind: "kept" }>, what: string): Turn {
+    switch (kept.kind) {
+      case "replaced":
+        // A later enrol of the position: this session must stop, as the server would say.
+        return {
+          kind: "end",
+          exit: failCall(this.#io, { json: this.#json, failure: { kind: "stop", code: "session_replaced" } }),
+        };
+      case "not_kept":
+        this.#io.stderr(
+          this.#json
+            ? `${JSON.stringify({ error: { code: "state_not_kept", reason: kept.reason } })}\n`
+            : `politburo: ${what} could not be kept in the session's state (${kept.reason}). Run listen again, or enrol again.\n`,
+        );
+        return { kind: "end", exit: EXIT.fault };
+      default:
+        return unreachable(kept);
+    }
+  }
+}

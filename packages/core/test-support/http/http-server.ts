@@ -2,6 +2,7 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from "no
 // Default imports: the lint rule against type assertions reads `import { a as b }` as one.
 import https from "node:https";
 import type { AddressInfo } from "node:net";
+import { holdReceive } from "../waiting-receive.ts";
 import { type Answer, type HttpWorld, httpWorld, ORIGIN } from "./http-world.ts";
 
 // A real HTTP server on the loopback in front of the HTTP world, for a client
@@ -10,7 +11,9 @@ import { type Answer, type HttpWorld, httpWorld, ORIGIN } from "./http-world.ts"
 // world of its own, so the client talks to the real shape. Each request is
 // one call through the harness: freshly loaded modules and a fresh storage
 // connection, so nothing the core keeps in memory survives between requests.
-// A waiting receive is answered at once, as a host that offers no hold may.
+// A waiting receive is answered at once, as a host that offers no hold may,
+// unless the server is made with `hold`, when it is held as the fake host
+// holds one (see `holdReceive`).
 
 /** One request as the server read it, for a test to look at afterwards. */
 export type SeenRequest = {
@@ -49,6 +52,25 @@ export type LoopbackServerOptions = {
    * among all the server has seen, counting from 1. `undefined` serves it.
    */
   readonly intercept?: (seen: SeenRequest, count: number) => Interception | undefined;
+  /**
+   * Holds a receive that asked to wait and found nothing, as the fake host
+   * does: until a notice for its position, then serves it again, or until the
+   * promise `limit` makes from the longest wait settles. Each ask is a call of
+   * its own, and other requests are served between them, so a send that comes
+   * over HTTP while a receive is held ends the hold. Absent, a waiting receive
+   * is answered at once.
+   */
+  readonly hold?: {
+    readonly limit: (longest: number) => Promise<void>;
+    /**
+     * Told each time a held receive has taken its hold: its notice is awaited
+     * and the ask after it found nothing, so mail sent from now on ends the
+     * hold. A test waits for it rather than for a pause.
+     */
+    readonly held?: () => void;
+  };
+  /** The time each call is served at, read as it is served; 10 000 when absent. */
+  readonly now?: () => number;
 };
 
 export interface LoopbackServer {
@@ -79,8 +101,14 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
     worlds.set(workspace, made);
     return made;
   };
-  // One request at a time: two harness calls at once lock the SQLite file.
-  let queue: Promise<void> = Promise.resolve();
+  // One call at a time: two harness calls at once lock the SQLite file. A held
+  // receive takes a turn for each ask, not for its whole hold.
+  let queue: Promise<unknown> = Promise.resolve();
+  function inTurn<T>(run: () => Promise<T>): Promise<T> {
+    const turn = queue.then(run);
+    queue = turn.catch(() => {});
+    return turn;
+  }
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const chunks: Buffer[] = [];
@@ -116,16 +144,36 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
       return;
     }
     const { workspace, core } = routed;
-    let answer: Answer;
-    try {
-      answer = await world(workspace).send(
-        () =>
-          new Request(`${ORIGIN}${core}`, {
-            method: read.method,
-            headers,
-            ...(read.method === "GET" || read.method === "HEAD" ? {} : { body: bytes }),
-          }),
+    const served = world(workspace);
+    const ask = (): Promise<Answer> =>
+      inTurn(() =>
+        served.send(
+          () =>
+            new Request(`${ORIGIN}${core}`, {
+              method: read.method,
+              headers,
+              ...(read.method === "GET" || read.method === "HEAD" ? {} : { body: bytes }),
+            }),
+          options.now?.(),
+        ),
       );
+    let answer: Answer;
+    let asks = 0;
+    try {
+      answer =
+        options.hold === undefined || core !== "/v1/receive"
+          ? await ask()
+          : await holdReceive(served.host.notify, {
+              serve: async () => {
+                asks += 1;
+                const asked = await ask();
+                if (asked.wait === undefined) return { answer: asked };
+                // `holdReceive` awaits the notice before every ask after the first.
+                if (asks > 1) options.hold?.held?.();
+                return { answer: asked, wait: asked.wait };
+              },
+              limit: options.hold.limit,
+            });
     } catch {
       // A throw out of the core is a fault, answered as a host answers one.
       write(response, { status: 500, body: { error: { code: "fault" } } });
@@ -139,9 +187,7 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
   }
 
   const handler = (request: IncomingMessage, response: ServerResponse): void => {
-    const turn = queue.then(() => serve(request, response));
-    queue = turn.catch(() => {});
-    turn.catch((error: unknown) => {
+    serve(request, response).catch((error: unknown) => {
       response.destroy(error instanceof Error ? error : undefined);
     });
   };

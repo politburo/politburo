@@ -148,7 +148,42 @@ describe("the entry point", () => {
       "ack_receipt",
       "ack_processing",
     ]);
-  });
+    // Seven processes, each starting Node and stripping the types: seconds under a full run's load.
+  }, 30_000);
+
+  it("ends listen cleanly, with exit 0, on an interrupt during a held receive", async () => {
+    let receiving: () => void = () => {};
+    const received = new Promise<void>((resolve) => {
+      receiving = resolve;
+    });
+    const server = await serve({
+      hold: { limit: () => new Promise((resolve) => setTimeout(resolve, 20_000)), held: () => receiving() },
+    });
+    const code = await codeFor(server);
+    const home = join(folder, "state");
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: home };
+    expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+
+    const started = Date.now();
+    const listening = new Promise<Exited>((resolve) => {
+      const child = execFile(
+        process.execPath,
+        [MAIN, "listen"],
+        { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 30_000 },
+        (error, stdout, stderr) => {
+          const exit = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+          resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
+        },
+      );
+      // Interrupted once its receive is held.
+      void received.then(() => child.kill("SIGINT"));
+    });
+    const listened = await listening;
+
+    expect(listened).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
+    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(server.seen.filter((seen) => seen.path.endsWith("/receive"))).toHaveLength(1);
+  }, 30_000);
 
   it("ends with the usage code for a usage error", async () => {
     expect((await politburo(["enrol"], {})).exit).toBe(EXIT.usage);

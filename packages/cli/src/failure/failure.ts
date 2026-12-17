@@ -52,7 +52,7 @@ export function failCall(
       io.stderr(
         json
           ? `${JSON.stringify({ error: { code: failure.code, stop: true } })}\n`
-          : `politburo: this session must stop (${failure.code}).\n${refusalSentence(failure.code) ?? "A later session holds its position."}\n`,
+          : `politburo: this session must stop (${failure.code}): ${refusalSentence(failure.code) ?? "A later session holds its position."}\n`,
       );
       return EXIT.stop;
     case "fault":
