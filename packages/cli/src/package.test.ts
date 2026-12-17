@@ -146,8 +146,13 @@ it("runs the package's path: apply, two codes, two enrols, a send, listen's noti
   expect(everything).toContain(delivery);
   const kept = [tokensIn("lead", lead), tokensIn("worker", worker)].flat();
   for (const secret of [OWNER_TOKEN, ...codes, ...kept]) {
-    expect(secret.length).toBeGreaterThan(32);
-    expect(everything).not.toContain(secret.slice(-32));
+    expect(everything).not.toContain(secret);
+    // Every run of 16 characters of its secret part: a code's or token's authentication code, the owner token whole.
+    const mac = secret.slice(secret.lastIndexOf(".") + 1);
+    expect(mac.length).toBeGreaterThanOrEqual(32);
+    for (let start = 0; start + 16 <= mac.length; start += 1) {
+      expect(everything).not.toContain(mac.slice(start, start + 16));
+    }
   }
 });
 

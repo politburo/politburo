@@ -5,7 +5,7 @@ import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
-import { visibleLine } from "../visible/visible.ts";
+import { visibleJson } from "../visible/visible.ts";
 import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
 
 // `politburo issue-code <position>`: issues an enrolment code for a position
@@ -68,7 +68,15 @@ export async function issueCode(io: Io, args: readonly string[]): Promise<ExitCo
   );
   if (result.kind !== "ok") return failCall(io, { json, failure: result });
   const code = result.value;
-  const line = json ? `${JSON.stringify({ ...code, code: code.code.reveal() })}\n` : `${code.code.reveal()}\n`;
+  // A command id names one command: reused for another position, the server
+  // gives back the first one's code, which must not go to this position's session.
+  if (code.position !== position.value) {
+    return failUsage(io, {
+      json,
+      message: "That --command-id issued a code for another position: give a new id, or none.",
+    });
+  }
+  const line = json ? `${visibleJson({ ...code, code: code.code.reveal() })}\n` : `${code.code.reveal()}\n`;
   // The code is the command's whole point: if it never left the process, say so.
   if ((await io.print(line)) === "closed") {
     io.stderr(
@@ -80,7 +88,7 @@ export async function issueCode(io: Io, args: readonly string[]): Promise<ExitCo
   }
   if (!json) {
     io.stderr(
-      `The code for position ${visibleLine(code.position)} expires at ${when(code.expiresAt)}. It is used once.\n`,
+      `The code for position ${position.value} expires at ${when(code.expiresAt)}. It is used once.\n`,
     );
   }
   return EXIT.ok;

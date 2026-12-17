@@ -256,11 +256,24 @@ describe("apply", () => {
     ]);
   });
 
-  it("sends the id --command-id names instead of one made from the file", async () => {
-    const ran = await cli(["apply", file("team.yaml", YAML_TEAM), "--command-id", "first-apply"]);
+  it("sends a new command id with --fresh, so a stored refusal is judged again once its cause is put right", async () => {
+    await applied();
+    const path = file("team.yaml", YAML_TEAM);
+    // Bea is no owner: her apply of the existing topology is refused, and the refusal stored.
+    const asBea = { env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN } };
+    const refused = await cli(["apply", path, "--base-version", "1"], asBea);
+    expect(await cli(["bind-role", "--topology", "build", "--person", "bea"])).toMatchObject({ exit: EXIT.ok });
 
-    expect(ran.exit).toBe(EXIT.ok);
-    expect(bodyOf(callsTo("apply_topology")[0]).commandId).toBe("first-apply");
+    const replayed = await cli(["apply", path, "--base-version", "1"], asBea);
+    const fresh = await cli(["apply", path, "--base-version", "1", "--fresh"], asBea);
+
+    expect([refused.stderr, replayed.stderr].map((stderr) => stderr.split("\n")[0])).toEqual([
+      "politburo: refused: topology_not_owner",
+      "politburo: refused: topology_not_owner",
+    ]);
+    expect(fresh.stderr.split("\n")[0]).toBe("politburo: refused: topology_reapply_not_supported");
+    expect(bodyOf(callsTo("apply_topology").at(-1)).commandId).toBe(fresh.made[0]);
+    expect(fresh.made).toHaveLength(1);
   });
 
   it("shows the control characters in what the server answers instead of passing them to the terminal", async () => {
@@ -273,6 +286,10 @@ describe("apply", () => {
       EXIT.ok,
       "Applied topology build\\x1b at version 1.\np\\x07 payments/lead\\u009b\n",
     ]);
+    const json = await cli(["apply", file("team.yaml", YAML_TEAM), "--json"]);
+    expect(json.stdout).toBe(
+      '{"topology":"build\\u001b","version":1,"positions":[{"key":"payments/lead\\u009b","id":"p\\u0007"}]}\n',
+    );
   });
 
   it("prints every fault of a document the core refuses", async () => {
@@ -326,6 +343,8 @@ describe("apply", () => {
       ["an infinity", "topology: build\ncount: .inf\n", "holds a number that is not finite at $.count"],
       ["binary", "topology: build\nx: !!binary aGVsbG8=\n", "holds not a plain object at $.x"],
       ["a value that holds itself", "topology: build\nx: &x [*x]\n", "holds a value that contains itself at $.x"],
+      ["an alias with no anchor", "topology: build\nteams: *nowhere\n", "uses an alias with no anchor before it"],
+      ["an alias before its anchor", "topology: build\na: *x\nb: &x 1\n", "uses an alias with no anchor before it"],
       ["no topology named", "teams: {}\n", "must name its topology"],
       ["a topology name the core does not take", "topology: 'two words'\n", "must name its topology"],
       ["a list at the top", "- topology: build\n", "must name its topology"],
@@ -360,7 +379,7 @@ describe("apply", () => {
       [[path, "--base-version", "-1"], "--base-version"],
       [[path, "--base-version", "one"], "--base-version is the version"],
       [[path, "--base-version", "1.5"], "--base-version is the version"],
-      [[path, "--command-id", "pasted.secret"], "--command-id takes an id"],
+      [[path, "--command-id", "x"], "An unknown option: --command-id."],
     ];
     for (const [argv, message] of cases) {
       const ran = await cli(["apply", ...argv]);
@@ -537,16 +556,36 @@ describe("issue-code", () => {
     expect(again).toMatch(/^[A-Za-z0-9_-]+\.[0-9a-f]{64}$/);
   });
 
-  it("shows the server's position with its control characters escaped, and an expiry past what a date holds as milliseconds", async () => {
-    const result = { id: "c-1", position: "p\u001b", expiresAt: 9e15, code: "c-1.0123456789abcdef0123456789abcdef" };
+  it("shows an expiry past what a date holds as milliseconds", async () => {
+    const result = { id: "c-1", position: "p", expiresAt: 9e15, code: "c-1.0123456789abcdef0123456789abcdef" };
     interceptions.push(() => ({ kind: "answer", status: 200, body: JSON.stringify({ result }) }));
 
     const ran = await cli(["issue-code", "p", "--topology", "build"]);
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, `${result.code}\n`]);
     expect(ran.stderr).toBe(
-      "The code for position p\\x1b expires at 9000000000000000 milliseconds after the epoch. It is used once.\n",
+      "The code for position p expires at 9000000000000000 milliseconds after the epoch. It is used once.\n",
     );
+  });
+
+  it("prints no code, and is a usage error, when --command-id was used for another position", async () => {
+    const positions = await applied();
+    await issued(positions["payments/lead"] ?? "", "--command-id", "one-code");
+
+    const ran = await cli([
+      "issue-code",
+      positions["payments/worker"] ?? "",
+      "--topology",
+      "build",
+      "--command-id",
+      "one-code",
+    ]);
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.usage,
+      "",
+      "politburo: That --command-id issued a code for another position: give a new id, or none.\n",
+    ]);
   });
 
   it("is refused, with the code and a sentence, for a position of no topology", async () => {

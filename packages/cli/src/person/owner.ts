@@ -9,17 +9,6 @@ import { type Io, utf8Text } from "../io/io.ts";
 // standard input, never an argument, which other processes can read, and it
 // is printed nowhere.
 
-/**
- * The options of every command a person runs: the server's, as
- * `SERVER_OPTIONS` has them (written out, since a spread cannot be typed
- * under `isolatedDeclarations`).
- */
-export const PERSON_OPTIONS = {
-  url: { type: "string" },
-  workspace: { type: "string" },
-  json: { type: "boolean" },
-} as const;
-
 /** The server a person's command calls, and the credential its calls carry. */
 export type Owner = { readonly server: Server; readonly credential: Credential };
 

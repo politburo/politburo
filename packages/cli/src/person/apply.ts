@@ -10,7 +10,7 @@ import {
   type TopologyName,
   topologyName,
 } from "@politburo/core";
-import { parseDocument } from "yaml";
+import { isAlias, isNode, parseDocument, visit } from "yaml";
 import { parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
@@ -18,8 +18,8 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { errorCode } from "../state/state.ts";
-import { visibleLine } from "../visible/visible.ts";
-import { givenCommandId, openOwner } from "./owner.ts";
+import { visibleJson, visibleLine } from "../visible/visible.ts";
+import { openOwner } from "./owner.ts";
 
 // `politburo apply <file>`: reads a topology file, YAML or JSON, and applies
 // it. The core never reads YAML: the CLI parses the file and sends the
@@ -32,7 +32,7 @@ const OPTIONS = {
   workspace: { type: "string" },
   json: { type: "boolean" },
   "base-version": { type: "string" },
-  "command-id": { type: "string" },
+  fresh: { type: "boolean" },
 } as const;
 
 /**
@@ -58,8 +58,6 @@ export async function apply(io: Io, args: readonly string[]): Promise<ExitCode> 
 
   const baseVersion = baseVersionFrom(values["base-version"]);
   if (!baseVersion.ok) return failUsage(io, { json, message: baseVersion.error.message });
-  const given = givenCommandId(values["command-id"]);
-  if (!given.ok) return failUsage(io, { json, message: given.error.message });
   const document = await documentFrom(path);
   if (!document.ok) return failUsage(io, { json, message: document.error.message });
   const owner = await openOwner(io, values);
@@ -70,14 +68,14 @@ export async function apply(io: Io, args: readonly string[]): Promise<ExitCode> 
     {
       server: owner.value.server,
       operation: "apply_topology",
-      body: { commandId: given.value ?? contentCommandId(request), ...request },
+      body: { commandId: values.fresh === true ? io.newCommandId() : contentCommandId(request), ...request },
       credential: owner.value.credential,
       answer: appliedTopologyAnswer,
     },
     io.sleep,
   );
   if (result.kind !== "ok") return failCall(io, { json, failure: result });
-  io.stdout(json ? `${JSON.stringify(result.value)}\n` : describe(result.value));
+  io.stdout(json ? `${visibleJson(result.value)}\n` : describe(result.value));
   return EXIT.ok;
 }
 
@@ -88,8 +86,10 @@ export async function apply(io: Io, args: readonly string[]): Promise<ExitCode> 
  * that never arrived, is a retry, and the server gives back what it did the
  * first time rather than refusing the topology as already applied; a changed
  * file or base is a new command. A refusal is stored like any outcome, so
- * the same file and base get the same refusal again: `--command-id` names a
- * new id for a re-run after its cause is put right.
+ * the same file and base get the same refusal again: `--fresh` sends a new
+ * id instead, for a re-run after its cause is put right. No option names the
+ * id itself, since one id reused for an edited file would give back the first
+ * file's answer as if the second were applied.
  */
 export function contentCommandId(request: {
   readonly topology: string;
@@ -131,6 +131,9 @@ async function documentFrom(
     const where = at === undefined ? "" : ` at line ${at.line}, column ${at.col}`;
     return usage(`The topology file is not YAML or JSON (${fault.code}${where}).`);
   }
+  // An alias with no anchor before it reads as no error, and fails only as
+  // the value is built, with the same kind of error as the alias bound.
+  if (hasUnresolvedAlias(parsed)) return usage("The topology file uses an alias with no anchor before it.");
   let value: unknown;
   try {
     value = parsed.toJS({ maxAliasCount: YAML_ALIAS_APPEARANCES_MAX });
@@ -154,6 +157,17 @@ async function documentFrom(
     return usage("The topology file must name its topology at the top, as `topology: <name>`, a name the core takes.");
   }
   return ok({ json: plain.value, topology: named });
+}
+
+function hasUnresolvedAlias(document: Parameters<typeof visit>[0]): boolean {
+  const anchors = new Set<string>();
+  let unresolved = false;
+  // Nodes are visited in the document's order, a collection before what it holds.
+  visit(document, (_key, node) => {
+    if (isAlias(node) && !anchors.has(node.source)) unresolved = true;
+    else if (isNode(node) && node.anchor !== undefined) anchors.add(node.anchor);
+  });
+  return unresolved;
 }
 
 function topologyOf(document: unknown): TopologyName | undefined {

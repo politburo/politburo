@@ -1,4 +1,4 @@
-import type { BoundaryRefusal, OperationName, Operations } from "@politburo/core";
+import { type BoundaryRefusal, type OperationName, type Operations, ROLE_BINDINGS_MAX } from "@politburo/core";
 
 // What a person or an agent is told after a refusal: one plain sentence per
 // code, saying what to do. The table is typed over every code the routes a
@@ -45,7 +45,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   request_invalid:
     "The server did not take a value in the call, at the path shown: check the ids and options given, or update the CLI to the server's version.",
   caller_unidentified:
-    "The server did not know who is calling: a session enrols again to get a session token, and a person checks the owner token in POLITBURO_OWNER_TOKEN.",
+    "The server did not know who is calling: a session enrols again to get a session token, and a person checks the owner token given in POLITBURO_OWNER_TOKEN or on standard input.",
   caller_not_allowed:
     "This route is not for this kind of caller: a session's commands and a person's commands call different routes, so report it as a bug.",
   session_token_invalid:
@@ -88,7 +88,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_invalid:
     "The topology file has faults, each listed with its code and path: put them right and apply again, which is a new command once the file changes.",
   topology_not_owner:
-    "Only an owner of the topology may apply it once it exists: ask an owner to bind you with bind-role, then apply with a new --command-id.",
+    "Only an owner of the topology may apply it once it exists: ask an owner to bind you with bind-role, then apply again with --fresh.",
   topology_version_conflict:
     "The topology is at another version than --base-version names, shown as current: pass the current version as --base-version.",
   topology_reapply_not_supported:
@@ -107,7 +107,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "The person is not a workspace user id the server takes: give 1 to 256 characters of well-formed text.",
   role_binding_already_bound: "The person already holds that role in this topology: nothing more is needed.",
   role_binding_not_bound: "The person does not hold that role in this topology: nothing more is needed.",
-  role_binding_limit_reached: "The topology holds the most role bindings it may, 100: unbind one first.",
+  role_binding_limit_reached: `The topology holds the most role bindings it may, ${ROLE_BINDINGS_MAX}: unbind one first.`,
   role_binding_last_owner:
     "A topology always keeps an owner, and this is its last: bind another owner first, then unbind this one.",
 };

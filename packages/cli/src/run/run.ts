@@ -49,9 +49,11 @@ standard input:
             Apply a topology file, YAML or JSON, to the topology it names,
             and print the version and a line per position: id, key.
               --base-version <n>   The version it replaces. Default: 0.
-              --command-id <id>    The command's id. Default: one made
-                                   from the file and the base, so a re-run
-                                   of the same file is a retry.
+              --fresh              Send a new command id, for a re-run
+                                   after a refusal whose cause is put
+                                   right. Without it the id is made from
+                                   the file and the base, so a re-run of
+                                   the same file is a retry.
   issue-code <position>
             Issue an enrolment code for a position, and print the code
             alone, for POLITBURO_ENROLMENT_CODE; its expiry goes to

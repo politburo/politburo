@@ -54,7 +54,7 @@ politburo bind-role --person <user id>       # --role owner is the default and t
 politburo unbind-role --person <user id>
 ```
 
-`apply` reads YAML or JSON and applies the topology the file names. Running it again with the same file is a retry, so a lost answer costs nothing. `issue-code` prints the enrolment code, the one secret the CLI prints, so it can go straight to the session that is to report in; each run issues a new code, or the same one again with the same `--command-id`. A code is used once and lasts an hour.
+`apply` reads YAML or JSON and applies the topology the file names. Running it again with the same file is a retry, so a lost answer costs nothing; after a refusal whose cause you have put right, run it with `--fresh`. `issue-code` prints the enrolment code, the one secret the CLI prints, so it can go straight to the session that is to report in; each run issues a new code, or the same one again with the same `--command-id`. A code is used once and lasts an hour.
 
 ### A session: enrol, then send, read and listen
 
