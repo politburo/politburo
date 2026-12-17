@@ -9,8 +9,8 @@ import { experimental_readRawConfig } from "wrangler";
 // A deployment's Wrangler configuration lives outside the repository, and the
 // example beside wrangler.jsonc shows its shape. The checked-in wrangler.jsonc
 // is what the tests run, so the parts of the Worker itself must be the same
-// in both: the compatibility date, the Durable Object's binding and the
-// migrations. The deploy script is run here in a dry run, which builds the
+// in both: every key but the name and the entry point, now the compatibility
+// date, the Durable Object's binding and the migrations. The deploy script is run here in a dry run, which builds the
 // Worker and stops before anything needs an account: no credential is given,
 // and the home folder is an empty one of the test's own, so no login a
 // developer keeps is read.
@@ -31,9 +31,12 @@ describe("the deployment's configuration", () => {
     const tested = raw("wrangler.jsonc");
     const example = raw("wrangler.deploy.example.jsonc");
 
-    expect(example.compatibility_date).toEqual(tested.compatibility_date);
-    expect(example.durable_objects).toEqual(tested.durable_objects);
-    expect(example.migrations).toEqual(tested.migrations);
+    // Every key of the tested file but the Worker's name and entry point, so a
+    // key added there, such as a compatibility flag, fails here until the
+    // example has it too.
+    const worker = Object.entries(tested).filter(([key]) => key !== "name" && key !== "main");
+    expect(worker.map(([key]) => key).sort()).toEqual(["compatibility_date", "durable_objects", "migrations"]);
+    for (const [key, value] of worker) expect([key, Reflect.get(example, key)]).toEqual([key, value]);
     // The deploy script names the entry point, so the file may sit anywhere.
     expect(Object.hasOwn(example, "main")).toBe(false);
   });

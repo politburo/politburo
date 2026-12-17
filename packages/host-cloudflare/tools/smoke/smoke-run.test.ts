@@ -114,25 +114,31 @@ const REWRITES: readonly {
 }[] = [
   { name: "a topology without its positions", index: 0, step: 1, body: (body) => withResult(body, { positions: [] }) },
   { name: "a session of another generation", index: 2, step: 3, body: (body) => withResult(body, { generation: 2 }) },
-  { name: "a held receive with no notice", index: 5, step: 7, body: (body) => withResult(body, { notices: [] }) },
-  { name: "a send with no delivery", index: 6, step: 6, body: (body) => withResult(body, { deliveries: [] }) },
-  { name: "a fetch of another body", index: 7, step: 8, body: (body) => withResult(body, { body: "another body" }) },
+  {
+    name: "a receive with no mail that returns a notice",
+    index: 5,
+    step: 6,
+    body: (body) => withResult(body, { notices: [{ delivery: "d", message: "m", cursor: 1 }] }),
+  },
+  { name: "a waiting receive with no notice", index: 6, step: 8, body: (body) => withResult(body, { notices: [] }) },
+  { name: "a send with no delivery", index: 7, step: 7, body: (body) => withResult(body, { deliveries: [] }) },
+  { name: "a fetch of another body", index: 8, step: 9, body: (body) => withResult(body, { body: "another body" }) },
   {
     name: "a fetch from another session",
-    index: 7,
-    step: 8,
+    index: 8,
+    step: 9,
     body: (body) => withResult(body, { sender: { ...Object(resultField(body, "sender")), generation: 2 } }),
   },
   {
     name: "a replaced session's refusal without stop",
-    index: 12,
-    step: 13,
+    index: 13,
+    step: 14,
     body: () => ({ error: { code: "session_replaced" } }),
   },
   {
     name: "a receive that returns the second message twice",
-    index: 16,
-    step: 17,
+    index: 17,
+    step: 18,
     body: (body) => {
       const notices = resultField(body, "notices");
       return withResult(body, { notices: Array.isArray(notices) ? [...notices, ...notices] : notices });
@@ -144,14 +150,15 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
   it("passes every step, and its record holds no code, token or secret", async () => {
     const { outcome, out, answers } = await smoke("smoke-run");
 
-    expect(out).toContain("All 17 steps passed.");
+    expect(out).toContain("All 18 steps passed.");
     expect(outcome).toBe("passed");
     const record = rows(out);
-    expect(record).toHaveLength(17);
+    expect(record).toHaveLength(18);
     expect(record.filter((line) => !line.includes("| pass |"))).toEqual([]);
-    expect(record[6]).toMatch(/\| 200, held \d+ ms \|$/);
-    expect(record[13]).toContain("| disconnected |");
-    expect(record[15]).toContain("| 409 delivery_not_handed_over |");
+    expect(record[5]).toMatch(/\| 200, held \d+ ms \|$/);
+    expect(record[7]).toMatch(/\| 200, answered after \d+ ms \|$/);
+    expect(record[14]).toContain("| disconnected |");
+    expect(record[16]).toContain("| 409 delivery_not_handed_over |");
     expect(out).toMatch(/The workspace "smoke-run" now exists on this deployment and holds this run's test data/);
     expect(out).not.toContain(ORIGIN);
 
@@ -167,7 +174,7 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
     await smoke("smoke-again", { pauseMs: QUICK_PAUSE_MS });
     const { outcome, out } = await smoke("smoke-again", { pauseMs: QUICK_PAUSE_MS });
 
-    expect(out).toContain("All 17 steps passed.");
+    expect(out).toContain("All 18 steps passed.");
     expect(outcome).toBe("passed");
   }, 30_000);
 
@@ -176,7 +183,7 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
     expect(whole.outcome).toBe("passed");
     // The disconnected receive has no answer, so the run sends one request more than it keeps answers.
     const requests = whole.answers.length + 1;
-    expect(requests).toBe(17);
+    expect(requests).toBe(18);
 
     const runs = await Promise.all(
       Array.from({ length: requests }, (_, index) =>

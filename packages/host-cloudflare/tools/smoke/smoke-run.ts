@@ -12,7 +12,13 @@ import {
 // Workers runtime through the Worker's own `fetch`. See `smoke.ts` for what
 // it checks and how to run it.
 
-/** How long the run waits for a hold to be taken, or for a hold that should be gone to act, before its next request. */
+/**
+ * How long the run waits for a hold to be taken, or for a hold that should be
+ * gone to act, before its next request. A receive with no mail first asks to
+ * wait twice this long, which shows the deployment holds at all and measures
+ * the round trip; a round trip longer than half the pause fails the run, as
+ * its pauses could not then be trusted to cover a request reaching its hold.
+ */
 const PAUSE_MS = 1_000;
 /** The wait a listener asks for: longer than any pause, and capped by the deployment's own limit. */
 const LISTEN_WAIT_MS = 30_000;
@@ -22,7 +28,7 @@ export type SmokeFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 export type SmokeSettings = {
   readonly fetch: SmokeFetch;
-  /** The Worker's origin, with no path: requests go to `<base>/w/<workspace>/v1/<operation>`. */
+  /** The Worker's origin: requests go to `<origin>/w/<workspace>/v1/<operation>`, and any path it has is ignored. */
   readonly baseUrl: string;
   readonly workspace: string;
   readonly ownerToken: string;
@@ -69,13 +75,16 @@ type AnswerSchema<T> = {
  */
 export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
   const { workspace, ownerToken, print } = settings;
-  const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, settings.pauseMs ?? PAUSE_MS));
-  const baseUrl = settings.baseUrl.replace(/\/+$/, "");
+  const pauseMs = settings.pauseMs ?? PAUSE_MS;
+  const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, pauseMs));
+  const base = new URL(settings.baseUrl);
+  const baseUrl = base.origin;
   const run = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
   const topology = `smoke-${run}`;
   const answers: string[] = [];
   let count = 0;
   let passed = 0;
+  let reached = false;
   // The first listener's receive is still waiting if a step fails before its answer is read: ended then, so nothing is left open.
   const listening = new AbortController();
 
@@ -90,6 +99,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
       body: JSON.stringify(sent.body),
       ...(sent.signal === undefined ? {} : { signal: sent.signal }),
     });
+    reached = true;
     const text = await response.text();
     try {
       return { status: response.status, body: JSON.parse(text) };
@@ -128,7 +138,12 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
     } catch (error) {
       print(row("FAIL"));
       print("");
-      print(`Failed at step ${count}, "${name}": ${reasonOf(error)}.`);
+      // A platform's error message can name the host, which names the deployment.
+      const reason = [base.host, base.hostname].reduce(
+        (text, host) => text.replaceAll(host, "<host>"),
+        reasonOf(error),
+      );
+      print(`Failed at step ${count}, "${name}": ${reason}.`);
       throw new RunStopped();
     }
   }
@@ -180,7 +195,15 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
         );
         return issued.code;
       });
-    const reportIn = (code: string, { name, key }: Named, generation: number) =>
+    const reportIn = ({
+      code,
+      as: { name, key },
+      generation,
+    }: {
+      readonly code: string;
+      readonly as: Named;
+      readonly generation: number;
+    }) =>
       step(`A session reports in as the ${name}, generation ${generation}`, async () => {
         const reported = resultOf(
           await post(undefined, { operation: "report_in", body: { commandId: `${run}-report-${key}`, code } }),
@@ -189,12 +212,12 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
         check(reported.generation === generation, `expected generation ${generation}, got ${reported.generation}`);
         return reported;
       });
-    const send = async (from: string, name: string, body: string) =>
+    const send = async ({ from, key, body }: { readonly from: string; readonly key: string; readonly body: string }) =>
       resultOf(
         await post(bearer(from), {
           operation: "send",
           body: {
-            commandId: `${run}-${name}`,
+            commandId: `${run}-${key}`,
             topology,
             to: { kind: "position", position: workerPosition },
             kind: "direct",
@@ -207,13 +230,31 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
     const asLead = { name: "lead", key: "lead" };
     const asWorker = { name: "worker", key: "worker" };
     const asLeadAgain = { name: "lead again", key: "lead-again" };
-    const lead = await reportIn(await issue(leadPosition, asLead), asLead, 1);
-    const worker = await reportIn(await issue(workerPosition, asWorker), asWorker, 1);
+    const lead = await reportIn({ code: await issue(leadPosition, asLead), as: asLead, generation: 1 });
+    const worker = await reportIn({ code: await issue(workerPosition, asWorker), as: asWorker, generation: 1 });
+    const listener = bearer(worker.mailboxToken.text);
+
+    await step("A receive with no mail is held for the wait it asked, then answered empty", async () => {
+      const wait = 2 * pauseMs;
+      const started = performance.now();
+      const got = resultOf(
+        await post(listener, { operation: "receive", body: { topology, after: worker.mail.next, wait } }),
+        receivedAnswer,
+      );
+      const took = performance.now() - started;
+      check(got.notices.length === 0, `expected no notice, got ${got.notices.length}`);
+      check(took >= wait, `answered after ${Math.round(took)} ms, before the ${wait} ms it asked to wait`);
+      const roundTrip = took - wait;
+      answers.push(`held ${Math.round(took)} ms`);
+      check(
+        2 * roundTrip <= pauseMs,
+        `the round trip, ${Math.round(roundTrip)} ms, is more than half the run's pause of ${pauseMs} ms`,
+      );
+    });
 
     // The worker's listener asks to wait. Its answer is read, and named in the
     // record, in a later step; it is settled at once, so a failure before then
     // is no unhandled rejection.
-    const listener = bearer(worker.mailboxToken.text);
     const listenedAt = performance.now();
     const heard = request(listener, {
       operation: "receive",
@@ -229,12 +270,12 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
     // The receive may be answered before the send's own answer arrives, but never before the send goes.
     const sendingAt = performance.now();
     const sent = await step("The lead sends to the worker while the worker's listener waits", async () => {
-      const answer = await send(lead.token, "send", first);
+      const answer = await send({ from: lead.token, key: "send", body: first });
       check(answer.deliveries.length === 1, `expected one delivery, got ${answer.deliveries.length}`);
       return { message: answer.message, delivery: answer.deliveries[0] ?? "" };
     });
 
-    const received = await step("The worker's held receive is answered by the send", async () => {
+    const received = await step("The worker's waiting receive is answered by the send", async () => {
       const outcome = await heard;
       if ("error" in outcome) throw outcome.error;
       answers.push(describe(outcome.answer));
@@ -244,7 +285,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
         `expected the one notice of the send, got ${got.notices.length} notices`,
       );
       check(outcome.at >= sendingAt, "the receive answered before the send");
-      answers.push(`held ${Math.round(outcome.at - listenedAt)} ms`);
+      answers.push(`answered after ${Math.round(outcome.at - listenedAt)} ms`);
       return got;
     });
 
@@ -275,7 +316,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
       });
     }
 
-    const leadAgain = await reportIn(await issue(leadPosition, asLeadAgain), asLeadAgain, 2);
+    const leadAgain = await reportIn({ code: await issue(leadPosition, asLeadAgain), as: asLeadAgain, generation: 2 });
 
     await step("The first lead session's next call is told it was replaced", async () => {
       const answer = await post(bearer(lead.token), { operation: "receive", body: { topology, after: 0 } });
@@ -306,7 +347,11 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
     });
 
     const second = await step("The lead sends a second message after the disconnect", async () => {
-      const answer = await send(leadAgain.token, "send-second", `Smoke run ${run}: the second message.`);
+      const answer = await send({
+        from: leadAgain.token,
+        key: "send-second",
+        body: `Smoke run ${run}: the second message.`,
+      });
       check(answer.deliveries.length === 1, `expected one delivery, got ${answer.deliveries.length}`);
       return answer.deliveries[0] ?? "";
     });
@@ -346,13 +391,20 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
   footer();
   return "passed";
 
-  // The owner's first request creates the workspace, so once a step has passed it exists.
+  // The owner's first request creates the workspace, whatever its answer, so
+  // once a step has passed it exists, and once the Worker answered it may.
   function footer(): void {
-    if (passed === 0) return;
-    print("");
-    print(
-      `The workspace "${workspace}" now exists on this deployment and holds this run's test data (topology ${topology}).`,
-    );
+    if (passed > 0) {
+      print("");
+      print(
+        `The workspace "${workspace}" now exists on this deployment and holds this run's test data (topology ${topology}).`,
+      );
+    } else if (reached) {
+      print("");
+      print(
+        `The workspace "${workspace}" may now exist on this deployment, if the Worker took the request as the owner's.`,
+      );
+    }
   }
 }
 
@@ -390,12 +442,14 @@ function check(condition: boolean, reason: string): void {
   if (!condition) throw new StepFailed(reason);
 }
 
-/** Why a step failed, as the record says it: a check's own reason, or the error's name and message and its cause's. */
+/**
+ * Why a step failed, as the record says it: a check's own reason, or the
+ * error's name and message and its cause's code. The cause's message is left
+ * out: Node's `fetch` names the host and address there.
+ */
 function reasonOf(error: unknown): string {
   if (error instanceof StepFailed) return error.message;
   if (!(error instanceof Error)) return String(error);
-  const cause = error.cause instanceof Error ? error.cause : undefined;
-  const code = cause === undefined ? undefined : fieldOf(cause, "code");
-  const because = cause === undefined ? "" : ` (${typeof code === "string" ? `${code}: ` : ""}${cause.message})`;
-  return `${error.name}: ${error.message}${because}`;
+  const code = error.cause instanceof Error ? fieldOf(error.cause, "code") : undefined;
+  return `${error.name}: ${error.message}${typeof code === "string" ? ` (${code})` : ""}`;
 }

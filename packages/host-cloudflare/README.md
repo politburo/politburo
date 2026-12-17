@@ -18,7 +18,7 @@ Wrangler loads `.env` and `.env.local` from the folder it runs in into its envir
 Copy the example to a folder of your own, outside the checkout, and give it the deployment's values: the Worker's name, its custom domain, `OWNER_PERSON_ID` and, if you want other than 50 seconds, `RECEIVE_HOLD_LIMIT_MS`.
 
 ```sh
-mkdir -p ~/politburo-deploy
+mkdir -m 700 ~/politburo-deploy
 cp packages/host-cloudflare/wrangler.deploy.example.jsonc ~/politburo-deploy/politburo.jsonc
 ```
 
@@ -30,7 +30,7 @@ The file holds a deployment's details (its name, hostnames and settings), so it 
 pnpm --dir packages/host-cloudflare run deploy-worker ~/politburo-deploy/politburo.jsonc
 ```
 
-This is `wrangler deploy src/index.ts --config <file>`: the script names the Worker's entry point, so the file needs no `main` and can sit anywhere. Anything after the file is passed to Wrangler. Add `--dry-run` to build the Worker and list its bindings without an account or an upload. Use `pnpm run deploy-worker`, not `pnpm deploy`, which is a pnpm command of its own.
+This is `wrangler deploy src/index.ts --config <file>`: the script names the Worker's entry point, so the file needs no `main` and can sit anywhere. Give the file's path absolute (a `~/` path is, once the shell expands it): the script runs in the package's folder, so a relative path is read from there, not from where you typed it. Anything after the file is passed to Wrangler. Add `--dry-run` to build the Worker and list its bindings without an account or an upload. Use `pnpm run deploy-worker`, not `pnpm deploy`, which is a pnpm command of its own.
 
 ### 3. Set the two secrets
 
@@ -47,7 +47,7 @@ Each secret is set with `wrangler secret put`, which reads the value from its in
 - **`OWNER_TOKEN`**: the owner's credential, sent as `Authorization: Owner <token>`. At least 32 bytes, with no whitespace in it. The owner needs to keep it, so generate it into your password manager, or into a file only you can read outside the repository, and pipe it from there:
 
   ```sh
-  openssl rand -hex 32 > ~/politburo-deploy/owner-token && chmod 600 ~/politburo-deploy/owner-token
+  (umask 077; openssl rand -hex 32 > ~/politburo-deploy/owner-token)
   pnpm --dir packages/host-cloudflare exec wrangler secret put OWNER_TOKEN --config ~/politburo-deploy/politburo.jsonc < ~/politburo-deploy/owner-token
   ```
 
@@ -62,7 +62,7 @@ POLITBURO_OWNER_TOKEN="$(cat ~/politburo-deploy/owner-token)" \
 pnpm --dir packages/host-cloudflare run smoke
 ```
 
-It runs the minimum version end to end over HTTP (apply, two codes, two sessions report in, a send that answers a held receive, fetch, both acks, a second report-in and `session_replaced`), then checks that a held receive whose client disconnects records no handover. It prints a record to paste into a pull request, which holds no token, code, secret or base URL, and exits non-zero at the first step that fails, naming it. The workspace it is given is created if it does not exist and keeps the run's test data, so give it a workspace kept for smoke runs. It needs a receive hold limit of 3 seconds or more.
+It runs the minimum version end to end over HTTP (apply, two codes, two sessions report in, a receive with no mail held for the wait it asked, a send that answers a waiting receive, fetch, both acks, a second report-in and `session_replaced`), then checks that a held receive whose client disconnects records no handover. It prints a record to paste into a pull request, which holds no token, code, secret or base URL, and exits non-zero at the first step that fails, naming it. The workspace it is given is created if it does not exist and keeps the run's test data, so give it a workspace kept for smoke runs. It needs a receive hold limit of 3 seconds or more, and a round trip to the Worker of half a second or less, which it measures: its pauses of a second must cover a request reaching its hold. The base URL is the Worker's origin, with no path.
 
 Node 22's `fetch` ignores the proxy named by `HTTPS_PROXY`. From a cloud session that reaches the internet only through such a proxy, every request fails with a connection error; run the smoke run from a machine with direct access to the Worker.
 

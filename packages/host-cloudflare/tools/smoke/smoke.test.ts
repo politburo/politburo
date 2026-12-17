@@ -94,15 +94,15 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
     });
 
     const record = rows(ran.out);
-    expect(record).toHaveLength(16);
-    expect(record.slice(0, 15).every((line) => line.includes("| pass |"))).toBe(true);
-    expect(record[12]).toContain("| 401 session_replaced |");
-    expect(record[6]).toMatch(/\| 200, held \d+ ms \|$/);
-    expect(record[15]).toMatch(
-      /^\| 16 \| No handover was recorded for the listener that went away \| FAIL \| \d+ ms \| 200 \|$/,
+    expect(record).toHaveLength(17);
+    expect(record.slice(0, 16).every((line) => line.includes("| pass |"))).toBe(true);
+    expect(record[5]).toMatch(/\| 200, held \d+ ms \|$/);
+    expect(record[13]).toContain("| 401 session_replaced |");
+    expect(record[16]).toMatch(
+      /^\| 17 \| No handover was recorded for the listener that went away \| FAIL \| \d+ ms \| 200 \|$/,
     );
     expect(ran.out).toContain(
-      'Failed at step 16, "No handover was recorded for the listener that went away": expected 409 delivery_not_handed_over, got 200.',
+      'Failed at step 17, "No handover was recorded for the listener that went away": expected 409 delivery_not_handed_over, got 200.',
     );
     expect(ran.out).toMatch(
       /The workspace "smoke" now exists on this deployment and holds this run's test data \(topology smoke-[a-z0-9-]+\)\.\n$/,
@@ -124,6 +124,10 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
     expect(ran.out).toContain(
       'Failed at step 1, "The owner applies a topology: the request reaches its workspace\'s object": expected 200 with a result, got 401 caller_unidentified.',
     );
+    // The Worker answered, though not to the owner, so the record cannot say whether the workspace exists.
+    expect(ran.out).toMatch(
+      /\nThe workspace "smoke" may now exist on this deployment, if the Worker took the request as the owner's\.\n$/,
+    );
     expect(ran.code).toBe(1);
     for (const part of slices(wrong)) expect(ran.out).not.toContain(part);
   }, 60_000);
@@ -142,9 +146,12 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
       POLITBURO_OWNER_TOKEN: OWNER_TOKEN,
     });
 
-    expect(ran.out).toMatch(/Failed at step 1, ".*": TypeError: fetch failed \(ECONNREFUSED: .*\)\./);
-    // Nothing reached the Worker, so the record does not say the workspace exists.
-    expect(ran.out).not.toContain("now exists");
+    expect(ran.out).toMatch(/\nFailed at step 1, ".*": TypeError: fetch failed \(ECONNREFUSED\)\.\n$/);
+    // The cause's message names the address, as it would a deployment's host, and is left out.
+    expect(ran.out).not.toContain("127.0.0.1");
+    expect(ran.out).not.toContain(String(address.port));
+    // Nothing reached the Worker, so the record says nothing of the workspace.
+    expect(ran.out).not.toContain("exist");
     expect(ran.code).toBe(1);
   }, 60_000);
 
@@ -155,16 +162,21 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
     });
   });
 
-  it("refuses a base URL that is not http or https, and a workspace outside the id syntax", async () => {
+  it("refuses a base URL that is not an http or https origin, and a workspace outside the id syntax", async () => {
     const owner = { POLITBURO_OWNER_TOKEN: OWNER_TOKEN };
-    expect(await smoke({ ...owner, POLITBURO_BASE_URL: "ftp://example.org", POLITBURO_WORKSPACE: "smoke" })).toEqual({
-      code: 2,
-      out: "Smoke run not started: POLITBURO_BASE_URL is not an http or https URL.\n",
-    });
-    expect(await smoke({ ...owner, POLITBURO_BASE_URL: "not a url", POLITBURO_WORKSPACE: "smoke" })).toEqual({
-      code: 2,
-      out: "Smoke run not started: POLITBURO_BASE_URL is not an http or https URL.\n",
-    });
+    for (const url of [
+      "ftp://example.org",
+      "not a url",
+      "https://example.org/politburo",
+      "https://example.org/?x=1",
+      "https://example.org/#x",
+      "https://user:pass@example.org",
+    ]) {
+      expect(await smoke({ ...owner, POLITBURO_BASE_URL: url, POLITBURO_WORKSPACE: "smoke" })).toEqual({
+        code: 2,
+        out: "Smoke run not started: POLITBURO_BASE_URL is not the Worker's http or https origin, with no path, query or credentials.\n",
+      });
+    }
     expect(await smoke({ ...owner, POLITBURO_BASE_URL: base, POLITBURO_WORKSPACE: "not/a/workspace" })).toEqual({
       code: 2,
       out: "Smoke run not started: POLITBURO_WORKSPACE is not a workspace id: 1 to 64 ASCII letters, digits, _ and -, starting with a letter or a digit.\n",

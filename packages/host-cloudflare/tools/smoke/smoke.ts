@@ -9,8 +9,8 @@
 //   node packages/host-cloudflare/tools/smoke/smoke.ts
 //
 // It applies a small topology, issues two enrolment codes, reports two
-// sessions in, holds the worker's receive and answers it with the lead's
-// send, fetches the message, acks its receipt and its processing, reports a
+// sessions in, sees a receive with no mail held for the wait it asked, has
+// the worker's listener wait and answers it with the lead's send, fetches the message, acks its receipt and its processing, reports a
 // second session in for the lead's position and sees the first one told
 // `session_replaced`. It also checks two things only the local runtime had
 // shown before: that a request reaches its workspace's object at all (the
@@ -30,7 +30,10 @@
 // smoke runs.
 //
 // The deployment's receive hold limit (`RECEIVE_HOLD_LIMIT_MS`) must be 3
-// seconds or more: the send comes a second after the receive asks to wait.
+// seconds or more: the run first asks a receive to wait 2 seconds, and its
+// send comes a second after the listener asks to wait. The run's pauses are a
+// second, so it fails at that first receive when the round trip to the
+// Worker is more than half a second, rather than trust them.
 //
 // Node 22's `fetch` ignores the proxy that HTTPS_PROXY names. From a cloud
 // session that reaches the internet only through such a proxy, every request
@@ -51,13 +54,27 @@ function settings(): { readonly baseUrl: string; readonly workspace: string; rea
   if (missing.length > 0 || baseUrl === undefined || workspace === undefined || ownerToken === undefined) {
     return `Set ${missing.join(", ")}.`;
   }
-  if (!URL.canParse(baseUrl) || !["http:", "https:"].includes(new URL(baseUrl).protocol)) {
-    return "POLITBURO_BASE_URL is not an http or https URL.";
+  if (!isOrigin(baseUrl)) {
+    return "POLITBURO_BASE_URL is not the Worker's http or https origin, with no path, query or credentials.";
   }
   if (!idConstructor("WorkspaceId")(workspace).ok) {
     return "POLITBURO_WORKSPACE is not a workspace id: 1 to 64 ASCII letters, digits, _ and -, starting with a letter or a digit.";
   }
   return { baseUrl, workspace, ownerToken };
+}
+
+/** An http or https URL with nothing past its origin but a trailing slash. */
+function isOrigin(text: string): boolean {
+  if (!URL.canParse(text)) return false;
+  const url = new URL(text);
+  return (
+    ["http:", "https:"].includes(url.protocol) &&
+    url.pathname === "/" &&
+    url.search === "" &&
+    url.hash === "" &&
+    url.username === "" &&
+    url.password === ""
+  );
 }
 
 const given = settings();
