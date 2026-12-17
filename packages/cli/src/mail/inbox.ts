@@ -68,16 +68,19 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
       : notices.map((notice) => `${notice.delivery} ${notice.message} ${notice.cursor}\n`).join(""),
   );
   if (more && !json) {
+    // `--all` reads from 0 whatever the saved cursor, so neither reading on nor keeping the cursor follows from it.
     const then =
-      values.advance === true
-        ? "Run inbox again to read on."
-        : "Run inbox --advance to keep the cursor past them, then run it again.";
+      values.all === true
+        ? "Run inbox without --all to read from the saved cursor."
+        : values.advance === true
+          ? "Run inbox again to read on."
+          : "Run inbox --advance to keep the cursor past them, then run it again.";
     io.stderr(
       `politburo: more mail may wait after cursor ${next}: inbox stops after ${INBOX_RECEIVES_MAX} pages. ${then}\n`,
     );
   }
   if (values.advance !== true) return EXIT.ok;
-  const kept = await keepCursor(home, state, next);
+  const kept = await keepCursor({ home, state, cursor: next });
   switch (kept.kind) {
     case "kept":
       return EXIT.ok;

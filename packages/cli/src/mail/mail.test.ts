@@ -583,7 +583,6 @@ describe("inbox", () => {
     const unadvanced = await worker.as(["inbox"]);
     const ran = await worker.as(["inbox", "--advance"]);
     const json = await worker.as(["inbox", "--json"]);
-
     expect(unadvanced.stderr).toBe(
       `politburo: more mail may wait after cursor ${cursor + INBOX_RECEIVES_MAX}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox --advance to keep the cursor past them, then run it again.\n`,
     );
@@ -596,6 +595,11 @@ describe("inbox", () => {
     expect(stateIn(worker.file).cursor).toBe(cursor + INBOX_RECEIVES_MAX);
     // The next inbox starts where the last stopped, and finds the page after it empty.
     expect(JSON.parse(json.stdout)).toEqual({ notices: [], next: cursor + INBOX_RECEIVES_MAX, more: false });
+    // A read from the start stops at the bound too, and reading on from there would not be reading from the saved cursor.
+    const all = await worker.as(["inbox", "--all"]);
+    expect(all.stderr).toContain(
+      `inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox without --all to read from the saved cursor.\n`,
+    );
   });
 
   it("keeps no cursor, and ends with the stop code, when a later session's state replaced it meanwhile", async () => {

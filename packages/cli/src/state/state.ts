@@ -251,10 +251,17 @@ export type CursorKept =
  * read again first, since an enrol may have replaced it while the command
  * ran, and writing the state read earlier would put a replaced session's
  * tokens over the current one's; a cursor the file already holds past
- * `cursor` is left as it is. A file gone or unreadable is not written
+ * `cursor` is left as it is. This narrows the window to the moment between
+ * reading and renaming; it is no lock, and an enrol renamed in that moment
+ * is overwritten. A file gone or unreadable is not written
  * again: the session's state is whatever removed it.
  */
-export async function keepCursor(home: string, state: SessionState, cursor: number): Promise<CursorKept> {
+export async function keepCursor(given: {
+  readonly home: string;
+  readonly state: SessionState;
+  readonly cursor: number;
+}): Promise<CursorKept> {
+  const { home, state, cursor } = given;
   const kept = await findState({ home, workspace: state.workspace, position: state.position });
   if (!kept.ok) return { kind: "not_kept", reason: kept.error.code };
   if (kept.value.server !== state.server || kept.value.generation !== state.generation) return { kind: "replaced" };

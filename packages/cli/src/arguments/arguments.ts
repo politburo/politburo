@@ -39,11 +39,12 @@ export function parseOptions<const O extends Options>(
  * described by `what` for the usage error, such as "a delivery id". None, or
  * more than one, is a usage error that repeats none of them.
  */
-export function parseOptionsAndOne<const O extends Options>(
-  args: readonly string[],
-  options: O,
-  what: string,
-): Result<{ readonly values: Values<O>; readonly argument: string }, UsageError> {
+export function parseOptionsAndOne<const O extends Options>(given: {
+  readonly args: readonly string[];
+  readonly options: O;
+  readonly what: string;
+}): Result<{ readonly values: Values<O>; readonly argument: string }, UsageError> {
+  const { args, options, what } = given;
   const parsed = parse(args, options);
   if (!parsed.ok) return parsed;
   const [argument, ...more] = parsed.value.positionals;
@@ -73,6 +74,10 @@ function parse<const O extends Options>(
       case "ERR_PARSE_ARGS_UNKNOWN_OPTION":
         return usage(named === undefined ? "An unknown option." : `An unknown option: ${named}.`);
       case "ERR_PARSE_ARGS_INVALID_OPTION_VALUE":
+        // A value given apart from its option that starts with a dash reads as another option to the parser.
+        if (named !== undefined && error instanceof Error && error.message.includes("ambiguous")) {
+          return usage(`${named} has a value that starts with '-': give it as ${named}=<value>.`);
+        }
         return usage(
           named === undefined
             ? "An option is missing its value, or has one it does not take."

@@ -11,7 +11,7 @@ import { openSession, SESSION_OPTIONS } from "./session.ts";
 // sent it. Fetching hands the delivery over; it acks nothing.
 
 export async function read(io: Io, args: readonly string[]): Promise<ExitCode> {
-  const options = parseOptionsAndOne(args, SESSION_OPTIONS, "a delivery id");
+  const options = parseOptionsAndOne({ args, options: SESSION_OPTIONS, what: "a delivery id" });
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const delivery = deliveryId(options.value.argument);

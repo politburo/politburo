@@ -65,8 +65,12 @@ function withoutNodeWarnings(stderr: string): string {
 
 type Exited = { readonly exit: number; readonly stdout: string; readonly stderr: string };
 
-/** Runs `node main.ts` with exactly the environment given, besides PATH, and standard input closed after `stdin`. */
-function politburo(argv: readonly string[], env: Readonly<Record<string, string>>, stdin = ""): Promise<Exited> {
+/** Runs `node main.ts` with exactly the environment given, besides PATH, and standard input closed after `input.stdin`, or at once with no input. */
+function politburo(
+  argv: readonly string[],
+  env: Readonly<Record<string, string>>,
+  input?: { readonly stdin: string },
+): Promise<Exited> {
   return new Promise((resolve) => {
     const child = execFile(
       process.execPath,
@@ -77,7 +81,7 @@ function politburo(argv: readonly string[], env: Readonly<Record<string, string>
         resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
       },
     );
-    child.stdin?.end(stdin);
+    child.stdin?.end(input === undefined ? "" : input.stdin);
   });
 }
 
@@ -120,7 +124,9 @@ describe("the entry point", () => {
     const direct = { commandId: "direct", topology: "build", to: { kind: "position", position: lead }, kind: "direct" };
     expect((await world.post("send", { ...direct, body: "Ship it." }, ADA)).status).toBe(200);
 
-    const sent = await politburo(["send", "--to-owners", "--kind", "inform"], env, "Blocked:\nneeds a person.");
+    const sent = await politburo(["send", "--to-owners", "--kind", "inform"], env, {
+      stdin: "Blocked:\nneeds a person.",
+    });
     const listed = await politburo(["inbox"], env);
     const delivery = listed.stdout.split(" ")[0] ?? "";
     const read = await politburo(["read", delivery], env);

@@ -21,7 +21,7 @@ const OPTIONS = {
 const OUTCOMES: readonly ProcessingOutcome[] = ["finished", "declined", "blocked"];
 
 export async function ack(io: Io, args: readonly string[]): Promise<ExitCode> {
-  const options = parseOptionsAndOne(args, OPTIONS, "a delivery id");
+  const options = parseOptionsAndOne({ args, options: OPTIONS, what: "a delivery id" });
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const { values, argument } = options.value;
