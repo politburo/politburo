@@ -1,7 +1,13 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { Host } from "../src/host/host.ts";
 import { err } from "../src/result/result.ts";
-import type { SqlValue, Storage, StorageRow, StorageTransaction } from "../src/storage/storage.ts";
+import {
+  refuseTransactionControl,
+  type SqlValue,
+  type Storage,
+  type StorageRow,
+  type StorageTransaction,
+} from "../src/storage/storage.ts";
 import { FakeIdentity } from "./fake-identity.ts";
 import { FakeNotify } from "./fake-notify.ts";
 import { FakeRunner } from "./fake-runner.ts";
@@ -72,16 +78,17 @@ export class FakeHostStorage implements Storage {
     // is used, a later transaction may be open, and SQLite would otherwise run
     // the statement inside it, or commit it by itself.
     let ended = false;
-    const live = (): void => {
+    const live = (sql: string): void => {
       if (ended) throw new Error("This transaction has ended; its handle can no longer be used");
+      refuseTransactionControl(sql);
     };
     const tx: StorageTransaction = {
       async exec(sql, params) {
-        live();
+        live(sql);
         db.prepare(sql).run(...params.map(toInput));
       },
       async query(sql, params) {
-        live();
+        live(sql);
         return db
           .prepare(sql)
           .all(...params.map(toInput))
@@ -96,8 +103,9 @@ export class FakeHostStorage implements Storage {
       return result;
     } catch (error) {
       // Not catch-and-continue: the transaction is undone and the error goes on.
-      // SQLite may already have ended it (OR ROLLBACK, some I/O errors), and a
-      // second rollback would replace the real error with its own.
+      // SQLite may already have ended it on some I/O errors (OR ROLLBACK is
+      // refused before it runs), and a second rollback would replace the real
+      // error with its own.
       ended = true;
       if (db.isTransaction) db.exec("ROLLBACK");
       throw error;

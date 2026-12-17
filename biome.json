@@ -77,6 +77,26 @@
   },
   "overrides": [
     {
+      "includes": ["packages/host-cloudflare/src/**", "!packages/host-cloudflare/src/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@politburo/core/contract/*", "**/test-support", "**/test-support/**"],
+                    "message": "The core's contract tests and test support are for tests; the host's source cannot import them."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["**/vitest.config.ts"],
       "linter": {
         "rules": {

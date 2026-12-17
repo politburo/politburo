@@ -1,0 +1,12 @@
+{
+  // The tests run inside the Workers runtime, so they see the Workers types
+  // and the test pool's "cloudflare:test" module. The source is checked
+  // without the pool's types by tsconfig.json.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // The pool's types name Symbol.dispose and Symbol.asyncDispose.
+    "lib": ["es2024", "esnext.disposable"],
+    "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"]
+  },
+  "include": ["src"]
+}

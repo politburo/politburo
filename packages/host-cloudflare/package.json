@@ -9,12 +9,15 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p . && tsc -p tsconfig.test.json && tsc -p tsconfig.config.json"
   },
   "dependencies": {
     "@politburo/core": "workspace:*"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261207.1"
+    "@cloudflare/vitest-plugin": "1.11.3",
+    "@cloudflare/workers-types": "5.20261207.1",
+    "@types/node": "22.20.7",
+    "vitest": "5.1.2"
   }
 }
