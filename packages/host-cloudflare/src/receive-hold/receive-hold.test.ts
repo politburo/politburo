@@ -6,6 +6,7 @@ import {
   HOLD_LIMIT_MAX,
   HOLD_LIMIT_MIN,
   HOLDS_MAX,
+  HOLDS_PER_POSITION_MAX,
   holdLimit,
   holdReceive,
   ReceiveHolds,
@@ -54,18 +55,25 @@ function served(answer: Answer, longest = 300_000): Served {
  * (when given) inside the ask whose number it names, as a send from another
  * connection would while the core answers.
  */
-function asks(answers: readonly Answer[], during?: { readonly ask: number; readonly run: () => void }) {
+function asks(answers: readonly Answer[], during?: { readonly ask: number; readonly run: () => Promise<void> }) {
   let count = 0;
   return {
     count: () => count,
-    ask: (longest?: number): Promise<Served> => {
+    ask: async (longest?: number): Promise<Served> => {
       count += 1;
-      if (during?.ask === count) during.run();
+      if (during?.ask === count) await during.run();
       const answer = answers[count - 1];
       if (answer === undefined) throw new Error(`Ask ${count} was not expected`);
-      return Promise.resolve(served(answer, longest));
+      return served(answer, longest);
     },
   };
+}
+
+const PENDING = Symbol("pending");
+
+/** Whether `promise` has settled by now, without waiting for it to. */
+async function settled(promise: Promise<unknown> | undefined): Promise<boolean> {
+  return (await Promise.race([promise, Promise.resolve(PENDING)])) !== PENDING;
 }
 
 async function text(response: Promise<Response>): Promise<string> {
@@ -95,33 +103,20 @@ describe("the host's limit on a hold", () => {
 describe("the holds", () => {
   it("end every hold on a position at its notice, and no other", async () => {
     const holds = new ReceiveHolds();
-    const ended: string[] = [];
-    const [first, second, other] = [holds.take(POSITION), holds.take(POSITION), holds.take("position-2")];
-    for (const [name, hold] of [
-      ["first", first],
-      ["second", second],
-      ["other", other],
-    ] as const) {
-      void hold?.notice.then(() => ended.push(name));
-    }
+    const taken = [holds.take(POSITION), holds.take(POSITION), holds.take("position-2")];
 
     await holds.mailWaiting(POSITION);
-    await Promise.resolve();
 
-    expect(ended).toEqual(["first", "second"]);
+    expect(await Promise.all(taken.map((hold) => settled(hold?.notice)))).toEqual([true, true, false]);
   });
 
   it("are not ended by a notice that came before the hold was taken", async () => {
     const holds = new ReceiveHolds();
     await holds.mailWaiting(POSITION);
-    let ended = false;
 
-    void holds.take(POSITION)?.notice.then(() => {
-      ended = true;
-    });
-    await Promise.resolve();
+    const hold = holds.take(POSITION);
 
-    expect(ended).toBe(false);
+    expect(await settled(hold?.notice)).toBe(false);
   });
 
   it(`take a hold up to ${HOLDS_MAX}, and none past it until one is released`, () => {
@@ -141,6 +136,33 @@ describe("the holds", () => {
     expect(holds.take(POSITION)).toBeDefined();
   });
 
+  it(`take ${HOLDS_PER_POSITION_MAX} holds for one position, and none past it, while other positions take theirs`, () => {
+    const holds = new ReceiveHolds();
+    const taken = Array.from({ length: HOLDS_PER_POSITION_MAX - 1 }, () => holds.take(POSITION));
+
+    const atTheCap = holds.take(POSITION);
+    const pastTheCap = holds.take(POSITION);
+
+    expect([...taken, atTheCap].every((hold) => hold !== undefined)).toBe(true);
+    expect(pastTheCap).toBeUndefined();
+    expect(holds.take("position-2")).toBeDefined();
+    atTheCap?.release();
+    atTheCap?.release();
+    expect(holds.take(POSITION)).toBeDefined();
+    expect(holds.take(POSITION)).toBeUndefined();
+  });
+
+  it("count a hold for its position after its notice, until it is released", async () => {
+    const holds = new ReceiveHolds();
+    const taken = Array.from({ length: HOLDS_PER_POSITION_MAX }, () => holds.take(POSITION));
+
+    await holds.mailWaiting(POSITION);
+
+    expect(holds.take(POSITION)).toBeUndefined();
+    taken[0]?.release();
+    expect(holds.take(POSITION)).toBeDefined();
+  });
+
   it("count a hold whose notice came until it is released", async () => {
     const holds = new ReceiveHolds();
     const hold = holds.take(POSITION);
@@ -156,15 +178,10 @@ describe("the holds", () => {
     const holds = new ReceiveHolds();
     const released = holds.take(POSITION);
     released?.release();
-    let ended = false;
-    void released?.notice.then(() => {
-      ended = true;
-    });
 
     await holds.mailWaiting(POSITION);
-    await Promise.resolve();
 
-    expect(ended).toBe(false);
+    expect(await settled(released?.notice)).toBe(false);
   });
 });
 
@@ -172,16 +189,12 @@ describe("waiting on a hold", () => {
   it("ends at the limit, not a millisecond before", async () => {
     vi.useFakeTimers();
     const waiting = startWaiting({ notice: new Promise(() => {}), limit: 2_000, signal: new AbortController().signal });
-    let end: string | undefined;
-    void waiting.ended.then((ended) => {
-      end = ended;
-    });
 
     await vi.advanceTimersByTimeAsync(1_999);
-    expect(end).toBeUndefined();
+    expect(await settled(waiting.ended)).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
 
-    expect(end).toBe("limit");
+    expect(await waiting.ended).toBe("limit");
     waiting.stop();
   });
 
@@ -252,7 +265,12 @@ describe("a held receive", () => {
   it("is asked again once the hold is taken, and sends that answer when it has mail", async () => {
     const holds = new ReceiveHolds();
     let heldDuringSecond: number | undefined;
-    const asked = asks(["empty", "mail"], { ask: 2, run: () => (heldDuringSecond = holds.size) });
+    const asked = asks(["empty", "mail"], {
+      ask: 2,
+      run: async () => {
+        heldDuringSecond = holds.size;
+      },
+    });
 
     const { response } = hold(asked, { holds });
 
@@ -263,7 +281,7 @@ describe("a held receive", () => {
   it("does not miss a notice that came while the core answered the second ask", async () => {
     vi.useFakeTimers();
     const holds = new ReceiveHolds();
-    const asked = asks(["empty", "empty", "mail"], { ask: 2, run: () => void holds.mailWaiting(POSITION) });
+    const asked = asks(["empty", "empty", "mail"], { ask: 2, run: () => holds.mailWaiting(POSITION) });
 
     const { response } = hold(asked, { holds });
     await vi.advanceTimersByTimeAsync(0);
@@ -327,7 +345,7 @@ describe("a held receive", () => {
 
   it("asks nothing more when its caller went away during the first ask", async () => {
     const gone = new AbortController();
-    const asked = asks(["empty"], { ask: 1, run: () => gone.abort() });
+    const asked = asks(["empty"], { ask: 1, run: async () => gone.abort() });
 
     const { response, holds } = hold(asked, { signal: gone.signal });
 

@@ -11,6 +11,16 @@ import { type Notify, RECEIVE_WAIT_MAX, type Served } from "@politburo/core";
  */
 export const HOLDS_MAX = 1_000;
 
+/**
+ * The most receives one object holds at once for one position: its session
+ * and its listener, each with room for one more while a client re-arms
+ * before the platform has seen its earlier call go. So one position, whose
+ * session or listener a bug sets asking in a loop, cannot take the holds
+ * every other position needs. Past it, as past {@link HOLDS_MAX}, a receive
+ * that asked to wait is answered at once.
+ */
+export const HOLDS_PER_POSITION_MAX = 4;
+
 /** The host's limit on a hold, in milliseconds, when the setting is absent: 50 seconds. */
 export const HOLD_LIMIT_DEFAULT = 50_000;
 
@@ -62,6 +72,7 @@ export type Hold = {
 export class ReceiveHolds implements Notify {
   readonly #waiting = new Map<string, Set<() => void>>();
   readonly #held = new Set<Hold>();
+  readonly #heldFor = new Map<string, number>();
 
   /** How many holds are taken and not yet released. */
   get size(): number {
@@ -77,11 +88,14 @@ export class ReceiveHolds implements Notify {
 
   /**
    * Takes a hold on the next notice for `position`, or none when
-   * {@link HOLDS_MAX} holds are taken already. The caller releases what it
-   * takes, whatever ends the hold.
+   * {@link HOLDS_MAX} holds are taken already, or
+   * {@link HOLDS_PER_POSITION_MAX} for the position. The caller releases what
+   * it takes, whatever ends the hold; a hold counts until it is released,
+   * after its notice too.
    */
   take(position: string): Hold | undefined {
-    if (this.#held.size >= HOLDS_MAX) return undefined;
+    const heldFor = this.#heldFor.get(position) ?? 0;
+    if (this.#held.size >= HOLDS_MAX || heldFor >= HOLDS_PER_POSITION_MAX) return undefined;
     const { promise, resolve } = Promise.withResolvers<void>();
     const ends = this.#waiting.get(position) ?? new Set();
     ends.add(resolve);
@@ -89,13 +103,17 @@ export class ReceiveHolds implements Notify {
     const hold: Hold = {
       notice: promise,
       release: () => {
-        this.#held.delete(hold);
+        if (!this.#held.delete(hold)) return;
+        const count = (this.#heldFor.get(position) ?? 0) - 1;
+        if (count === 0) this.#heldFor.delete(position);
+        else this.#heldFor.set(position, count);
         const left = this.#waiting.get(position);
         left?.delete(resolve);
         if (left?.size === 0) this.#waiting.delete(position);
       },
     };
     this.#held.add(hold);
+    this.#heldFor.set(position, heldFor + 1);
     return hold;
   }
 }
@@ -148,7 +166,8 @@ export function startWaiting(ends: {
  * unless the caller went away, serve once more and send that answer,
  * whatever it is: mail, nothing, or a refusal such as a session replaced
  * during the hold. The hold lasts no longer than the wait asked for or the
- * host's limit, whichever is shorter. Past {@link HOLDS_MAX} holds, the
+ * host's limit, whichever is shorter. Past {@link HOLDS_MAX} holds, or
+ * {@link HOLDS_PER_POSITION_MAX} for the position, the
  * first answer is sent at once. The hold is released however this ends,
  * a throw from `ask` included.
  */

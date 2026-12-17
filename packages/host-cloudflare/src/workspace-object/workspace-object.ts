@@ -15,6 +15,7 @@ import { faultResponse, logFault, routeUnknown } from "../host-answer/host-answe
 import { ObjectWake } from "../object-wake/object-wake.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { holdLimit, holdReceive, ReceiveHolds } from "../receive-hold/receive-hold.ts";
+import { readBody } from "../request-body/request-body.ts";
 import { type WorkspaceId, workspaceId } from "../workspace-id/workspace-id.ts";
 import { WorkspaceSecrets } from "../workspace-secrets/workspace-secrets.ts";
 
@@ -135,14 +136,14 @@ function secretOf(value: string | undefined): Secret<string> | undefined {
 }
 
 // One ask of the request: served a request built afresh from the body's
-// bytes, read once here, with a new call context, so every ask reads the
-// body whole and none reuses another's.
+// bytes, read once here and no further than the core would, with a new call
+// context, so every ask reads the body whole and none reuses another's.
 async function askFor(request: Request, host: Host): Promise<() => Promise<Served>> {
   const { url, method, headers } = request;
-  const body = method === "GET" || method === "HEAD" ? null : await request.arrayBuffer();
+  const body = await readBody(request);
   return () =>
     serveHttp({
-      request: new Request(url, { method, headers, body: body === null ? null : body.slice(0) }),
+      request: new Request(url, { method, headers, body: body === null ? null : body.slice() }),
       host,
       context: callContext(),
     });

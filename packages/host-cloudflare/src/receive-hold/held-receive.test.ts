@@ -12,7 +12,7 @@ import {
 } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
-import { HOLDS_MAX, holdLimit } from "./receive-hold.ts";
+import { HOLDS_MAX, HOLDS_PER_POSITION_MAX, holdLimit } from "./receive-hold.ts";
 
 // The waiting receive through the Worker, in the Workers runtime against a
 // real Durable Object: a listener's receive is held by the object while
@@ -312,6 +312,27 @@ describe("the cap on holds", () => {
 
     expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: worker.mail.next });
     expect(await holdsOf(workspace)).toBe(HOLDS_MAX);
+    await evictDurableObject(stubOf(workspace));
+  }, 20_000);
+
+  it(`holds a receive that is its position's ${HOLDS_PER_POSITION_MAX}th, and answers one past that at once`, async () => {
+    const workspace = "cap-gamma";
+    const { listen, send, workerPosition, worker } = await world(workspace);
+    const taken = await runInDurableObject(stubOf(workspace), async ({ holds }: WorkspaceObject) => {
+      for (let index = 0; index < HOLDS_PER_POSITION_MAX - 1; index += 1) holds.take(workerPosition);
+      return holds.size;
+    });
+    const atTheCap = listen({ wait: RECEIVE_WAIT_MAX });
+    await held(workspace, HOLDS_PER_POSITION_MAX);
+
+    const pastTheCap = await listen({ wait: RECEIVE_WAIT_MAX });
+    const sent = await send();
+
+    expect(taken).toBe(HOLDS_PER_POSITION_MAX - 1);
+    expect(receivedAnswer.parse(resultOf(pastTheCap))).toEqual({ notices: [], next: worker.mail.next });
+    expect(receivedAnswer.parse(resultOf(await atTheCap)).notices.map(({ message }) => message)).toEqual([
+      sent.message,
+    ]);
     await evictDurableObject(stubOf(workspace));
   }, 20_000);
 });
