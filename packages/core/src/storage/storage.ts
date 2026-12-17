@@ -32,12 +32,13 @@ export interface Storage {
   transaction<T>(work: (tx: StorageTransaction) => Promise<T>): Promise<T>;
 }
 
-const TRANSACTION_STATEMENT = /^\s*(?:BEGIN|COMMIT|END|SAVEPOINT|RELEASE)\b/i;
+// After any leading whitespace and comments, which SQLite skips.
+const TRANSACTION_STATEMENT = /^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*(?:BEGIN|COMMIT|END|SAVEPOINT|RELEASE)\b/i;
 const ROLLBACK = /\bROLLBACK\b/i;
 
 /**
  * Throws on a statement that would begin or end a transaction: one that
- * starts with `BEGIN`, `COMMIT`, `END`, `SAVEPOINT`, `RELEASE` or `ROLLBACK`,
+ * starts, after any comments, with `BEGIN`, `COMMIT`, `END`, `SAVEPOINT`, `RELEASE` or `ROLLBACK`,
  * and any that holds the word `ROLLBACK`, since `OR ROLLBACK` and a trigger's
  * `RAISE(ROLLBACK)` make SQLite end the transaction itself. A Durable Object
  * cannot survive that: its commit fails, the call fails with "internal

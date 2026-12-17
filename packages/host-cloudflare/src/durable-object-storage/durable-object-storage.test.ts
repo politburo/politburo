@@ -66,13 +66,15 @@ describe("Durable Object storage: what only this host does", () => {
       storage.transaction(async (tx) => {
         await tx.exec("INSERT INTO note (id) VALUES (?)", ["first"]);
         steps.push("first wrote");
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await new Promise((resolve) => setTimeout(resolve, 50));
         steps.push("first refused");
         throw new Error("decision refused");
       }),
     );
-    // Sent once the first call is inside its transaction.
-    await new Promise((resolve) => setTimeout(resolve, 2));
+    // Sent once the first call is inside its transaction, while it awaits. The
+    // test polls: a promise the object resolved would carry the object's I/O
+    // context, and a call made from it fails as I/O for another object.
+    while (!steps.includes("first wrote")) await new Promise((resolve) => setTimeout(resolve, 1));
     const second = runInDurableObject(stub, ({ storage }: WorkspaceObject) =>
       storage.transaction(async (tx) => {
         steps.push("second began");

@@ -103,8 +103,9 @@ export class FakeHostStorage implements Storage {
       return result;
     } catch (error) {
       // Not catch-and-continue: the transaction is undone and the error goes on.
-      // SQLite may already have ended it (OR ROLLBACK, some I/O errors), and a
-      // second rollback would replace the real error with its own.
+      // SQLite may already have ended it on some I/O errors (OR ROLLBACK is
+      // refused before it runs), and a second rollback would replace the real
+      // error with its own.
       ended = true;
       if (db.isTransaction) db.exec("ROLLBACK");
       throw error;

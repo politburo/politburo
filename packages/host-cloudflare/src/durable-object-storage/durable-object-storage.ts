@@ -11,7 +11,7 @@ import {
  *
  * Each transaction runs inside the platform's own `transaction()`, which
  * commits when its closure resolves and rolls back when it throws; the
- * platform refuses the SQL statements `BEGIN` and `SAVEPOINT`. The platform
+ * platform refuses every transaction statement in SQL. The platform
  * also runs a transaction started while another is open only once that one
  * has ended, so this keeps nothing between transactions: not even a queue.
  */

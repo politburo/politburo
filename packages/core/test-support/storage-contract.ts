@@ -132,6 +132,8 @@ export function describeStorageContract(name: string, open: () => Storage): void
       ["SAVEPOINT", "SAVEPOINT inner"],
       ["RELEASE", "RELEASE inner"],
       ["ROLLBACK", "ROLLBACK"],
+      ["COMMIT after a line comment", "-- flush\nCOMMIT"],
+      ["COMMIT after a block comment", "/* flush */ COMMIT"],
     ])("refuses %s before it runs, and goes on serving", async (_name, statement) => {
       const storage = open();
       await storage.transaction(async (tx) => {
