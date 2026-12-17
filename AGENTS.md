@@ -31,7 +31,7 @@ These keep the core able to run off Cloudflare. Each is meant to be enforced by 
 - **The event log is the source of truth.** It is append-only, one log per workspace. Message bodies, briefs and credentials are kept outside it.
 - **Decisions come from models rebuilt from their own events** on each call, through the shared load function. A decision never reads a query model.
 - **Events record what was decided, including computed facts,** so replay never recomputes them.
-- **Two kinds of tables:** write-side indexes that belong to the domain, and query models. Both are updated in the same transaction as the events.
+- **Two kinds of tables:** write-side indexes that belong to the domain, and query models. Both are updated in the same transaction as the events. Tables that hold no fact of the log are apart from both: content kept outside the log (message bodies), written with its command, and `last_heard`, when each session was last heard from, which no event comes with and which is written in a transaction of its own.
 - **Each query model reads one kind of stream.** Projectors never read each other; joins happen at read time.
 - **Handlers declare the streams they read and write.** A write across several streams is allowed only in a policy (events to commands) or the one documented exception in conditional send.
 - **A model is loaded through `load`,** in `src/model/model.ts`. Its class supplies `streamKind`, `events` (a Zod schema for the type, version and payload of each of its events) and a static `fromEvents`. An event the schema refuses throws on load. Write `events` as `z.discriminatedUnion("type", ...)` with strict payloads: a plain `z.union` reports only "Invalid input", and a loose object drops an unknown key without an issue.

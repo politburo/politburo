@@ -74,7 +74,7 @@ export interface CallerRule<C, R extends DomainError> {
 export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
   name: "person",
   async resolve({ request, host, context }) {
-    const caller = await callerOf(request, host, context);
+    const caller = await callerOf({ request, host, context });
     if (!caller.ok) return caller;
     return caller.value.kind === "person" ? ok(caller.value) : err({ code: "caller_not_allowed" });
   },
@@ -84,7 +84,7 @@ export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
 export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
   name: "session",
   async resolve({ request, host, context }) {
-    const caller = await callerOf(request, host, context);
+    const caller = await callerOf({ request, host, context });
     if (!caller.ok) return caller;
     return caller.value.kind === "position" ? ok(caller.value) : err({ code: "caller_not_allowed" });
   },
@@ -93,7 +93,7 @@ export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
 /** A person or a position's session, whichever the request carries. */
 export const PERSON_OR_SESSION: CallerRule<PersonCaller | SessionCaller, CallerRefusal> = {
   name: "person_or_session",
-  resolve: ({ request, host, context }) => callerOf(request, host, context),
+  resolve: ({ request, host, context }) => callerOf({ request, host, context }),
 };
 
 /**
@@ -110,7 +110,7 @@ export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller,
     const token = bearerToken(request);
     if (token === undefined) return personOf(request, host);
     const claimed = mailboxTokenSubject(claimedSubject(token) ?? "");
-    if (!claimed.ok) return sessionOf(host, token, context);
+    if (!claimed.ok) return sessionOf({ host, token, context });
     const listener = await checkMailboxToken(host, { token, now: context.now });
     if (!listener.ok) return listener;
     await heardFrom(host, { session: listener.value, now: context.now });
@@ -140,21 +140,23 @@ function bearerToken(request: Request): Secret<string> | undefined {
   return authorization === null || scheme === null ? undefined : new Secret(authorization.slice(scheme[0].length));
 }
 
-async function callerOf(
-  request: Request,
-  host: Host,
-  context: CallContext,
-): Promise<Result<PersonCaller | SessionCaller, CallerUnidentified | SessionTokenError>> {
+async function callerOf(call: {
+  readonly request: Request;
+  readonly host: Host;
+  readonly context: CallContext;
+}): Promise<Result<PersonCaller | SessionCaller, CallerUnidentified | SessionTokenError>> {
+  const { request, host, context } = call;
   const token = bearerToken(request);
-  return token === undefined ? personOf(request, host) : sessionOf(host, token, context);
+  return token === undefined ? personOf(request, host) : sessionOf({ host, token, context });
 }
 
 /** The session a bearer token speaks for, with the contact recorded when it checks. */
-async function sessionOf(
-  host: Host,
-  token: Secret<string>,
-  context: CallContext,
-): Promise<Result<SessionCaller, SessionTokenError>> {
+async function sessionOf(checked: {
+  readonly host: Host;
+  readonly token: Secret<string>;
+  readonly context: CallContext;
+}): Promise<Result<SessionCaller, SessionTokenError>> {
+  const { host, token, context } = checked;
   const session = await authenticateSessionToken(host, token);
   if (session.ok) await heardFrom(host, { session: session.value, now: context.now });
   return session;

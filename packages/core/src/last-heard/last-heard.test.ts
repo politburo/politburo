@@ -118,6 +118,14 @@ describe("the table", () => {
     expect(await lastHeard()).toEqual(heard(2, 5_000));
   });
 
+  it("takes the largest generation a number holds exactly, and refuses one past it", async () => {
+    await record(heard(Number.MAX_SAFE_INTEGER, 5_000));
+    expect(await lastHeard()).toEqual(heard(Number.MAX_SAFE_INTEGER, 5_000));
+
+    await expect(record(heard(Number.MAX_SAFE_INTEGER + 1, 6_000))).rejects.toThrow(/could not be read back/);
+    expect(await lastHeard()).toEqual(heard(Number.MAX_SAFE_INTEGER, 5_000));
+  });
+
   it("refuses to write a contact it could not read back, and writes nothing", async () => {
     await expect(record(heard(0, 5_000))).rejects.toThrow(/A contact from position position-1 could not be read back/);
 
