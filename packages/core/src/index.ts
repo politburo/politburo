@@ -105,6 +105,7 @@ export {
   serveHttp,
 } from "./http-boundary/http-boundary.ts";
 export type {
+  CallerName,
   CallerNotAllowed,
   CallerRefusal,
   CallerUnidentified,
@@ -124,6 +125,7 @@ export {
   ackReceiptRequest,
   appliedTopologyAnswer,
   applyTopologyRequest,
+  bindRoleRequest,
   type CharterAnswer,
   ENROLMENT_CODE_TEXT_MAX,
   type FetchedAnswer,
@@ -147,15 +149,19 @@ export {
   type ReceiveRequest,
   type ReportedInAnswer,
   type ReportInRequest,
+  type RoleBindingAnswer,
+  type RoleBindingRequest,
   receivedAnswer,
   receiveRequest,
   reportedInAnswer,
   reportInRequest,
+  roleBindingAnswer,
   type SendRequest,
   type SentAnswer,
   type StampAnswer,
   sendRequest,
   sentAnswer,
+  unbindRoleRequest,
 } from "./http-operations/http-operations.ts";
 export {
   type InputPath,

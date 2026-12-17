@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
-import type { CallerRule } from "../http-caller/http-caller.ts";
+import type { CallerName, CallerRule } from "../http-caller/http-caller.ts";
 import type { JsonObject } from "../json/json.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
@@ -54,6 +54,8 @@ export type RouteAnswer = { readonly result: JsonObject; readonly wait?: MailWai
  * be checked against every route.
  */
 export interface Route<E extends DomainError> {
+  /** The name of the rule that works out its caller. */
+  readonly caller: CallerName;
   serve(call: {
     readonly operation: string;
     readonly request: Request;
@@ -86,6 +88,7 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
   readonly wait?: (value: O) => MailWait | undefined;
 }): Route<R | E> {
   return {
+    caller: definition.caller.name,
     async serve({ operation, request, host, context }) {
       const caller = await definition.caller.resolve({ request, host, context });
       if (!caller.ok) return caller;

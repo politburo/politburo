@@ -49,7 +49,13 @@ import { type SessionCaller, standingOf } from "../position/session-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { type ReportedIn, type ReportInError, reportIn } from "../report-in/report-in.ts";
 import { err, ok, type Result } from "../result/result.ts";
-import { storedPersonRole } from "../role-bindings/role-bindings.ts";
+import {
+  type PersonRole,
+  RoleBindings,
+  type RoleBindingsError,
+  storedPersonRole,
+} from "../role-bindings/role-bindings.ts";
+import { bindRole, unbindRole } from "../role-bindings/role-bindings-handlers.ts";
 import { Secret } from "../secret/secret.ts";
 import { type Duration, duration, type Instant } from "../time/time.ts";
 import { Topology, type TopologyError } from "../topology/topology.ts";
@@ -317,6 +323,84 @@ const reportInRoute: Route<ReportInError> = route({
     mail: reported.mail,
   }),
 });
+
+// --- bind_role and unbind_role -----------------------------------------------
+
+/**
+ * Bind a person to a role in a topology, or unbind them. The caller is a
+ * person, and the operation judges whether they are an owner of the topology.
+ */
+export type RoleBindingRequest = {
+  readonly commandId: CommandId;
+  readonly topology: TopologyName;
+  /** The person's workspace user id, as the host's identity names them. */
+  readonly person: string;
+  readonly role: PersonRole;
+};
+
+const roleBindingRequest: z.ZodType<RoleBindingRequest> = z.strictObject({
+  commandId: givenCommandId,
+  topology: idOf(topologyName),
+  // Any text: whether it is a person's id is the operation's to judge, as `role_binding_person_invalid`.
+  person: z.string(),
+  role: storedPersonRole,
+});
+
+export const bindRoleRequest: z.ZodType<RoleBindingRequest> = roleBindingRequest;
+export const unbindRoleRequest: z.ZodType<RoleBindingRequest> = roleBindingRequest;
+
+/**
+ * The binding a command made or removed, read from its stored event: so a
+ * client that reused a command id for another binding sees which one the id
+ * stands for.
+ */
+export type RoleBindingAnswer = { readonly topology: string; readonly person: string; readonly role: string };
+
+export const roleBindingAnswer: z.ZodType<RoleBindingAnswer> = z.strictObject({
+  topology: z.string(),
+  person: z.string(),
+  role: z.string(),
+});
+
+const bindRoleRoute: Route<CallerRefusal | RoleBindingsError> = route({
+  caller: PERSON,
+  input: bindRoleRequest,
+  run: async (host, { operation, caller, input, context }) => {
+    const { commandId: given, ...named } = input;
+    // The person alone: `bindRole` replays by command id and checks nothing against the stored outcome.
+    const stored = await storedCommandId({ operation, owner: ownerOf(caller), given });
+    return handle(host.storage, {
+      handler: bindRole,
+      command: { commandId: stored, ...named, boundBy: caller },
+      context,
+    });
+  },
+  answer: bindingFrom,
+});
+
+const unbindRoleRoute: Route<CallerRefusal | RoleBindingsError> = route({
+  caller: PERSON,
+  input: unbindRoleRequest,
+  run: async (host, { operation, caller, input, context }) => {
+    const { commandId: given, ...named } = input;
+    const stored = await storedCommandId({ operation, owner: ownerOf(caller), given });
+    return handle(host.storage, {
+      handler: unbindRole,
+      command: { commandId: stored, ...named, unboundBy: caller },
+      context,
+    });
+  },
+  answer: bindingFrom,
+});
+
+// A bind or an unbind stores one event, and no policy follows either.
+function bindingFrom(outcome: readonly StoredEvent[]): RoleBindingAnswer {
+  const [only, ...rest] = outcome;
+  if (only?.stream.kind !== RoleBindings.streamKind || rest.length > 0)
+    throw new Error("A role binding stored an outcome that is not its one event");
+  const event = parseEvent(RoleBindings, only);
+  return { topology: event.stream.id, person: event.payload.person, role: event.payload.role };
+}
 
 // --- send ---------------------------------------------------------------------
 
@@ -675,6 +759,8 @@ export type Operations = {
   readonly apply_topology: Route<CallerRefusal | TopologyError>;
   readonly issue_enrolment_code: Route<CallerRefusal | EnrolmentCodeError>;
   readonly report_in: Route<ReportInError>;
+  readonly bind_role: Route<CallerRefusal | RoleBindingsError>;
+  readonly unbind_role: Route<CallerRefusal | RoleBindingsError>;
   readonly send: Route<CallerRefusal | SendError | MessageSenderEarlierSession>;
   readonly receive: Route<ReceiverRefusal | ReceiveError>;
   readonly fetch: Route<CallerRefusal | HandOverError>;
@@ -689,6 +775,8 @@ export const OPERATIONS: Operations = {
   apply_topology: applyTopologyRoute,
   issue_enrolment_code: issueEnrolmentCodeRoute,
   report_in: reportInRoute,
+  bind_role: bindRoleRoute,
+  unbind_role: unbindRoleRoute,
   send: sendRoute,
   receive: receiveRoute,
   fetch: fetchRoute,

@@ -40,11 +40,18 @@ export type ReceiverRefusal = CallerRefusal | MailboxTokenInvalid;
 export type ListenerCaller = MailboxTokenCaller & { readonly validUntil: Instant };
 
 /**
+ * The name of each caller rule, as the table of operations shows it, so a
+ * test that walks the table knows what credential each route takes.
+ */
+export type CallerName = "person" | "session" | "person_or_session" | "receiver" | "credential_in_body";
+
+/**
  * How a route works out its caller from a request, and what kind it takes.
  * Each route names one rule; the rule is the only place a request's
  * credentials are read.
  */
 export interface CallerRule<C, R extends DomainError> {
+  readonly name: CallerName;
   resolve(call: {
     readonly request: Request;
     readonly host: Host;
@@ -54,6 +61,7 @@ export interface CallerRule<C, R extends DomainError> {
 
 /** A person only. An agent's request, with a token that checks, is `caller_not_allowed`. */
 export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
+  name: "person",
   async resolve({ request, host }) {
     const caller = await callerOf(request, host);
     if (!caller.ok) return caller;
@@ -63,6 +71,7 @@ export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
 
 /** A position's session only. A person the host identified is `caller_not_allowed`. */
 export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
+  name: "session",
   async resolve({ request, host }) {
     const caller = await callerOf(request, host);
     if (!caller.ok) return caller;
@@ -72,6 +81,7 @@ export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
 
 /** A person or a position's session, whichever the request carries. */
 export const PERSON_OR_SESSION: CallerRule<PersonCaller | SessionCaller, CallerRefusal> = {
+  name: "person_or_session",
   resolve: ({ request, host }) => callerOf(request, host),
 };
 
@@ -84,6 +94,7 @@ export const PERSON_OR_SESSION: CallerRule<PersonCaller | SessionCaller, CallerR
  * check decides. A text of neither shape is `session_token_invalid`.
  */
 export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller, ReceiverRefusal> = {
+  name: "receiver",
   async resolve({ request, host, context }) {
     const token = bearerToken(request);
     if (token === undefined) return personOf(request, host);
@@ -101,6 +112,7 @@ export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller,
  * carries its enrolment code. No header is read and identity is not asked.
  */
 export const CREDENTIAL_IN_BODY: CallerRule<undefined, never> = {
+  name: "credential_in_body",
   resolve: () => Promise.resolve(ok(undefined)),
 };
 

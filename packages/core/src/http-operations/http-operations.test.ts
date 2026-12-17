@@ -1,0 +1,235 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { personAuthorization } from "../../test-support/fake-identity.ts";
+import {
+  type Answer,
+  DOCUMENT,
+  type HttpWorld,
+  httpWorld,
+  ORIGIN,
+  type PostOptions,
+  resultOf,
+} from "../../test-support/http/http-world.ts";
+import type { CallerName } from "../http-caller/http-caller.ts";
+import * as core from "../index.ts";
+import {
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  OPERATIONS,
+  type OperationName,
+  reportedInAnswer,
+} from "./http-operations.ts";
+
+// The table of operations against what the core exports, and every route in
+// it walked with the requests each must refuse. A route added to the table
+// is walked without a new test; an operation added to the entry point fails
+// here until it has a route or a reason not to.
+
+type CoreValue = keyof typeof core;
+
+/** The operation each route runs, by its name in the entry point. */
+const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
+  apply_topology: "applyTopology",
+  issue_enrolment_code: "issueEnrolmentCode",
+  report_in: "reportIn",
+  bind_role: "bindRole",
+  unbind_role: "unbindRole",
+  send: "sendMessage",
+  receive: "receiveMail",
+  fetch: "fetchMessage",
+  ack_receipt: "ackReceipt",
+  ack_processing: "ackProcessing",
+  issue_mailbox_token: "issueMailboxToken",
+};
+
+/**
+ * Every function or handler the entry point exports that is not an operation
+ * a client calls, and why. A new export that can be called must be added
+ * here or to {@link ROUTED}, so an operation cannot be exported and forgotten.
+ */
+const NOT_ROUTES: readonly CoreValue[] = [
+  // Constructors and checks of one value, which parse at a boundary or inside an operation.
+  "addDuration",
+  "commandId",
+  "deliveryId",
+  "duration",
+  "enrolmentCodeId",
+  "idConstructor",
+  "instant",
+  "isMessageReference",
+  "isPersonId",
+  "measureBody",
+  "messageId",
+  "parsePlainJson",
+  "parsePlainJsonObject",
+  "positionId",
+  "topologyName",
+  // `Result` and exhaustiveness helpers.
+  "err",
+  "ok",
+  "unreachable",
+  // Pure decisions an operation makes inside itself: normalising a document,
+  // computing a grant set and a charter, and the authority check on a send.
+  "authoriseSend",
+  "buildCharter",
+  "grantSet",
+  "normaliseTopology",
+  // The kernel a host or the boundary runs operations with: storage, the
+  // event store, projections, opening a workspace, and the boundary itself.
+  "appendEvents",
+  "handle",
+  "load",
+  "migrate",
+  "openEventStore",
+  "openProjections",
+  "openWorkspace",
+  "projectEvents",
+  "readLog",
+  "readStream",
+  "rebuildProjector",
+  "serveHttp",
+  // Credential checks: the boundary's caller rules run the first two, and report-in the third.
+  "authenticateSessionToken",
+  "checkEnrolmentCode",
+  "checkMailboxToken",
+  // Reads an operation makes: receive reads the inbox, report-in the outstanding mail, fetch the body.
+  "readInbox",
+  "readMessageBody",
+  "readOutstanding",
+];
+
+/**
+ * Whether an export can be called as an operation: a function that is not a
+ * class (a model or `Secret`), or a handler, which `handle` runs.
+ */
+function callable(value: unknown): boolean {
+  if (typeof value === "function") return !/^class[\s{]/.test(Function.prototype.toString.call(value));
+  return typeof value === "object" && value !== null && "decide" in value && typeof value.decide === "function";
+}
+
+describe("the table of operations", () => {
+  it("has a route for every operation the core exports, and names each in the entry point", () => {
+    const exported = Object.entries(core)
+      .filter(([, value]) => callable(value))
+      .map(([name]) => name)
+      .sort();
+    const routed = Object.values(ROUTED);
+
+    expect([...routed, ...NOT_ROUTES].sort()).toEqual(exported);
+    expect(new Set([...routed, ...NOT_ROUTES]).size).toBe(routed.length + NOT_ROUTES.length);
+    expect(Object.keys(ROUTED).sort()).toEqual(Object.keys(OPERATIONS).sort());
+  });
+
+  it("tells a function from a class and a handler from a value", () => {
+    class Model {}
+    expect([() => 1, function named() {}, Model, { decide: () => 1 }, { decide: 1 }, 1, null].map(callable)).toEqual([
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+    ]);
+  });
+});
+
+describe("every route in the table", () => {
+  let world: HttpWorld;
+  /** The credential that each caller rule takes, for a request that should reach its body. */
+  let credential: Readonly<Record<CallerName, PostOptions>>;
+
+  beforeEach(async () => {
+    world = httpWorld();
+    world.host.identity.signIn("ada-credential", "ada");
+    const ada = { person: "ada-credential" };
+    const applied = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          { commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT },
+          ada,
+        ),
+      ),
+    );
+    const position = applied.positions[0]?.id;
+    const issued = issuedEnrolmentCodeAnswer.parse(
+      resultOf(await world.post("issue_enrolment_code", { commandId: "issue", topology: "build", position }, ada)),
+    );
+    const { token } = reportedInAnswer.parse(
+      resultOf(await world.post("report_in", { commandId: "report", code: issued.code })),
+    );
+    credential = {
+      person: ada,
+      session: { authorization: `Bearer ${token}` },
+      person_or_session: ada,
+      receiver: ada,
+      credential_in_body: {},
+    };
+  });
+  afterEach(() => world.dispose());
+
+  const routes = Object.entries(OPERATIONS);
+  /** A body with a code that is not one, so report-in, whose code is its credential, has a credential that does not check. */
+  const BAD_CODE = { commandId: "walk", code: "walk.not-a-code" };
+
+  function refusal(answer: Answer): { readonly status: number; readonly error: unknown } {
+    const body = answer.body;
+    if (typeof body !== "object" || body === null || !("error" in body)) {
+      throw new Error(`Expected a refusal, got ${answer.status} ${JSON.stringify(body)}`);
+    }
+    return { status: answer.status, error: body.error };
+  }
+
+  /** Runs `ask` and checks it stored nothing: no event and no outcome. */
+  async function storingNothing(ask: () => Promise<Answer>): Promise<Answer> {
+    const [log, outcomes] = [await world.log(), await world.outcomeIds()];
+    const answer = await ask();
+    expect(await world.log()).toEqual(log);
+    expect(await world.outcomeIds()).toEqual(outcomes);
+    return answer;
+  }
+
+  it("includes report-in as the one route whose credential is in its body", () => {
+    expect(routes.filter(([, route]) => route.caller === "credential_in_body").map(([name]) => name)).toEqual([
+      "report_in",
+    ]);
+  });
+
+  it.each(routes)("refuses %s with no token and no person the host identifies", async (name, route) => {
+    const answer = await storingNothing(() => world.post(name, BAD_CODE));
+
+    expect(refusal(answer)).toEqual(
+      route.caller === "credential_in_body"
+        ? { status: 401, error: { code: "enrolment_code_invalid" } }
+        : { status: 401, error: { code: "caller_unidentified" } },
+    );
+  });
+
+  it.each(routes)("refuses %s with a bearer token that does not check", async (name, route) => {
+    const answer = await storingNothing(() => world.post(name, BAD_CODE, { authorization: "Bearer walk.1.not-a-mac" }));
+
+    expect(refusal(answer)).toEqual(
+      route.caller === "credential_in_body"
+        ? { status: 401, error: { code: "enrolment_code_invalid" } }
+        : { status: 401, error: { code: "session_token_invalid" } },
+    );
+  });
+
+  it.each(routes)("refuses %s with a body that is not its input, saying where", async (name, route) => {
+    const answer = await storingNothing(() => world.post(name, [], credential[route.caller]));
+
+    expect(refusal(answer)).toEqual({ status: 400, error: { code: "request_invalid", path: [] } });
+  });
+
+  it.each(routes)("refuses %s with a body that is not JSON", async (name, route) => {
+    const { authorization, person } = credential[route.caller];
+    const headers = new Headers({ "content-type": "application/json" });
+    if (authorization !== undefined) headers.set("authorization", authorization);
+    if (person !== undefined) headers.set("authorization", personAuthorization(person));
+    const answer = await storingNothing(() =>
+      world.send(() => new Request(`${ORIGIN}/v1/${name}`, { method: "POST", headers, body: "{" })),
+    );
+
+    expect(refusal(answer)).toEqual({ status: 400, error: { code: "request_body_not_json" } });
+  });
+});
