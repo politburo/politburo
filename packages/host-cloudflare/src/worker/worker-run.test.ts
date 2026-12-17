@@ -38,10 +38,16 @@ function setting(value: string | undefined, name: string): string {
 
 const OWNER_TOKEN = setting(env.OWNER_TOKEN, "OWNER_TOKEN");
 const DEPLOYMENT_SECRET = setting(env.DEPLOYMENT_SECRET, "DEPLOYMENT_SECRET");
-const AS_OWNER = `Owner ${OWNER_TOKEN}`;
-const as = (token: string): string => `Bearer ${token}`;
 
-async function post(workspace: string, operation: string, body: unknown, authorization?: string): Promise<Answer> {
+/** Where a request goes and who sends it: the whole `Authorization` header, or none. */
+type Sender = { readonly workspace: string; readonly authorization?: string };
+
+const AS_OWNER = `Owner ${OWNER_TOKEN}`;
+
+/** Sends `body` to an operation of the sender's workspace, as JSON, with the sender's credential. */
+async function post(sender: Sender, request: { readonly operation: string; readonly body: unknown }): Promise<Answer> {
+  const { workspace, authorization } = sender;
+  const { operation, body } = request;
   const response = await exports.default.fetch(
     new Request(`${ORIGIN}/w/${workspace}/v1/${operation}`, {
       method: "POST",
@@ -119,18 +125,20 @@ afterEach(() => vi.restoreAllMocks());
 describe("one run through the Worker", () => {
   it("applies, enrols two sessions, delivers a directive, acks it, and stops a replaced session", async () => {
     const logged = (["log", "info", "warn", "error", "debug"] as const).map((method) => vi.spyOn(console, method));
-    const call = (operation: string, body: unknown, authorization?: string): Promise<Answer> =>
-      post(WORKSPACE, operation, body, authorization);
+    // A sender in the run's workspace: the owner, a session or listener by its token, or nobody.
+    const by =
+      (authorization?: string) =>
+      (operation: string, body: unknown): Promise<Answer> =>
+        post({ workspace: WORKSPACE, ...(authorization === undefined ? {} : { authorization }) }, { operation, body });
+    const owner = by(AS_OWNER);
+    const nobody = by();
+    const bearing = (token: string) => by(`Bearer ${token}`);
     const evict = (): Promise<void> => evictDurableObject(env.WORKSPACE.getByName(WORKSPACE));
 
     // The owner applies a topology.
     const applied = appliedTopologyAnswer.parse(
       resultOf(
-        await call(
-          "apply_topology",
-          { commandId: "apply", topology: "build", baseVersion: 0, document: TEAM },
-          AS_OWNER,
-        ),
+        await owner("apply_topology", { commandId: "apply", topology: "build", baseVersion: 0, document: TEAM }),
       ),
     );
     const positionOf = (key: string): string => {
@@ -144,10 +152,10 @@ describe("one run through the Worker", () => {
     // The owner issues two enrolment codes, and two sessions report in with them.
     const issue = async (position: string, commandId: string): Promise<string> =>
       issuedEnrolmentCodeAnswer.parse(
-        resultOf(await call("issue_enrolment_code", { commandId, topology: "build", position }, AS_OWNER)),
+        resultOf(await owner("issue_enrolment_code", { commandId, topology: "build", position })),
       ).code;
     const reportIn = async (code: string, commandId: string) =>
-      reportedInAnswer.parse(resultOf(await call("report_in", { commandId, code })));
+      reportedInAnswer.parse(resultOf(await nobody("report_in", { commandId, code })));
     const leadCode = await issue(leadPosition, "issue-lead");
     const workerCode = await issue(workerPosition, "issue-worker");
     const lead = await reportIn(leadCode, "report-lead");
@@ -162,26 +170,22 @@ describe("one run through the Worker", () => {
 
     // The worker's listener asks to wait and is answered at once, with nothing: the Worker holds no wait yet.
     const listen = { topology: "build", after: worker.mail.next, wait: RECEIVE_WAIT_MAX };
-    const empty = receivedAnswer.parse(resultOf(await call("receive", listen, as(worker.mailboxToken.text))));
+    const empty = receivedAnswer.parse(resultOf(await bearing(worker.mailboxToken.text)("receive", listen)));
     expect(empty.notices).toEqual([]);
 
     // The lead sends to the worker, and the listener's next receive finds it.
     const sent = sentAnswer.parse(
       resultOf(
-        await call(
-          "send",
-          {
-            commandId: "send",
-            topology: "build",
-            to: { kind: "position", position: workerPosition },
-            kind: "direct",
-            body: BODY,
-          },
-          as(lead.token),
-        ),
+        await bearing(lead.token)("send", {
+          commandId: "send",
+          topology: "build",
+          to: { kind: "position", position: workerPosition },
+          kind: "direct",
+          body: BODY,
+        }),
       ),
     );
-    const received = receivedAnswer.parse(resultOf(await call("receive", listen, as(worker.mailboxToken.text))));
+    const received = receivedAnswer.parse(resultOf(await bearing(worker.mailboxToken.text)("receive", listen)));
     expect(received.notices).toEqual([
       { delivery: sent.deliveries[0], message: sent.message, cursor: expect.any(Number) },
     ]);
@@ -190,14 +194,14 @@ describe("one run through the Worker", () => {
 
     // The worker fetches the message, acks its receipt and then its processing.
     expect(
-      fetchedAnswer.parse(resultOf(await call("fetch", { topology: "build", delivery }, as(worker.token)))),
+      fetchedAnswer.parse(resultOf(await bearing(worker.token)("fetch", { topology: "build", delivery }))),
     ).toMatchObject({
       kind: "direct",
       sender: { kind: "position", position: leadPosition, generation: 1 },
       body: BODY,
     });
     const ack = (operation: string, body: object) =>
-      call(operation, { topology: "build", delivery, ...body }, as(worker.token));
+      bearing(worker.token)(operation, { topology: "build", delivery, ...body });
     expect(ackedAnswer.parse(resultOf(await ack("ack_receipt", { commandId: "receipt" })))).toEqual({});
     expect(
       ackedAnswer.parse(resultOf(await ack("ack_processing", { commandId: "processing", outcome: "finished" }))),
@@ -208,13 +212,19 @@ describe("one run through the Worker", () => {
     expect([again.position, again.generation]).toEqual([leadPosition, 2]);
 
     // The first lead session's next call tells it to stop.
-    expect(await call("receive", { topology: "build", after: 0 }, as(lead.token))).toEqual({
+    expect(await bearing(lead.token)("receive", { topology: "build", after: 0 })).toEqual({
       status: 401,
       body: { error: { code: "session_replaced", stop: true } },
     });
 
-    // A session token of this workspace is refused in another.
-    expect(await post("run-elsewhere", "receive", { topology: "build", after: 0 }, as(worker.token))).toEqual({
+    // A session token of this workspace is refused in another, which the owner opened.
+    const elsewhere = "run-elsewhere";
+    await post({ workspace: elsewhere, authorization: AS_OWNER }, { operation: "no_such_operation", body: {} });
+    const refused = await post(
+      { workspace: elsewhere, authorization: `Bearer ${worker.token}` },
+      { operation: "receive", body: { topology: "build", after: 0 } },
+    );
+    expect(refused).toEqual({
       status: 401,
       body: { error: { code: "session_token_invalid" } },
     });
@@ -241,10 +251,13 @@ describe("one run through the Worker", () => {
     ]);
 
     // No part of the owner token, the deployment secret or the derived key is stored or logged.
-    const values = await everyValue(WORKSPACE);
-    const strings = values.filter((value) => typeof value === "string");
-    // The search can find what it looks for: the owner's person id and a position's id are stored.
+    // Bytes are read as UTF-8 text, so a secret kept in a BLOB column is found too.
+    const strings = (await everyValue(WORKSPACE)).flatMap((value) =>
+      typeof value === "string" ? [value] : value instanceof Uint8Array ? [new TextDecoder().decode(value)] : [],
+    );
+    // The search can find what it looks for: a position's id, the owner's person id and the body, kept as bytes.
     expect(strings.some((value) => value.includes(leadPosition))).toBe(true);
+    expect(strings.some((value) => value.includes(BODY))).toBe(true);
     expect(strings.some((value) => value.includes(setting(env.OWNER_PERSON_ID, "OWNER_PERSON_ID")))).toBe(true);
     const printed = JSON.stringify(logged.map((spy) => spy.mock.calls));
     for (const secret of [OWNER_TOKEN, DEPLOYMENT_SECRET, await credentialKeyOf(WORKSPACE)]) {

@@ -25,3 +25,15 @@ export function logFault(where: string, error: unknown): void {
       : { thrown: typeof error };
   console.error(`Politburo: a fault in ${where}`, JSON.stringify(detail));
 }
+
+/**
+ * The answer to a path that names no workspace's operation, and to a request
+ * from anyone but a person to a workspace never opened: 404 `route_unknown`,
+ * the code the core gives a path that names no operation.
+ */
+export function routeUnknown(): Response {
+  return new Response(JSON.stringify({ error: { code: "route_unknown" } }), {
+    status: 404,
+    headers: { "content-type": "application/json" },
+  });
+}

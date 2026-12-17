@@ -13,7 +13,7 @@ const config: ViteUserConfig = defineConfig({
       miniflare: {
         bindings: {
           OWNER_TOKEN: "test-owner-token-for-tests-only-0001",
-          OWNER_PERSON_ID: "owner",
+          OWNER_PERSON_ID: "test-owner-person-7f3",
           DEPLOYMENT_SECRET: "test-deployment-secret-for-tests-only",
         },
       },

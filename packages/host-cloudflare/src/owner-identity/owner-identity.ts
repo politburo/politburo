@@ -22,7 +22,8 @@ const NOBODY: Caller = { kind: "none" };
  * nothing about how much of a guess was right, nor about the token's length.
  *
  * An owner token is set but cannot be used when it is shorter than
- * {@link OWNER_TOKEN_MIN_BYTES}, or when the owner's person id is absent or
+ * {@link OWNER_TOKEN_MIN_BYTES} or holds whitespace, which no header's token
+ * can, or when the owner's person id is absent or
  * not one the core accepts: a request presenting an owner credential then
  * throws, as a fault in the deployment's set-up.
  */
@@ -42,6 +43,11 @@ export class OwnerIdentity implements Identity {
     const personId = this.#personId;
     if (new TextEncoder().encode(token.reveal()).length < OWNER_TOKEN_MIN_BYTES) {
       throw new Error(`OWNER_TOKEN is shorter than ${OWNER_TOKEN_MIN_BYTES} bytes: the owner cannot be identified`);
+    }
+    // A header's token holds no whitespace, so such a token, a pasted newline
+    // say, would never match: a fault to report, not nobody to answer.
+    if (/\s/.test(token.reveal())) {
+      throw new Error("OWNER_TOKEN holds whitespace, which no presented token can: the owner cannot be identified");
     }
     if (personId === undefined || !isPersonId(personId)) {
       throw new Error("OWNER_PERSON_ID is absent or not a person's id: the owner cannot be identified");

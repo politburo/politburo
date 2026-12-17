@@ -18,7 +18,8 @@ import type { Instant } from "../time/time.ts";
  * a call that finds nothing due does nothing.
  *
  * The time asked for is the host's own state, kept as durably as storage (a
- * Durable Object's alarm survives hibernation). Nothing comes back to the
+ * Durable Object keeps it in its own storage, which survives hibernation).
+ * Nothing comes back to the
  * core from asking, so the core learns nothing between calls but what it
  * committed to storage.
  */

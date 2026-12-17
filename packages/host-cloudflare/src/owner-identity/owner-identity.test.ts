@@ -106,6 +106,14 @@ describe("an owner token the deployment cannot use", () => {
     expect(await identity.identify(requestWith())).toEqual(NOBODY);
   });
 
+  it("is a fault when it holds whitespace, such as a newline left by pasting it, which no presented token can", async () => {
+    const asked = [`${TOKEN}\n`, `${TOKEN.slice(0, 10)} ${TOKEN.slice(10)}`].map((token) =>
+      ownerIdentity(token).identify(requestWith(`Owner ${TOKEN}`)),
+    );
+
+    for (const identified of asked) await expect(identified).rejects.toThrow("OWNER_TOKEN holds whitespace");
+  });
+
   it("is a fault when the owner's person id is absent or not one the core accepts", async () => {
     const asked = [undefined, "", "a".repeat(PERSON_ID_MAX_LENGTH + 1)].map((personId) =>
       ownerIdentity(TOKEN, personId).identify(requestWith(`Owner ${TOKEN}`)),

@@ -10,8 +10,20 @@ import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 
 const ORIGIN = "https://politburo.invalid";
 const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
+const ROUTE_UNKNOWN = { status: 404, body: { error: { code: "route_unknown" } } };
 
 type Answer = { readonly status: number; readonly body: unknown };
+
+/** A request's credential: the whole `Authorization` header, or none. */
+type Credential = { readonly authorization?: string };
+
+function ownerToken(): string {
+  if (env.OWNER_TOKEN === undefined) throw new Error("The test configuration sets OWNER_TOKEN");
+  return env.OWNER_TOKEN;
+}
+
+const AS_OWNER: Credential = { authorization: `Owner ${ownerToken()}` };
+const NO_CREDENTIAL: Credential = {};
 
 function resultOf(answer: Answer): unknown {
   const body = answer.body;
@@ -21,17 +33,13 @@ function resultOf(answer: Answer): unknown {
   return body.result;
 }
 
-function ownerToken(): string {
-  if (env.OWNER_TOKEN === undefined) throw new Error("The test configuration sets OWNER_TOKEN");
-  return env.OWNER_TOKEN;
-}
-
 async function send(path: string, init: RequestInit = {}): Promise<Answer> {
   const response = await exports.default.fetch(new Request(`${ORIGIN}${path}`, init));
   return { status: response.status, body: await response.json() };
 }
 
-function post(path: string, body: unknown, authorization?: string): Promise<Answer> {
+function post(path: string, request: Credential & { readonly body: unknown }): Promise<Answer> {
+  const { authorization, body } = request;
   return send(path, {
     method: "POST",
     headers: { "content-type": "application/json", ...(authorization === undefined ? {} : { authorization }) },
@@ -39,15 +47,19 @@ function post(path: string, body: unknown, authorization?: string): Promise<Answ
   });
 }
 
-function asOwner(): string {
-  return `Owner ${ownerToken()}`;
+function apply(workspace: string, credential: Credential): Promise<Answer> {
+  return post(`/w/${workspace}/v1/apply_topology`, {
+    ...credential,
+    body: { commandId: "apply", topology: "build", baseVersion: 0, document: TEAM },
+  });
 }
 
-function apply(workspace: string, authorization: string | undefined): Promise<Answer> {
-  return post(
-    `/w/${workspace}/v1/apply_topology`,
-    { commandId: "apply", topology: "build", baseVersion: 0, document: TEAM },
-    authorization,
+// The tables the workspace's database holds, the platform's own aside.
+function tablesOf(workspace: string): Promise<readonly unknown[]> {
+  return runInDurableObject(env.WORKSPACE.getByName(workspace), (instance: WorkspaceObject) =>
+    instance.storage.transaction((tx) =>
+      tx.query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'", []),
+    ),
   );
 }
 
@@ -55,7 +67,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("the Worker's routing", () => {
   it("passes /w/<workspace>/v1/<operation> to the workspace, whose core answers", async () => {
-    const answer = await apply("routing-alpha", asOwner());
+    const answer = await apply("routing-alpha", AS_OWNER);
 
     expect(answer.status).toBe(200);
     expect(answer.body).toMatchObject({ result: { topology: "build", version: 1 } });
@@ -63,12 +75,12 @@ describe("the Worker's routing", () => {
 
   it("passes the core what follows /v1/, so the core judges the operation and the method", async () => {
     const [unknown, wrongMethod] = await Promise.all([
-      post("/w/routing-beta/v1/no_such_operation", {}),
-      send("/w/routing-beta/v1/apply_topology", { method: "GET" }),
+      post("/w/routing-beta/v1/no_such_operation", { ...AS_OWNER, body: {} }),
+      send("/w/routing-beta/v1/apply_topology", { method: "GET", headers: { authorization: `Owner ${ownerToken()}` } }),
     ]);
 
     expect([unknown, wrongMethod]).toEqual([
-      { status: 404, body: { error: { code: "route_unknown" } } },
+      ROUTE_UNKNOWN,
       { status: 405, body: { error: { code: "method_not_allowed" } } },
     ]);
   });
@@ -84,35 +96,65 @@ describe("the Worker's routing", () => {
       "/w/routing-gamma/extra/v1/apply_topology",
     ];
 
-    const answers = await Promise.all(paths.map((path) => post(path, {})));
+    const answers = await Promise.all(paths.map((path) => post(path, { ...AS_OWNER, body: {} })));
 
-    expect(answers).toEqual(paths.map(() => ({ status: 404, body: { error: { code: "route_unknown" } } })));
+    expect(answers).toEqual(paths.map(() => ROUTE_UNKNOWN));
+    expect(await tablesOf("routing-gamma")).toEqual([]);
   });
 
   it("answers 404 for a workspace outside the id syntax", async () => {
     const workspaces = ["", "-leading-dash", "a.b", "a%2Fb", "a%20b", "é", "a".repeat(65)];
 
-    const answers = await Promise.all(workspaces.map((workspace) => apply(workspace, asOwner())));
+    const answers = await Promise.all(workspaces.map((workspace) => apply(workspace, AS_OWNER)));
 
-    expect(answers).toEqual(workspaces.map(() => ({ status: 404, body: { error: { code: "route_unknown" } } })));
+    expect(answers).toEqual(workspaces.map(() => ROUTE_UNKNOWN));
   });
 
   it("routes a workspace whose id is 64 characters, the longest the syntax allows", async () => {
-    expect((await apply("w".repeat(64), asOwner())).status).toBe(200);
+    expect((await apply("w".repeat(64), AS_OWNER)).status).toBe(200);
+  });
+});
+
+describe("a workspace never opened", () => {
+  it("is 404 to anyone but the owner, and is left with no table", async () => {
+    const workspace = "unopened-alpha";
+
+    const answers = [
+      await apply(workspace, NO_CREDENTIAL),
+      await apply(workspace, { authorization: `Owner ${ownerToken().slice(0, -1)}x` }),
+      await apply(workspace, { authorization: "Bearer not-a-session-token" }),
+      await post(`/w/${workspace}/v1/report_in`, { body: { commandId: "report", code: "code.00" } }),
+      await send(`/w/${workspace}/v1/receive`, { method: "GET" }),
+    ];
+
+    expect(answers).toEqual(answers.map(() => ROUTE_UNKNOWN));
+    expect(await tablesOf(workspace)).toEqual([]);
+  });
+
+  it("is opened by the owner's first request, whatever its answer", async () => {
+    const workspace = "unopened-beta";
+
+    const refused = await post(`/w/${workspace}/v1/no_such_operation`, { ...AS_OWNER, body: {} });
+
+    expect(refused).toEqual(ROUTE_UNKNOWN);
+    expect(await tablesOf(workspace)).not.toEqual([]);
+    expect(await apply(workspace, NO_CREDENTIAL)).toEqual({
+      status: 401,
+      body: { error: { code: "caller_unidentified" } },
+    });
   });
 });
 
 describe("workspaces", () => {
   it("share nothing: what is applied in one is unknown in the other", async () => {
-    const applied = await apply("apart-alpha", asOwner());
+    const applied = await apply("apart-alpha", AS_OWNER);
     const position = appliedTopologyAnswer.parse(resultOf(applied)).positions[0]?.id;
 
-    const issued = await post(
-      "/w/apart-beta/v1/issue_enrolment_code",
-      { commandId: "issue", topology: "build", position },
-      asOwner(),
-    );
-    const appliedAgain = await apply("apart-beta", asOwner());
+    const issued = await post("/w/apart-beta/v1/issue_enrolment_code", {
+      ...AS_OWNER,
+      body: { commandId: "issue", topology: "build", position },
+    });
+    const appliedAgain = await apply("apart-beta", AS_OWNER);
 
     expect(issued).toEqual({ status: 403, body: { error: { code: "enrolment_code_not_owner" } } });
     expect(appliedAgain.status).toBe(200);
@@ -122,14 +164,17 @@ describe("workspaces", () => {
 
 describe("the owner", () => {
   it("is the caller presenting the deployment's owner token, and applies a topology", async () => {
-    expect((await apply("owner-alpha", asOwner())).status).toBe(200);
+    expect((await apply("owner-alpha", AS_OWNER)).status).toBe(200);
   });
 
   it("is nobody for a wrong token, the token as a bearer token, or no credential", async () => {
+    const workspace = "owner-beta";
+    await post(`/w/${workspace}/v1/no_such_operation`, { ...AS_OWNER, body: {} });
+
     const answers = [
-      await apply("owner-beta", `Owner ${ownerToken().slice(0, -1)}x`),
-      await apply("owner-beta", `Bearer ${ownerToken()}`),
-      await apply("owner-beta", undefined),
+      await apply(workspace, { authorization: `Owner ${ownerToken().slice(0, -1)}x` }),
+      await apply(workspace, { authorization: `Bearer ${ownerToken()}` }),
+      await apply(workspace, NO_CREDENTIAL),
     ];
 
     expect(answers).toEqual([
@@ -143,18 +188,17 @@ describe("the owner", () => {
 describe("a fault", () => {
   it("is answered 500 with a fixed body, and logged with no secret", async () => {
     const workspace = "fault-alpha";
-    await apply(workspace, asOwner());
+    await apply(workspace, AS_OWNER);
     // Corrupt storage: the table of command outcomes is gone, so the next command throws in the core.
     await runInDurableObject(env.WORKSPACE.getByName(workspace), (instance: WorkspaceObject) =>
       instance.storage.transaction((tx) => tx.exec("DROP TABLE command_outcomes", [])),
     );
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    const answer = await post(
-      `/w/${workspace}/v1/apply_topology`,
-      { commandId: "again", topology: "build", baseVersion: 1, document: TEAM },
-      `Owner ${ownerToken()}`,
-    );
+    const answer = await post(`/w/${workspace}/v1/apply_topology`, {
+      ...AS_OWNER,
+      body: { commandId: "again", topology: "build", baseVersion: 1, document: TEAM },
+    });
 
     expect(answer).toEqual({ status: 500, body: { error: { code: "fault" } } });
     expect(logged).toHaveBeenCalledTimes(1);
@@ -166,18 +210,22 @@ describe("a fault", () => {
     }
   });
 
-  it("is what the object makes of a workspace outside the id syntax, which only a call that bypasses the Worker can send", async () => {
+  it("is what the object makes of a name outside the id syntax, or of no name, which only a call bypassing the Worker gives", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const request = (): Request => new Request(`${ORIGIN}/v1/apply_topology`, { method: "POST" });
 
-    const response = await env.WORKSPACE.getByName("fault-beta").serve(
-      "a.b",
-      new Request(`${ORIGIN}/v1/apply_topology`, { method: "POST" }),
+    const responses = [
+      await env.WORKSPACE.getByName("a.b").serve(request()),
+      await env.WORKSPACE.get(env.WORKSPACE.newUniqueId()).serve(request()),
+    ];
+
+    const answers = await Promise.all(
+      responses.map(async (response) => ({ status: response.status, body: await response.json() })),
     );
-
-    expect({ status: response.status, body: await response.json() }).toEqual({
-      status: 500,
-      body: { error: { code: "fault" } },
-    });
-    expect(logged).toHaveBeenCalledTimes(1);
+    expect(answers).toEqual([
+      { status: 500, body: { error: { code: "fault" } } },
+      { status: 500, body: { error: { code: "fault" } } },
+    ]);
+    expect(logged).toHaveBeenCalledTimes(2);
   });
 });

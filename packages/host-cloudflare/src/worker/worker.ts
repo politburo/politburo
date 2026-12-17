@@ -1,4 +1,4 @@
-import { faultResponse, logFault } from "../fault/fault.ts";
+import { faultResponse, logFault, routeUnknown } from "../host-answer/host-answer.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 
 // The workspace, then the core's own path, which starts at /v1/. What follows
@@ -20,20 +20,13 @@ export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Res
     const url = new URL(request.url);
     const routed = PATH.exec(url.pathname)?.groups;
     const workspace = routed?.workspace === undefined ? undefined : workspaceId(routed.workspace);
-    if (routed?.core === undefined || workspace === undefined || !workspace.ok) return notFound();
+    if (routed?.core === undefined || workspace === undefined || !workspace.ok) return routeUnknown();
     url.pathname = routed.core;
     try {
-      return await env.WORKSPACE.getByName(workspace.value).serve(workspace.value, new Request(url, request));
+      return await env.WORKSPACE.getByName(workspace.value).serve(new Request(url, request));
     } catch (error) {
       logFault("the Worker", error);
       return faultResponse();
     }
   },
 };
-
-function notFound(): Response {
-  return new Response(JSON.stringify({ error: { code: "route_unknown" } }), {
-    status: 404,
-    headers: { "content-type": "application/json" },
-  });
-}
