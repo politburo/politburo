@@ -1,4 +1,5 @@
-import { faultResponse, logFault, routeUnknown } from "../host-answer/host-answer.ts";
+import { routeUnknown } from "../host-answer/host-answer.ts";
+import { callObject } from "../object-call/object-call.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 
 // The workspace, then the core's own path, which starts at /v1/. What follows
@@ -16,10 +17,11 @@ const PATH = /^\/w\/(?<workspace>[^/]+)(?<core>\/v1\/.*)$/;
  * default from the compatibility date 2026-11-17), passes to the object with
  * the request and ends a held receive. RPC cannot carry an `AbortSignal`.
  *
- * The object answers every request it is given, a fault included. The Worker
- * answers 500 itself only when the object cannot be reached or throws on the
- * way, which the platform reports as a throw from the stub: an object that
- * restarts while it holds a receive is one.
+ * The object answers every request it is given, a fault included. A throw
+ * from the stub is the platform's: one it marks as safe to retry, such as an
+ * object reset while it holds a receive, is asked once more through a new
+ * stub and is 503 `host_unavailable` if cut off again; any other is answered
+ * 500 here (see `callObject`).
  */
 export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Response> } = {
   async fetch(request, env) {
@@ -28,11 +30,6 @@ export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Res
     const workspace = routed?.workspace === undefined ? undefined : workspaceId(routed.workspace);
     if (routed?.core === undefined || workspace === undefined || !workspace.ok) return routeUnknown();
     url.pathname = routed.core;
-    try {
-      return await env.WORKSPACE.getByName(workspace.value).fetch(new Request(url, request));
-    } catch (error) {
-      logFault("the Worker", error);
-      return faultResponse();
-    }
+    return callObject({ request, url, stub: () => env.WORKSPACE.getByName(workspace.value) });
   },
 };

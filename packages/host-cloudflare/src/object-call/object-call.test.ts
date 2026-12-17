@@ -1,0 +1,241 @@
+import { REQUEST_BODY_MAX_BYTES } from "@politburo/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterThrow, callObject, type ObjectStub } from "./object-call.ts";
+
+// The Worker's call to a workspace's object, with stubs of the test's own: the
+// platform's marks on a thrown error cannot be made by the local runtime, whose
+// reset of an object throws an error without them, so each test here throws
+// what the platform documents. A reset of a real object through this call is
+// tested with the held receive, in receive-hold/held-receive.test.ts.
+
+const ORIGIN = "https://politburo.invalid";
+const RESET = "Durable Object reset because its code was updated.";
+
+/** An error as a stub throws it, with the marks given. */
+function thrown(marks: Readonly<Record<string, unknown>>, message = RESET): Error {
+  return Object.assign(new Error(message), marks);
+}
+
+type Seen = { readonly url: string; readonly method: string; readonly headers: unknown; readonly body: Uint8Array };
+
+/**
+ * Stubs that answer in turn: each try makes a new stub, which throws the
+ * error given for its try or answers 200. Each request a stub is sent is kept.
+ */
+function stubs(throws: readonly unknown[]) {
+  const seen: Seen[] = [];
+  const signals: AbortSignal[] = [];
+  let made = 0;
+  return {
+    seen,
+    signals,
+    made: (): number => made,
+    stub: (): ObjectStub => {
+      made += 1;
+      const thrownHere = made <= throws.length ? { error: throws[made - 1] } : undefined;
+      return {
+        fetch: async (request) => {
+          signals.push(request.signal);
+          seen.push({
+            url: request.url,
+            method: request.method,
+            headers: Object.fromEntries(request.headers),
+            body: new Uint8Array(await request.arrayBuffer()),
+          });
+          if (thrownHere !== undefined) throw thrownHere.error;
+          return Response.json({ result: { answered: made } });
+        },
+      };
+    },
+  };
+}
+
+function receiveRequest(init: { readonly body?: BodyInit; readonly signal?: AbortSignal } = {}): Request {
+  return new Request(`${ORIGIN}/w/reset-alpha/v1/receive`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer not-a-real-token" },
+    body: init.body ?? JSON.stringify({ topology: "build", after: 3, wait: 50_000 }),
+    ...(init.signal === undefined ? {} : { signal: init.signal }),
+  });
+}
+
+const URL_TO_OBJECT = new URL(`${ORIGIN}/v1/receive`);
+
+async function answerOf(response: Response) {
+  return { status: response.status, retryAfter: response.headers.get("retry-after"), body: await response.json() };
+}
+
+function spies() {
+  return {
+    notices: vi.spyOn(console, "info").mockImplementation(() => {}),
+    faults: vi.spyOn(console, "error").mockImplementation(() => {}),
+  };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("what follows a stub's throw", () => {
+  it("is to ask again for an error the platform marks retryable", () => {
+    expect(afterThrow(thrown({ retryable: true }))).toBe("ask_again");
+    expect(afterThrow(thrown({ retryable: true, overloaded: false, remote: true }))).toBe("ask_again");
+  });
+
+  it("is to answer for an overload, even one marked retryable", () => {
+    expect(afterThrow(thrown({ retryable: true, overloaded: true }))).toBe("answer");
+    expect(afterThrow(thrown({ overloaded: true }))).toBe("answer");
+  });
+
+  it("is to answer for an error with no mark, whatever its message says", () => {
+    expect(afterThrow(new Error(RESET))).toBe("answer");
+    expect(afterThrow(thrown({ remote: true }))).toBe("answer");
+    expect(afterThrow(thrown({ retryable: false }))).toBe("answer");
+  });
+
+  it("is to answer for a mark that is not the value true, or a thrown value that is not an object", () => {
+    expect(afterThrow(thrown({ retryable: "true" }))).toBe("answer");
+    expect(afterThrow(thrown({ retryable: 1 }))).toBe("answer");
+    expect(afterThrow({ retryable: true })).toBe("ask_again");
+    expect(afterThrow("retryable")).toBe("answer");
+    expect(afterThrow(null)).toBe("answer");
+    expect(afterThrow(undefined)).toBe("answer");
+  });
+});
+
+describe("the Worker's call to the object", () => {
+  it("asks a new stub once more after a retryable throw, sends the request whole again, and returns that answer", async () => {
+    const { notices, faults } = spies();
+    const tries = stubs([thrown({ retryable: true })]);
+    const body = JSON.stringify({ topology: "build", after: 3, wait: 50_000 });
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest({ body }), url: URL_TO_OBJECT, stub: tries.stub }),
+    );
+
+    expect(answer).toEqual({ status: 200, retryAfter: null, body: { result: { answered: 2 } } });
+    expect(tries.made()).toBe(2);
+    const expected: Seen = {
+      url: URL_TO_OBJECT.href,
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer not-a-real-token" },
+      body: new TextEncoder().encode(body),
+    };
+    expect(tries.seen).toEqual([expected, expected]);
+    expect(notices).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(notices.mock.calls)).toContain("receive");
+    expect(JSON.stringify(notices.mock.calls)).toContain(RESET);
+    expect(JSON.stringify(notices.mock.calls)).not.toContain("not-a-real-token");
+    expect(faults).not.toHaveBeenCalled();
+  });
+
+  it("asks once only when nothing throws", async () => {
+    const { notices } = spies();
+    const tries = stubs([]);
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub }),
+    );
+
+    expect(answer.body).toEqual({ result: { answered: 1 } });
+    expect(tries.made()).toBe(1);
+    expect(notices).not.toHaveBeenCalled();
+  });
+
+  it("sends a body past the core's bound again as the core's bound and one byte, which the core refuses", async () => {
+    spies();
+    const tries = stubs([thrown({ retryable: true })]);
+
+    await callObject({
+      request: receiveRequest({ body: new Uint8Array(REQUEST_BODY_MAX_BYTES + 100).fill(0x20) }),
+      url: URL_TO_OBJECT,
+      stub: tries.stub,
+    });
+
+    expect(tries.seen.map(({ body }) => body.byteLength)).toEqual([
+      REQUEST_BODY_MAX_BYTES + 1,
+      REQUEST_BODY_MAX_BYTES + 1,
+    ]);
+  });
+
+  it("passes the caller's signal to both tries, so a caller going away reaches the object either time", async () => {
+    spies();
+    const going = new AbortController();
+    const tries = stubs([thrown({ retryable: true })]);
+
+    await callObject({ request: receiveRequest({ signal: going.signal }), url: URL_TO_OBJECT, stub: tries.stub });
+    going.abort();
+
+    expect(tries.signals.map((signal) => signal.aborted)).toEqual([true, true]);
+  });
+
+  it("answers 503 host_unavailable with Retry-After, no stop, when the second try is cut off too, logged as notices", async () => {
+    const { notices, faults } = spies();
+    const tries = stubs([thrown({ retryable: true }), thrown({ retryable: true })]);
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub }),
+    );
+
+    expect(answer).toEqual({ status: 503, retryAfter: "1", body: { error: { code: "host_unavailable" } } });
+    expect(tries.made()).toBe(2);
+    expect(notices).toHaveBeenCalledTimes(2);
+    expect(faults).not.toHaveBeenCalled();
+  });
+
+  it("does not ask again after an overload, and answers it as a fault", async () => {
+    const { notices, faults } = spies();
+    const tries = stubs([thrown({ retryable: true, overloaded: true }, "Durable Object is overloaded.")]);
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub }),
+    );
+
+    expect(answer).toEqual({ status: 500, retryAfter: null, body: { error: { code: "fault" } } });
+    expect(tries.made()).toBe(1);
+    expect(notices).not.toHaveBeenCalled();
+    expect(faults).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(faults.mock.calls)).toContain("a fault in the Worker");
+    expect(JSON.stringify(faults.mock.calls)).toContain('\\"overloaded\\":true');
+  });
+
+  it("does not ask again after a throw with no mark, and answers it as a fault", async () => {
+    const { notices, faults } = spies();
+    const tries = stubs([new Error(RESET)]);
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub }),
+    );
+
+    expect(answer).toEqual({ status: 500, retryAfter: null, body: { error: { code: "fault" } } });
+    expect(tries.made()).toBe(1);
+    expect(notices).not.toHaveBeenCalled();
+    expect(faults).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a fault when the second try throws without the mark", async () => {
+    const { notices, faults } = spies();
+    const tries = stubs([thrown({ retryable: true }), thrown({ retryable: true, overloaded: true })]);
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub }),
+    );
+
+    expect(answer).toEqual({ status: 500, retryAfter: null, body: { error: { code: "fault" } } });
+    expect(tries.made()).toBe(2);
+    expect(notices).toHaveBeenCalledTimes(1);
+    expect(faults).toHaveBeenCalledTimes(1);
+  });
+
+  it("names no operation in its notice for a path that is not one an operation could have", async () => {
+    const { notices } = spies();
+    const tries = stubs([thrown({ retryable: true })]);
+
+    await callObject({
+      request: receiveRequest(),
+      url: new URL(`${ORIGIN}/v1/Not-An-Operation-SECRETISH`),
+      stub: tries.stub,
+    });
+
+    expect(JSON.stringify(notices.mock.calls)).not.toContain("SECRETISH");
+    expect(JSON.stringify(notices.mock.calls)).toContain("a request to no operation");
+  });
+});

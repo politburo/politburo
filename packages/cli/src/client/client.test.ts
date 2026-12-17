@@ -145,6 +145,17 @@ describe("the client", () => {
     });
   });
 
+  it("gives a fault for the host's 503 host_unavailable, with a sentence that says it is passing", async () => {
+    intercept = () => answerWith(503, JSON.stringify({ error: { code: "host_unavailable" } }));
+
+    expect(await apply("c-1")).toEqual({
+      kind: "fault",
+      status: 503,
+      reason:
+        "the server answered 503 host_unavailable, which the server gives while it restarts; asking again shortly is expected to work",
+    });
+  });
+
   it("gives a fault for an answer the schemas do not read", async () => {
     const cases: readonly [Interception, string][] = [
       [
@@ -282,6 +293,20 @@ describe("retrying", () => {
     expect(waits).toEqual(RETRY_WAITS);
     expect(server.seen).toHaveLength(3);
     expect(new Set(server.seen.map((seen) => seen.body)).size).toBe(1);
+  });
+
+  it("calls again after the host's 503 host_unavailable, as after any fault of 500 or more", async () => {
+    intercept = (_seen, count) =>
+      count < 3
+        ? answerWith(503, JSON.stringify({ error: { code: "host_unavailable" } }))
+        : answerWith(200, JSON.stringify({ result: { topology: "build", version: 1, positions: [] } }));
+    const waits: number[] = [];
+
+    const result = await retried(waits);
+
+    expect(result.kind).toBe("ok");
+    expect(waits).toEqual(RETRY_WAITS);
+    expect(server.seen).toHaveLength(3);
   });
 
   it("stops at the first answer after a failure", async () => {

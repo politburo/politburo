@@ -48,6 +48,13 @@ const refusal = z.strictObject({
 });
 const answered = z.strictObject({ result: z.unknown() });
 
+// The host's own code for a call the platform cut off twice, as a restart of
+// the workspace's object does: a fault like any of 500 or more, retried and
+// waited out as one, with a sentence that says it is passing. It is no
+// refusal, so the tables of refusals do not hold it.
+const HOST_UNAVAILABLE = "host_unavailable";
+const HOST_UNAVAILABLE_SENTENCE = "which the server gives while it restarts; asking again shortly is expected to work";
+
 /** POSTs one call, as JSON, to `{base}/w/{workspace}/v1/{operation}`, and reads its answer. */
 export async function call<T>(request: {
   readonly server: Server;
@@ -102,9 +109,16 @@ export async function call<T>(request: {
     return { kind: "fault", status, reason: `the server answered ${status} with no error this command reads` };
   }
   const { code, stop, ...fields } = refused.data.error;
-  if (status >= 500) return { kind: "fault", status, reason: `the server answered ${status} ${code}` };
+  if (status >= 500) return { kind: "fault", status, reason: faultReason(status, code) };
   if (stop === true) return { kind: "stop", code };
   return { kind: "refused", status, code, fields };
+}
+
+// A server's failure in words: its status and code, and for the host's
+// `host_unavailable`, that it is passing.
+function faultReason(status: number, code: string): string {
+  const passing = code === HOST_UNAVAILABLE ? `, ${HOST_UNAVAILABLE_SENTENCE}` : "";
+  return `the server answered ${status} ${code}${passing}`;
 }
 
 // What went wrong on the way, from the error's name or its cause's code:

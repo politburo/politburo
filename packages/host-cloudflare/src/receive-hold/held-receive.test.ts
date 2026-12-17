@@ -14,6 +14,7 @@ import {
   sentAnswer,
 } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { callObject, type ObjectStub } from "../object-call/object-call.ts";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 import { HOLDS_MAX, HOLDS_PER_POSITION_MAX, holdLimit } from "./receive-hold.ts";
 
@@ -141,6 +142,40 @@ async function world(workspace: string) {
     worker,
     workerPosition,
     reportIn,
+    /**
+     * The worker's listener asks for its mail through the Worker's call to the
+     * object, with stubs that give a throw the marks given, as the deployed
+     * platform marks the error of an object reset. The local runtime's reset
+     * throws with no mark, so the test adds it.
+     */
+    listenMarked: async (marks: Readonly<Record<string, boolean>>) => {
+      let made = 0;
+      const stub = (): ObjectStub => {
+        made += 1;
+        const real = stubOf(workspace);
+        return {
+          fetch: (request) =>
+            real.fetch(request).catch((error: unknown) => {
+              throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), marks);
+            }),
+        };
+      };
+      const response = await callObject({
+        request: new Request(`${ORIGIN}/w/${workspace}/v1/receive`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${worker.mailboxToken.text}` },
+          body: JSON.stringify({ topology: "build", after: worker.mail.next, wait: RECEIVE_WAIT_MAX }),
+        }),
+        url: new URL(`${ORIGIN}/v1/receive`),
+        stub,
+      });
+      return {
+        stubs: made,
+        status: response.status,
+        retryAfter: response.headers.get("retry-after"),
+        body: await response.json(),
+      };
+    },
     /** The worker's listener asks for its mail after the cursor, waiting as long as `wait` says. */
     listen: (request: { readonly wait: number; readonly signal?: AbortSignal; readonly after?: number }) =>
       post(workspace, {
@@ -288,6 +323,10 @@ describe("a waiting receive through the Worker", () => {
     expect(types).not.toContain("DeliveryHandedOver");
   }, 20_000);
 
+  // The local runtime's reset (`state.abort`) throws with no `retryable` mark,
+  // so through the Worker it is a throw the Worker does not ask again: should
+  // a later runtime mark it, this test fails, and the tests below, which add
+  // the mark as the deployed platform does, become the Worker's own.
   it("loses only the hold when its object restarts: the next receive from the same cursor returns the mail", async () => {
     const workspace = "held-eta";
     const { listen, send } = await world(workspace);
@@ -306,6 +345,84 @@ describe("a waiting receive through the Worker", () => {
 
     expect(received.notices.map(({ message }) => message)).toEqual([sent.message]);
     expect(JSON.stringify(logged.mock.calls)).toContain("a fault in the Worker");
+  }, 20_000);
+});
+
+/** Resets the workspace's object, as the platform does when a deploy's new code reaches it: its calls in flight throw. */
+async function reset(workspace: string): Promise<void> {
+  await expect(
+    runInDurableObject(stubOf(workspace), (_instance: WorkspaceObject, state) => state.abort("reset")),
+  ).rejects.toThrow("reset");
+}
+
+describe("a held receive cut off by a reset the platform marks retryable", () => {
+  it("is asked again of the new instance, which holds it until the mail comes", async () => {
+    const workspace = "reset-alpha";
+    const { listenMarked, send } = await world(workspace);
+    const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+    const faults = vi.spyOn(console, "error").mockImplementation(() => {});
+    const started = performance.now();
+    const listening = listenMarked({ retryable: true });
+    await held(workspace, 1);
+
+    await reset(workspace);
+    await held(workspace, 1);
+    const sent = await send();
+
+    const answer = await listening;
+    expect(answer.status).toBe(200);
+    expect(answer.stubs).toBe(2);
+    expect(receivedAnswer.parse(resultOf(answer)).notices.map(({ message }) => message)).toEqual([sent.message]);
+    // Answered by the notice to the second hold, not at its limit.
+    expect(performance.now() - started).toBeLessThan(TEST_LIMIT);
+    expect(notices).toHaveBeenCalledTimes(1);
+    expect(faults).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it("is answered 503 host_unavailable when the second try is cut off too", async () => {
+    const workspace = "reset-beta";
+    const { listenMarked, listen, send } = await world(workspace);
+    const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+    const faults = vi.spyOn(console, "error").mockImplementation(() => {});
+    const listening = listenMarked({ retryable: true });
+    await held(workspace, 1);
+
+    await reset(workspace);
+    await held(workspace, 1);
+    await reset(workspace);
+
+    expect(await listening).toEqual({
+      stubs: 2,
+      status: 503,
+      retryAfter: "1",
+      body: { error: { code: "host_unavailable" } },
+    });
+    expect(notices).toHaveBeenCalledTimes(2);
+    expect(faults).not.toHaveBeenCalled();
+    const sent = await send();
+    const received = receivedAnswer.parse(resultOf(await listen({ wait: RECEIVE_WAIT_MAX })));
+    expect(received.notices.map(({ message }) => message)).toEqual([sent.message]);
+  }, 20_000);
+
+  it("is not asked again when the platform marks it overloaded, and is answered as a fault", async () => {
+    const workspace = "reset-gamma";
+    const { listenMarked } = await world(workspace);
+    const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+    const faults = vi.spyOn(console, "error").mockImplementation(() => {});
+    const listening = listenMarked({ retryable: true, overloaded: true });
+    await held(workspace, 1);
+
+    await reset(workspace);
+
+    expect(await listening).toEqual({
+      stubs: 1,
+      status: 500,
+      retryAfter: null,
+      body: { error: { code: "fault" } },
+    });
+    expect(await holdsOf(workspace)).toBe(0);
+    expect(notices).not.toHaveBeenCalled();
+    expect(faults).toHaveBeenCalledTimes(1);
   }, 20_000);
 });
 
