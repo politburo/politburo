@@ -63,7 +63,10 @@ function shell(command: string, env: Readonly<Record<string, string>>): Promise<
       const exit = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
       resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
     });
-    // Claude Code gives a hook its input as JSON on standard input; the hooks never read it.
+    // Claude Code gives a hook its input as JSON on standard input; the hooks
+    // never read it, and a guard ends the shell before it could, so the write
+    // may meet a closed pipe (EPIPE), which is no failure of the hook.
+    child.stdin?.on("error", () => {});
     child.stdin?.end('{"hook_event_name":"PostToolUse"}');
   });
 }
