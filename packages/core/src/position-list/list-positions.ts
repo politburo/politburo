@@ -1,28 +1,47 @@
+import { buildCharter, type Charter } from "../charter/charter.ts";
+import { sameRoleInTeam } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import type { Caller } from "../identity/identity.ts";
 import { lastHeardFrom, presenceOf } from "../last-heard/last-heard.ts";
 import { load } from "../model/model.ts";
+import { Position } from "../position/position.ts";
+import type { SessionCaller } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
+import { Topology } from "../topology/topology.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
-import { POSITION_LIST_PAGE_MAX, readPositionList } from "./position-list.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
+import { POSITION_LIST_PAGE_MAX, type PositionListEntry, readPositionList } from "./position-list.ts";
 
-// Listing a topology's positions for an owner: the position list, joined at
-// read time with when each was last heard from, and whether each is present.
-// A read, not a command: it takes no command id, appends nothing and stores
-// no outcome.
+// Listing a topology's positions, for an owner or for a session of the
+// topology: the position list, joined at read time with when each was last
+// heard from, and whether each is present. An owner is given every position;
+// a session is given its own and those its charter says it may direct or
+// message, each saying which. A read, not a command: it takes no command id,
+// appends nothing and stores no outcome.
 
 /** List `topology`'s positions after the cursor `after`, 0 the first time, for `caller`. */
 export type ListPositions = {
   readonly topology: TopologyName;
-  readonly caller: Extract<Caller, { readonly kind: "person" }>;
+  readonly caller: Extract<Caller, { readonly kind: "person" }> | SessionCaller;
   readonly after: number;
 };
 
-/** One position as an owner sees it. */
+/**
+ * How a session may address a position it is given: `self` its own;
+ * `direct` one its charter says it may direct, a `direct` grant of its
+ * membership reaching the position's; `message` one it may message and not
+ * direct. A `direct` position may be sent a directive; whether it may also be
+ * informed is its charter's `message` list, since neither grant implies the
+ * other.
+ */
+export type Addressing = "self" | "direct" | "message";
+
+/** One position as an owner sees it, and as a session sees it with how it may address it. */
 export type ListedPosition = {
   readonly id: PositionId;
   readonly key: PositionKey;
@@ -34,9 +53,15 @@ export type ListedPosition = {
   readonly lastHeardAt?: Instant;
   /** Whether the current binding's session was heard from within the presence window of the call's time. */
   readonly present: boolean;
+  /** How the session that asked may address the position; absent for an owner, who may direct every one. */
+  readonly addressing?: Addressing;
 };
 
-/** One page of a topology's positions, the cursor to list from next, and whether more follow. */
+/**
+ * One page of a topology's positions, the cursor to list from next, and
+ * whether more follow. For a session, `more` says whether more positions it is
+ * given follow, not whether the topology holds more.
+ */
 export type PositionList = {
   readonly positions: readonly ListedPosition[];
   readonly next: number;
@@ -49,23 +74,62 @@ export type PositionListError =
    * applied, so it has no owner: one code for both, so a person learns
    * nothing of a topology they do not own, not even whether it exists.
    */
-  { readonly code: "position_list_not_owner" };
+  | { readonly code: "position_list_not_owner" }
+  /**
+   * The session's position is not a position of the topology the call
+   * names. Judged from the position alone, so a session learns nothing of
+   * another topology, not even whether it exists.
+   */
+  | { readonly code: "position_list_session_unknown" }
+  /** The generation the session token proved is no longer the position's current binding: a later session holds it. */
+  | { readonly code: "session_replaced" };
+
+/**
+ * How the session `viewer` holds, through its position and the charter of
+ * its membership, may address the position `entry`: its own, one it may
+ * direct, one it may only message, or `undefined` for one it is not given.
+ * The charter's lists come from the one reach rule the authority check uses,
+ * so a session is given exactly the positions it may send to. Pure.
+ */
+export function addressingOf(
+  viewer: { readonly position: PositionId; readonly charter: Charter },
+  entry: Pick<PositionListEntry, "position" | "team" | "role">,
+): Addressing | undefined {
+  if (entry.position === viewer.position) return "self";
+  const target = { team: entry.team, role: entry.role };
+  if (viewer.charter.mayDirect.some((each) => sameRoleInTeam(each, target))) return "direct";
+  if (viewer.charter.mayMessage.some((each) => sameRoleInTeam(each, target))) return "message";
+  return undefined;
+}
 
 /**
  * A page of `topology`'s positions, at most {@link POSITION_LIST_PAGE_MAX},
  * in the order their apply created them, each with its binding's generation,
  * when that binding's session was last heard from and whether it is present
- * at the call's time (see `presenceOf`). The caller is judged first, from the
- * topology's role bindings, as issuing a code judges its issuer: a person who
- * is not an owner is `position_list_not_owner` and learns nothing of the
- * positions.
+ * at the call's time (see `presenceOf`).
  *
- * The bindings, the list and every last contact are read in one transaction,
- * so the generation each contact is compared with is the binding's as it
- * stands in that same reading. Appends nothing and stores no outcome.
+ * The caller is judged first. A person, from the topology's role bindings,
+ * as issuing a code judges its issuer: one who is not an owner is
+ * `position_list_not_owner` and learns nothing of the positions, and an owner
+ * is given every position. A session, from its position: one of another
+ * topology is `position_list_session_unknown`, and one a later binding
+ * replaced since its token was checked is `session_replaced`. A session is
+ * given its own position and each its charter says it may direct or message
+ * (see {@link addressingOf}), each with how; the others are passed over, and
+ * the page holds the next positions it is given, so a session paging to the
+ * end is given each exactly once. `next` is the cursor of the last position
+ * given, or `after` when none is, and `more` says whether a position it is
+ * given follows.
+ *
+ * The caller's standing, the list and every last contact are read in one
+ * transaction, so the generation each contact is compared with is the
+ * binding's as it stands in that same reading. Appends nothing and stores no
+ * outcome.
  *
  * Throws when `after` is not an integer of zero or more that a number holds
- * exactly: the boundary parses it first.
+ * exactly: the boundary parses it first. Throws when a session's topology
+ * was never applied, or is at another version than its position: re-apply is
+ * not built, so neither can be.
  */
 export function listPositions(
   host: Pick<Host, "storage">,
@@ -74,12 +138,12 @@ export function listPositions(
   const { topology, caller, after } = call.request;
   const { now } = call.context;
   return host.storage.transaction(async (tx) => {
-    const { model: bindings } = await load(tx, RoleBindings, topology);
-    if (!bindings.holds(caller.id, "owner")) return err({ code: "position_list_not_owner" });
-    const page = await readPositionList(tx, { topology, after, limit: POSITION_LIST_PAGE_MAX });
+    const chooser = await chooserFor(tx, { topology, caller });
+    if (!chooser.ok) return chooser;
+    const page = await chosenPage(tx, { topology, after, choose: chooser.value });
     const positions: ListedPosition[] = [];
     // One after another: calls on one storage transaction are never made together.
-    for (const entry of page.entries) {
+    for (const { entry, addressing } of page.chosen) {
       const { generation } = entry;
       const presence = presenceOf({ generation, heard: await lastHeardFrom(tx, entry.position), now });
       positions.push({
@@ -89,8 +153,89 @@ export function listPositions(
         role: entry.role,
         ...(generation === undefined ? {} : { generation }),
         ...presence,
+        ...(addressing === undefined ? {} : { addressing }),
       });
     }
     return ok({ positions, next: page.next, more: page.more });
   });
+}
+
+/** Whether a position is given to the caller, and with what addressing: `given` with none for an owner. */
+type Choice = { readonly kind: "given"; readonly addressing?: Addressing } | { readonly kind: "passed_over" };
+
+type Chooser = (entry: PositionListEntry) => Choice;
+
+/** How the caller is given positions, once judged: every one for an owner, the reached ones for a session. */
+async function chooserFor(
+  tx: StorageTransaction,
+  judged: { readonly topology: TopologyName; readonly caller: ListPositions["caller"] },
+): Promise<Result<Chooser, PositionListError>> {
+  const { topology, caller } = judged;
+  switch (caller.kind) {
+    case "person": {
+      const { model: bindings } = await load(tx, RoleBindings, topology);
+      if (!bindings.holds(caller.id, "owner")) return err({ code: "position_list_not_owner" });
+      return ok(() => ({ kind: "given" }));
+    }
+    case "position": {
+      const { model: position } = await load(tx, Position, caller.position);
+      const { state } = position;
+      if (state.status === "absent") return err({ code: "position_list_session_unknown" });
+      // Before the topology, so a replaced session is told to stop whatever topology it names.
+      if (!position.admits(caller.generation)) return err({ code: "session_replaced" });
+      if (state.topology !== topology) return err({ code: "position_list_session_unknown" });
+      const { model: applied } = await load(tx, Topology, topology);
+      if (applied.state.status !== "applied") {
+        throw new Error(`Position ${caller.position} is of topology ${topology}, which was never applied`);
+      }
+      if (applied.state.version !== state.topologyVersion) {
+        throw new Error(
+          `Topology ${topology} is at version ${applied.state.version}, but position ${caller.position} is at version ${state.topologyVersion}`,
+        );
+      }
+      const viewer = {
+        position: caller.position,
+        charter: buildCharter(applied.state, { team: state.team, role: state.role }),
+      };
+      return ok((entry) => {
+        const addressing = addressingOf(viewer, entry);
+        return addressing === undefined ? { kind: "passed_over" } : { kind: "given", addressing };
+      });
+    }
+    default:
+      return unreachable(caller);
+  }
+}
+
+/**
+ * The next positions after `after` that `choose` gives, at most
+ * {@link POSITION_LIST_PAGE_MAX}, reading the list a page at a time until the
+ * page is full and one more is found, or the list ends. `next` is the cursor
+ * of the last position given, or `after` when none is, as the list's own
+ * pages say it, so a caller learns nothing of the positions passed over, not
+ * even that any follow; `more` says whether one more was found.
+ */
+async function chosenPage(
+  tx: StorageTransaction,
+  read: { readonly topology: TopologyName; readonly after: number; readonly choose: Chooser },
+): Promise<{
+  readonly chosen: readonly { readonly entry: PositionListEntry; readonly addressing?: Addressing }[];
+  readonly next: number;
+  readonly more: boolean;
+}> {
+  const { topology, choose } = read;
+  const chosen: { readonly entry: PositionListEntry; readonly addressing?: Addressing }[] = [];
+  const next = (): number => chosen.at(-1)?.entry.cursor ?? read.after;
+  for (let at = read.after; ; ) {
+    const page = await readPositionList(tx, { topology, after: at, limit: POSITION_LIST_PAGE_MAX });
+    for (const entry of page.entries) {
+      const choice = choose(entry);
+      if (choice.kind === "given") {
+        if (chosen.length === POSITION_LIST_PAGE_MAX) return { chosen, next: next(), more: true };
+        chosen.push(choice.addressing === undefined ? { entry } : { entry, addressing: choice.addressing });
+      }
+    }
+    if (!page.more) return { chosen, next: next(), more: false };
+    at = page.next;
+  }
 }

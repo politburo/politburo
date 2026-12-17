@@ -48,7 +48,12 @@ import type { Addressee, MessageSender } from "../message-party/message-party.ts
 import { parseEvent } from "../model/model.ts";
 import { type SessionCaller, standingOf } from "../position/session-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
-import { listPositions, type PositionList, type PositionListError } from "../position-list/list-positions.ts";
+import {
+  type Addressing,
+  listPositions,
+  type PositionList,
+  type PositionListError,
+} from "../position-list/list-positions.ts";
 import { type ReportedIn, type ReportInError, reportIn } from "../report-in/report-in.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import {
@@ -786,8 +791,10 @@ const heartbeatRoute: Route<CallerRefusal> = route({
 /**
  * List a topology's positions, each with its binding and presence, from the
  * cursor `after`: 0 the first time, then the `next` the last page returned,
- * while `more` is true. The caller is a person, and the operation judges
- * whether they are an owner of the topology. A read: no command id.
+ * while `more` is true. The caller is a person, whom the operation judges an
+ * owner of the topology or not, or a session of the topology, which is given
+ * its own position and those it may direct or message, each with how it may
+ * address it. A read: no command id.
  */
 export type ListPositionsRequest = { readonly topology: TopologyName; readonly after: number };
 
@@ -808,6 +815,8 @@ export type ListedPositionAnswer = {
   /** When its current binding's session was last heard from, in milliseconds since the epoch; absent when it has not been. */
   readonly lastHeardAt?: number;
   readonly present: boolean;
+  /** For a session, how it may address the position: `self`, `direct` or `message`; absent for a person. */
+  readonly addressing?: Addressing;
 };
 
 /** A page of a topology's positions, at most 100, the cursor to list from next, and whether more follow it. */
@@ -816,6 +825,9 @@ export type ListedPositionsAnswer = {
   readonly next: number;
   readonly more: boolean;
 };
+
+/** Every way a session may address a position, a `Record` so the compiler finds one missing. */
+const ADDRESSINGS: Readonly<Record<Addressing, Addressing>> = { self: "self", direct: "direct", message: "message" };
 
 export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = z.strictObject({
   positions: z.array(
@@ -827,6 +839,7 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = z.strictO
       generation: z.int().exactOptional(),
       lastHeardAt: z.int().exactOptional(),
       present: z.boolean(),
+      addressing: z.enum(ADDRESSINGS).exactOptional(),
     }),
   ),
   next: z.int(),
@@ -834,7 +847,7 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = z.strictO
 });
 
 const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
-  caller: PERSON,
+  caller: PERSON_OR_SESSION,
   input: listPositionsRequest,
   run: (host, { caller, input, context }) =>
     listPositions(host, { request: { topology: input.topology, caller, after: input.after }, context }),
