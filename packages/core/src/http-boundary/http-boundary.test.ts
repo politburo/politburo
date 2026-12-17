@@ -526,6 +526,7 @@ describe("refusals", () => {
       | "caller_not_allowed"
       | "session_token_invalid"
       | "session_replaced"
+      | "mailbox_token_invalid"
       | "topology_invalid"
       | "topology_not_owner"
       | "topology_version_conflict"
@@ -537,10 +538,28 @@ describe("refusals", () => {
       | "enrolment_code_invalid"
       | "enrolment_code_used"
       | "enrolment_code_expired"
+      | "message_sender_unknown"
+      | "message_sender_not_current"
+      | "message_sender_earlier_session"
+      | "message_recipient_unknown"
+      | "send_not_authorised"
+      | "message_body_too_large"
+      | "message_body_invalid"
+      | "message_reference_invalid"
+      | "mailbox_unknown"
+      | "mailbox_session_not_current"
+      | "receive_cursor_invalid"
+      | "delivery_unknown"
+      | "delivery_not_handed_over"
+      | "delivery_receipt_already_acked"
+      | "delivery_receipt_not_acked"
+      | "delivery_processing_already_acked"
     >();
-    // Only session_replaced, of these, tells a session to stop.
+    // The three codes that mean a later session holds the position, and no others, tell a session to stop.
     expect(Object.entries(REFUSALS).flatMap(([code, { stop }]) => (stop === true ? [code] : []))).toEqual([
       "session_replaced",
+      "message_sender_not_current",
+      "mailbox_session_not_current",
     ]);
   });
 });

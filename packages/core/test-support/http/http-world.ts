@@ -1,6 +1,7 @@
 import type { StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
-import type { RefusalCode } from "../../src/http-boundary/http-boundary.ts";
+import type { Host } from "../../src/host/host.ts";
+import type { RefusalCode, Served } from "../../src/http-boundary/http-boundary.ts";
 import type { Route } from "../../src/http-route/http-route.ts";
 import type { Caller } from "../../src/identity/identity.ts";
 import type { DomainError } from "../../src/result/result.ts";
@@ -12,17 +13,27 @@ import { FakeIdentity, personAuthorization } from "../fake-identity.ts";
 import { FakeSecrets } from "../fake-secrets.ts";
 import { createHarness } from "../harness.ts";
 import { GIVEN_AT, made } from "../topology/topology-world.ts";
+import { holdReceive } from "../waiting-receive.ts";
 
 // Requests over HTTP to one workspace, each answered by its own call through
 // the harness, so the core is loaded afresh for every request and finds only
 // what earlier requests committed. The host holds a credential key, and a test
 // signs people in through `host.identity`.
 
-type Core = typeof import("../../src/index.ts");
+export type Core = typeof import("../../src/index.ts");
 type Boundary = typeof import("../../src/http-boundary/http-boundary.ts");
 
-/** An answer as a client reads it: the status, the parsed body and the headers. */
-export type Answer = { readonly status: number; readonly body: unknown; readonly headers: Headers };
+/**
+ * An answer as a client reads it: the status, the parsed body and the
+ * headers; and, as the host sees it beside the response, the wait to hold
+ * first, when there is one.
+ */
+export type Answer = {
+  readonly status: number;
+  readonly body: unknown;
+  readonly headers: Headers;
+  readonly wait?: { readonly position: string; readonly longest: number };
+};
 
 /** The fake identity, counting the requests it was asked about. */
 export class CountingIdentity extends FakeIdentity {
@@ -39,6 +50,18 @@ export interface HttpWorld {
   readonly host: FakeHostParts & { readonly identity: CountingIdentity };
   /** POSTs `body`, as JSON, to `/v1/<operation>`. */
   post(operation: string, body: unknown, options?: PostOptions): Promise<Answer>;
+  /**
+   * POSTs a receive and holds it as the fake host does (see `holdReceive`):
+   * each ask is a request of its own through `serveHttp`, and `answered` is
+   * told when each has answered, so a test acts only between calls.
+   */
+  receiveHeld(
+    body: unknown,
+    held: PostOptions & {
+      readonly limit: (longest: number) => Promise<void>;
+      readonly answered?: (ask: number) => void;
+    },
+  ): Promise<Answer>;
   /** Sends the request `make` builds, made inside the call, at `now`, 10 000 when absent. */
   send(make: () => Request, now?: number): Promise<Answer>;
   /** Serves a request through a table of routes of the test's own, which `routes` builds from freshly loaded modules. */
@@ -48,6 +71,8 @@ export interface HttpWorld {
     },
     make: () => Request,
   ): Promise<Answer>;
+  /** Runs `run` with the core's own modules and the host, in a call of its own at `now`, 10 000 when absent: for what no route does. */
+  core<T>(run: (loaded: Core, host: Host, context: CallContext) => Promise<T>, now?: number): Promise<T>;
   /** The whole log, in log order. */
   log(): Promise<readonly StoredEvent[]>;
   /** The command ids of every stored outcome. */
@@ -95,8 +120,10 @@ export function httpWorld(): HttpWorld {
     );
   }
 
-  async function read(response: Response): Promise<Answer> {
-    return { status: response.status, body: await response.json(), headers: response.headers };
+  async function read(served: Served): Promise<Answer> {
+    const { response, wait } = served;
+    const answer = { status: response.status, body: await response.json(), headers: response.headers };
+    return wait === undefined ? answer : { ...answer, wait: { position: wait.position, longest: wait.longest } };
   }
 
   // New ids are `id-1`, `id-2` and so on across the whole world, so no two calls make the same one.
@@ -121,23 +148,38 @@ export function httpWorld(): HttpWorld {
     return call(core, (_loaded, { storage }) => storage.transaction((tx) => tx.query(sql, [])));
   }
 
+  function post(operation: string, body: unknown, options: PostOptions = {}): Promise<Answer> {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (options.authorization !== undefined) headers.authorization = options.authorization;
+    if (options.person !== undefined) headers.authorization = personAuthorization(options.person);
+    return send(
+      () =>
+        new Request(`${ORIGIN}/v1/${operation}`, {
+          method: options.method ?? "POST",
+          headers,
+          ...(options.method === "GET" || options.method === "HEAD" ? {} : { body: JSON.stringify(body) }),
+        }),
+      options.now,
+    );
+  }
+
   return {
     host: { ...harness.host, identity },
-    post: (operation, body, options = {}) => {
-      const headers: Record<string, string> = { "content-type": "application/json" };
-      if (options.authorization !== undefined) headers.authorization = options.authorization;
-      if (options.person !== undefined) headers.authorization = personAuthorization(options.person);
-      return send(
-        () =>
-          new Request(`${ORIGIN}/v1/${operation}`, {
-            method: options.method ?? "POST",
-            headers,
-            ...(options.method === "GET" || options.method === "HEAD" ? {} : { body: JSON.stringify(body) }),
-          }),
-        options.now,
-      );
+    post,
+    receiveHeld: (body, { limit, answered, ...options }) => {
+      let asks = 0;
+      return holdReceive(harness.host.notify, {
+        serve: async () => {
+          asks += 1;
+          const answer = await post("receive", body, options);
+          answered?.(asks);
+          return answer.wait === undefined ? { answer } : { answer, wait: answer.wait };
+        },
+        limit,
+      });
     },
     send,
+    core: (run, now = 10_000) => call(core, (loaded, host) => run(loaded, host, at(now))),
     serveRoutes: (routes, make) =>
       call(
         async () => ({

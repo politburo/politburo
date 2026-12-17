@@ -1,5 +1,13 @@
 import { z } from "zod";
 import { claimedSubject } from "../credential/credential.ts";
+import {
+  type HandOverError,
+  PROCESSING_OUTCOMES,
+  type ProcessingAckError,
+  type ProcessingOutcome,
+  type ReceiptAckError,
+} from "../delivery/delivery.ts";
+import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
 import type { EnrolmentCodeError, IssuedEnrolmentCode } from "../enrolment-code/enrolment-code.ts";
 import { issueEnrolmentCode } from "../enrolment-code/enrolment-code-handlers.ts";
 import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
@@ -8,21 +16,46 @@ import { handle } from "../handler/handler.ts";
 import {
   type CallerRefusal,
   CREDENTIAL_IN_BODY,
+  type ListenerCaller,
   ownerOf,
   PERSON,
+  PERSON_OR_SESSION,
+  type PersonCaller,
+  RECEIVER,
+  type ReceiverRefusal,
+  SESSION,
+  sessionOwnerOf,
   storedCommandId,
 } from "../http-caller/http-caller.ts";
-import { type Route, route } from "../http-route/http-route.ts";
+import { type MailWait, type Route, route } from "../http-route/http-route.ts";
 import { ID_MAX_LENGTH, type Id, type IdConstructor } from "../id/id.ts";
+import {
+  ackProcessing,
+  ackReceipt,
+  type FetchedMessage,
+  fetchMessage,
+  type ReceivedMail,
+  type ReceiveError,
+  receiveMail,
+} from "../mailbox/mailbox.ts";
+import type { MailboxCaller, ReceiveCaller } from "../mailbox-caller/mailbox-caller.ts";
+import { type MailboxToken, mailboxTokenFor } from "../mailbox-token/mailbox-token.ts";
+import type { SendError } from "../message/message.ts";
+import { type SentMessage, sendMessage } from "../message/message-handlers.ts";
+import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
+import type { Addressee, MessageSender } from "../message-party/message-party.ts";
 import { parseEvent } from "../model/model.ts";
+import { type SessionCaller, standingOf } from "../position/session-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { type ReportedIn, type ReportInError, reportIn } from "../report-in/report-in.ts";
-import { err, type Result } from "../result/result.ts";
+import { err, ok, type Result } from "../result/result.ts";
+import { storedPersonRole } from "../role-bindings/role-bindings.ts";
 import { Secret } from "../secret/secret.ts";
-import { type Duration, duration } from "../time/time.ts";
+import { type Duration, duration, type Instant } from "../time/time.ts";
 import { Topology, type TopologyError } from "../topology/topology.ts";
 import { applyTopology } from "../topology/topology-handlers.ts";
 import { type TopologyName, topologyName } from "../topology-document/topology-names.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
 
 // The operations the HTTP boundary serves, one row each: the route's name,
 // which is its path under `/v1/`, who may call it, the schema its body parses
@@ -285,6 +318,352 @@ const reportInRoute: Route<ReportInError> = route({
   }),
 });
 
+// --- send ---------------------------------------------------------------------
+
+/**
+ * Send a message from the caller, a person or a position's session, in a
+ * topology. The body is text, carried as a JSON string; the reference, when
+ * given, an opaque URI.
+ */
+export type SendRequest = {
+  readonly commandId: CommandId;
+  readonly topology: TopologyName;
+  readonly to: Addressee;
+  readonly kind: MessageKind;
+  readonly body: string;
+  readonly reference?: string;
+};
+
+export const sendRequest: z.ZodType<SendRequest> = z.strictObject({
+  commandId: givenCommandId,
+  topology: idOf(topologyName),
+  to: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("position"), position: idOf(positionId) }),
+    z.strictObject({ kind: z.literal("person_role"), role: storedPersonRole }),
+  ]),
+  kind: storedMessageKind,
+  // Any text: its size and form are the send's to judge, as `message_body_too_large` and `message_body_invalid`.
+  body: z.string(),
+  // Any text: whether it is a reference is the send's to judge, as `message_reference_invalid`.
+  reference: z.string().exactOptional(),
+});
+
+/** A message stored: its id, and the id of each of its deliveries. Who the recipients are is left out. */
+export type SentAnswer = { readonly message: string; readonly deliveries: readonly string[] };
+
+export const sentAnswer: z.ZodType<SentAnswer> = z.strictObject({
+  message: z.string(),
+  deliveries: z.array(z.string()),
+});
+
+/**
+ * A later session retried, under the same command id, a send of an earlier
+ * session of its position that was refused as `message_sender_not_current`:
+ * that refusal told the earlier session to stop, and is not this one's. The
+ * message was not sent; send it again under a new command id.
+ */
+export type MessageSenderEarlierSession = { readonly code: "message_sender_earlier_session" };
+
+const sendRoute: Route<CallerRefusal | SendError | MessageSenderEarlierSession> = route({
+  caller: PERSON_OR_SESSION,
+  input: sendRequest,
+  run: async (
+    host,
+    { operation, caller, input, context },
+  ): Promise<Result<SentMessage, SendError | MessageSenderEarlierSession>> => {
+    const { commandId: given, reference, ...named } = input;
+    // A position without its generation, so a later session's retry returns the first answer.
+    const stored = await storedCommandId({ operation, owner: ownerOf(caller), given });
+    const command = { commandId: stored, ...named, sender: senderOf(caller) };
+    const sent = await sendMessage(host, {
+      command: reference === undefined ? command : { ...command, reference },
+      context,
+    });
+    if (sent.ok || sent.error.code !== "message_sender_not_current" || caller.kind !== "position") return sent;
+    // Refused for this session only if a later binding came after its token
+    // was checked, and bindings never go back, so a session still current
+    // was given an earlier session's stored refusal: it must not be told to stop.
+    return (await standingOf(host, caller)) === "current" ? err({ code: "message_sender_earlier_session" }) : sent;
+  },
+  answer: (sent: SentMessage) => ({ message: sent.message, deliveries: sent.deliveries }),
+});
+
+function senderOf(caller: PersonCaller | SessionCaller): MessageSender {
+  switch (caller.kind) {
+    case "person":
+      return { kind: "person", person: caller.id };
+    case "position":
+      return caller;
+    default:
+      return unreachable(caller);
+  }
+}
+
+// --- receive ------------------------------------------------------------------
+
+/** The longest wait a receive may ask for, in milliseconds: five minutes. */
+export const RECEIVE_WAIT_MAX = 300_000;
+
+/**
+ * Receive the mail in the caller's mailbox after the cursor `after`: 0 the
+ * first time, then the `next` the last receive returned. The caller is a
+ * person, a position's session, or a position's listener with its mailbox
+ * token. `wait`, in milliseconds, is the longest the host may hold the call
+ * when there is no mail; absent or 0, the answer comes at once. A person's
+ * receive never waits, since a person is never notified: it is answered at
+ * once whatever it asks.
+ */
+export type ReceiveRequest = {
+  readonly topology: TopologyName;
+  readonly after: number;
+  readonly wait?: number;
+};
+
+export const receiveRequest: z.ZodType<ReceiveRequest> = z.strictObject({
+  topology: idOf(topologyName),
+  // An integer a number holds exactly, which `receiveMail` requires.
+  after: z.int().min(0).max(Number.MAX_SAFE_INTEGER),
+  wait: z.int().min(0).max(RECEIVE_WAIT_MAX).exactOptional(),
+});
+
+/** What a receive returns: a notice of each delivery after the cursor, at most 100, and the cursor to receive from next. */
+export type ReceivedAnswer = {
+  readonly notices: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
+  readonly next: number;
+};
+
+export const receivedAnswer: z.ZodType<ReceivedAnswer> = z.strictObject({
+  notices: z.array(z.strictObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+  next: z.int(),
+});
+
+const receiveRoute: Route<ReceiverRefusal | ReceiveError> = route({
+  caller: RECEIVER,
+  input: receiveRequest,
+  run: async (host, { caller, input, context }) => {
+    const received = await receiveMail(host, {
+      request: { topology: input.topology, caller: receiverOf(caller), after: input.after },
+      context,
+    });
+    if (!received.ok) return received;
+    const empty = received.value.notices.length === 0;
+    const wait = empty ? waitFor({ caller, asked: input.wait ?? 0, now: context.now }) : undefined;
+    return ok({ received: received.value, ...(wait === undefined ? {} : { wait }) });
+  },
+  answer: ({ received }: { readonly received: ReceivedMail; readonly wait?: MailWait }) => ({
+    notices: received.notices,
+    next: received.next,
+  }),
+  wait: ({ wait }) => wait,
+});
+
+function receiverOf(caller: PersonCaller | SessionCaller | ListenerCaller): ReceiveCaller {
+  switch (caller.kind) {
+    case "person":
+      return { kind: "person", person: caller.id };
+    case "position":
+      return caller;
+    case "mailbox_token":
+      return { kind: "mailbox_token", position: caller.position, generation: caller.generation };
+    default:
+      return unreachable(caller);
+  }
+}
+
+/**
+ * The wait for an empty receive: the one asked for, by a position's session
+ * or listener, and for a listener no longer than its token is valid, so a
+ * hold does not outlast the token. None for a person, who
+ * is never notified, nor for a wait of 0.
+ */
+function waitFor(waiting: {
+  readonly caller: PersonCaller | SessionCaller | ListenerCaller;
+  readonly asked: number;
+  readonly now: Instant;
+}): MailWait | undefined {
+  const { caller, asked, now } = waiting;
+  let longest: number;
+  switch (caller.kind) {
+    case "person":
+      return undefined;
+    case "position":
+      longest = asked;
+      break;
+    case "mailbox_token":
+      longest = Math.min(asked, caller.validUntil - now);
+      break;
+    default:
+      return unreachable(caller);
+  }
+  if (longest <= 0) return undefined;
+  const made = duration(longest);
+  if (!made.ok) throw new Error(`A wait of ${longest} milliseconds is not a duration: ${made.error.code}`);
+  return { position: caller.position, longest: made.value };
+}
+
+// --- fetch --------------------------------------------------------------------
+
+/** Fetch the message of one delivery in the caller's mailbox. The caller is a person or a position's session. */
+export type FetchRequest = { readonly topology: TopologyName; readonly delivery: DeliveryId };
+
+export const fetchRequest: z.ZodType<FetchRequest> = z.strictObject({
+  topology: idOf(topologyName),
+  delivery: idOf(deliveryId),
+});
+
+/** An authority stamp, as a fetch answers it: what the send relied on. */
+export type StampAnswer =
+  | {
+      readonly actedAs: "position";
+      readonly topology: string;
+      readonly topologyVersion: number;
+      readonly membership: { readonly role: string; readonly team: string };
+      readonly grantKind: string;
+    }
+  | {
+      readonly actedAs: "person";
+      readonly topology: string;
+      readonly topologyVersion: number;
+      readonly person: string;
+      readonly role: string;
+      readonly grantKind: string;
+    };
+
+/** A message as its recipient fetches it: its kind, sender, stamp, reference when it has one, and the body as text. */
+export type FetchedAnswer = {
+  readonly kind: string;
+  readonly sender:
+    | { readonly kind: "position"; readonly position: string; readonly generation: number }
+    | { readonly kind: "person"; readonly person: string };
+  readonly stamp: StampAnswer;
+  readonly reference?: string;
+  readonly body: string;
+};
+
+export const fetchedAnswer: z.ZodType<FetchedAnswer> = z.strictObject({
+  kind: z.string(),
+  sender: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("position"), position: z.string(), generation: z.int() }),
+    z.strictObject({ kind: z.literal("person"), person: z.string() }),
+  ]),
+  stamp: z.discriminatedUnion("actedAs", [
+    z.strictObject({
+      actedAs: z.literal("position"),
+      topology: z.string(),
+      topologyVersion: z.int(),
+      membership: roleInTeam,
+      grantKind: z.string(),
+    }),
+    z.strictObject({
+      actedAs: z.literal("person"),
+      topology: z.string(),
+      topologyVersion: z.int(),
+      person: z.string(),
+      role: z.string(),
+      grantKind: z.string(),
+    }),
+  ]),
+  reference: z.string().exactOptional(),
+  body: z.string(),
+});
+
+const fetchRoute: Route<CallerRefusal | HandOverError> = route({
+  caller: PERSON_OR_SESSION,
+  input: fetchRequest,
+  run: (host, { caller, input, context }) =>
+    fetchMessage(host, { request: { ...input, caller: mailboxCallerOf(caller) }, context }),
+  answer: (fetched: FetchedMessage): FetchedAnswer => fetched,
+});
+
+function mailboxCallerOf(caller: PersonCaller | SessionCaller): MailboxCaller {
+  switch (caller.kind) {
+    case "person":
+      return { kind: "person", person: caller.id };
+    case "position":
+      return caller;
+    default:
+      return unreachable(caller);
+  }
+}
+
+// --- ack_receipt and ack_processing -------------------------------------------
+
+/** Ack that the caller has the message of one delivery in its mailbox. */
+export type AckReceiptRequest = {
+  readonly commandId: CommandId;
+  readonly topology: TopologyName;
+  readonly delivery: DeliveryId;
+};
+
+export const ackReceiptRequest: z.ZodType<AckReceiptRequest> = z.strictObject({
+  commandId: givenCommandId,
+  topology: idOf(topologyName),
+  delivery: idOf(deliveryId),
+});
+
+/** Ack that the work one delivery asked for has ended, and how. */
+export type AckProcessingRequest = AckReceiptRequest & { readonly outcome: ProcessingOutcome };
+
+export const ackProcessingRequest: z.ZodType<AckProcessingRequest> = z.strictObject({
+  commandId: givenCommandId,
+  topology: idOf(topologyName),
+  delivery: idOf(deliveryId),
+  outcome: z.enum(PROCESSING_OUTCOMES),
+});
+
+/** What an ack answers: nothing but that it was recorded. */
+export type AckedAnswer = Readonly<Record<string, never>>;
+
+export const ackedAnswer: z.ZodType<AckedAnswer> = z.strictObject({});
+
+const ackReceiptRoute: Route<CallerRefusal | ReceiptAckError> = route({
+  caller: PERSON_OR_SESSION,
+  input: ackReceiptRequest,
+  run: async (host, { operation, caller, input, context }) => {
+    const { commandId: given, ...named } = input;
+    // The session with its generation, and the delivery: a stored ack is checked against both on a retry.
+    const stored = await storedCommandId({ operation, owner: sessionOwnerOf(caller), given, about: [named.delivery] });
+    return ackReceipt(host, { command: { commandId: stored, ...named, caller: mailboxCallerOf(caller) }, context });
+  },
+  answer: () => ({}),
+});
+
+const ackProcessingRoute: Route<CallerRefusal | ProcessingAckError> = route({
+  caller: PERSON_OR_SESSION,
+  input: ackProcessingRequest,
+  run: async (host, { operation, caller, input, context }) => {
+    const { commandId: given, ...named } = input;
+    // As a receipt, and the outcome too, which a stored processing ack is checked against.
+    const about = [named.delivery, named.outcome];
+    const stored = await storedCommandId({ operation, owner: sessionOwnerOf(caller), given, about });
+    return ackProcessing(host, { command: { commandId: stored, ...named, caller: mailboxCallerOf(caller) }, context });
+  },
+  answer: () => ({}),
+});
+
+// --- issue_mailbox_token ------------------------------------------------------
+
+/** Issue a new mailbox token to the calling session, as its listener re-arms. The body is an empty object. */
+export type IssueMailboxTokenRequest = Readonly<Record<string, never>>;
+
+export const issueMailboxTokenRequest: z.ZodType<IssueMailboxTokenRequest> = z.strictObject({});
+
+/** A mailbox token: its text, for the session's listener and nowhere else, and the last instant it is accepted. */
+export type IssuedMailboxTokenAnswer = { readonly text: string; readonly validUntil: number };
+
+export const issuedMailboxTokenAnswer: z.ZodType<IssuedMailboxTokenAnswer> = z.strictObject({
+  text: z.string(),
+  validUntil: z.int(),
+});
+
+const issueMailboxTokenRoute: Route<CallerRefusal> = route({
+  caller: SESSION,
+  input: issueMailboxTokenRequest,
+  // The rule checked the session token; the token is signed for the session it proved.
+  run: async (host, { caller, context }) => ok(await mailboxTokenFor(host, { session: caller, now: context.now })),
+  answer: (token: MailboxToken) => ({ text: token.text.reveal(), validUntil: token.validUntil }),
+});
+
 // --- the table --------------------------------------------------------------
 
 /**
@@ -296,6 +675,12 @@ export type Operations = {
   readonly apply_topology: Route<CallerRefusal | TopologyError>;
   readonly issue_enrolment_code: Route<CallerRefusal | EnrolmentCodeError>;
   readonly report_in: Route<ReportInError>;
+  readonly send: Route<CallerRefusal | SendError | MessageSenderEarlierSession>;
+  readonly receive: Route<ReceiverRefusal | ReceiveError>;
+  readonly fetch: Route<CallerRefusal | HandOverError>;
+  readonly ack_receipt: Route<CallerRefusal | ReceiptAckError>;
+  readonly ack_processing: Route<CallerRefusal | ProcessingAckError>;
+  readonly issue_mailbox_token: Route<CallerRefusal>;
 };
 
 export type OperationName = keyof Operations;
@@ -304,6 +689,12 @@ export const OPERATIONS: Operations = {
   apply_topology: applyTopologyRoute,
   issue_enrolment_code: issueEnrolmentCodeRoute,
   report_in: reportInRoute,
+  send: sendRoute,
+  receive: receiveRoute,
+  fetch: fetchRoute,
+  ack_receipt: ackReceiptRoute,
+  ack_processing: ackProcessingRoute,
+  issue_mailbox_token: issueMailboxTokenRoute,
 };
 
 /** Every refusal any operation in the table can give, the route's own included. */

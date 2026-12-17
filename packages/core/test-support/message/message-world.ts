@@ -47,7 +47,6 @@ import {
 import type { FakeHost, FakeHostParts } from "../fake-host.ts";
 import { createHarness } from "../harness.ts";
 import { command, GIVEN_AT, made } from "../topology/topology-world.ts";
-import { receiveWaiting } from "../waiting-receive.ts";
 
 // Given events, when a message is sent, then the result, the log, the body
 // table, every table and the notices the host was given. Each step is its own
@@ -64,21 +63,6 @@ export interface MessageWorld {
   send(command: SendMessage, context: CallContext): Promise<Result<SentMessage, SendError>>;
   /** Receives once through the core's own operation, which returns at once. */
   receive(request: ReceiveMail, context: CallContext): Promise<Result<ReceivedMail, ReceiveError>>;
-  /**
-   * Receives as a host that holds the call does: asks again, each time a call
-   * of its own with the context `contextFor` gives for that ask, when the
-   * notice for the caller's position comes, until there is mail or `limit`
-   * settles.
-   */
-  receiveWaiting(
-    request: ReceiveMail,
-    waiting: {
-      readonly contextFor: (ask: number) => CallContext;
-      readonly limit: Promise<void>;
-      /** Told when the core has answered each ask, so a test acts only between calls. */
-      readonly answered?: (ask: number) => void;
-    },
-  ): Promise<Result<ReceivedMail, ReceiveError>>;
   /** Fetches one message through the core's own operation. */
   fetch(request: FetchMessage, context: CallContext): Promise<Result<FetchedMessage, HandOverError>>;
   /** Reports in with an enrolment code's text through the core's own operation. */
@@ -176,19 +160,6 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
   return {
     given: (...events) => record(events, GIVEN_AT),
     receive,
-    receiveWaiting: (request, { contextFor, limit, answered }) => {
-      let asks = 0;
-      return receiveWaiting(harness.host.notify, {
-        caller: request.caller,
-        ask: async () => {
-          asks += 1;
-          const answer = await receive(request, contextFor(asks));
-          answered?.(asks);
-          return answer;
-        },
-        limit,
-      });
-    },
     fetch: (request, context) => call((loaded, host) => loaded.fetchMessage(host, { request, context })),
     reportIn: ({ commandId, code }, context) =>
       call((loaded, host) => loaded.reportIn(host, { command: { commandId, code: new loaded.Secret(code) }, context })),
