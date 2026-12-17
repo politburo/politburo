@@ -126,10 +126,12 @@ export async function mailboxTokenFor(
  * makes is one only receive accepts.
  *
  * The check admits one call. Over HTTP each ask of a held receive is the
- * request served again, so the token is checked at every ask; the wait the
- * boundary gives a listener ends by the token's last valid instant, so every
- * ask in a hold presents a token that checks. A replaced session is refused
- * at the next ask.
+ * request served again, so the token is checked at every ask. The wait the
+ * boundary gives a listener ends by the token's last valid instant, so a
+ * hold does not outlast the token; an ask the host makes past that instant,
+ * as a notice that came just before it can cause, is refused as
+ * `mailbox_token_invalid`, and the listener re-arms. A replaced session is
+ * refused at the next ask.
  *
  * Throws when the host holds no usable credential key.
  */

@@ -138,6 +138,7 @@ export {
   issuedMailboxTokenAnswer,
   issueEnrolmentCodeRequest,
   issueMailboxTokenRequest,
+  type MessageSenderEarlierSession,
   type OperationName,
   type OperationRefusal,
   type Operations,

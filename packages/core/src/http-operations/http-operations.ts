@@ -472,8 +472,8 @@ function receiverOf(caller: PersonCaller | SessionCaller | ListenerCaller): Rece
 
 /**
  * The wait for an empty receive: the one asked for, by a position's session
- * or listener, and for a listener no longer than its token is valid, so the
- * host asks again only while the token still checks. None for a person, who
+ * or listener, and for a listener no longer than its token is valid, so a
+ * hold does not outlast the token. None for a person, who
  * is never notified, nor for a wait of 0.
  */
 function waitFor(waiting: {

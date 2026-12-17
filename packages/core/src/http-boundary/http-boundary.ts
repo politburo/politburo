@@ -7,10 +7,11 @@ import type { DomainError } from "../result/result.ts";
 // The way in over HTTP. A host routes a request to its workspace, opens the
 // workspace and passes the request here with the call's context; the answer
 // is a Response, and beside it, for a receive that asked to wait and found
-// nothing, the wait the host is to hold before giving it. One route per operation, `POST /v1/<operation>`, a JSON
-// body in, and `{ "result": … }` or `{ "error": { "code": … } }` out. A
-// fault, a bug or corruption, throws out of this function and the host
-// answers 500; nothing a caller can send reaches a throw.
+// nothing, the wait the host is to hold before giving it. One route per
+// operation, `POST /v1/<operation>`, a JSON body in, and `{ "result": … }`
+// or `{ "error": { "code": … } }` out. A fault, a bug or corruption, throws
+// out of this function and the host answers 500; nothing a caller can send
+// reaches a throw.
 
 /** What the boundary refuses before it finds a route. */
 export type BoundaryRefusal =
