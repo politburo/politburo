@@ -391,56 +391,6 @@ describe("who may receive", () => {
   });
 });
 
-describe("a waiting receive, held by the host", () => {
-  it("returns when the notice for the mailbox comes, with the message sent", async () => {
-    let asked = 0;
-    const waiting = world.receiveWaiting(receiving(THE_WORKER), {
-      contextFor: (ask) => sendingAt(6_000 + ask, `receive-${ask}`),
-      answered: (ask) => {
-        asked = ask;
-      },
-      limit: new Promise(() => {}),
-    });
-    // The first ask has answered, with nothing.
-    await expect.poll(() => asked).toBe(1);
-
-    await sent(send(), "id");
-
-    expect(deliveries(received(await waiting))).toEqual(["id-2"]);
-    expect(asked).toBe(2);
-    expect(await handovers()).toEqual([
-      {
-        stream: { kind: "delivery", id: "id-2" },
-        commandId: "receive-2-1",
-        payload: { route: "receive", generation: 1 },
-      },
-    ]);
-  });
-
-  it("is not answered by a notice for another mailbox, and ends with nothing at its limit", async () => {
-    let endLimit = (): void => {};
-    const limit = new Promise<void>((resolve) => {
-      endLimit = resolve;
-    });
-    let asked = 0;
-    const waiting = world.receiveWaiting(receiving(THE_WORKER), {
-      contextFor: (ask) => sendingAt(6_000 + ask, `receive-${ask}`),
-      answered: (ask) => {
-        asked = ask;
-      },
-      limit,
-    });
-    await expect.poll(() => asked).toBe(1);
-
-    await sent(send({ sender: THE_WORKER, to: { kind: "position", position: LEAD }, kind: "inform" }), "id");
-    endLimit();
-
-    expect(await waiting).toEqual({ ok: true, value: { notices: [], next: 0 } });
-    expect(asked).toBe(1);
-    expect(await handovers()).toEqual([]);
-  });
-});
-
 describe("fetching", () => {
   it("returns the message's kind, sender, stamp, reference and body to the delivery's recipient", async () => {
     await sent(send({ reference: "https://example.com/pulls/7" }), "id");

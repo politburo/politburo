@@ -1,9 +1,11 @@
 import type { z } from "zod";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
-import type { CallerRefusal, CallerRule } from "../http-caller/http-caller.ts";
+import type { CallerRule } from "../http-caller/http-caller.ts";
 import type { JsonObject } from "../json/json.ts";
+import type { PositionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
+import type { Duration } from "../time/time.ts";
 
 // One operation as an HTTP route: its caller worked out, its body read within
 // a bound and parsed by its schema, the operation run, and its answer made
@@ -36,6 +38,17 @@ export type RouteRefusal =
   | { readonly code: "request_invalid"; readonly path: InputPath };
 
 /**
+ * A wait the host is to hold, beside an answer that found nothing: until the
+ * notice for `position`'s mail comes, then ask again, or at most `longest`,
+ * then give the answer it has. Only a receive that asked to wait and found
+ * nothing gives one.
+ */
+export type MailWait = { readonly position: PositionId; readonly longest: Duration };
+
+/** What a route answers: the `result` to send, and the wait to hold first when there is one. */
+export type RouteAnswer = { readonly result: JsonObject; readonly wait?: MailWait };
+
+/**
  * One operation, as the boundary serves it. Its refusals are the caller
  * rule's, the route's own and the operation's, so the table of statuses can
  * be checked against every route.
@@ -46,7 +59,7 @@ export interface Route<E extends DomainError> {
     readonly request: Request;
     readonly host: Host;
     readonly context: CallContext;
-  }): Promise<Result<JsonObject, E | RouteRefusal>>;
+  }): Promise<Result<RouteAnswer, E | RouteRefusal>>;
 }
 
 /** What a route's operation is given: the caller its rule worked out, the parsed input, and the call. */
@@ -64,22 +77,27 @@ export type RouteCall<C, I> = {
  * the one place a `Secret` the operation returns is revealed, into the
  * answer's text.
  */
-export function route<C, R extends CallerRefusal, I, O, E extends DomainError>(definition: {
+export function route<C, R extends DomainError, I, O, E extends DomainError>(definition: {
   readonly caller: CallerRule<C, R>;
   readonly input: z.ZodType<I>;
   readonly run: (host: Host, call: RouteCall<C, I>) => Promise<Result<O, E>>;
   readonly answer: (value: O) => JsonObject;
+  /** The wait the host is to hold before answering, when the value calls for one. */
+  readonly wait?: (value: O) => MailWait | undefined;
 }): Route<R | E> {
   return {
     async serve({ operation, request, host, context }) {
-      const caller = await definition.caller.resolve(request, host);
+      const caller = await definition.caller.resolve(request, host, context);
       if (!caller.ok) return caller;
       const body = await readJson(request);
       if (!body.ok) return body;
       const input = definition.input.safeParse(body.value);
       if (!input.success) return err({ code: "request_invalid", path: firstPath(input.error) });
       const done = await definition.run(host, { operation, caller: caller.value, input: input.data, context });
-      return done.ok ? ok(definition.answer(done.value)) : done;
+      if (!done.ok) return done;
+      const wait = definition.wait?.(done.value);
+      const result = definition.answer(done.value);
+      return ok(wait === undefined ? { result } : { result, wait });
     },
   };
 }

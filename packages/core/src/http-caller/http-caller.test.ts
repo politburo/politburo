@@ -185,6 +185,56 @@ describe("the command id stored for an id a client gave", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  it("differs for a session from its position, and for each thing a command is about", async () => {
+    const ids = await Promise.all([
+      storedCommandId({ operation: "ack_receipt", owner: { kind: "position", id: "p.1" }, given: given("c1") }),
+      storedCommandId({ operation: "ack_receipt", owner: { kind: "session", id: "p.1" }, given: given("c1") }),
+      storedCommandId({ operation: "ack_receipt", owner: { kind: "session", id: "p.2" }, given: given("c1") }),
+      storedCommandId({
+        operation: "ack_receipt",
+        owner: { kind: "session", id: "p.1" },
+        given: given("c1"),
+        about: ["d1"],
+      }),
+      storedCommandId({
+        operation: "ack_receipt",
+        owner: { kind: "session", id: "p.1" },
+        given: given("c1"),
+        about: ["d2"],
+      }),
+      storedCommandId({
+        operation: "ack_receipt",
+        owner: { kind: "session", id: "p.1" },
+        given: given("c1"),
+        about: ["d1", "finished"],
+      }),
+    ]);
+
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("puts each part a command is about after the id given, a colon after each", async () => {
+    const digest = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode("ack_processing:session:c1:d1:finished:p.1")),
+    );
+    const expected = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+    expect(
+      await storedCommandId({
+        operation: "ack_processing",
+        owner: { kind: "session", id: "p.1" },
+        given: given("c1"),
+        about: ["d1", "finished"],
+      }),
+    ).toBe(expected);
+  });
+
+  it("throws on a part that holds a colon, which would make two calls' texts one", async () => {
+    await expect(
+      storedCommandId({ operation: "ack_receipt", owner: ada, given: given("c1"), about: ["d:1"] }),
+    ).rejects.toThrow("holds a colon");
+  });
+
   it("is SHA-256 over the operation, the owner's kind, the id given and the owner's id, a colon after each of the first three", async () => {
     const digest = new Uint8Array(
       await crypto.subtle.digest("SHA-256", new TextEncoder().encode("apply_topology:person:c1:x:ada")),

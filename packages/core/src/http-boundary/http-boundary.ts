@@ -1,12 +1,13 @@
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import { OPERATIONS, type OperationRefusal } from "../http-operations/http-operations.ts";
-import type { Route } from "../http-route/http-route.ts";
+import type { MailWait, Route } from "../http-route/http-route.ts";
 import type { DomainError } from "../result/result.ts";
 
 // The way in over HTTP. A host routes a request to its workspace, opens the
 // workspace and passes the request here with the call's context; the answer
-// is a Response. One route per operation, `POST /v1/<operation>`, a JSON
+// is a Response, and beside it, for a receive that asked to wait and found
+// nothing, the wait the host is to hold before giving it. One route per operation, `POST /v1/<operation>`, a JSON
 // body in, and `{ "result": … }` or `{ "error": { "code": … } }` out. A
 // fault, a bug or corruption, throws out of this function and the host
 // answers 500; nothing a caller can send reaches a throw.
@@ -58,6 +59,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   caller_not_allowed: { status: 403 },
   session_token_invalid: { status: 401 },
   session_replaced: { status: 401, stop: true },
+  mailbox_token_invalid: { status: 401 },
   topology_invalid: { status: 422 },
   topology_not_owner: { status: 403 },
   topology_version_conflict: { status: 409 },
@@ -69,9 +71,41 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   enrolment_code_invalid: { status: 401 },
   enrolment_code_used: { status: 409 },
   enrolment_code_expired: { status: 401 },
+  message_sender_unknown: { status: 404 },
+  message_sender_not_current: { status: 401, stop: true },
+  message_recipient_unknown: { status: 404 },
+  send_not_authorised: { status: 403 },
+  message_body_too_large: { status: 413 },
+  message_body_invalid: { status: 422 },
+  message_reference_invalid: { status: 422 },
+  mailbox_unknown: { status: 404 },
+  mailbox_session_not_current: { status: 401, stop: true },
+  receive_cursor_invalid: { status: 400 },
+  delivery_unknown: { status: 404 },
+  delivery_not_handed_over: { status: 409 },
+  delivery_receipt_already_acked: { status: 409 },
+  delivery_receipt_not_acked: { status: 409 },
+  delivery_processing_already_acked: { status: 409 },
 };
 
 const PATH = /^\/v1\/(?<operation>[a-z_]+)$/;
+
+/**
+ * What the boundary gives the host for one request: the response, and, for a
+ * receive that asked to wait and found nothing, the wait to hold before
+ * sending it. A host that holds it waits for the notice for `wait.position`'s
+ * mail (see `Notify`), at most `wait.longest` and no longer than its own
+ * limit; at the notice it serves the same request again, as a new call with
+ * a new context, and sends that answer instead. A host that offers no waiting
+ * receive sends `response` at once, which is a correct answer: the wait asked
+ * for is the longest, and a host may answer sooner.
+ *
+ * The host learns the position from `wait` and never from the body. It takes
+ * its hold on the next notice before it serves the request again, so a
+ * notice that comes while the core answers is not missed: serving first only
+ * tells it which position to hold for.
+ */
+export type Served = { readonly response: Response; readonly wait?: MailWait };
 
 /**
  * Answers one HTTP request to a workspace: finds the operation its path
@@ -87,7 +121,7 @@ export function serveHttp(call: {
   readonly request: Request;
   readonly host: Host;
   readonly context: CallContext;
-}): Promise<Response> {
+}): Promise<Served> {
   return serveRoutes(OPERATIONS, call);
 }
 
@@ -98,7 +132,7 @@ export function serveHttp(call: {
 export async function serveRoutes(
   routes: { readonly [operation: string]: Route<DomainError & { readonly code: RefusalCode }> },
   call: { readonly request: Request; readonly host: Host; readonly context: CallContext },
-): Promise<Response> {
+): Promise<Served> {
   const { request, host, context } = call;
   const operation = PATH.exec(new URL(request.url).pathname)?.groups?.operation;
   // Own keys only: a path such as /v1/constructor names nothing.
@@ -107,7 +141,9 @@ export async function serveRoutes(
   if (request.method !== "POST") return refused({ code: "method_not_allowed" });
   if (!isJson(request.headers.get("content-type"))) return refused({ code: "request_content_type_unsupported" });
   const done = await found.serve({ operation, request, host, context });
-  return done.ok ? answer({ status: 200, body: { result: done.value } }) : refused(done.error);
+  if (!done.ok) return refused(done.error);
+  const response = answer({ status: 200, body: { result: done.value.result } });
+  return done.value.wait === undefined ? { response } : { response, wait: done.value.wait };
 }
 
 // The media type, without its parameters, in any case: `application/json; charset=utf-8` is JSON.
@@ -115,11 +151,11 @@ function isJson(contentType: string | null): boolean {
   return contentType?.split(";")[0]?.trim().toLowerCase() === "application/json";
 }
 
-function refused(error: DomainError & { readonly code: RefusalCode }): Response {
+function refused(error: DomainError & { readonly code: RefusalCode }): Served {
   const { status, stop } = REFUSALS[error.code];
   // A 405 names the methods the route takes, as HTTP asks.
   const allow: Readonly<Record<string, string>> = status === 405 ? { allow: "POST" } : {};
-  return answer({ status, body: { error: stop === true ? { ...error, stop } : error }, headers: allow });
+  return { response: answer({ status, body: { error: stop === true ? { ...error, stop } : error }, headers: allow }) };
 }
 
 function answer(answered: {

@@ -95,8 +95,23 @@ export async function issueMailboxToken(
 ): Promise<Result<MailboxToken, SessionTokenError>> {
   const caller = await authenticateSessionToken(host, call.sessionToken);
   if (!caller.ok) return caller;
+  return ok(await mailboxTokenFor(host, { session: caller.value, now: call.now }));
+}
+
+/**
+ * The mailbox token for a session whose session token was already checked,
+ * issued at `now`, as {@link issueMailboxToken} gives it. For a caller that
+ * checked the token itself, as the HTTP boundary's caller rule does, so a
+ * request's token is checked once. Nothing is stored.
+ *
+ * Throws when the host holds no usable credential key.
+ */
+export async function mailboxTokenFor(
+  host: Pick<Host, "secrets">,
+  issued: { readonly session: SessionToken; readonly now: Instant },
+): Promise<MailboxToken> {
   const key = await CredentialKey.fetch(host.secrets);
-  return ok(await signMailboxToken(key, { session: caller.value, now: call.now }));
+  return signMailboxToken(key, issued);
 }
 
 /**
@@ -110,11 +125,11 @@ export async function issueMailboxToken(
  * This is the one place a mailbox token becomes a caller, and the caller it
  * makes is one only receive accepts.
  *
- * The check admits one call. A host that holds a waiting receive asks the
- * core again with the caller it checked when the call came, so the call may
- * outlast the token's hour by the host's own limit, as any request admitted
- * while its credential was valid does; the binding is judged again at every
- * ask, so a replaced session is refused at the next one.
+ * The check admits one call. Over HTTP each ask of a held receive is the
+ * request served again, so the token is checked at every ask; the wait the
+ * boundary gives a listener ends by the token's last valid instant, so every
+ * ask in a hold presents a token that checks. A replaced session is refused
+ * at the next ask.
  *
  * Throws when the host holds no usable credential key.
  */

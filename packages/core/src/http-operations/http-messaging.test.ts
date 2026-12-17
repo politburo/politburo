@@ -1,0 +1,830 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import {
+  type Answer,
+  type HttpWorld,
+  httpWorld,
+  type PostOptions,
+  type RouteModules,
+  resultOf,
+} from "../../test-support/http/http-world.ts";
+import type { JsonObject } from "../json/json.ts";
+import type { Result } from "../result/result.ts";
+import {
+  ackedAnswer,
+  appliedTopologyAnswer,
+  fetchedAnswer,
+  issuedEnrolmentCodeAnswer,
+  issuedMailboxTokenAnswer,
+  RECEIVE_WAIT_MAX,
+  receivedAnswer,
+  reportedInAnswer,
+  sentAnswer,
+} from "./http-operations.ts";
+
+// Given a topology whose lead and worker have reported in over HTTP, and its
+// owner signed in to the host, when a messaging request, then the answer, the
+// wait the host is told to hold, and the log.
+
+let world: HttpWorld;
+beforeEach(() => {
+  world = httpWorld();
+  world.host.identity.signIn("ada-credential", "ada");
+  world.host.identity.signIn("bea-credential", "bea");
+});
+afterEach(() => world.dispose());
+
+const ADA = { person: "ada-credential" } as const;
+const BEA = { person: "bea-credential" } as const;
+const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+const BODY = "Ship the release notes by noon.";
+/** When the sessions report in, and so when their mailbox tokens were issued. */
+const REPORTED_AT = 10_000;
+const HOUR = 3_600_000;
+
+type Session = { readonly position: string; readonly token: string; readonly mailboxToken: string };
+
+/** Ada applies the team; the lead and the worker each report in once. */
+async function staffed(): Promise<{ readonly lead: Session; readonly worker: Session }> {
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: "apply", topology: "build", baseVersion: 0, document: TEAM },
+        ADA,
+      ),
+    ),
+  );
+  const id = (key: string) => {
+    const found = applied.positions.find((position) => position.key === key);
+    if (found === undefined) throw new Error(`No position ${key}`);
+    return found.id;
+  };
+  return {
+    lead: await reportIn(id("payments/lead"), "lead-1"),
+    worker: await reportIn(id("payments/worker"), "worker-1"),
+  };
+}
+
+/** Issues a code for `position` and reports in with it, under command ids made from `name`. */
+async function reportIn(position: string, name: string): Promise<Session> {
+  const issued = issuedEnrolmentCodeAnswer.parse(
+    resultOf(
+      await world.post("issue_enrolment_code", { commandId: `issue-${name}`, topology: "build", position }, ADA),
+    ),
+  );
+  const reported = reportedInAnswer.parse(
+    resultOf(await world.post("report_in", { commandId: `report-${name}`, code: issued.code }, { now: REPORTED_AT })),
+  );
+  return { position, token: reported.token, mailboxToken: reported.mailboxToken.text };
+}
+
+const as = (token: string): PostOptions => ({ authorization: `Bearer ${token}` });
+
+function send(from: PostOptions, to: object, body: object = {}): Promise<Answer> {
+  return world.post("send", { commandId: "send", topology: "build", to, kind: "direct", body: BODY, ...body }, from);
+}
+
+const toPosition = (position: string) => ({ kind: "position", position });
+const TO_OWNERS = { kind: "person_role", role: "owner" } as const;
+
+function receive(from: PostOptions, body: object = {}): Promise<Answer> {
+  return world.post("receive", { topology: "build", after: 0, ...body }, from);
+}
+
+function fetchMail(from: PostOptions, delivery: string): Promise<Answer> {
+  return world.post("fetch", { topology: "build", delivery }, from);
+}
+
+function ackReceipt(from: PostOptions, delivery: string, commandId = "receipt"): Promise<Answer> {
+  return world.post("ack_receipt", { commandId, topology: "build", delivery }, from);
+}
+
+function ackProcessing(from: PostOptions, delivery: string, commandId = "processing", outcome = "finished") {
+  return world.post("ack_processing", { commandId, topology: "build", delivery, outcome }, from);
+}
+
+function refusal(answer: Answer): { readonly status: number; readonly error: unknown } {
+  const body = answer.body;
+  if (typeof body !== "object" || body === null || !("error" in body)) {
+    throw new Error(`Expected a refusal, got ${answer.status} ${JSON.stringify(body)}`);
+  }
+  return { status: answer.status, error: body.error };
+}
+
+/** The one delivery a send made. */
+function onlyDelivery(answer: Answer): string {
+  const { deliveries } = sentAnswer.parse(resultOf(answer));
+  const [delivery, ...rest] = deliveries;
+  if (delivery === undefined || rest.length > 0) throw new Error(`Expected one delivery, got ${deliveries.length}`);
+  return delivery;
+}
+
+describe("a lead directs the worker, who receives, fetches and acks it", () => {
+  it("answers each route with what its operation returns", async () => {
+    const { lead, worker } = await staffed();
+
+    const sent = sentAnswer.parse(resultOf(await send(as(lead.token), toPosition(worker.position))));
+    expect(sent.deliveries).toHaveLength(1);
+    expect(world.host.notify.sent).toEqual([worker.position]);
+    const [delivery] = sent.deliveries;
+    if (delivery === undefined) throw new Error("No delivery");
+
+    const received = receivedAnswer.parse(resultOf(await receive(as(worker.token))));
+    expect(received).toEqual({
+      notices: [{ delivery, message: sent.message, cursor: expect.any(Number) }],
+      next: received.notices[0]?.cursor,
+    });
+
+    expect(fetchedAnswer.parse(resultOf(await fetchMail(as(worker.token), delivery)))).toEqual({
+      kind: "direct",
+      sender: { kind: "position", position: lead.position, generation: 1 },
+      stamp: {
+        actedAs: "position",
+        topology: "build",
+        topologyVersion: 1,
+        membership: { role: "lead", team: "payments" },
+        grantKind: "direct",
+      },
+      body: BODY,
+    });
+    expect(ackedAnswer.parse(resultOf(await ackReceipt(as(worker.token), delivery)))).toEqual({});
+    expect(ackedAnswer.parse(resultOf(await ackProcessing(as(worker.token), delivery)))).toEqual({});
+
+    const acks = (await world.log()).filter(
+      (event) => event.type === "ReceiptAcked" || event.type === "ProcessingAcked",
+    );
+    expect(acks.map(({ type, assertedBy, payload }) => ({ type, assertedBy, payload }))).toEqual([
+      { type: "ReceiptAcked", assertedBy: { kind: "position", id: worker.position }, payload: { generation: 1 } },
+      {
+        type: "ProcessingAcked",
+        assertedBy: { kind: "position", id: worker.position },
+        payload: { outcome: "finished", generation: 1 },
+      },
+    ]);
+  });
+
+  it("answers a send with the message and its deliveries, and no recipient", async () => {
+    const { lead, worker } = await staffed();
+
+    const answer = z
+      .record(z.string(), z.unknown())
+      .parse(resultOf(await send(as(lead.token), toPosition(worker.position))));
+
+    expect(Object.keys(answer).sort()).toEqual(["deliveries", "message"]);
+  });
+
+  it("answers a fetch with the reference the message carries", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(
+      await send(as(lead.token), toPosition(worker.position), { reference: "https://example.com/pulls/7" }),
+    );
+
+    expect(fetchedAnswer.parse(resultOf(await fetchMail(as(worker.token), delivery))).reference).toBe(
+      "https://example.com/pulls/7",
+    );
+  });
+
+  it("issues a mailbox token to a session, valid for an hour from the call, which receive takes", async () => {
+    const { worker } = await staffed();
+
+    const issued = issuedMailboxTokenAnswer.parse(
+      resultOf(await world.post("issue_mailbox_token", {}, { ...as(worker.token), now: 50_000 })),
+    );
+
+    expect(issued.validUntil).toBe(50_000 + HOUR);
+    expect((await receive({ ...as(issued.text), now: 50_000 + HOUR })).status).toBe(200);
+    expect(refusal(await receive({ ...as(issued.text), now: 50_001 + HOUR })).error).toEqual({
+      code: "mailbox_token_invalid",
+    });
+  });
+
+  it("refuses to issue a mailbox token to a person", async () => {
+    await staffed();
+
+    expect(refusal(await world.post("issue_mailbox_token", {}, ADA))).toEqual({
+      status: 403,
+      error: { code: "caller_not_allowed" },
+    });
+  });
+});
+
+describe("which tokens each route takes", () => {
+  type Ask = (from: PostOptions, delivery: string) => Promise<Answer>;
+  const ROUTES: readonly (readonly [string, Ask])[] = [
+    ["send", (from) => send(from, TO_OWNERS, { commandId: "any", kind: "inform" })],
+    ["fetch", (from, delivery) => fetchMail(from, delivery)],
+    ["ack_receipt", (from, delivery) => ackReceipt(from, delivery, "any")],
+    [
+      "ack_processing",
+      async (from, delivery) => {
+        await ackReceipt(from, delivery, "before");
+        return ackProcessing(from, delivery, "any");
+      },
+    ],
+    ["issue_mailbox_token", (from) => world.post("issue_mailbox_token", {}, from)],
+  ];
+  const RECEIVE: readonly [string, Ask] = ["receive", (from) => receive(from)];
+
+  it.each([...ROUTES, RECEIVE])("%s takes a session token", async (_route, ask) => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    resultOf(await fetchMail(as(worker.token), delivery));
+
+    expect((await ask(as(worker.token), delivery)).status).toBe(200);
+  });
+
+  it("receive takes a mailbox token, and receives as the session it was issued to", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+
+    const received = receivedAnswer.parse(resultOf(await receive(as(worker.mailboxToken))));
+
+    expect(received.notices.map((notice) => notice.delivery)).toEqual([delivery]);
+    const handovers = (await world.log()).filter((event) => event.type === "DeliveryHandedOver");
+    expect(handovers.at(-1)?.payload).toEqual({ route: "receive", generation: 1 });
+  });
+
+  it.each(ROUTES)("%s refuses a mailbox token as session_token_invalid, and stores nothing", async (_route, ask) => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    resultOf(await fetchMail(as(worker.token), delivery));
+    const log = await world.log();
+
+    expect(refusal(await ask(as(worker.mailboxToken), delivery))).toEqual({
+      status: 401,
+      error: { code: "session_token_invalid" },
+    });
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("refuses a mailbox token whose code does not check as mailbox_token_invalid, not as a session token", async () => {
+    const { worker } = await staffed();
+
+    expect(refusal(await receive(as(`${worker.mailboxToken.slice(0, -1)}0`)))).toEqual({
+      status: 401,
+      error: { code: "mailbox_token_invalid" },
+    });
+    expect(refusal(await receive(as(`${worker.token.slice(0, -1)}0`)))).toEqual({
+      status: 401,
+      error: { code: "session_token_invalid" },
+    });
+  });
+
+  it("checks a mailbox token at the call's time: valid at its last instant, refused a millisecond after", async () => {
+    const { worker } = await staffed();
+
+    expect((await receive({ ...as(worker.mailboxToken), now: REPORTED_AT + HOUR })).status).toBe(200);
+    expect(refusal(await receive({ ...as(worker.mailboxToken), now: REPORTED_AT + HOUR + 1 })).error).toEqual({
+      code: "mailbox_token_invalid",
+    });
+  });
+
+  it("does not ask identity for a request with a mailbox token", async () => {
+    const { worker } = await staffed();
+    const asked = world.host.identity.asked;
+
+    await receive(as(worker.mailboxToken));
+
+    expect(world.host.identity.asked).toBe(asked);
+  });
+});
+
+describe("a replaced session", () => {
+  /** The worker reports in a second time, so its first session's tokens name an earlier generation. */
+  async function replaced(): Promise<{ readonly first: Session; readonly lead: Session; readonly delivery: string }> {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    await reportIn(worker.position, "worker-2");
+    return { first: worker, lead, delivery };
+  }
+
+  it.each([
+    ["send", (from: PostOptions) => send(from, TO_OWNERS, { commandId: "late", kind: "inform" })],
+    ["receive", (from: PostOptions) => receive(from)],
+    ["fetch", (from: PostOptions, delivery: string) => fetchMail(from, delivery)],
+    ["ack_receipt", (from: PostOptions, delivery: string) => ackReceipt(from, delivery, "late")],
+    ["ack_processing", (from: PostOptions, delivery: string) => ackProcessing(from, delivery, "late")],
+    ["issue_mailbox_token", (from: PostOptions) => world.post("issue_mailbox_token", {}, from)],
+  ] as const)("is told to stop on %s, with session_replaced", async (_route, ask) => {
+    const { first, delivery } = await replaced();
+
+    expect(refusal(await ask(as(first.token), delivery))).toEqual({
+      status: 401,
+      error: { code: "session_replaced", stop: true },
+    });
+  });
+
+  it("is told to stop when its listener receives with its mailbox token", async () => {
+    const { first } = await replaced();
+
+    expect(refusal(await receive(as(first.mailboxToken)))).toEqual({
+      status: 401,
+      error: { code: "session_replaced", stop: true },
+    });
+  });
+
+  it("marks each of the three codes that mean a later session holds the position with stop, and only those", async () => {
+    const codes = ["session_replaced", "mailbox_session_not_current", "message_sender_not_current"] as const;
+    const others = ["mailbox_unknown", "session_token_invalid", "mailbox_token_invalid"] as const;
+    const answers: Record<string, unknown> = {};
+    for (const code of [...codes, ...others]) {
+      const answer = await world.serveRoutes(
+        ({ route, caller, result }: RouteModules) => ({
+          refuse: route.route({
+            caller: caller.CREDENTIAL_IN_BODY,
+            input: z.strictObject({}),
+            run: (): Promise<Result<JsonObject, { readonly code: typeof code }>> =>
+              Promise.resolve(result.err({ code })),
+            answer: (value) => value,
+          }),
+        }),
+        () =>
+          new Request("https://workspace.example.org/v1/refuse", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: "{}",
+          }),
+      );
+      answers[code] = refusal(answer);
+    }
+
+    expect(answers).toEqual({
+      session_replaced: { status: 401, error: { code: "session_replaced", stop: true } },
+      mailbox_session_not_current: { status: 401, error: { code: "mailbox_session_not_current", stop: true } },
+      message_sender_not_current: { status: 401, error: { code: "message_sender_not_current", stop: true } },
+      mailbox_unknown: { status: 404, error: { code: "mailbox_unknown" } },
+      session_token_invalid: { status: 401, error: { code: "session_token_invalid" } },
+      mailbox_token_invalid: { status: 401, error: { code: "mailbox_token_invalid" } },
+    });
+  });
+});
+
+describe("a person's mailbox", () => {
+  it("lets a person the host identifies send, receive, fetch and ack their own mail", async () => {
+    const { worker } = await staffed();
+    const sent = sentAnswer.parse(
+      resultOf(await send(as(worker.token), TO_OWNERS, { kind: "inform", body: "Blocked: needs a person." })),
+    );
+    const [delivery] = sent.deliveries;
+    if (delivery === undefined) throw new Error("No delivery");
+
+    const received = receivedAnswer.parse(resultOf(await receive(ADA)));
+    expect(received.notices.map((notice) => notice.delivery)).toEqual([delivery]);
+    expect(fetchedAnswer.parse(resultOf(await fetchMail(ADA, delivery)))).toMatchObject({
+      kind: "inform",
+      sender: { kind: "position", position: worker.position, generation: 1 },
+      body: "Blocked: needs a person.",
+    });
+    expect(resultOf(await ackReceipt(ADA, delivery))).toEqual({});
+    expect(resultOf(await ackProcessing(ADA, delivery))).toEqual({});
+
+    const reply = sentAnswer.parse(resultOf(await send(ADA, toPosition(worker.position), { commandId: "reply" })));
+    expect(reply.deliveries).toHaveLength(1);
+    expect(fetchedAnswer.parse(resultOf(await fetchMail(as(worker.token), reply.deliveries[0] ?? ""))).sender).toEqual({
+      kind: "person",
+      person: "ada",
+    });
+  });
+
+  it("does not show one person another's mail", async () => {
+    const { worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(worker.token), TO_OWNERS, { kind: "inform" }));
+
+    expect(refusal(await fetchMail(BEA, delivery)).error).toEqual({ code: "mailbox_unknown" });
+    expect(refusal(await receive(BEA))).toEqual({ status: 404, error: { code: "mailbox_unknown" } });
+  });
+
+  it("refuses a request with no caller before anything is read", async () => {
+    await staffed();
+
+    for (const answer of [await receive({}), await fetchMail({}, "id-9"), await ackReceipt({}, "id-9")]) {
+      expect(refusal(answer)).toEqual({ status: 401, error: { code: "caller_unidentified" } });
+    }
+  });
+});
+
+describe("the wait", () => {
+  it("tells the host to hold an empty receive for the session's position, as long as it asked", async () => {
+    const { worker } = await staffed();
+
+    const answer = await receive(as(worker.token), { wait: RECEIVE_WAIT_MAX });
+
+    expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: 0 });
+    expect(answer.wait).toEqual({ position: worker.position, longest: 300_000 });
+  });
+
+  it("refuses a wait one millisecond past five minutes", async () => {
+    const { worker } = await staffed();
+
+    expect(refusal(await receive(as(worker.token), { wait: RECEIVE_WAIT_MAX + 1 }))).toEqual({
+      status: 400,
+      error: { code: "request_invalid", path: ["wait"] },
+    });
+  });
+
+  it.each([[-1], [1.5], ["5"], [null]])("refuses a wait of %j", async (wait) => {
+    const { worker } = await staffed();
+
+    expect(refusal(await receive(as(worker.token), { wait })).error).toEqual({
+      code: "request_invalid",
+      path: ["wait"],
+    });
+  });
+
+  it("gives no wait when none is asked, for a wait of 0, or when there is mail", async () => {
+    const { lead, worker } = await staffed();
+
+    expect((await receive(as(worker.token))).wait).toBeUndefined();
+    expect((await receive(as(worker.token), { wait: 0 })).wait).toBeUndefined();
+    expect((await receive(as(worker.token), { wait: 1 })).wait).toEqual({ position: worker.position, longest: 1 });
+    await send(as(lead.token), toPosition(worker.position));
+    expect((await receive(as(worker.token), { wait: 1_000 })).wait).toBeUndefined();
+  });
+
+  it("gives no wait for a refusal", async () => {
+    const { worker } = await staffed();
+
+    const answer = await receive(as(worker.token), { topology: "other", wait: 1_000 });
+
+    expect(refusal(answer).error).toEqual({ code: "mailbox_unknown" });
+    expect(answer.wait).toBeUndefined();
+  });
+
+  it("answers a person's request to wait at once, with no wait: a person is never notified", async () => {
+    await staffed();
+
+    const answer = await receive(ADA, { wait: 1_000 });
+
+    expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: 0 });
+    expect(answer.wait).toBeUndefined();
+  });
+
+  it("holds a listener no longer than its mailbox token is valid", async () => {
+    const { worker } = await staffed();
+    const lastInstant = REPORTED_AT + HOUR;
+
+    expect((await receive({ ...as(worker.mailboxToken), now: lastInstant - 1_000 }, { wait: 300_000 })).wait).toEqual({
+      position: worker.position,
+      longest: 1_000,
+    });
+    expect((await receive({ ...as(worker.mailboxToken), now: lastInstant }, { wait: 300_000 })).wait).toBeUndefined();
+    expect((await receive({ ...as(worker.mailboxToken), now: lastInstant - 300_001 }, { wait: 300_000 })).wait).toEqual(
+      { position: worker.position, longest: 300_000 },
+    );
+  });
+
+  it("is held by the host and answered when the send's notice comes, each ask through the boundary", async () => {
+    const { lead, worker } = await staffed();
+    let asked = 0;
+    let longest: number | undefined;
+    const held = world.receiveHeld(
+      { topology: "build", after: 0, wait: RECEIVE_WAIT_MAX },
+      {
+        ...as(worker.mailboxToken),
+        limit: (given) => {
+          longest = given;
+          return new Promise(() => {});
+        },
+        answered: (ask) => {
+          asked = ask;
+        },
+      },
+    );
+    // The first ask told the host the position; the second, with the hold taken, found nothing too.
+    await expect.poll(() => asked).toBe(2);
+    expect(longest).toBe(RECEIVE_WAIT_MAX);
+
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+
+    const answer = await held;
+    expect(receivedAnswer.parse(resultOf(answer)).notices.map((notice) => notice.delivery)).toEqual([delivery]);
+    expect(answer.wait).toBeUndefined();
+    expect(asked).toBe(3);
+  });
+
+  it("is not answered by a notice for another mailbox, and ends with nothing at its limit", async () => {
+    const { lead, worker } = await staffed();
+    let endLimit = (): void => {};
+    let asked = 0;
+    const held = world.receiveHeld(
+      { topology: "build", after: 0, wait: 1_000 },
+      {
+        ...as(worker.token),
+        limit: () =>
+          new Promise<void>((resolve) => {
+            endLimit = resolve;
+          }),
+        answered: (ask) => {
+          asked = ask;
+        },
+      },
+    );
+    await expect.poll(() => asked).toBe(2);
+
+    await send(as(worker.token), toPosition(lead.position), { kind: "inform" });
+    endLimit();
+
+    expect(receivedAnswer.parse(resultOf(await held))).toEqual({ notices: [], next: 0 });
+    expect(asked).toBe(2);
+    expect((await world.log()).filter((event) => event.type === "DeliveryHandedOver")).toEqual([]);
+  });
+});
+
+describe("the receive cursor", () => {
+  it.each([[-1], [1.5], ["0"], [null], [2 ** 53]])("refuses a cursor of %j at the boundary", async (after) => {
+    const { worker } = await staffed();
+
+    expect(refusal(await receive(as(worker.token), { after }))).toEqual({
+      status: 400,
+      error: { code: "request_invalid", path: ["after"] },
+    });
+  });
+
+  it("refuses a missing cursor", async () => {
+    const { worker } = await staffed();
+
+    expect(refusal(await world.post("receive", { topology: "build" }, as(worker.token))).error).toEqual({
+      code: "request_invalid",
+      path: ["after"],
+    });
+  });
+
+  it("takes the largest cursor a number holds exactly", async () => {
+    const { worker } = await staffed();
+
+    expect(receivedAnswer.parse(resultOf(await receive(as(worker.token), { after: Number.MAX_SAFE_INTEGER })))).toEqual(
+      {
+        notices: [],
+        next: Number.MAX_SAFE_INTEGER,
+      },
+    );
+  });
+
+  it("offers no limit: a receive's page is the inbox's", async () => {
+    const { worker } = await staffed();
+
+    expect(refusal(await receive(as(worker.token), { limit: 1 })).error).toEqual({
+      code: "request_invalid",
+      path: ["limit"],
+    });
+  });
+
+  it("receives from the cursor the last receive returned", async () => {
+    const { lead, worker } = await staffed();
+    const first = onlyDelivery(await send(as(lead.token), toPosition(worker.position), { commandId: "one" }));
+    const { next } = receivedAnswer.parse(resultOf(await receive(as(worker.token))));
+    const second = onlyDelivery(await send(as(lead.token), toPosition(worker.position), { commandId: "two" }));
+
+    const later = receivedAnswer.parse(resultOf(await receive(as(worker.token), { after: next })));
+
+    expect(first).not.toBe(second);
+    expect(later.notices.map((notice) => notice.delivery)).toEqual([second]);
+  });
+});
+
+describe("refusals", () => {
+  it("passes a send's refusals through with their statuses", async () => {
+    const { lead, worker } = await staffed();
+    const from = as(worker.token);
+
+    expect(refusal(await send(from, toPosition(lead.position)))).toEqual({
+      status: 403,
+      error: { code: "send_not_authorised", grantKind: "direct" },
+    });
+    expect(refusal(await send(from, toPosition("nowhere"), { commandId: "nowhere", kind: "inform" }))).toEqual({
+      status: 404,
+      error: { code: "message_recipient_unknown" },
+    });
+    expect(
+      refusal(await send(from, toPosition(lead.position), { commandId: "other", topology: "other", kind: "inform" })),
+    ).toEqual({
+      status: 404,
+      error: { code: "message_sender_unknown" },
+    });
+    expect(
+      refusal(
+        await send(from, toPosition(lead.position), { commandId: "large", kind: "inform", body: "x".repeat(65_537) }),
+      ),
+    ).toEqual({ status: 413, error: { code: "message_body_too_large" } });
+    expect(
+      refusal(await send(from, toPosition(lead.position), { commandId: "surrogate", kind: "inform", body: "\ud800" })),
+    ).toEqual({
+      status: 422,
+      error: { code: "message_body_invalid" },
+    });
+    expect(
+      refusal(
+        await send(from, toPosition(lead.position), { commandId: "reference", kind: "inform", reference: "not a uri" }),
+      ),
+    ).toEqual({
+      status: 422,
+      error: { code: "message_reference_invalid" },
+    });
+  });
+
+  it("refuses a send's request that does not parse, saying where", async () => {
+    const { lead, worker } = await staffed();
+    const from = as(lead.token);
+
+    for (const [body, path] of [
+      [{ kind: "shout" }, ["kind"]],
+      [{ body: 7 }, ["body"]],
+      [{ to: { kind: "position" } }, ["to", "position"]],
+      [{ to: { kind: "person_role", role: "lead" } }, ["to", "role"]],
+      [{ reference: 7 }, ["reference"]],
+      [{ commandId: "" }, ["commandId"]],
+    ] as const) {
+      expect(refusal(await send(from, toPosition(worker.position), body)).error).toEqual({
+        code: "request_invalid",
+        path,
+      });
+    }
+  });
+
+  it("answers fetching mail that is not the caller's, or none, as delivery_unknown", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+
+    expect(refusal(await fetchMail(as(lead.token), delivery))).toEqual({
+      status: 404,
+      error: { code: "delivery_unknown" },
+    });
+    expect(refusal(await fetchMail(as(worker.token), "never-sent")).error).toEqual({ code: "delivery_unknown" });
+    expect(refusal(await fetchMail(as(worker.token), "not an id")).error).toEqual({
+      code: "request_invalid",
+      path: ["delivery"],
+    });
+  });
+
+  it("answers the acks' refusals with 409", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    const from = as(worker.token);
+
+    expect(refusal(await ackReceipt(from, delivery, "early"))).toEqual({
+      status: 409,
+      error: { code: "delivery_not_handed_over" },
+    });
+    expect(refusal(await ackProcessing(from, delivery, "early"))).toEqual({
+      status: 409,
+      error: { code: "delivery_receipt_not_acked" },
+    });
+    resultOf(await fetchMail(from, delivery));
+    resultOf(await ackReceipt(from, delivery, "receipt"));
+    expect(refusal(await ackReceipt(from, delivery, "again"))).toEqual({
+      status: 409,
+      error: { code: "delivery_receipt_already_acked" },
+    });
+    resultOf(await ackProcessing(from, delivery, "processing"));
+    expect(refusal(await ackProcessing(from, delivery, "twice"))).toEqual({
+      status: 409,
+      error: { code: "delivery_processing_already_acked" },
+    });
+    expect(refusal(await ackProcessing(from, delivery, "bad", "done")).error).toEqual({
+      code: "request_invalid",
+      path: ["outcome"],
+    });
+  });
+});
+
+describe("command ids", () => {
+  it("gives a retried send its first answer, appends nothing, and notifies again", async () => {
+    const { lead, worker } = await staffed();
+    const first = await send(as(lead.token), toPosition(worker.position));
+    const log = await world.log();
+
+    const retry = await send(as(lead.token), toPosition(worker.position), { body: "Something else." });
+
+    expect(retry.body).toEqual(first.body);
+    expect(await world.log()).toEqual(log);
+    expect(world.host.notify.sent).toEqual([worker.position, worker.position]);
+  });
+
+  it("gives a later session of the same position, retrying a send, the first answer", async () => {
+    const { lead, worker } = await staffed();
+    const first = await send(as(lead.token), toPosition(worker.position));
+    const later = await reportIn(lead.position, "lead-2");
+    const log = await world.log();
+
+    const retry = await send(as(later.token), toPosition(worker.position));
+
+    expect(retry.body).toEqual(first.body);
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("keeps the same send id from another caller as a separate command", async () => {
+    const { lead, worker } = await staffed();
+    const fromLead = sentAnswer.parse(resultOf(await send(as(lead.token), toPosition(worker.position))));
+
+    // Before, the operation threw here: the stored outcome was another sender's.
+    const fromWorker = sentAnswer.parse(
+      resultOf(await send(as(worker.token), toPosition(lead.position), { kind: "inform" })),
+    );
+    const fromAda = sentAnswer.parse(resultOf(await send(ADA, toPosition(worker.position))));
+
+    expect(new Set([fromLead.message, fromWorker.message, fromAda.message]).size).toBe(3);
+  });
+
+  it("gives a retried ack its first answer, and appends nothing", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    resultOf(await fetchMail(as(worker.token), delivery));
+    resultOf(await ackReceipt(as(worker.token), delivery));
+    resultOf(await ackProcessing(as(worker.token), delivery));
+    const log = await world.log();
+
+    expect(resultOf(await ackReceipt(as(worker.token), delivery))).toEqual({});
+    expect(resultOf(await ackProcessing(as(worker.token), delivery))).toEqual({});
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("gives a retried refused ack its first refusal", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    const first = await ackReceipt(as(worker.token), delivery);
+    resultOf(await fetchMail(as(worker.token), delivery));
+
+    // Handed over since, but the retry replays the stored refusal.
+    expect((await ackReceipt(as(worker.token), delivery)).body).toEqual(first.body);
+  });
+
+  it("keeps one ack id reused for another delivery as a separate command", async () => {
+    const { lead, worker } = await staffed();
+    const one = onlyDelivery(await send(as(lead.token), toPosition(worker.position), { commandId: "one" }));
+    const two = onlyDelivery(await send(as(lead.token), toPosition(worker.position), { commandId: "two" }));
+    resultOf(await receive(as(worker.token)));
+
+    // Before, the operation threw here: the stored outcome was for another delivery.
+    expect(resultOf(await ackReceipt(as(worker.token), one, "same"))).toEqual({});
+    expect(resultOf(await ackReceipt(as(worker.token), two, "same"))).toEqual({});
+    resultOf(await ackProcessing(as(worker.token), one, "same"));
+    expect(resultOf(await ackProcessing(as(worker.token), two, "same"))).toEqual({});
+    const acks = (await world.log()).filter(
+      (event) => event.type === "ReceiptAcked" || event.type === "ProcessingAcked",
+    );
+    expect(acks.map((event) => [event.type, event.stream.id])).toEqual([
+      ["ReceiptAcked", one],
+      ["ReceiptAcked", two],
+      ["ProcessingAcked", one],
+      ["ProcessingAcked", two],
+    ]);
+  });
+
+  it("keeps one processing ack id reused with another outcome as a separate command, judged afresh", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    resultOf(await fetchMail(as(worker.token), delivery));
+    resultOf(await ackReceipt(as(worker.token), delivery));
+    resultOf(await ackProcessing(as(worker.token), delivery, "same", "finished"));
+
+    // Before, the operation threw here: the stored outcome was for another outcome.
+    expect(refusal(await ackProcessing(as(worker.token), delivery, "same", "blocked")).error).toEqual({
+      code: "delivery_processing_already_acked",
+    });
+  });
+
+  it("judges an ack id retried by a later session of the position as that session's own ack", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    resultOf(await fetchMail(as(worker.token), delivery));
+    resultOf(await ackReceipt(as(worker.token), delivery));
+    // The later session is handed the delivery when it reports in, as outstanding mail.
+    const later = await reportIn(worker.position, "worker-2");
+
+    // Before, the operation threw here: the stored outcome was the first session's.
+    expect(resultOf(await ackReceipt(as(later.token), delivery))).toEqual({});
+    expect(refusal(await ackProcessing(as(worker.token), delivery, "stale"))).toEqual({
+      status: 401,
+      error: { code: "session_replaced", stop: true },
+    });
+    expect(resultOf(await ackProcessing(as(later.token), delivery))).toEqual({});
+    const receipts = (await world.log()).filter((event) => event.type === "ReceiptAcked");
+    expect(receipts.map((event) => event.payload)).toEqual([{ generation: 1 }, { generation: 2 }]);
+  });
+
+  it("keeps a person's ack id apart from a position's", async () => {
+    const { lead, worker } = await staffed();
+    const toWorker = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    const toAda = onlyDelivery(await send(as(worker.token), TO_OWNERS, { kind: "inform" }));
+    resultOf(await receive(as(worker.token)));
+    resultOf(await receive(ADA));
+
+    expect(resultOf(await ackReceipt(as(worker.token), toWorker, "same"))).toEqual({});
+    expect(resultOf(await ackReceipt(ADA, toAda, "same"))).toEqual({});
+  });
+});
+
+describe("message bodies", () => {
+  it.each([
+    ["with an embedded NUL", "before\u0000after"],
+    ["of 64 KiB", "x".repeat(65_536)],
+    ["with escapes JSON must make", 'quote " backslash \\ newline \n tab \t'],
+    ["outside the basic plane", "\u{1F680} launch"],
+  ])("comes back equal through a fetch: one %s", async (_name, body) => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position), { body }));
+
+    expect(fetchedAnswer.parse(resultOf(await fetchMail(as(worker.token), delivery))).body).toBe(body);
+  });
+});
