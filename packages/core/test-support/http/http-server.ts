@@ -23,12 +23,23 @@ export type SeenRequest = {
 
 /**
  * What the server does instead of serving a request: answer with a status
- * and a body of the test's own, raw text included, or drop the connection
- * without answering, as a network failure would.
+ * and a body of the test's own, raw text included; drop the connection
+ * without serving, as a network failure on the way would; or serve the
+ * request and then drop the connection instead of answering, as a failure on
+ * the way back would, so the core has handled a call whose caller never
+ * learns of it.
  */
 export type Interception =
-  | { readonly kind: "answer"; readonly status: number; readonly body: string; readonly contentType?: string }
-  | { readonly kind: "drop" };
+  | {
+      readonly kind: "answer";
+      readonly status: number;
+      readonly body: string;
+      readonly contentType?: string;
+      /** More headers to answer with, such as a redirect's `location`. */
+      readonly headers?: Readonly<Record<string, string>>;
+    }
+  | { readonly kind: "drop" }
+  | { readonly kind: "lose" };
 
 export type LoopbackServerOptions = {
   /** Serves HTTPS with this key and certificate, both PEM; HTTP when absent. */
@@ -92,7 +103,10 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
       return;
     }
     if (interception?.kind === "answer") {
-      response.writeHead(interception.status, { "content-type": interception.contentType ?? "application/json" });
+      response.writeHead(interception.status, {
+        ...interception.headers,
+        "content-type": interception.contentType ?? "application/json",
+      });
       response.end(interception.body);
       return;
     }
@@ -115,6 +129,10 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
     } catch {
       // A throw out of the core is a fault, answered as a host answers one.
       write(response, { status: 500, body: { error: { code: "fault" } } });
+      return;
+    }
+    if (interception?.kind === "lose") {
+      request.socket.destroy();
       return;
     }
     write(response, answer);

@@ -34,8 +34,10 @@ export function proxyLaunch(given: {
   const { env, execArgv, version } = given;
   const named = PROXY_VARIABLES.some((name) => (env[name] ?? "") !== "");
   if (!named) return { kind: "direct" };
+  // Checked first: an older Node ignores the setting, so with it on the call would still go around the proxy.
+  if (!honoursEnvProxy(version)) return { kind: "unsupported", version };
   if (env[USE_ENV_PROXY] === "1" || execArgv.includes("--use-env-proxy")) return { kind: "direct" };
-  return honoursEnvProxy(version) ? { kind: "relaunch" } : { kind: "unsupported", version };
+  return { kind: "relaunch" };
 }
 
 /** Whether `NODE_USE_ENV_PROXY=1` sends `fetch` through the proxy: 22.21 and later in the 22 line, and 24 and later. */

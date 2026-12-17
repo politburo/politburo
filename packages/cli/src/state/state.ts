@@ -1,19 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { err, ok, positionId, type Result, topologyName } from "@politburo/core";
+import { err, ok, positionId, type Result, Secret, topologyName } from "@politburo/core";
 import { z } from "zod";
 import { workspaceId } from "../configuration/configuration.ts";
 
 // A session's state: what it learnt at report-in and needs for every later
 // command. One file per workspace and position, readable by its user alone,
 // at `<home>/sessions/<workspace>/<position>.json`. It holds the session's
-// tokens, so nothing here ever prints it.
+// tokens, which are `Secret`s in memory and revealed only to write the file.
 
 /** The version of the file's shape, so a later CLI can read an older file or refuse it plainly. */
 export const STATE_FORMAT: 1 = 1;
 
-/** What one position's session keeps between commands. */
+/** What one position's session keeps between commands, its tokens wrapped. */
 export type SessionState = {
   readonly format: typeof STATE_FORMAT;
   /** The base URL the session reported in at. */
@@ -25,17 +25,28 @@ export type SessionState = {
   readonly team: string;
   readonly role: string;
   readonly generation: number;
-  readonly sessionToken: string;
-  readonly mailboxToken: { readonly text: string; readonly validUntil: number };
+  readonly sessionToken: Secret<string>;
+  readonly mailboxToken: { readonly text: Secret<string>; readonly validUntil: number };
   /** Where the next receive starts. */
   readonly cursor: number;
+};
+
+/** The state as the file holds it, and as a value made from report-in's answer gives it: the tokens as text. */
+export type StoredState = Omit<SessionState, "sessionToken" | "mailboxToken"> & {
+  readonly sessionToken: string;
+  readonly mailboxToken: { readonly text: string; readonly validUntil: number };
 };
 
 function id(make: (text: string) => { readonly ok: boolean }): z.ZodString {
   return z.string().refine((text) => make(text).ok, { message: "not an id" });
 }
 
-const stateSchema: z.ZodType<SessionState> = z.strictObject({
+const secretText = z
+  .string()
+  .min(1)
+  .transform((text) => new Secret(text));
+
+const stateSchema: z.ZodType<SessionState, StoredState> = z.strictObject({
   format: z.literal(STATE_FORMAT),
   server: z.string().min(1),
   workspace: id(workspaceId),
@@ -45,8 +56,8 @@ const stateSchema: z.ZodType<SessionState> = z.strictObject({
   team: z.string(),
   role: z.string(),
   generation: z.int().min(1),
-  sessionToken: z.string().min(1),
-  mailboxToken: z.strictObject({ text: z.string().min(1), validUntil: z.int() }),
+  sessionToken: secretText,
+  mailboxToken: z.strictObject({ text: secretText, validUntil: z.int() }),
   cursor: z.int().min(0),
 });
 
@@ -55,6 +66,7 @@ export type StateError =
   | { readonly code: "state_absent"; readonly file: string }
   | { readonly code: "state_ambiguous"; readonly positions: readonly string[] }
   | { readonly code: "state_position_invalid" }
+  /** A file or folder that is not JSON, not state, or cannot be read at all, such as one its user may not read. */
   | { readonly code: "state_unreadable"; readonly file: string };
 
 /** Reads a value as state, for a value made from an answer before it is written as much as for a file read back. */
@@ -83,8 +95,13 @@ export function stateFile(home: string, state: { readonly workspace: string; rea
  * Returns the file's path.
  */
 export async function writeState(home: string, state: SessionState): Promise<string> {
+  const stored: StoredState = {
+    ...state,
+    sessionToken: state.sessionToken.reveal(),
+    mailboxToken: { text: state.mailboxToken.text.reveal(), validUntil: state.mailboxToken.validUntil },
+  };
   // The store never writes what it could not read back.
-  if (!parseState(state).ok) throw new Error("The session's state does not read as state");
+  if (!parseState(stored).ok) throw new Error("The session's state does not read as state");
   const folder = workspaceFolder(home, state.workspace);
   await mkdir(home, { recursive: true, mode: 0o700 });
   for (const own of [join(home, "sessions"), folder]) {
@@ -98,7 +115,7 @@ export async function writeState(home: string, state: SessionState): Promise<str
     try {
       // The mode given to open is narrowed by the umask, never widened; set it whatever the umask.
       await handle.chmod(0o600);
-      await handle.writeFile(`${JSON.stringify(state, null, 2)}\n`, "utf8");
+      await handle.writeFile(`${JSON.stringify(stored, null, 2)}\n`, "utf8");
       await handle.sync();
     } finally {
       await handle.close();
@@ -117,8 +134,7 @@ export async function readState(file: string): Promise<Result<SessionState, Stat
   try {
     text = await readFile(file, "utf8");
   } catch (error) {
-    if (isAbsent(error)) return err({ code: "state_absent", file });
-    throw error;
+    return err({ code: isAbsent(error) ? "state_absent" : "state_unreadable", file });
   }
   let value: unknown;
   try {
@@ -151,8 +167,7 @@ export async function findState(given: {
   try {
     names = await readdir(folder);
   } catch (error) {
-    if (isAbsent(error)) return err({ code: "state_absent", file: folder });
-    throw error;
+    return err({ code: isAbsent(error) ? "state_absent" : "state_unreadable", file: folder });
   }
   const positions = names
     .filter((name) => name.endsWith(".json"))
@@ -164,6 +179,7 @@ export async function findState(given: {
   return readState(stateFile(home, { workspace, position: only }));
 }
 
+// Only "no such file" is absence; any other failure to read is a state that cannot be used.
 function isAbsent(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }

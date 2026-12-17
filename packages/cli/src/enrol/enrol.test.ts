@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
@@ -96,7 +96,11 @@ type Ran = {
 /** Runs the CLI in-process with the arguments, environment and standard input given. */
 async function cli(
   argv: readonly string[],
-  given: { readonly env?: Readonly<Record<string, string>>; readonly stdin?: string } = {},
+  given: {
+    readonly env?: Readonly<Record<string, string>>;
+    readonly stdin?: string;
+    readonly stdinIsTerminal?: boolean;
+  } = {},
 ): Promise<Ran> {
   let stdout = "";
   let stderr = "";
@@ -105,6 +109,7 @@ async function cli(
   const io: Io = {
     argv,
     env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: home, ...given.env },
+    stdinIsTerminal: given.stdinIsTerminal ?? false,
     stdin: () => {
       stdinRead = true;
       return Promise.resolve(given.stdin ?? "");
@@ -122,7 +127,6 @@ async function cli(
       waits.push(milliseconds);
       return Promise.resolve();
     },
-    newCommandId: () => commandId("enrol"),
   };
   const exit = await run(io, "0.0.0-test");
   return { exit, stdout, stderr, stdinRead, waits };
@@ -189,7 +193,7 @@ describe("enrol", () => {
     expect(call?.path).toBe("/w/acme/v1/report_in");
     expect(call?.headers.authorization).toBeUndefined();
     expect(call?.headers["content-type"]).toBe("application/json");
-    expect(JSON.parse(call?.body ?? "")).toEqual({ commandId: expect.stringMatching(/^enrol-/), code });
+    expect(JSON.parse(call?.body ?? "")).toEqual({ commandId: "enrol", code });
   });
 
   it("takes the code from standard input when the environment has none", async () => {
@@ -361,10 +365,10 @@ describe("enrol's endings", () => {
     expect(server.seen).toEqual([]);
   });
 
-  it("ends with the refusal's code and a hint for a code already used", async () => {
-    const { issue } = await workspaceWithTopology();
+  it("ends with the refusal's code and a hint for a code another client already used", async () => {
+    const { world, issue } = await workspaceWithTopology();
     const code = await issue("payments/lead");
-    expect((await enrolWith(code)).exit).toBe(EXIT.ok);
+    expect((await world.post("report_in", { commandId: "another-client", code })).status).toBe(200);
 
     const ran = await enrolWith(code);
 
@@ -372,6 +376,24 @@ describe("enrol's endings", () => {
     expect(ran.stderr).toBe(
       "politburo: refused: enrolment_code_used\nA code is used once. Ask an owner of the topology for a new one.\n",
     );
+  });
+
+  it("gives the same session back for a code it already redeemed, and keeps the newer state over an older code's", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const first = await issue("payments/lead");
+    expect((await enrolWith(first)).exit).toBe(EXIT.ok);
+    expect((await enrolWith(first)).exit).toBe(EXIT.ok);
+    expect(stateOf("acme", lead).generation).toBe(1);
+    expect((await enrolWith(await issue("payments/lead"))).exit).toBe(EXIT.ok);
+    const current = readFileSync(join(home, "sessions", "acme", `${lead}.json`), "utf8");
+
+    const old = await enrolWith(first);
+
+    expect([old.exit, old.stdout]).toEqual([EXIT.stop, ""]);
+    expect(old.stderr).toContain("this session must stop (session_replaced)");
+    expect(readFileSync(join(home, "sessions", "acme", `${lead}.json`), "utf8")).toBe(current);
+    expect(stateOf("acme", lead).generation).toBe(2);
   });
 
   it("writes a refusal as JSON with --json", async () => {
@@ -450,6 +472,51 @@ describe("enrol's endings", () => {
       expect(ran.stderr).toContain("names no topology or position this CLI can keep");
     }
     expect(readdirSync(home)).toEqual([]);
+  });
+
+  it("gives the same session back when run again with the same code after every answer was lost", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const code = await issue("payments/lead");
+    interceptions.push(() => ({ kind: "lose" }));
+
+    const lost = await enrolWith(code);
+
+    expect(lost.exit).toBe(EXIT.fault);
+    expect(() => statSync(join(home, "sessions", "acme", `${lead}.json`))).toThrow();
+    interceptions.length = 0;
+
+    const again = await enrolWith(code);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(stateOf("acme", lead).generation).toBe(1);
+  });
+
+  it("ends with the fault code when the state cannot be kept, and gives the same session back once it can", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const code = await issue("payments/lead");
+    const blocked = join(home, "blocked");
+    writeFileSync(blocked, "a file where the state folder should be");
+
+    const failed = await cli(["enrol"], { env: { POLITBURO_HOME: blocked, POLITBURO_ENROLMENT_CODE: code } });
+
+    expect([failed.exit, failed.stdout]).toEqual([EXIT.fault, ""]);
+    expect(failed.stderr).toMatch(
+      /^politburo: the session reported in, but its state could not be kept in .*\(EEXIST|ENOTDIR\)/,
+    );
+
+    const again = await enrolWith(code);
+
+    expect(again.exit).toBe(EXIT.ok);
+    expect(stateOf("acme", lead).generation).toBe(1);
+  });
+
+  it("is a usage error, rather than a silent wait, with no code and a terminal for standard input", async () => {
+    const ran = await cli(["enrol"], { stdinIsTerminal: true });
+
+    expect([ran.exit, ran.stdinRead, server.seen.length]).toEqual([EXIT.usage, false, 0]);
+    expect(ran.stderr).toContain("No enrolment code");
   });
 
   it("ends with the fault code when the network fails", async () => {

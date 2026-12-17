@@ -26,6 +26,11 @@ Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe).
 `;
 
+/** Whether the command calls the server, and so needs the network as the environment names it. */
+export function callsServer(command: string | undefined): boolean {
+  return command === "enrol";
+}
+
 export async function run(io: Io, version: string): Promise<ExitCode> {
   const [command, ...args] = io.argv;
   switch (command) {

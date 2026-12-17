@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { text } from "node:stream/consumers";
 import { setTimeout } from "node:timers/promises";
 import { unreachable } from "@politburo/core";
 import { EXIT } from "./exit-code/exit-code.ts";
-import { proxyLaunch, USE_ENV_PROXY } from "./proxy/proxy.ts";
-import { run } from "./run/run.ts";
+import { type ProxyLaunch, proxyLaunch, USE_ENV_PROXY } from "./proxy/proxy.ts";
+import { callsServer, run } from "./run/run.ts";
 
 // The entry point. Runs from source: Node strips the types itself, so there
 // is no build step. It decides how to reach the network, then hands the
 // process's arguments, environment and streams to the command.
 
-const launch = proxyLaunch({ env: process.env, execArgv: process.execArgv, version: process.versions.node });
+// A command that calls no server, such as `version`, runs here whatever the proxy.
+const launch: ProxyLaunch = callsServer(process.argv[2])
+  ? proxyLaunch({ env: process.env, execArgv: process.execArgv, version: process.versions.node })
+  : { kind: "direct" };
 switch (launch.kind) {
   case "direct": {
     const manifest: unknown = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
@@ -27,11 +29,11 @@ switch (launch.kind) {
         argv: process.argv.slice(2),
         env: process.env,
         stdin: () => text(process.stdin),
+        stdinIsTerminal: process.stdin.isTTY === true,
         stdout: (written) => process.stdout.write(written),
         stderr: (written) => process.stderr.write(written),
         home: homedir(),
         sleep: (milliseconds) => setTimeout(milliseconds),
-        newCommandId: () => randomUUID(),
       },
       version,
     );

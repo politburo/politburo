@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { appliedTopologyAnswer, issuedMailboxTokenAnswer } from "@politburo/core";
+import { appliedTopologyAnswer, issuedMailboxTokenAnswer, Secret } from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -56,7 +56,7 @@ describe("the client", () => {
       server: acme(),
       operation: "apply_topology",
       body: { commandId: "c-1", topology: "build", baseVersion: 0, document: DOCUMENT },
-      credential: { kind: "owner", token: "owner-token" },
+      credential: { kind: "owner", token: new Secret("owner-token") },
       answer: appliedTopologyAnswer,
     });
 
@@ -84,7 +84,7 @@ describe("the client", () => {
         answer: issuedMailboxTokenAnswer,
       });
 
-    await issue({ kind: "bearer", token: "session-token" });
+    await issue({ kind: "bearer", token: new Secret("session-token") });
     await issue({ kind: "none" });
 
     expect(server.seen.map((seen) => seen.headers.authorization)).toEqual(["Bearer session-token", undefined]);
@@ -135,10 +135,14 @@ describe("the client", () => {
 
   it("gives a fault for a 500, whatever its body", async () => {
     intercept = () => answerWith(500, JSON.stringify({ error: { code: "fault" } }));
-    expect(await apply("c-1")).toEqual({ kind: "fault", reason: "the server answered 500 fault" });
+    expect(await apply("c-1")).toEqual({ kind: "fault", status: 500, reason: "the server answered 500 fault" });
 
     intercept = () => answerWith(502, JSON.stringify({ error: { code: "session_replaced", stop: true } }));
-    expect(await apply("c-2")).toEqual({ kind: "fault", reason: "the server answered 502 session_replaced" });
+    expect(await apply("c-2")).toEqual({
+      kind: "fault",
+      status: 502,
+      reason: "the server answered 502 session_replaced",
+    });
   });
 
   it("gives a fault for an answer the schemas do not read", async () => {
@@ -170,7 +174,30 @@ describe("the client", () => {
     ];
     for (const [answer, reason] of cases) {
       intercept = () => answer;
-      expect(await apply(`c-${reason.length}`)).toEqual({ kind: "fault", reason });
+      const status = answer.kind === "answer" ? answer.status : 0;
+      expect(await apply(`c-${reason.length}`)).toEqual({ kind: "fault", status, reason });
+    }
+  });
+
+  it("follows no redirect, so a body that may hold a code goes nowhere else", async () => {
+    const elsewhere = await loopbackServer();
+    try {
+      for (const status of [301, 302, 307, 308]) {
+        intercept = () => ({
+          kind: "answer",
+          status,
+          body: JSON.stringify({ error: { code: "moved" } }),
+          headers: { location: `${elsewhere.url}/w/acme/v1/apply_topology` },
+        });
+        expect(await apply(`c-${status}`)).toEqual({
+          kind: "fault",
+          status,
+          reason: `the server answered ${status} with no error this command reads`,
+        });
+      }
+      expect(elsewhere.seen).toEqual([]);
+    } finally {
+      await elsewhere.close();
     }
   });
 
@@ -220,7 +247,7 @@ describe("the client", () => {
         server: acme(),
         operation: "send",
         body: { commandId: "c-1", body: "the-body-text" },
-        credential: { kind: "bearer", token: "the-token-text" },
+        credential: { kind: "bearer", token: new Secret("the-token-text") },
         answer: appliedTopologyAnswer,
       });
       expect(JSON.stringify(result)).not.toMatch(/the-body-text|the-token-text/);
@@ -244,7 +271,7 @@ describe("retrying", () => {
       },
     );
 
-  it("calls again after a fault or a network failure, with the same body, three times in all", async () => {
+  it("calls again after a fault of 500 or more or a network failure, with the same body, three times in all", async () => {
     intercept = (_seen, count) =>
       count === 1 ? answerWith(500, JSON.stringify({ error: { code: "fault" } })) : { kind: "drop" };
     const waits: number[] = [];
@@ -268,12 +295,15 @@ describe("retrying", () => {
     expect([waits, server.seen.length]).toEqual([[1_000], 2]);
   });
 
-  it("never calls again after a refusal or a stop", async () => {
-    for (const body of [
-      { error: { code: "caller_unidentified" } },
-      { error: { code: "session_replaced", stop: true } },
-    ]) {
-      intercept = () => answerWith(401, JSON.stringify(body));
+  it("never calls again after a refusal, a stop or a fault under 500, which asking again would not change", async () => {
+    for (const [status, body] of [
+      [401, JSON.stringify({ error: { code: "caller_unidentified" } })],
+      [401, JSON.stringify({ error: { code: "session_replaced", stop: true } })],
+      [404, "<html>Not found</html>"],
+      [499, JSON.stringify({ message: "no error" })],
+      [200, JSON.stringify({ result: { topology: "build" } })],
+    ] as const) {
+      intercept = () => answerWith(status, body);
       const waits: number[] = [];
       const before = server.seen.length;
 

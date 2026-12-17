@@ -29,11 +29,14 @@ describe("reaching the network through a proxy", () => {
     });
   });
 
-  it("refuses on a Node that cannot honour it", () => {
-    expect(proxyLaunch({ env: proxy, execArgv: [], version: "22.20.0" })).toEqual({
-      kind: "unsupported",
-      version: "22.20.0",
-    });
+  it("refuses on a Node that cannot honour it, with the setting on or off", () => {
+    for (const given of [
+      { env: proxy, execArgv: [] },
+      { env: { ...proxy, NODE_USE_ENV_PROXY: "1" }, execArgv: [] },
+      { env: proxy, execArgv: ["--use-env-proxy"] },
+    ]) {
+      expect(proxyLaunch({ ...given, version: "22.20.0" })).toEqual({ kind: "unsupported", version: "22.20.0" });
+    }
   });
 
   it("knows which Node versions honour NODE_USE_ENV_PROXY in fetch: 22.21 on in the 22 line, and 24 on", () => {

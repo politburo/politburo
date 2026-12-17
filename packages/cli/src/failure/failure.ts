@@ -54,7 +54,7 @@ export function failCall(
     case "network":
       io.stderr(
         json
-          ? `${JSON.stringify({ error: { code: failure.kind, reason: failure.reason } })}\n`
+          ? `${JSON.stringify({ error: failure.kind === "fault" ? { code: "fault", status: failure.status, reason: failure.reason } : { code: "network", reason: failure.reason } })}\n`
           : `politburo: ${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. Running the command again is safe.\n`,
       );
       return EXIT.fault;

@@ -1,11 +1,19 @@
-import { type ReportedInAnswer, reportedInAnswer } from "@politburo/core";
+import { type ReportedInAnswer, reportedInAnswer, Secret } from "@politburo/core";
 import { parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { ENV, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
-import { parseState, type SessionState, STATE_FORMAT, writeState } from "../state/state.ts";
+import {
+  parseState,
+  readState,
+  type SessionState,
+  STATE_FORMAT,
+  type StoredState,
+  stateFile,
+  writeState,
+} from "../state/state.ts";
 
 // `politburo enrol`: redeems an enrolment code at report-in and keeps what
 // the session needs for every later command. The code comes from the
@@ -19,6 +27,17 @@ const HINTS: Readonly<Record<string, string>> = {
   enrolment_code_expired: "The code has expired. Ask an owner of the topology for a new one.",
 };
 
+/**
+ * The command id of every report-in the CLI sends. The server scopes a
+ * report-in's command id to the code it presents, so one id for every code
+ * is one command per code: running `enrol` again with the same code, after an
+ * answer that never arrived or state that could not be kept, gets the same
+ * session back rather than `enrolment_code_used`. A random id per invocation
+ * would lose the code instead. Nothing derived from the code is sent as the
+ * id, since the server stores a digest over it.
+ */
+export const ENROL_COMMAND_ID = "enrol";
+
 export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, SERVER_OPTIONS);
   // `--json` is read from the arguments as given, so even a usage error is written as JSON when asked.
@@ -27,21 +46,18 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
   const server = serverFrom({ env: io.env, url: options.value.url, workspace: options.value.workspace });
   if (!server.ok) return failUsage(io, { json, message: server.error.message });
 
+  const missing = `No enrolment code: set ${ENV.enrolmentCode} or give the code on standard input.`;
   const given = io.env[ENV.enrolmentCode];
-  const code = (given === undefined || given === "" ? await io.stdin() : given).trim();
-  if (code === "") {
-    return failUsage(io, {
-      json,
-      message: `No enrolment code: set ${ENV.enrolmentCode} or give the code on standard input.`,
-    });
-  }
+  // A terminal would wait, without a word, for an end of input a person rarely thinks to type.
+  if ((given === undefined || given === "") && io.stdinIsTerminal) return failUsage(io, { json, message: missing });
+  const code = new Secret((given === undefined || given === "" ? await io.stdin() : given).trim());
+  if (code.reveal() === "") return failUsage(io, { json, message: missing });
 
-  // One command id for this invocation, so a retry the server already handled returns the same binding.
   const result = await callRetrying(
     {
       server: server.value,
       operation: "report_in",
-      body: { commandId: io.newCommandId(), code },
+      body: { commandId: ENROL_COMMAND_ID, code: code.reveal() },
       credential: { kind: "none" },
       answer: reportedInAnswer,
     },
@@ -68,17 +84,37 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
           sessionToken: answer.token,
           mailboxToken: answer.mailboxToken,
           cursor: answer.mail.next,
-        } satisfies SessionState);
+        } satisfies StoredState);
   if (state === undefined || !state.ok) {
     return failCall(io, {
       json,
       failure: {
         kind: "fault",
+        status: 200,
         reason: "the server's answer to report-in names no topology or position this CLI can keep",
       },
     });
   }
-  const file = await writeState(stateHome({ env: io.env, home: io.home }), state.value);
+  const home = stateHome({ env: io.env, home: io.home });
+  // A code already redeemed gives its own session back, so an old code run
+  // again would put a replaced session's tokens over the current one's.
+  const kept = await readState(stateFile(home, state.value));
+  if (kept.ok && kept.value.generation > state.value.generation) {
+    return failCall(io, { json, failure: { kind: "stop", code: "session_replaced" } });
+  }
+  let file: string;
+  try {
+    file = await writeState(home, state.value);
+  } catch (error) {
+    const reason =
+      error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "an error";
+    io.stderr(
+      json
+        ? `${JSON.stringify({ error: { code: "state_not_kept", reason } })}\n`
+        : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). Make the folder writable and run enrol again with the same code: it gives the same session back.\n`,
+    );
+    return EXIT.fault;
+  }
   io.stdout(json ? `${JSON.stringify(withoutTokens(answer))}\n` : describe(answer, state.value, file));
   return EXIT.ok;
 }

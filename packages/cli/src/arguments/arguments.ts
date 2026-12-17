@@ -31,7 +31,7 @@ export function parseOptions<const O extends Options>(
   } catch (error) {
     const code = error instanceof Error && "code" in error ? error.code : undefined;
     // Only a plain long option's name is repeated: it cannot be a secret.
-    const named = error instanceof Error ? /'(--[a-z][a-z-]*)/.exec(error.message)?.[1] : undefined;
+    const named = error instanceof Error ? /'(--[a-z][a-z-]*)(?: <value>)?'/.exec(error.message)?.[1] : undefined;
     switch (code) {
       case "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL":
         return usage("This command takes no arguments, and a secret is never given as one.");

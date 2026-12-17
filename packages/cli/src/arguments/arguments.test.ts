@@ -22,6 +22,15 @@ describe("a command's options", () => {
     });
   });
 
+  it("names no option that holds anything but lower-case letters and dashes, which could be a secret", () => {
+    for (const given of ["--abcdeF0x9", "--abc.def", "--abc_def"]) {
+      expect(parseOptions([given], SERVER_OPTIONS)).toEqual({
+        ok: false,
+        error: { code: "usage", message: "An unknown option." },
+      });
+    }
+  });
+
   it("names no short option, which could be a secret pasted after a dash", () => {
     const parsed = parseOptions(["-pasted-secret"], SERVER_OPTIONS);
     expect(parsed).toEqual({ ok: false, error: { code: "usage", message: "An unknown option." } });

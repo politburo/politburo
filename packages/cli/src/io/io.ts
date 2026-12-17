@@ -9,12 +9,12 @@ export type Io = {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** Reads standard input to its end. Called only when a command needs it. */
   readonly stdin: () => Promise<string>;
+  /** Whether standard input is a terminal, which a person would have to end by hand. */
+  readonly stdinIsTerminal: boolean;
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
   /** The user's home folder, under which the state folder sits unless `POLITBURO_HOME` moves it. */
   readonly home: string;
   /** Waits between attempts of one call; a test passes one that does not wait. */
   readonly sleep: (milliseconds: number) => Promise<void>;
-  /** A new command id, for one invocation's changing call and its retries. */
-  readonly newCommandId: () => string;
 };

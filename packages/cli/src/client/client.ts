@@ -1,4 +1,4 @@
-import type { OperationName } from "@politburo/core";
+import type { OperationName, Secret } from "@politburo/core";
 import { z } from "zod";
 import type { Server } from "../configuration/configuration.ts";
 
@@ -16,8 +16,8 @@ import type { Server } from "../configuration/configuration.ts";
  */
 export type Credential =
   | { readonly kind: "none" }
-  | { readonly kind: "bearer"; readonly token: string }
-  | { readonly kind: "owner"; readonly token: string };
+  | { readonly kind: "bearer"; readonly token: Secret<string> }
+  | { readonly kind: "owner"; readonly token: Secret<string> };
 
 /**
  * How a call ended.
@@ -25,7 +25,7 @@ export type Credential =
  * - `ok`: the answer's `result`, read by the operation's schema.
  * - `refused`: an `error` with its code and the refusal's other fields, such as `path` or `current`.
  * - `stop`: a refusal with `stop: true`: a later session holds this position, and this session must stop.
- * - `fault`: the server failed (500), or answered with something the schemas do not read; `reason` says which, never what was sent.
+ * - `fault`: an answer, with its status, that is not a result or a refusal: the server failed (500 or more), or answered with something the schemas do not read; `reason` says which, never what was sent.
  * - `network`: no answer came: the connection failed or the call timed out.
  */
 export type CallResult<T> =
@@ -37,7 +37,7 @@ export type CallResult<T> =
       readonly fields: Readonly<Record<string, unknown>>;
     }
   | { readonly kind: "stop"; readonly code: string }
-  | { readonly kind: "fault"; readonly reason: string }
+  | { readonly kind: "fault"; readonly status: number; readonly reason: string }
   | { readonly kind: "network"; readonly reason: string };
 
 /** How long a call may take before it ends as `network`, unless the call says otherwise. */
@@ -60,8 +60,8 @@ export async function call<T>(request: {
 }): Promise<CallResult<T>> {
   const { server, operation, body, credential, answer } = request;
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
-  if (credential.kind === "bearer") headers.authorization = `Bearer ${credential.token}`;
-  if (credential.kind === "owner") headers.authorization = `Owner ${credential.token}`;
+  if (credential.kind === "bearer") headers.authorization = `Bearer ${credential.token.reveal()}`;
+  if (credential.kind === "owner") headers.authorization = `Owner ${credential.token.reveal()}`;
   let response: Response;
   let text: string;
   try {
@@ -70,32 +70,36 @@ export async function call<T>(request: {
       headers,
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(request.timeout ?? CALL_TIMEOUT_DEFAULT),
+      // A redirect is never followed: on a 307 or 308 fetch would send the body,
+      // which can hold a code, to wherever it points, another origin included.
+      redirect: "manual",
     });
     text = await response.text();
   } catch (error) {
     return { kind: "network", reason: networkReason(error) };
   }
+  const { status } = response;
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return { kind: "fault", reason: `the server answered ${response.status} with a body that is not JSON` };
+    return { kind: "fault", status, reason: `the server answered ${status} with a body that is not JSON` };
   }
-  if (response.status === 200) {
+  if (status === 200) {
     const envelope = answered.safeParse(parsed);
     const result = envelope.success ? answer.safeParse(envelope.data.result) : undefined;
     return result?.success === true
       ? { kind: "ok", value: result.data }
-      : { kind: "fault", reason: "the server's answer is not one this command reads" };
+      : { kind: "fault", status, reason: "the server's answer is not one this command reads" };
   }
   const refused = refusal.safeParse(parsed);
-  if (!refused.success || response.status < 400) {
-    return { kind: "fault", reason: `the server answered ${response.status} with no error this command reads` };
+  if (!refused.success || status < 400) {
+    return { kind: "fault", status, reason: `the server answered ${status} with no error this command reads` };
   }
   const { code, stop, ...fields } = refused.data.error;
-  if (response.status >= 500) return { kind: "fault", reason: `the server answered ${response.status} ${code}` };
+  if (status >= 500) return { kind: "fault", status, reason: `the server answered ${status} ${code}` };
   if (stop === true) return { kind: "stop", code };
-  return { kind: "refused", status: response.status, code, fields };
+  return { kind: "refused", status, code, fields };
 }
 
 // What went wrong on the way, from the error's name or its cause's code:
@@ -116,10 +120,12 @@ function networkReason(error: unknown): string {
 export const RETRY_WAITS: readonly number[] = [1_000, 3_000];
 
 /**
- * {@link call}, made again after a fault or a network failure, once after
- * each of {@link RETRY_WAITS}, with the same body, so a changing call
- * keeps its command id and a retry the server already handled returns the
- * first answer. A refusal, a stop and an answer are never retried.
+ * {@link call}, made again after a network failure or a fault answered 500
+ * or more, once after each of {@link RETRY_WAITS}, with the same body, so a
+ * changing call keeps its command id and a retry the server already handled
+ * returns the first answer. Nothing else is retried: a result, a refusal, a
+ * stop, and a fault under 500, such as a page from the wrong server, which
+ * asking again would not change.
  */
 export async function callRetrying<T>(
   request: Parameters<typeof call<T>>[0],
@@ -127,9 +133,13 @@ export async function callRetrying<T>(
 ): Promise<CallResult<T>> {
   let result = await call(request);
   for (const milliseconds of RETRY_WAITS) {
-    if (result.kind !== "fault" && result.kind !== "network") return result;
+    if (!retryable(result)) return result;
     await wait(milliseconds);
     result = await call(request);
   }
   return result;
+}
+
+function retryable(result: CallResult<unknown>): boolean {
+  return result.kind === "network" || (result.kind === "fault" && result.status >= 500);
 }
