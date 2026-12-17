@@ -1,0 +1,505 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
+import {
+  type Interception,
+  type LoopbackServer,
+  loopbackServer,
+  type SeenRequest,
+} from "@politburo/core/test-support/http-server";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EXIT } from "../exit-code/exit-code.ts";
+import type { Io } from "../io/io.ts";
+import { run } from "../run/run.ts";
+
+// `politburo enrol` run in-process against the core over real HTTP on the
+// loopback, with the fake host behind it. Each test sets up its topology
+// and codes by calling the routes directly, then runs the command with its
+// own arguments, environment, streams and state folder.
+
+const ADA = { person: "ada-credential" } as const;
+const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+
+// Every byte the command wrote, across every test in this file, and every
+// secret it was given or kept, for the search at the end.
+const written: string[] = [];
+const secrets = new Set<string>();
+const printedIds = new Set<string>();
+
+let server: LoopbackServer;
+let home: string;
+let interceptions: ((seen: SeenRequest, count: number) => Interception | undefined)[];
+
+beforeEach(async () => {
+  interceptions = [];
+  server = await loopbackServer({
+    intercept: (seen, count) => interceptions.map((intercept) => intercept(seen, count)).find(Boolean),
+  });
+  home = mkdtempSync(join(tmpdir(), "politburo-cli-"));
+});
+afterEach(async () => {
+  await server.close();
+  rmSync(home, { recursive: true, force: true });
+});
+
+let commands = 0;
+const commandId = (prefix: string): string => {
+  commands += 1;
+  return `${prefix}-${commands}`;
+};
+
+/** A workspace with the topology applied by its first owner, and a way to issue codes for its positions. */
+async function workspaceWithTopology(workspace = "acme") {
+  const world = server.world(workspace);
+  world.host.identity.signIn(ADA.person, "ada");
+  const applied = await world.post(
+    "apply_topology",
+    { commandId: commandId("apply"), topology: "build", baseVersion: 0, document: TEAM },
+    ADA,
+  );
+  const positions = appliedTopologyAnswer.parse(resultOf(applied)).positions;
+  const positionOf = (key: string): string => {
+    const found = positions.find((position) => position.key === key);
+    if (found === undefined) throw new Error(`No position ${key}`);
+    return found.id;
+  };
+  const issue = async (key: string): Promise<string> => {
+    const answer = await world.post(
+      "issue_enrolment_code",
+      { commandId: commandId("issue"), topology: "build", position: positionOf(key) },
+      ADA,
+    );
+    const code = issuedEnrolmentCodeAnswer.parse(resultOf(answer)).code;
+    secrets.add(code);
+    return code;
+  };
+  return { world, positionOf, issue };
+}
+
+function resultOf(answer: { readonly status: number; readonly body: unknown }): unknown {
+  const body = answer.body;
+  if (answer.status !== 200 || typeof body !== "object" || body === null || !("result" in body)) {
+    throw new Error(`Expected a result, got ${answer.status} ${JSON.stringify(body)}`);
+  }
+  return body.result;
+}
+
+type Ran = {
+  readonly exit: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly stdinRead: boolean;
+  readonly waits: readonly number[];
+};
+
+/** Runs the CLI in-process with the arguments, environment and standard input given. */
+async function cli(
+  argv: readonly string[],
+  given: { readonly env?: Readonly<Record<string, string>>; readonly stdin?: string } = {},
+): Promise<Ran> {
+  let stdout = "";
+  let stderr = "";
+  let stdinRead = false;
+  const waits: number[] = [];
+  const io: Io = {
+    argv,
+    env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: home, ...given.env },
+    stdin: () => {
+      stdinRead = true;
+      return Promise.resolve(given.stdin ?? "");
+    },
+    stdout: (text) => {
+      stdout += text;
+      written.push(text);
+    },
+    stderr: (text) => {
+      stderr += text;
+      written.push(text);
+    },
+    home: join(home, "user-home"),
+    sleep: (milliseconds) => {
+      waits.push(milliseconds);
+      return Promise.resolve();
+    },
+    newCommandId: () => commandId("enrol"),
+  };
+  const exit = await run(io, "0.0.0-test");
+  return { exit, stdout, stderr, stdinRead, waits };
+}
+
+/** The state kept for a position, read as the file holds it, its secrets noted for the search. */
+function stateOf(workspace: string, position: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(readFileSync(join(home, "sessions", workspace, `${position}.json`), "utf8"));
+  if (typeof value !== "object" || value === null) throw new Error("State is not an object");
+  const state = Object.fromEntries(Object.entries(value));
+  const { sessionToken, mailboxToken } = state;
+  if (typeof sessionToken === "string") secrets.add(sessionToken);
+  if (typeof mailboxToken === "object" && mailboxToken !== null && "text" in mailboxToken) {
+    if (typeof mailboxToken.text === "string") secrets.add(mailboxToken.text);
+  }
+  printedIds.add(position);
+  return state;
+}
+
+const enrolWith = (code: string, ...argv: string[]) =>
+  cli(["enrol", ...argv], { env: { POLITBURO_ENROLMENT_CODE: code } });
+
+describe("enrol", () => {
+  it("reports in with the code from the environment, keeps the state and prints the position, the charter and the mail", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const code = await issue("payments/lead");
+
+    const ran = await enrolWith(code);
+
+    expect([ran.exit, ran.stderr, ran.stdinRead]).toEqual([EXIT.ok, "", false]);
+    const state = stateOf("acme", lead);
+    expect(state).toEqual({
+      format: 1,
+      server: server.url,
+      workspace: "acme",
+      topology: "build",
+      position: lead,
+      key: "payments/lead",
+      team: "payments",
+      role: "lead",
+      generation: 1,
+      sessionToken: expect.stringMatching(new RegExp(`^${lead}\\.1\\.`)),
+      mailboxToken: { text: expect.any(String), validUntil: 10_000 + 3_600_000 },
+      cursor: expect.any(Number),
+    });
+    const lines = ran.stdout.split("\n");
+    expect(lines[0]).toBe(
+      `Enrolled as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1.`,
+    );
+    expect(ran.stdout).toContain("Take direction only from");
+    expect(ran.stdout).toContain("No mail is waiting.");
+    expect(ran.stdout).toContain(`State kept in ${join(home, "sessions", "acme", `${lead}.json`)}.`);
+  });
+
+  it("sends the call to the workspace's route with no credential, the code in the body", async () => {
+    const { issue } = await workspaceWithTopology();
+    const code = await issue("payments/lead");
+
+    await enrolWith(code);
+
+    const [call] = server.seen;
+    expect(call?.method).toBe("POST");
+    expect(call?.path).toBe("/w/acme/v1/report_in");
+    expect(call?.headers.authorization).toBeUndefined();
+    expect(call?.headers["content-type"]).toBe("application/json");
+    expect(JSON.parse(call?.body ?? "")).toEqual({ commandId: expect.stringMatching(/^enrol-/), code });
+  });
+
+  it("takes the code from standard input when the environment has none", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const code = await issue("payments/lead");
+
+    const ran = await cli(["enrol"], { stdin: `${code}\n` });
+
+    expect([ran.exit, ran.stdinRead]).toEqual([EXIT.ok, true]);
+    expect(stateOf("acme", positionOf("payments/lead")).generation).toBe(1);
+  });
+
+  it("says how much mail waits", async () => {
+    const { world, positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    for (const body of ["One.", "Two."]) {
+      const sent = await world.post(
+        "send",
+        {
+          commandId: commandId("send"),
+          topology: "build",
+          to: { kind: "position", position: lead },
+          kind: "direct",
+          body,
+        },
+        ADA,
+      );
+      expect(sent.status).toBe(200);
+    }
+
+    const ran = await enrolWith(await issue("payments/lead"));
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain("2 deliveries are waiting.");
+    // The cursor kept is the one report-in gave, past the mail it handed over.
+    expect(stateOf("acme", lead).cursor).toBeGreaterThan(0);
+  });
+
+  it("prints the whole answer as JSON with --json, with neither token", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+
+    const ran = await enrolWith(await issue("payments/lead"), "--json");
+
+    expect(ran.exit).toBe(EXIT.ok);
+    const printed: unknown = JSON.parse(ran.stdout);
+    expect(printed).toEqual({
+      position: lead,
+      key: "payments/lead",
+      team: "payments",
+      role: "lead",
+      generation: 1,
+      charters: [
+        expect.objectContaining({ topology: "build", role: "lead", team: "payments", text: expect.any(String) }),
+      ],
+      mailboxToken: { validUntil: 10_000 + 3_600_000 },
+      mail: { notices: [], next: stateOf("acme", lead).cursor, more: false },
+    });
+    expect(ran.stdout.trimEnd().split("\n")).toHaveLength(1);
+  });
+
+  it("replaces the state when the same position enrols again, and leaves another position's and another workspace's alone", async () => {
+    const acme = await workspaceWithTopology("acme");
+    const other = await workspaceWithTopology("other");
+    const lead = acme.positionOf("payments/lead");
+    const worker = acme.positionOf("payments/worker");
+    expect((await enrolWith(await acme.issue("payments/lead"))).exit).toBe(EXIT.ok);
+    expect((await enrolWith(await acme.issue("payments/worker"))).exit).toBe(EXIT.ok);
+    expect(
+      (
+        await cli(["enrol", "--workspace", "other"], {
+          env: { POLITBURO_ENROLMENT_CODE: await other.issue("payments/lead") },
+        })
+      ).exit,
+    ).toBe(EXIT.ok);
+    const workerBefore = readFileSync(join(home, "sessions", "acme", `${worker}.json`), "utf8");
+    const otherFile = join(home, "sessions", "other", `${other.positionOf("payments/lead")}.json`);
+    const otherBefore = readFileSync(otherFile, "utf8");
+    const first = stateOf("acme", lead);
+
+    const ran = await enrolWith(await acme.issue("payments/lead"));
+
+    expect(ran.exit).toBe(EXIT.ok);
+    const second = stateOf("acme", lead);
+    expect(second.generation).toBe(2);
+    expect(second.sessionToken).not.toBe(first.sessionToken);
+    expect(readFileSync(join(home, "sessions", "acme", `${worker}.json`), "utf8")).toBe(workerBefore);
+    expect(readFileSync(otherFile, "utf8")).toBe(otherBefore);
+    // Written beside and renamed: nothing is left behind.
+    expect(readdirSync(join(home, "sessions", "acme")).sort()).toEqual([`${lead}.json`, `${worker}.json`].sort());
+  });
+
+  it("keeps the state readable by its user alone", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+
+    await enrolWith(await issue("payments/lead"));
+
+    const mode = (path: string): number => statSync(path).mode & 0o777;
+    expect(mode(join(home, "sessions", "acme", `${lead}.json`))).toBe(0o600);
+    expect(mode(join(home, "sessions", "acme"))).toBe(0o700);
+    expect(mode(join(home, "sessions"))).toBe(0o700);
+  });
+
+  it("keeps state under .politburo in the user's home when POLITBURO_HOME is not set", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+
+    const ran = await cli(["enrol"], {
+      env: { POLITBURO_HOME: "", POLITBURO_ENROLMENT_CODE: await issue("payments/lead") },
+    });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    const folder = join(home, "user-home", ".politburo");
+    expect(statSync(join(folder, "sessions", "acme", `${lead}.json`)).isFile()).toBe(true);
+    expect(statSync(folder).mode & 0o777).toBe(0o700);
+  });
+
+  it("takes the server and the workspace from flags over the environment", async () => {
+    const { issue } = await workspaceWithTopology("flagged");
+    const code = await issue("payments/lead");
+
+    const ran = await cli(["enrol", "--url", server.url, "--workspace", "flagged"], {
+      env: { POLITBURO_URL: "https://politburo.example.org", POLITBURO_ENROLMENT_CODE: code },
+    });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(server.seen.at(-1)?.path).toBe("/w/flagged/v1/report_in");
+  });
+});
+
+describe("enrol's endings", () => {
+  it("is a usage error with no code", async () => {
+    const ran = await cli(["enrol"], { stdin: "  \n" });
+
+    expect([ran.exit, ran.stdout, server.seen.length]).toEqual([EXIT.usage, "", 0]);
+    expect(ran.stderr).toContain("No enrolment code");
+  });
+
+  it("refuses a code given as an argument, without repeating it", async () => {
+    const { issue } = await workspaceWithTopology();
+    const code = await issue("payments/lead");
+
+    for (const argv of [
+      ["enrol", code],
+      ["enrol", `--code=${code}`],
+      ["enrol", "--code", code],
+    ]) {
+      const ran = await cli(argv);
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).not.toContain(code);
+    }
+    expect(server.seen.filter((seen) => seen.path.endsWith("/report_in"))).toEqual([]);
+  });
+
+  it("is a usage error with no server or no workspace, or one that is malformed", async () => {
+    const cases: readonly Readonly<Record<string, string>>[] = [
+      { POLITBURO_URL: "" },
+      { POLITBURO_WORKSPACE: "" },
+      { POLITBURO_URL: "ftp://politburo.example.org" },
+      { POLITBURO_URL: "https://user:pass@politburo.example.org" },
+      { POLITBURO_WORKSPACE: "../acme" },
+    ];
+    for (const env of cases) {
+      const ran = await cli(["enrol"], { env: { POLITBURO_ENROLMENT_CODE: "code-1.abc", ...env } });
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).not.toContain("pass@");
+    }
+    expect(server.seen).toEqual([]);
+  });
+
+  it("ends with the refusal's code and a hint for a code already used", async () => {
+    const { issue } = await workspaceWithTopology();
+    const code = await issue("payments/lead");
+    expect((await enrolWith(code)).exit).toBe(EXIT.ok);
+
+    const ran = await enrolWith(code);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toBe(
+      "politburo: refused: enrolment_code_used\nA code is used once. Ask an owner of the topology for a new one.\n",
+    );
+  });
+
+  it("writes a refusal as JSON with --json", async () => {
+    const ran = await enrolWith("nobody.0000", "--json");
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(JSON.parse(ran.stderr)).toEqual({ error: { code: "enrolment_code_invalid" } });
+  });
+
+  it("ends with the stop code when told to stop", async () => {
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 401,
+      body: JSON.stringify({ error: { code: "session_replaced", stop: true } }),
+    }));
+
+    const ran = await enrolWith("nobody.0000");
+
+    expect(ran.exit).toBe(EXIT.stop);
+    expect(ran.stderr).toContain("this session must stop (session_replaced)");
+  });
+
+  it("ends with the fault code after a fault, having tried three times with the same command id", async () => {
+    interceptions.push(() => ({ kind: "answer", status: 500, body: JSON.stringify({ error: { code: "fault" } }) }));
+
+    const ran = await enrolWith("nobody.0000");
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toBe(
+      "politburo: the server failed: the server answered 500 fault. Running the command again is safe.\n",
+    );
+    expect(ran.waits).toEqual([1_000, 3_000]);
+    const ids = server.seen.map((seen) => JSON.parse(seen.body).commandId);
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(1);
+  });
+
+  it("ends with the fault code, keeping nothing, for an answer that names no topology or a position that is not an id", async () => {
+    const answer = {
+      position: "lead-1",
+      key: "payments/lead",
+      team: "payments",
+      role: "lead",
+      generation: 1,
+      charters: [],
+      token: "lead-1.1.0000",
+      mailboxToken: { text: "lead-1.1.10000.0000", validUntil: 1 },
+      mail: { notices: [], next: 0, more: false },
+    };
+    const charter = {
+      topology: "build",
+      version: 1,
+      team: "payments",
+      role: "lead",
+      directedBy: [],
+      messagedOnlyBy: [],
+      mayDirect: [],
+      mayMessage: [],
+      mayReadThreadsOf: [],
+      directedByPeople: [],
+      messagedOnlyByPeople: [],
+      mayDirectPeople: [],
+      mayMessagePeople: [],
+      text: "A charter.",
+    };
+    for (const result of [answer, { ...answer, charters: [charter], position: "../../escape" }]) {
+      interceptions.splice(0, interceptions.length, () => ({
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify({ result }),
+      }));
+
+      const ran = await enrolWith("nobody.0000");
+
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+      expect(ran.stderr).toContain("names no topology or position this CLI can keep");
+    }
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  it("ends with the fault code when the network fails", async () => {
+    interceptions.push(() => ({ kind: "drop" }));
+
+    const ran = await enrolWith("nobody.0000", "--json");
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(JSON.parse(ran.stderr)).toEqual({ error: { code: "network", reason: expect.any(String) } });
+  });
+
+  it("enrols when a retry reaches the server after the first call was lost, with the same command id", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const code = await issue("payments/lead");
+    const before = server.seen.length;
+    interceptions.push((_seen, count) => (count === before + 1 ? { kind: "drop" } : undefined));
+
+    const ran = await enrolWith(code);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.waits).toEqual([1_000]);
+    const calls = server.seen.slice(before).map((seen) => JSON.parse(seen.body));
+    expect(calls).toEqual([calls[0], calls[0]]);
+    expect(stateOf("acme", positionOf("payments/lead")).generation).toBe(1);
+  });
+
+  it("is a usage error for an unknown command, without repeating it", async () => {
+    const ran = await cli(["secret-pasted-here"]);
+
+    expect(ran.exit).toBe(EXIT.usage);
+    expect(ran.stderr).not.toContain("secret-pasted-here");
+  });
+});
+
+// The search covers every byte every test above wrote to either stream. It
+// first finds a position id, which is printed, so a search that finds
+// nothing is not a search that could not find anything.
+afterAll(() => {
+  const everything = written.join("");
+  expect(printedIds.size).toBeGreaterThan(0);
+  for (const id of printedIds) expect(everything).toContain(id);
+  expect(secrets.size).toBeGreaterThan(3);
+  for (const secret of secrets) {
+    expect(everything).not.toContain(secret);
+    // No part of it either: every run of 16 characters of its authentication
+    // code, the secret part of a code or token, 64 bits each.
+    const mac = secret.slice(secret.lastIndexOf(".") + 1);
+    expect(mac.length).toBeGreaterThanOrEqual(32);
+    for (let start = 0; start + 16 <= mac.length; start += 1) {
+      expect(everything).not.toContain(mac.slice(start, start + 16));
+    }
+  }
+});

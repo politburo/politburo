@@ -2,7 +2,7 @@ import { defineConfig, type ViteUserConfig } from "vitest/config";
 
 const config: ViteUserConfig = defineConfig({
   test: {
-    projects: ["packages/core", "packages/host-cloudflare", "tools/check"],
+    projects: ["packages/core", "packages/host-cloudflare", "packages/cli", "tools/check"],
     allowOnly: false,
   },
 });
