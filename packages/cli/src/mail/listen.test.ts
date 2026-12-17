@@ -45,15 +45,28 @@ let clock: number;
 let serverClock: number;
 /** Whether a waiting receive is held, up to {@link HOLD_LIMIT}, or answered at once. */
 let holding: boolean;
+/** Told when a held receive has taken its hold. */
+let onHeld: () => void;
+
+/** Settles when the next held receive has taken its hold, so mail sent from then on ends it. */
+function nextHold(): Promise<void> {
+  return new Promise((resolve) => {
+    onHeld = resolve;
+  });
+}
 
 beforeEach(async () => {
   interceptions = [];
   clock = START;
   serverClock = START;
   holding = false;
+  onHeld = () => {};
   server = await loopbackServer({
     intercept: (seen, count) => interceptions.map((intercept) => intercept(seen, count)).find(Boolean),
-    hold: { limit: (longest) => (holding ? setTimeout(Math.min(longest, HOLD_LIMIT)) : Promise.resolve()) },
+    hold: {
+      limit: (longest) => (holding ? setTimeout(Math.min(longest, HOLD_LIMIT)) : Promise.resolve()),
+      held: () => onHeld(),
+    },
     now: () => serverClock,
   });
   root = mkdtempSync(join(tmpdir(), "politburo-listen-"));
@@ -84,12 +97,15 @@ type Given = {
   readonly onSleep?: (waits: readonly number[]) => void;
   /** Called after each write to standard output. */
   readonly onStdout?: (stdout: string) => void;
+  /** The lines `print` writes before standard output closes; it never closes when absent. */
+  readonly printsBeforeClosing?: number;
 };
 
 async function cli(home: string, argv: readonly string[], given: Given = {}): Promise<Ran> {
   let stdout = "";
   let stderr = "";
   const waits: number[] = [];
+  let prints = 0;
   const io: Io = {
     argv,
     env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: home, ...given.env },
@@ -99,6 +115,14 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
       stdout += text;
       written.push(text);
       given.onStdout?.(stdout);
+    },
+    print: (text) => {
+      if (given.printsBeforeClosing !== undefined && prints >= given.printsBeforeClosing) {
+        return Promise.resolve("closed");
+      }
+      prints += 1;
+      io.stdout(text);
+      return Promise.resolve("written");
     },
     stdoutIsTerminal: false,
     stderr: (text) => {
@@ -252,13 +276,17 @@ describe("listen", () => {
     holding = true;
     const token = stateIn(worker.file).mailboxToken.text;
 
+    const held = nextHold();
+
+    const started = Date.now();
     const [heard, message] = await Promise.all([
       worker.as(["listen", "--once"]),
-      // Sent once the receive is held: the server serves it between the asks.
-      setTimeout(200).then(() => send(lead, worker)),
+      // Sent once the receive is held: the server serves it between the asks, and its notice ends the hold.
+      held.then(() => send(lead, worker)),
     ]);
 
     expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+    expect(Date.now() - started).toBeLessThan(HOLD_LIMIT);
     const [notice, ...others] = lines(heard.stdout);
     expect(others).toEqual([]);
     expect(notice).toMatchObject({ message });
@@ -304,6 +332,18 @@ describe("listen", () => {
     expect(stateIn(worker.file).cursor).toBe(printed[1]?.cursor);
   });
 
+  it("keeps no cursor for a notice standard output did not take, and ends with the fault code", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker, "One.");
+    await send(lead, worker, "Two.");
+
+    const heard = await worker.as(["listen", "--json"], { printsBeforeClosing: 1 });
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(JSON.parse(heard.stderr)).toEqual({ error: { code: "output_closed" } });
+    expect(stateIn(worker.file).cursor).toBe(JSON.parse(heard.stdout).cursor);
+  });
+
   it("prints one JSON object a line with --json", async () => {
     const { lead, worker } = await team();
     const message = await send(lead, worker);
@@ -341,14 +381,14 @@ describe("listen", () => {
     holding = true;
     const interrupt = new AbortController();
     let printedAt = 0;
+    // Interrupted once the receive after the notice is held.
+    void nextHold().then(() => interrupt.abort());
 
     const started = Date.now();
     const heard = await worker.as(["listen"], {
       interrupt,
       onStdout: () => {
         printedAt = server.seen.length;
-        // Interrupted while the next receive is held.
-        void setTimeout(300).then(() => interrupt.abort());
       },
     });
 

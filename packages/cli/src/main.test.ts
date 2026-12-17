@@ -157,11 +157,7 @@ describe("the entry point", () => {
       receiving = resolve;
     });
     const server = await serve({
-      hold: { limit: () => new Promise((resolve) => setTimeout(resolve, 20_000)) },
-      intercept: (seen) => {
-        if (seen.path.endsWith("/receive")) receiving();
-        return undefined;
-      },
+      hold: { limit: () => new Promise((resolve) => setTimeout(resolve, 20_000)), held: () => receiving() },
     });
     const code = await codeFor(server);
     const home = join(folder, "state");
@@ -180,7 +176,7 @@ describe("the entry point", () => {
         },
       );
       // Interrupted once its receive is held.
-      void received.then(() => setTimeout(() => child.kill("SIGINT"), 300));
+      void received.then(() => child.kill("SIGINT"));
     });
     const listened = await listening;
 

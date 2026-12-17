@@ -32,9 +32,14 @@ switch (launch.kind) {
     // left alone: catching it would undo `nohup`, which ignores it.
     const interrupt = new AbortController();
     if (endsOnSignal(process.argv[2])) {
-      for (const signal of ["SIGINT", "SIGTERM"] as const) {
-        process.once(signal, () => interrupt.abort());
-      }
+      const signals = ["SIGINT", "SIGTERM"] as const;
+      const first = (): void => {
+        for (const signal of signals) process.removeListener(signal, first);
+        interrupt.abort();
+      };
+      for (const signal of signals) process.on(signal, first);
+      // A reader that went away is told to `print`'s caller; without a listener the stream's error would end the process.
+      process.stdout.on("error", () => {});
     }
     process.exitCode = await run(
       {
@@ -43,6 +48,10 @@ switch (launch.kind) {
         stdin: async () => new Uint8Array(await buffer(process.stdin)),
         stdinIsTerminal: process.stdin.isTTY === true,
         stdout: (written) => process.stdout.write(written),
+        print: (written) =>
+          new Promise((resolve) => {
+            process.stdout.write(written, (error) => resolve(error ? "closed" : "written"));
+          }),
         stdoutIsTerminal: process.stdout.isTTY === true,
         stderr: (written) => process.stderr.write(written),
         home: homedir(),

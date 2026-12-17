@@ -128,6 +128,10 @@ async function cli(
       waits.push(milliseconds);
       return Promise.resolve();
     },
+    print: (text) => {
+      io.stdout(text);
+      return Promise.resolve("written");
+    },
     now: () => 10_000,
     interrupt: new AbortController().signal,
     newCommandId: () => {

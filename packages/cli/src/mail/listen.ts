@@ -184,6 +184,8 @@ class Listener {
       timeout: this.#wait + CALL_TIMEOUT_DEFAULT,
       signal: this.#io.interrupt,
     });
+    // Measured before anything is kept, which takes time of its own.
+    const took = this.#io.now() - started;
     const fresh = this.#fresh;
     this.#fresh = false;
     if (result.kind !== "ok") {
@@ -195,7 +197,7 @@ class Listener {
     }
     const { notices, next } = result.value;
     for (const notice of notices) {
-      this.#print(notice);
+      if ((await this.#print(notice)) === "closed") return this.#closed();
       const kept = await this.#keepCursor(notice.cursor);
       if (kept.kind === "end") return kept;
     }
@@ -205,7 +207,7 @@ class Listener {
       this.#failures = 0;
       return this.#once ? { kind: "end", exit: EXIT.ok } : AGAIN;
     }
-    if (this.#io.now() - started >= HELD_MIN) {
+    if (took >= HELD_MIN) {
       this.#failures = 0;
       return AGAIN;
     }
@@ -215,12 +217,22 @@ class Listener {
     });
   }
 
-  #print(notice: Notice): void {
-    this.#io.stdout(
+  #print(notice: Notice): Promise<"written" | "closed"> {
+    return this.#io.print(
       this.#json
         ? `${visibleJson(notice)}\n`
         : `${visibleLine(`${notice.delivery} ${notice.message} ${notice.cursor}`)}\n`,
     );
+  }
+
+  // Standard output is gone, so a notice may not have reached anyone: its cursor is not kept.
+  #closed(): Turn {
+    this.#io.stderr(
+      this.#json
+        ? `${JSON.stringify({ error: { code: "output_closed" } })}\n`
+        : "politburo: standard output closed before a notice was written; its cursor was not kept. Run listen again.\n",
+    );
+    return { kind: "end", exit: EXIT.fault };
   }
 
   async #keepCursor(cursor: number): Promise<Turn> {

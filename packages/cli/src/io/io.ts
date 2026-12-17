@@ -12,6 +12,13 @@ export type Io = {
   /** Whether standard input is a terminal, which a person would have to end by hand. */
   readonly stdinIsTerminal: boolean;
   readonly stdout: (text: string) => void;
+  /**
+   * Writes to standard output and settles once the text has left the process,
+   * `closed` if it could not, such as when the reader has gone. `listen` keeps
+   * a notice's cursor only after this, so a crash cannot keep the cursor of a
+   * line still waiting in the process's own buffer.
+   */
+  readonly print: (text: string) => Promise<"written" | "closed">;
   /** Whether standard output is a terminal, which reads control characters in text as commands to itself. */
   readonly stdoutIsTerminal: boolean;
   readonly stderr: (text: string) => void;

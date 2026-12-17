@@ -60,7 +60,15 @@ export type LoopbackServerOptions = {
    * over HTTP while a receive is held ends the hold. Absent, a waiting receive
    * is answered at once.
    */
-  readonly hold?: { readonly limit: (longest: number) => Promise<void> };
+  readonly hold?: {
+    readonly limit: (longest: number) => Promise<void>;
+    /**
+     * Told each time a held receive has taken its hold: its notice is awaited
+     * and the ask after it found nothing, so mail sent from now on ends the
+     * hold. A test waits for it rather than for a pause.
+     */
+    readonly held?: () => void;
+  };
   /** The time each call is served at, read as it is served; 10 000 when absent. */
   readonly now?: () => number;
 };
@@ -150,14 +158,19 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
         ),
       );
     let answer: Answer;
+    let asks = 0;
     try {
       answer =
         options.hold === undefined || core !== "/v1/receive"
           ? await ask()
           : await holdReceive(served.host.notify, {
               serve: async () => {
+                asks += 1;
                 const asked = await ask();
-                return asked.wait === undefined ? { answer: asked } : { answer: asked, wait: asked.wait };
+                if (asked.wait === undefined) return { answer: asked };
+                // `holdReceive` awaits the notice before every ask after the first.
+                if (asks > 1) options.hold?.held?.();
+                return { answer: asked, wait: asked.wait };
               },
               limit: options.hold.limit,
             });
