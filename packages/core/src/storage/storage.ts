@@ -13,6 +13,12 @@ export type StorageRow = Readonly<Record<string, SqlValue>>;
  * Calls are made one after another, each awaited before the next. The handle
  * is closed when its transaction ends, whether it committed or rolled back:
  * `exec` and `query` on it then throw and run nothing.
+ *
+ * No statement may end the transaction itself: no `BEGIN`, `COMMIT`,
+ * `ROLLBACK` or `SAVEPOINT`, no `OR ROLLBACK` and no trigger that raises
+ * `ROLLBACK`. Only the store begins and ends a transaction. A Durable Object
+ * cannot survive SQLite ending one under it, so a host may refuse such a
+ * statement before it runs.
  */
 export interface StorageTransaction {
   exec(sql: string, params: readonly SqlValue[]): Promise<void>;

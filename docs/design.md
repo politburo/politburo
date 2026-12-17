@@ -875,7 +875,7 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 
 ### The workspace is the consistency boundary
 
-In the strict sense the workspace is the one aggregate: it has one writer and one ordered log, and a handler may read and append to several streams in one transaction. It does so one call at a time, each awaited before the next (decided 12 Dec 2026): two appends started together may read the same end of the log, and the second is then refused by the table and the transaction rolls back. The models above are state machines over slices of that log. Nothing folds the whole workspace, and each decision names the streams it depends on. This is a dynamic consistency boundary, and the single writer is what makes it safe.
+In the strict sense the workspace is the one aggregate: it has one writer and one ordered log (on Cloudflare, one Durable Object per workspace, whose platform runs its transactions one at a time; 17 Dec 2026), and a handler may read and append to several streams in one transaction. It does so one call at a time, each awaited before the next (decided 12 Dec 2026): two appends started together may read the same end of the log, and the second is then refused by the table and the transaction rolls back. The models above are state machines over slices of that log. Nothing folds the whole workspace, and each decision names the streams it depends on. This is a dynamic consistency boundary, and the single writer is what makes it safe.
 
 It costs some enforced discipline, and it would make a workspace harder to split across writers later. Three rules keep the models separable:
 
@@ -1086,6 +1086,20 @@ Decided 10 Dec 2026. The server is TypeScript, split into a core and a host. The
 
 The storage interface is named `Storage` (decided 12 Dec 2026): a transaction that runs parameterised statements and returns rows of strings, numbers, nulls and bytes. It replaced the provisional interface the core started with, and kept its contract. A transaction's handle is closed when the transaction ends, and a statement on a closed handle throws; a host must behave the same.
 
+No statement may end its transaction itself (decided 17 Dec 2026): no `OR ROLLBACK`, no trigger that raises `ROLLBACK`, and none of the transaction statements. Only the store begins and ends a transaction. A Durable Object cannot survive SQLite ending one under it, so a host may refuse such a statement before it runs. The core uses none; its triggers raise `ABORT`.
+
+**The Cloudflare host's storage** is built (17 Dec 2026). One Durable Object class, `WorkspaceObject`, is one workspace, backed by the object's built-in SQLite (`new_sqlite_classes` in the host's `wrangler.jsonc`, which holds no detail of any deployment). Its `storage` field is the core's `Storage`, an adapter over the object's SQL API, made when the object is constructed and holding nothing of the workspace.
+
+- **A transaction is the platform's `transaction()`.** It commits when the work resolves and rolls back when the work throws. The platform refuses `BEGIN` and `SAVEPOINT` in SQL, so there is no other way in. The platform also runs a transaction started while another awaits only once that one has ended, even within one request, so the adapter keeps no queue of its own; a host test pins that order, so a platform upgrade that changed it would fail.
+- **The handle is closed by a flag of its own** when its transaction ends, as the fake's is, so a stale statement throws and never joins a later transaction.
+- **A BLOB is bound from a copy of its bytes** and read back as a `Uint8Array`: the platform binds and returns an `ArrayBuffer`, and a view over part of a larger buffer would otherwise bind the whole buffer.
+- **Rows are built from the raw values and the column names.** The platform's own row objects drop a column named `__proto__`, sending it to the prototype setter.
+- **A statement containing the word `ROLLBACK` is refused before it runs.** Under a Durable Object, SQLite ending the transaction itself (`OR ROLLBACK`, `RAISE(ROLLBACK)`) makes the platform's commit fail: the call fails with "internal error", the statement's own error is lost, and in the local runtime later calls to the same object fail too. The check is on the text, so a name or literal holding the word is refused as well; the core has neither.
+
+The host's tests run in Cloudflare's Workers runtime, locally through Miniflare, with no account and no network: the core's storage and event-store contract tests against a new object each, opening a workspace in an object, and an object evicted between calls whose new instance reads only what was committed. They are a Vitest project beside the core's, so `pnpm test`, `pnpm check` and CI run them.
+
+The Durable Object's SQLite differs from `node:sqlite` on Node 22 in ways the contract tests do not reach, found while building it (17 Dec 2026): it keeps text after an embedded NUL, where Node 22 cuts it; it stores a lone surrogate as three U+FFFD, where `node:sqlite` stores one, which the event store's refusal of such names covers either way; it returns an integer past 2^53 rounded to the nearest number rather than refusing it; and it refuses some functions, such as `sqlite_version()`. Foreign keys are on in both.
+
 The time and new ids reach the core through a call context (decided 12 Dec 2026): a value the host passes with every call, holding the current time and a function that returns a new id. It is not a seventh host interface. It holds nothing between calls, and the core reads no clock and no random source of its own, so a test fixes both.
 
 The other five interfaces were decided on 15 Dec 2026. Each is a contract in the core with a doc comment, and the six are grouped in one `Host` type.
@@ -1105,7 +1119,7 @@ One writer per workspace and routing by workspace id belong to the host. The lay
 
 - **The core cannot see Cloudflare.** It is a separate package compiled without the Workers types, and a lint rule bans platform imports. A stray platform call fails the build.
 - **The core's tests run in plain Node.** They use a fake host of a few dozen lines over a local SQLite file. This proves on every commit that the core runs off Cloudflare, without building a second deployable host.
-- **No state in memory between calls.** The test harness builds a fresh core for every call, as a hibernated object would, so anything kept in memory fails a test.
+- **No state in memory between calls.** The test harness builds a fresh core for every call, as a hibernated object would, so anything kept in memory fails a test. The Cloudflare host's tests evict a real object between calls and read back only what was committed.
 - **Web-standard APIs only.** The core uses `fetch`, `Request`, `Response` and WebCrypto, and nothing else from its environment.
 - **Receiving is pull-based.** The listener calls `receive(cursor, wait)`. A WebSocket is something a host may offer, not something the protocol requires.
 - **Presence is a heartbeat.** A position is present if it was seen within a set window, not because a socket is open.
@@ -1429,6 +1443,16 @@ To test:
 | The table walk | One test sends every route a request with no credential, one with a bearer token that does not check, a body that is not its input and a body that is not JSON, and checks each answer and that nothing was stored; report-in, the one route whose caller is `credential_in_body`, answers `enrolment_code_invalid` to the first two | 17 Dec 2026 |
 | The end-to-end run | One test over HTTP alone against the fake host, every setup step a request. Re-reporting the first position takes a third code, since a code is used once. No step needed reaching into the core | 17 Dec 2026 |
 | The operations layer closed | Package 6 done: every minimum-version operation is callable over HTTP. How a person's credential travels and whether the receive cursor becomes opaque stay open for the Cloudflare host and the CLI | 17 Dec 2026 |
+| A workspace's object | One Durable Object class, `WorkspaceObject`, per workspace, with its built-in SQLite, in the host package. Its `storage` field gives the core its `Storage`; a field, not a method, so it is not callable over RPC | 17 Dec 2026 |
+| The storage adapter's transactions | Each runs in the platform's own `transaction()`, which commits on resolve and rolls back on a throw; the platform refuses `BEGIN` and `SAVEPOINT`. No queue of its own, since the platform runs a transaction started while another awaits only after that one ends; a host test pins the order | 17 Dec 2026 |
+| A statement that ends its transaction | Forbidden by the storage contract, since a Durable Object cannot survive SQLite ending a transaction under it: the call fails with "internal error" and the object stays broken. The adapter refuses any statement holding the word `ROLLBACK` before it runs. The contract test that the fake reports such a statement's error moved to the fake's own tests | 17 Dec 2026 |
+| The host's test pool | `@cloudflare/vitest-plugin`, the successor of `@cloudflare/vitest-pool-workers`, whose last release supports Vitest 4 only. 1.11.3 runs with the locked Vitest 5.1.2. The host is a Vitest project in the root's list, so `pnpm test`, `pnpm check` and CI run it, with `allowOnly: false` | 17 Dec 2026 |
+| How the host's tests reach the core's contract tests | Two entries in the core's `exports` map, `./contract/storage` and `./contract/event-store`; the rest of the test support, the fakes over `node:sqlite` among it, stays outside. Lint bans the host's source, tests aside, from importing them or any `test-support` path, and enola's `test-support-is-for-tests` refuses the same edge; both proved with a breach. A relative path into another package would have broken the rule that nothing imports another package's internals | 17 Dec 2026 |
+| Nothing in memory, shown on the platform | A host test commits, evicts the object with the pool's `evictDurableObject`, and reads from a new instance: the committed row is there, the rolled-back one is not, and the instance differs | 17 Dec 2026 |
+| Install scripts of the pool's tools | Left blocked: Miniflare finds workerd's binary through its platform package without workerd's or esbuild's install script, locally and on CI | 17 Dec 2026 |
+| The Node floor | 22.19 in the 22 line, which Miniflare requires; `engine-strict` would otherwise refuse the install | 17 Dec 2026 |
+| The host's compiler settings | Three: the source with the Workers types, the tests with the pool's `cloudflare:test` types as well, and the Vitest config with Node's. The config's settings allow an unresolved side-effect import, since the pool's published types import `cloudflare:pipelines`, which only the Workers types declare | 17 Dec 2026 |
+| Wrangler | Not installed. The pool reads `wrangler.jsonc` itself, and the file names the class, its binding and its SQLite migration only, with a compatibility date of 1 Dec 2026 | 17 Dec 2026 |
 
 One risk is accepted with the decision on how people send messages: an agent running on a person's own machine could run the CLI under that person's sign-in.
 

@@ -118,16 +118,5 @@ export function describeStorageContract(name: string, open: () => Storage): void
       const rows = await storage.transaction((tx) => tx.query("SELECT id FROM note", []));
       expect(rows).toEqual([]);
     });
-
-    it("reports the error that ended a transaction, not a failed rollback", async () => {
-      const storage = open();
-      await storage.transaction((tx) => tx.exec("CREATE TABLE note (id TEXT PRIMARY KEY)", []));
-      await storage.transaction((tx) => tx.exec("INSERT INTO note (id) VALUES (?)", ["n1"]));
-
-      // OR ROLLBACK makes SQLite end the transaction itself before the error reaches the store.
-      const failing = storage.transaction((tx) => tx.exec("INSERT OR ROLLBACK INTO note (id) VALUES (?)", ["n1"]));
-
-      await expect(failing).rejects.toThrow(/UNIQUE constraint failed/);
-    });
   });
 }

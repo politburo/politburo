@@ -1,0 +1,12 @@
+// The Worker as the tests run it. It holds no account, route or other detail
+// of a deployment: deploying is a later step, with a maintainer's account.
+{
+  "name": "politburo",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceObject" }]
+  },
+  // One Durable Object class per workspace, backed by its built-in SQLite.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] }]
+}
