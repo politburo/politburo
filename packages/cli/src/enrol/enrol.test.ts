@@ -134,6 +134,10 @@ async function cli(
     },
     now: () => 10_000,
     interrupt: new AbortController().signal,
+    cli: "politburo",
+    startDetached: () => {
+      throw new Error("Only a hook starts a process of its own");
+    },
     newCommandId: () => {
       throw new Error("enrol sends the fixed command id");
     },

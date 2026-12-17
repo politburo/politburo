@@ -119,6 +119,10 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
     sleep: () => Promise.resolve(),
     now: () => 10_000,
     interrupt: new AbortController().signal,
+    cli: "politburo",
+    startDetached: () => {
+      throw new Error("Only a hook starts a process of its own");
+    },
     newCommandId: () => {
       ids += 1;
       const id = `command-${ids}`;

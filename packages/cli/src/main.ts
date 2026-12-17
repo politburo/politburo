@@ -5,14 +5,19 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { buffer } from "node:stream/consumers";
 import { setTimeout } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { unreachable } from "@politburo/core";
 import { EXIT } from "./exit-code/exit-code.ts";
+import { shellWord } from "./hook/shell-word.ts";
 import { type ProxyLaunch, proxyLaunch, USE_ENV_PROXY } from "./proxy/proxy.ts";
 import { callsServer, endsOnSignal, run } from "./run/run.ts";
 
 // The entry point. Runs from source: Node strips the types itself, so there
 // is no build step. It decides how to reach the network, then hands the
 // process's arguments, environment and streams to the command.
+
+/** This file's own path, which runs the CLI again from source. */
+const MAIN = fileURLToPath(import.meta.url);
 
 // A command that calls no server, such as `version`, runs here whatever the proxy.
 const launch: ProxyLaunch = callsServer(process.argv[2])
@@ -63,6 +68,25 @@ switch (launch.kind) {
         now: () => Date.now(),
         interrupt: interrupt.signal,
         newCommandId: () => randomUUID(),
+        cli: `node ${shellWord(MAIN)}`,
+        startDetached: (argv) => {
+          // Its own process group, so it outlives this process and is not
+          // ended with it; nothing it writes goes anywhere. The environment is
+          // this one's, so it reaches the same server through the same proxy.
+          try {
+            const child = spawn(process.execPath, [...process.execArgv, MAIN, ...argv], {
+              detached: true,
+              stdio: "ignore",
+              env: process.env,
+            });
+            // A failure to start after this point is the child's own; this process does not wait to hear of it.
+            child.on("error", () => {});
+            child.unref();
+            return "started";
+          } catch {
+            return "not_started";
+          }
+        },
       },
       version,
     );

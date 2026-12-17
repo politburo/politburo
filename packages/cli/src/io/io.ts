@@ -44,6 +44,21 @@ export type Io = {
    * keeps it across that invocation's retries.
    */
   readonly newCommandId: () => string;
+  /**
+   * The shell words that run this CLI, for a hook to print in the commands it
+   * tells the agent to run: `node <path of main.ts>` from the entry point,
+   * quoted for a POSIX shell, since the CLI runs from source and need not be
+   * on the agent's `PATH`.
+   */
+  readonly cli: string;
+  /**
+   * Starts this CLI again with `argv`, as a process of its own, detached from
+   * this one and with its output discarded, and returns at once without
+   * waiting for it: `not_started` when the process could not be made. The
+   * tool-use hook starts the heartbeat this way, so a tool call never waits
+   * on the network. A test passes one that records what would be started.
+   */
+  readonly startDetached: (argv: readonly string[]) => "started" | "not_started";
 };
 
 /**

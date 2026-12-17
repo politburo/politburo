@@ -70,6 +70,10 @@ async function as(who: string, argv: readonly string[], env: Readonly<Record<str
     sleep: () => Promise.resolve(),
     now: () => 10_000,
     interrupt: new AbortController().signal,
+    cli: "politburo",
+    startDetached: () => {
+      throw new Error("Only a hook starts a process of its own");
+    },
     newCommandId: () => {
       ids += 1;
       return `${who}-command-${ids}`;
