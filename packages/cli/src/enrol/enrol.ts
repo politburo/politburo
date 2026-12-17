@@ -116,6 +116,12 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
   if (kept.ok && kept.value.server === state.value.server && kept.value.generation > state.value.generation) {
     return failCall(io, { json, failure: { kind: "stop", code: "session_replaced" }, caller: "session" });
   }
+  // The same session given back, as when enrol runs again to keep its charter:
+  // the cursor its listener kept stays, since report-in's cursor is past the
+  // waiting mail, which enrol prints only as a count, and moving to it would
+  // keep the listener from ever printing those notices.
+  const same = kept.ok && kept.value.server === state.value.server && kept.value.generation === state.value.generation;
+  const keeping = same ? { ...state.value, cursor: kept.value.cursor } : state.value;
   let file: string;
   try {
     // The charters first: state written without them would leave a session
@@ -129,7 +135,7 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
       generation: state.value.generation,
       charters: answer.charters.map(({ topology: named, version, text }) => ({ topology: named, version, text })),
     });
-    file = await writeState(home, state.value);
+    file = await writeState(home, keeping);
   } catch (error) {
     const reason = errorCode(error);
     io.stderr(

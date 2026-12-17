@@ -353,6 +353,42 @@ describe("charter", () => {
     expect((await cli(home, ["charter"])).exit).toBe(EXIT.ok);
   });
 
+  it("leaves the listener's cursor where it was when enrol runs again for the same session", async () => {
+    const { world, issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const lead = positionOf("payments/lead");
+    const code = await issue("payments/lead");
+    expect((await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } })).exit).toBe(EXIT.ok);
+    const file = join(home, "sessions", "acme", `${lead}.json`);
+    noteTokens(file);
+    const before = jsonOf(file).cursor;
+    const send = await world.post(
+      "send",
+      {
+        commandId: nextId("send"),
+        topology: "build",
+        to: { kind: "position", position: lead },
+        kind: "direct",
+        body: "Cut the release.",
+      },
+      { ...ADA, now },
+    );
+    expect(send.status).toBe(200);
+
+    const again = await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } });
+
+    expect(again.exit).toBe(EXIT.ok);
+    expect(again.stdout).toContain("1 delivery is waiting.");
+    noteTokens(file);
+    expect(jsonOf(file)).toMatchObject({ generation: 1, cursor: before });
+    // A new session starts from report-in's cursor, past the mail it was told of.
+    const later = await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") } });
+    expect(later.exit).toBe(EXIT.ok);
+    noteTokens(file);
+    expect(jsonOf(file).generation).toBe(2);
+    expect(jsonOf(file).cursor).not.toBe(before);
+  });
+
   it("keeps nothing when the charters cannot be kept, and says so with the fault code", async () => {
     const { issue } = await workspace();
     const blocked = join(root, "blocked");
