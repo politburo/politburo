@@ -15,7 +15,7 @@ import { callsServer, run } from "./run/run.ts";
 
 // A command that calls no server, such as `version`, runs here whatever the proxy.
 const launch: ProxyLaunch = callsServer(process.argv[2])
-  ? proxyLaunch({ env: process.env, execArgv: process.execArgv, version: process.versions.node })
+  ? proxyLaunch({ env: process.env, execArgv: process.execArgv })
   : { kind: "direct" };
 switch (launch.kind) {
   case "direct": {
@@ -66,12 +66,6 @@ switch (launch.kind) {
     });
     break;
   }
-  case "unsupported":
-    process.stderr.write(
-      `politburo: a proxy is named in the environment, and Node ${launch.version} cannot send calls through it. Use Node 22.21 or later, or 24 or later.\n`,
-    );
-    process.exitCode = EXIT.fault;
-    break;
   default:
     unreachable(launch);
 }
