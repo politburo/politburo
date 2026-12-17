@@ -1,5 +1,16 @@
 // The Worker as the tests run it. It holds no account, route or other detail
 // of a deployment: deploying is a later step, with a maintainer's account.
+//
+// A deployment sets three values of its own, none of them in this file:
+//   OWNER_TOKEN        secret   The owner's credential, sent as
+//                               `Authorization: Owner <token>`; 32 bytes or
+//                               more. Unset, nobody is the owner.
+//   OWNER_PERSON_ID    setting  The person id the owner token identifies.
+//   DEPLOYMENT_SECRET  secret   What each workspace's credential key is
+//                               derived from; 32 bytes or more. Never change
+//                               it back to an earlier value: the codes and
+//                               tokens issued under it would check again.
+// The tests set their own values in vitest.config.ts.
 {
   "name": "politburo",
   "main": "src/index.ts",

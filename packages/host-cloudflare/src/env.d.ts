@@ -8,6 +8,17 @@ declare global {
   namespace Cloudflare {
     interface Env {
       readonly WORKSPACE: DurableObjectNamespace<WorkspaceObject>;
+      /** Secret. The owner's credential, presented as `Authorization: Owner <token>`; 32 bytes or more. Absent: nobody is the owner. */
+      readonly OWNER_TOKEN?: string;
+      /** Setting. The person id the owner token identifies, in every workspace. */
+      readonly OWNER_PERSON_ID?: string;
+      /** Secret. What each workspace's credential key is derived from; 32 bytes or more. */
+      readonly DEPLOYMENT_SECRET?: string;
+    }
+
+    // The main module, so `exports.default` in the tests is typed as the Worker.
+    interface GlobalProps {
+      mainModule: typeof import("./index.ts");
     }
   }
 }
