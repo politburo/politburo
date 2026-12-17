@@ -16,6 +16,7 @@ import { handle } from "../handler/handler.ts";
 import {
   type CallerRefusal,
   CREDENTIAL_IN_BODY,
+  heardFrom,
   type ListenerCaller,
   ownerOf,
   PERSON,
@@ -309,7 +310,12 @@ const reportInRoute: Route<ReportInError> = route({
     if (!id.ok) return err({ code: "enrolment_code_invalid" });
     const owner = { kind: "enrolment_code", id: id.value } as const;
     const stored = await storedCommandId({ operation, owner, given: input.commandId });
-    return reportIn(host, { command: { commandId: stored, code: input.code }, context });
+    const reported = await reportIn(host, { command: { commandId: stored, code: input.code }, context });
+    // A contact of the session it bound, the first of its generation, which
+    // starts that generation's record. A retry records it again, at its own
+    // time; for a binding a later one replaced, it writes nothing.
+    if (reported.ok) await heardFrom(host, { session: reported.value, now: context.now });
+    return reported;
   },
   answer: (reported: ReportedIn) => ({
     position: reported.position,
@@ -749,6 +755,31 @@ const issueMailboxTokenRoute: Route<CallerRefusal> = route({
   answer: (token: MailboxToken) => ({ text: token.text.reveal(), validUntil: token.validUntil }),
 });
 
+// --- heartbeat ----------------------------------------------------------------
+
+/**
+ * Tell the control plane the calling session is alive, when it has nothing
+ * else to say. The body is an empty object, and there is no command id: a
+ * heartbeat changes no model, and repeating it is harmless.
+ */
+export type HeartbeatRequest = Readonly<Record<string, never>>;
+
+export const heartbeatRequest: z.ZodType<HeartbeatRequest> = z.strictObject({});
+
+/** What a heartbeat answers: nothing but that it was heard. */
+export type HeartbeatAnswer = Readonly<Record<string, never>>;
+
+export const heartbeatAnswer: z.ZodType<HeartbeatAnswer> = z.strictObject({});
+
+const heartbeatRoute: Route<CallerRefusal> = route({
+  caller: SESSION,
+  input: heartbeatRequest,
+  // The rule recorded the contact when it accepted the session token, as it
+  // does for every route a session calls; a heartbeat does nothing more.
+  run: () => Promise.resolve(ok(undefined)),
+  answer: () => ({}),
+});
+
 // --- the table --------------------------------------------------------------
 
 /**
@@ -768,6 +799,7 @@ export type Operations = {
   readonly ack_receipt: Route<CallerRefusal | ReceiptAckError>;
   readonly ack_processing: Route<CallerRefusal | ProcessingAckError>;
   readonly issue_mailbox_token: Route<CallerRefusal>;
+  readonly heartbeat: Route<CallerRefusal>;
 };
 
 export type OperationName = keyof Operations;
@@ -784,6 +816,7 @@ export const OPERATIONS: Operations = {
   ack_receipt: ackReceiptRoute,
   ack_processing: ackProcessingRoute,
   issue_mailbox_token: issueMailboxTokenRoute,
+  heartbeat: heartbeatRoute,
 };
 
 /** Every refusal any operation in the table can give, the route's own included. */

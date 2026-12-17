@@ -3,9 +3,15 @@ import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import { type Caller, isPersonId } from "../identity/identity.ts";
+import { recordContact } from "../last-heard/last-heard.ts";
 import type { MailboxTokenCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { checkMailboxToken, type MailboxTokenInvalid, mailboxTokenSubject } from "../mailbox-token/mailbox-token.ts";
-import { authenticateSessionToken, type SessionCaller, type SessionTokenError } from "../position/session-token.ts";
+import {
+  authenticateSessionToken,
+  type SessionCaller,
+  type SessionToken,
+  type SessionTokenError,
+} from "../position/session-token.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import { Secret } from "../secret/secret.ts";
 import type { Instant } from "../time/time.ts";
@@ -18,6 +24,11 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // not check is refused, and never falls back to a person. So a host's own
 // sign-in credential for a person must travel some other way than
 // `Authorization: Bearer`, such as a cookie or another scheme.
+//
+// A token that checks is a contact from its session, recorded here, where the
+// token is accepted, so no route can forget it: whatever the route then
+// refuses, a person's route included, the session was alive to call. A token
+// refused records nothing.
 
 /** A person the host identified. */
 export type PersonCaller = Extract<Caller, { readonly kind: "person" }>;
@@ -62,8 +73,8 @@ export interface CallerRule<C, R extends DomainError> {
 /** A person only. An agent's request, with a token that checks, is `caller_not_allowed`. */
 export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
   name: "person",
-  async resolve({ request, host }) {
-    const caller = await callerOf(request, host);
+  async resolve({ request, host, context }) {
+    const caller = await callerOf({ request, host, context });
     if (!caller.ok) return caller;
     return caller.value.kind === "person" ? ok(caller.value) : err({ code: "caller_not_allowed" });
   },
@@ -72,8 +83,8 @@ export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
 /** A position's session only. A person the host identified is `caller_not_allowed`. */
 export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
   name: "session",
-  async resolve({ request, host }) {
-    const caller = await callerOf(request, host);
+  async resolve({ request, host, context }) {
+    const caller = await callerOf({ request, host, context });
     if (!caller.ok) return caller;
     return caller.value.kind === "position" ? ok(caller.value) : err({ code: "caller_not_allowed" });
   },
@@ -82,7 +93,7 @@ export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
 /** A person or a position's session, whichever the request carries. */
 export const PERSON_OR_SESSION: CallerRule<PersonCaller | SessionCaller, CallerRefusal> = {
   name: "person_or_session",
-  resolve: ({ request, host }) => callerOf(request, host),
+  resolve: ({ request, host, context }) => callerOf({ request, host, context }),
 };
 
 /**
@@ -99,11 +110,13 @@ export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller,
     const token = bearerToken(request);
     if (token === undefined) return personOf(request, host);
     const claimed = mailboxTokenSubject(claimedSubject(token) ?? "");
-    if (!claimed.ok) return authenticateSessionToken(host, token);
+    if (!claimed.ok) return sessionOf({ host, token, context });
     const listener = await checkMailboxToken(host, { token, now: context.now });
+    if (!listener.ok) return listener;
+    await heardFrom(host, { session: listener.value, now: context.now });
     // The token checked, and its kind's reader accepts one text per value, so
     // the subject the text claims is the one its code covers.
-    return listener.ok ? ok({ ...listener.value, validUntil: claimed.value.validUntil }) : listener;
+    return ok({ ...listener.value, validUntil: claimed.value.validUntil });
   },
 };
 
@@ -127,12 +140,44 @@ function bearerToken(request: Request): Secret<string> | undefined {
   return authorization === null || scheme === null ? undefined : new Secret(authorization.slice(scheme[0].length));
 }
 
-async function callerOf(
-  request: Request,
-  host: Host,
-): Promise<Result<PersonCaller | SessionCaller, CallerUnidentified | SessionTokenError>> {
+async function callerOf(call: {
+  readonly request: Request;
+  readonly host: Host;
+  readonly context: CallContext;
+}): Promise<Result<PersonCaller | SessionCaller, CallerUnidentified | SessionTokenError>> {
+  const { request, host, context } = call;
   const token = bearerToken(request);
-  return token === undefined ? personOf(request, host) : authenticateSessionToken(host, token);
+  return token === undefined ? personOf(request, host) : sessionOf({ host, token, context });
+}
+
+/** The session a bearer token speaks for, with the contact recorded when it checks. */
+async function sessionOf(checked: {
+  readonly host: Host;
+  readonly token: Secret<string>;
+  readonly context: CallContext;
+}): Promise<Result<SessionCaller, SessionTokenError>> {
+  const { host, token, context } = checked;
+  const session = await authenticateSessionToken(host, token);
+  if (session.ok) await heardFrom(host, { session: session.value, now: context.now });
+  return session;
+}
+
+/**
+ * Records that a session was heard from at `now`, in a transaction of its
+ * own, after its token was checked in another. A later binding can come
+ * between the two, and the record then names the earlier generation: a row of
+ * the later generation, which its report-in writes, is kept over it, and
+ * replaces it when written after (see `recordContact`). For the boundary's
+ * caller rules and for report-in, the one route with no token.
+ */
+export async function heardFrom(
+  host: Pick<Host, "storage">,
+  heard: { readonly session: SessionToken; readonly now: Instant },
+): Promise<void> {
+  const { session, now } = heard;
+  await host.storage.transaction((tx) =>
+    recordContact(tx, { position: session.position, generation: session.generation, at: now }),
+  );
 }
 
 /** The person the host's identity names for a request that carries no bearer token. */

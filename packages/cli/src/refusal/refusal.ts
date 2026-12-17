@@ -15,7 +15,8 @@ type SessionOperation =
   | "fetch"
   | "ack_receipt"
   | "ack_processing"
-  | "issue_mailbox_token";
+  | "issue_mailbox_token"
+  | "heartbeat";
 
 /** The routes a person's mail commands call, with the owner token: a session's mail routes, but the mailbox token's. */
 type PersonMailOperation = "send" | "receive" | "fetch" | "ack_receipt" | "ack_processing";

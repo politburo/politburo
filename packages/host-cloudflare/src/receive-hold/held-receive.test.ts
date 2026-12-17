@@ -3,6 +3,9 @@ import { env, exports } from "cloudflare:workers";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
+  type LastHeard,
+  lastHeardFrom,
+  positionId,
   RECEIVE_WAIT_MAX,
   readLog,
   receivedAnswer,
@@ -82,6 +85,15 @@ async function held(workspace: string, count: number): Promise<void> {
 function log(workspace: string): Promise<readonly StoredEvent[]> {
   return runInDurableObject(stubOf(workspace), ({ storage }: WorkspaceObject) =>
     storage.transaction((tx) => readLog(tx, { after: 0, limit: 1000 })),
+  );
+}
+
+/** When the workspace last heard from the position's session, read inside its object. */
+function lastHeard(workspace: string, position: string): Promise<LastHeard | undefined> {
+  const id = positionId(position);
+  if (!id.ok) throw new Error(`Not a position's id: ${position}`);
+  return runInDurableObject(stubOf(workspace), ({ storage }: WorkspaceObject) =>
+    storage.transaction((tx) => lastHeardFrom(tx, id.value)),
   );
 }
 
@@ -209,6 +221,23 @@ describe("a waiting receive through the Worker", () => {
     expect(took).toBeGreaterThanOrEqual(1_000);
     expect(took).toBeLessThan(TEST_LIMIT);
     expect(await holdsOf(workspace)).toBe(0);
+  }, 20_000);
+
+  it("records a contact from the listener's session at each ask, the last one at the hold's end", async () => {
+    const workspace = "held-gamma-heard";
+    const { listen, worker, workerPosition } = await world(workspace);
+    const reported = await lastHeard(workspace, workerPosition);
+    // The platform's clock moves only across I/O, so this is read after the report-in.
+    const started = Date.now();
+
+    const answer = await listen({ wait: 1_000 });
+
+    expect(receivedAnswer.parse(resultOf(answer)).notices).toEqual([]);
+    const heard = await lastHeard(workspace, workerPosition);
+    expect(heard).toEqual({ position: workerPosition, generation: worker.generation, at: expect.any(Number) });
+    // The first ask came at once; only the ask after the wait can be this late.
+    expect(heard?.at ?? 0).toBeGreaterThanOrEqual(started + 1_000);
+    expect(heard?.at ?? 0).toBeGreaterThan(reported?.at ?? Number.POSITIVE_INFINITY);
   }, 20_000);
 
   it("returns empty at the host's limit when the wait asked for is longer", async () => {
