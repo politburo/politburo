@@ -4,9 +4,8 @@ import { ENV, type Server, serverFrom, stateHome } from "../configuration/config
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
-import { stateMessage } from "../mail/session.ts";
 import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
-import { keepHeartbeatStarted, keepStop, readHeartbeatStarted, readStop } from "../state/kept-heartbeat.ts";
+import { keepHeartbeatStarted, readHeartbeatStarted, readStop } from "../state/kept-heartbeat.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 import { listenerCommand, standingInstructions } from "./standing-instructions.ts";
@@ -34,15 +33,22 @@ export const HEARTBEAT_INTERVAL = 60_000;
  */
 export const HOOK_TELLS_AGENT: ExitCode = EXIT.usage;
 
+/**
+ * The most characters of a hook's output Claude Code gives the agent whole;
+ * past it the agent sees a preview of the first 2,000 and a file it is not
+ * asked to read.
+ */
+export const HOOK_OUTPUT_MAX = 10_000;
+
 const NONE = {} as const;
 
 export async function hook(io: Io, args: readonly string[]): Promise<ExitCode> {
   const [which, ...rest] = args;
   switch (which) {
     case "session-start":
-      return neverFails(io, which, () => sessionStart(io, rest));
+      return neverFails({ io, which, run: () => sessionStart(io, rest) });
     case "tool-use":
-      return neverFails(io, which, () => toolUse(io, rest));
+      return neverFails({ io, which, run: () => toolUse(io, rest) });
     default:
       // Not a hook's run, since the settings name one of the two: a person's mistake, told as one.
       return failUsage(io, {
@@ -55,7 +61,12 @@ export async function hook(io: Io, args: readonly string[]): Promise<ExitCode> {
 // A hook that throws would show Claude Code a failed hook on every tool call;
 // it ends instead with one line naming what kind of error it was, never its
 // message, which may hold a path.
-async function neverFails(io: Io, which: string, run: () => Promise<ExitCode>): Promise<ExitCode> {
+async function neverFails(given: {
+  readonly io: Io;
+  readonly which: string;
+  readonly run: () => Promise<ExitCode>;
+}): Promise<ExitCode> {
+  const { io, which, run } = given;
   try {
     return await run();
   } catch (error) {
@@ -82,7 +93,8 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   if (!server.ok) {
     return {
       kind: "line",
-      line: `${server.error.message} The control plane is not configured right for this session: tell the person who started it.`,
+      // The hook takes no options, so the message's hint of one is left out.
+      line: `${server.error.message.replace(/ or pass --[a-z]+/, "")} The control plane is not configured right for this session: tell the person who started it.`,
     };
   }
   const home = stateHome({ env: io.env, home: io.home });
@@ -97,10 +109,21 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
       case "state_absent":
         return { kind: "none", server: server.value };
       case "state_unreadable":
-        return { kind: "none", server: server.value, unreadable: stateMessage(found.error, server.value) };
+        return {
+          kind: "none",
+          server: server.value,
+          unreadable: `The session's state in ${found.error.file} cannot be read: report in again.`,
+        };
       case "state_ambiguous":
+        return {
+          kind: "line",
+          line: `Several positions have enrolled here in workspace ${server.value.workspace} (${found.error.positions.join(", ")}): the session's environment must name one in ${ENV.position}. Tell the person who started this session.`,
+        };
       case "state_position_invalid":
-        return { kind: "line", line: stateMessage(found.error, server.value) };
+        return {
+          kind: "line",
+          line: `${ENV.position} does not name a position id. Tell the person who started this session.`,
+        };
       default:
         return unreachable(found.error);
     }
@@ -142,6 +165,7 @@ function reportInText(cli: string, server: Server, unreadable: string | undefine
     "1. Take the enrolment code from this session's first prompt. If it carries none, ask the person who started this session for one.",
     `2. Run \`${ENV.enrolmentCode}=<the code> ${cli} enrol\`, with the code in that one command's environment and nowhere else.`,
     `3. Then run \`${cli} hook session-start\`: it prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
+    "If this session was not started to take part in the control plane, its first prompt carries no code: carry on with its work and leave this be.",
     "",
   ].join("\n");
 }
@@ -160,17 +184,21 @@ async function keptText(
     ].join("\n");
   }
   const charters = await readCharters(home, state);
-  const charter = charters.ok
-    ? charterText(charters.value)
-    : `The charter kept for this session cannot be printed (${charters.error.code}): run \`${cli} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new code.\n`;
-  return [
-    `Politburo: this session is enrolled in workspace ${server.workspace} at ${visibleLine(server.base)}. Its role charter, as the control plane generated it:`,
-    "",
-    charter,
-    standingInstructions(cli),
+  // What the agent must see whatever the charter's length comes first.
+  const before = [
+    `Politburo: this session is enrolled in workspace ${server.workspace} at ${visibleLine(server.base)}.`,
     `Now arm the listener: run \`${listenerCommand(cli)}\` under the Monitor tool. Then check for mail waiting with \`${cli} inbox\`.`,
     "",
+    standingInstructions(cli),
   ].join("\n");
+  if (!charters.ok) {
+    return `${before}The charter kept for this session cannot be printed (${charters.error.code}): run \`${ENV.enrolmentCode}=<the code> ${cli} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new code.\n`;
+  }
+  const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value)}`;
+  // Past the bound Claude Code shows the agent only a preview, which would cut the charter short.
+  return whole.length <= HOOK_OUTPUT_MAX
+    ? whole
+    : `${before}Its role charter is too long to print here: read it whole with \`${cli} charter\`.\n`;
 }
 
 // Each charter's text as report-in gave it, ending in a newline, a blank line between two.
@@ -180,7 +208,7 @@ function charterText(kept: KeptCharters): string {
 
 /**
  * `politburo hook tool-use`: run after every tool call. It tells the agent a
- * stop a heartbeat learned, once; otherwise, when a minute has passed since
+ * stop a heartbeat learned; otherwise, when a minute has passed since
  * it last started one by the time kept on disk, it keeps the time and starts
  * `politburo heartbeat` detached, and returns without waiting for it.
  * Claude Code does not give a `PostToolUse` hook's standard output to the
@@ -208,13 +236,12 @@ async function keepPresent(io: Io, found: { readonly home: string; readonly stat
   const { home, state } = found;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
-    // Told once; a replaced session sends no more heartbeats, which would only be told to stop again.
-    if (stop.told) return EXIT.ok;
-    const kept = await tryKeeping(() => keepStop(home, state, { code: stop.code, told: true }));
+    // Told after every tool call, not once: a subagent's tool calls run this
+    // hook too, and exit 2 shows the line only to the model that made the
+    // call. No more heartbeats are sent, which would only be told to stop again.
     io.stderr(
       `politburo: this session was replaced (${visibleLine(stop.code)}): a later session holds its position. Stop working as this position: send and ack nothing more, and do not arm the listener again.\n`,
     );
-    if (kept.kind === "not_kept") io.stdout(`politburo: that the stop was told could not be kept (${kept.reason}).\n`);
     return HOOK_TELLS_AGENT;
   }
   const now = io.now();
@@ -222,7 +249,7 @@ async function keepPresent(io: Io, found: { readonly home: string; readonly stat
   // A time kept from the future, after the clock went back, counts as due rather than holding heartbeats off.
   if (started !== undefined && now >= started && now - started < HEARTBEAT_INTERVAL) return EXIT.ok;
   // The time is kept before the start, so tool calls in the same minute start no second one.
-  const kept = await tryKeeping(() => keepHeartbeatStarted(home, state, now));
+  const kept = await tryKeeping(() => keepHeartbeatStarted({ home, session: state, startedAt: now }));
   if (kept.kind === "not_kept") {
     // Without the time kept, every tool call would start one: none is started.
     io.stdout(`politburo: no heartbeat was sent: when it was sent could not be kept (${kept.reason}).\n`);

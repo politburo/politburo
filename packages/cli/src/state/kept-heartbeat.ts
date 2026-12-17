@@ -25,8 +25,8 @@ type Kept = {
 /** When the tool-use hook last started a heartbeat for the session, by the CLI's clock. */
 export type HeartbeatStarted = Kept & { readonly startedAt: number };
 
-/** A stop a heartbeat was answered with, and whether a hook has told the agent yet. */
-export type KeptStop = Kept & { readonly code: string; readonly told: boolean };
+/** A stop a heartbeat was answered with. */
+export type KeptStop = Kept & { readonly code: string };
 
 const kept = {
   format: z.literal(KEPT_HEARTBEAT_FORMAT),
@@ -37,7 +37,7 @@ const kept = {
 };
 
 const startedSchema: z.ZodType<HeartbeatStarted> = z.strictObject({ ...kept, startedAt: z.int() });
-const stopSchema: z.ZodType<KeptStop> = z.strictObject({ ...kept, code: z.string().min(1), told: z.boolean() });
+const stopSchema: z.ZodType<KeptStop> = z.strictObject({ ...kept, code: z.string().min(1) });
 
 type At = Pick<SessionState, "workspace" | "position">;
 type Session = Pick<SessionState, "server" | "workspace" | "position" | "generation">;
@@ -68,7 +68,12 @@ export async function readHeartbeatStarted(home: string, session: Session): Prom
 }
 
 /** Keeps the time a heartbeat was started for this session, in place of any kept. */
-export async function keepHeartbeatStarted(home: string, session: Session, startedAt: number): Promise<void> {
+export async function keepHeartbeatStarted(given: {
+  readonly home: string;
+  readonly session: Session;
+  readonly startedAt: number;
+}): Promise<void> {
+  const { home, session, startedAt } = given;
   const value: HeartbeatStarted = { ...keptOf(session), startedAt };
   await write({ home, file: heartbeatFile(home, session), schema: startedSchema, value });
 }
@@ -79,13 +84,14 @@ export async function readStop(home: string, session: Session): Promise<KeptStop
   return read !== undefined && sameSession(read, session) ? read : undefined;
 }
 
-/** Keeps a stop for this session, `told` once a hook has told the agent. */
-export async function keepStop(
-  home: string,
-  session: Session,
-  stop: { readonly code: string; readonly told: boolean },
-): Promise<void> {
-  const value: KeptStop = { ...keptOf(session), code: stop.code, told: stop.told };
+/** Keeps a stop for this session, its code as the server gave it. */
+export async function keepStop(given: {
+  readonly home: string;
+  readonly session: Session;
+  readonly code: string;
+}): Promise<void> {
+  const { home, session, code } = given;
+  const value: KeptStop = { ...keptOf(session), code };
   await write({ home, file: stopFile(home, session), schema: stopSchema, value });
 }
 

@@ -8,7 +8,7 @@ import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { run } from "../run/run.ts";
-import { HEARTBEAT_INTERVAL, HOOK_TELLS_AGENT } from "./hook.ts";
+import { HEARTBEAT_INTERVAL, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
 import { listenerCommand, STANDING_INSTRUCTIONS_LINES_MAX, standingInstructions } from "./standing-instructions.ts";
 
 // The session kit's hooks, `hook session-start` and `hook tool-use`, run
@@ -189,18 +189,21 @@ const reportIn = (server: string): string =>
     "1. Take the enrolment code from this session's first prompt. If it carries none, ask the person who started this session for one.",
     `2. Run \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\`, with the code in that one command's environment and nowhere else.`,
     `3. Then run \`${CLI} hook session-start\`: it prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
+    "If this session was not started to take part in the control plane, its first prompt carries no code: carry on with its work and leave this be.",
     "",
   ].join("\n");
 
-const enrolledText = (charter: string): string =>
+/** What session-start prints before the charter, whatever the charter's length. */
+const beforeCharter = (): string =>
   [
-    `Politburo: this session is enrolled in workspace acme at ${server.url}. Its role charter, as the control plane generated it:`,
-    "",
-    charter.endsWith("\n") ? charter : `${charter}\n`,
-    standingInstructions(CLI),
+    `Politburo: this session is enrolled in workspace acme at ${server.url}.`,
     `Now arm the listener: run \`${CLI} listen --once\` under the Monitor tool. Then check for mail waiting with \`${CLI} inbox\`.`,
     "",
+    standingInstructions(CLI),
   ].join("\n");
+
+const enrolledText = (charter: string): string =>
+  `${beforeCharter()}Its role charter, as the control plane generated it:\n\n${charter.endsWith("\n") ? charter : `${charter}\n`}`;
 
 describe("with no server configured", () => {
   it("both hooks print nothing, call nothing, start nothing and end with 0, the variable unset or empty", async () => {
@@ -275,7 +278,7 @@ describe("hook session-start", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stdout).toBe(
-      `politburo: The session's state in ${join(home, "sessions", "acme", `${position}.json`)} cannot be read: run politburo enrol again.\n${reportIn(server.url)}`,
+      `politburo: The session's state in ${join(home, "sessions", "acme", `${position}.json`)} cannot be read: report in again.\n${reportIn(server.url)}`,
     );
   });
 
@@ -288,7 +291,9 @@ describe("hook session-start", () => {
     const ran = await sessionStart(home);
 
     expect(ran.exit).toBe(EXIT.ok);
-    expect(ran.stdout).toContain("The charter kept for this session cannot be printed (charter_absent)");
+    expect(ran.stdout).toBe(
+      `${beforeCharter()}The charter kept for this session cannot be printed (charter_absent): run \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new code.\n`,
+    );
     expect(ran.stdout).toContain(standingInstructions(CLI));
     expect(ran.stdout).toContain(listenerCommand(CLI));
   });
@@ -310,10 +315,37 @@ describe("hook session-start", () => {
       expect(ran.stdout).toMatch(/^politburo: /);
     }
     expect(noWorkspace.stdout).toBe(
-      "politburo: No workspace: set POLITBURO_WORKSPACE or pass --workspace. The control plane is not configured right for this session: tell the person who started it.\n",
+      "politburo: No workspace: set POLITBURO_WORKSPACE. The control plane is not configured right for this session: tell the person who started it.\n",
     );
     expect(several.stdout).toContain("POLITBURO_POSITION");
     expect(argument.stdout).not.toContain("pasted");
+  });
+
+  it("prints the charter while the whole output is within what the agent is shown whole, and points to it one past", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const file = join(home, "sessions", "acme", `${position}.charter.json`);
+    const kept = JSON.parse(readFileSync(file, "utf8"));
+    const keepCharterOf = (length: number): string => {
+      const text = `${"x".repeat(length - 1)}\n`;
+      writeFileSync(file, JSON.stringify({ ...kept, charters: [{ ...kept.charters[0], text }] }));
+      return text;
+    };
+    // The output's length with a charter of one character, a newline: the rest is fixed.
+    const fixed = enrolledText("\n").length - 1;
+
+    const atBound = keepCharterOf(HOOK_OUTPUT_MAX - fixed);
+    const whole = await sessionStart(home);
+    keepCharterOf(HOOK_OUTPUT_MAX - fixed + 1);
+    const pastBound = await sessionStart(home);
+
+    expect(HOOK_OUTPUT_MAX).toBe(10_000);
+    expect(whole.stdout).toBe(enrolledText(atBound));
+    expect(whole.stdout).toHaveLength(HOOK_OUTPUT_MAX);
+    expect(pastBound.stdout).toBe(
+      `${beforeCharter()}Its role charter is too long to print here: read it whole with \`${CLI} charter\`.\n`,
+    );
   });
 
   it("after a heartbeat learned the session was replaced, says to stop instead of arming the listener", async () => {
@@ -429,7 +461,7 @@ describe("hook tool-use", () => {
     });
   });
 
-  it("tells the agent once, with exit 2, a stop the heartbeat it started learned, then starts no more", async () => {
+  it("tells the agent, with exit 2 after every tool call, a stop the heartbeat it started learned, and starts no more", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     await enrol("payments/lead", home);
@@ -452,7 +484,8 @@ describe("hook tool-use", () => {
       calls: 0,
       started: [],
     });
-    expect(after).toEqual({ exit: EXIT.ok, stdout: "", stderr: "", calls: 0, started: [] });
+    // Every tool call, since a subagent's call may have been the one told.
+    expect(after).toEqual(told);
   });
 
   it("ends with 0 and one line for a server configured wrongly or an argument", async () => {

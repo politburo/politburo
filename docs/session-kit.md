@@ -8,12 +8,12 @@ The kit is two hooks in the repository's [`.claude/settings.json`](../.claude/se
 
 | Moment | Hook | What the agent is told |
 | --- | --- | --- |
-| A session starts with no session kept | `SessionStart` | How to report in: take the enrolment code from the first prompt, run `POLITBURO_ENROLMENT_CODE=<the code> <cli> enrol` with the code in that one command's environment, then run `<cli> hook session-start` again |
-| A session starts with a session kept | `SessionStart` | The role charter kept at enrol, the standing instructions, and the listener to arm: `<cli> listen --once` under the Monitor tool, armed again each time it exits; then to check the inbox |
+| A session starts with no session kept | `SessionStart` | How to report in: take the enrolment code from the first prompt, run `POLITBURO_ENROLMENT_CODE=<the code> <cli> enrol` with the code in that one command's environment, then run `<cli> hook session-start` again; and, for a session not started to take part, whose first prompt carries no code, to carry on with its work |
+| A session starts with a session kept | `SessionStart` | The listener to arm, `<cli> listen --once` under the Monitor tool, armed again each time it exits, and to check the inbox; the standing instructions; then the role charter kept at enrol, or, when the whole would pass the 10,000 characters Claude Code shows whole, a line saying to read it with `<cli> charter` |
 | A resume, `/clear`, a compaction or a fork | `SessionStart` | The same as at a start. A restart ends every process, so the listener must be armed again, and a compaction drops the conversation's copy of the charter |
 | A container restart | `SessionStart` | The same again: the state and the cursor are on disk and survive, the listener does not |
 | A tool call | `PostToolUse` | Nothing. At most once a minute the hook starts `politburo heartbeat` detached and returns without waiting for it, so a session busy in one long task stays present |
-| A tool call after a heartbeat learned the session was replaced | `PostToolUse` | Once: that the session was replaced, and to stop working as its position. No heartbeat is sent after that |
+| A tool call after a heartbeat learned the session was replaced | `PostToolUse` | After every tool call: that the session was replaced, and to stop working as its position. No heartbeat is sent after that |
 | A start after the session was replaced | `SessionStart` | That the session was replaced: not to arm the listener, and to ask an owner for a new code to take the position again |
 
 `<cli>` is the command that runs the CLI from this checkout, `node <checkout>/packages/cli/src/main.ts`, printed with the checkout's own path so the agent can run it from any folder.
@@ -26,7 +26,7 @@ The CLI prints them, from one file (`packages/cli/src/hook/standing-instructions
 
 ### The heartbeat
 
-The tool-use hook keeps, beside the session's state, when it last started a heartbeat (`<position>.heartbeat.json`, mode 600, as the state is). When a minute or more has passed by that time, it keeps the new time first, so tool calls in the same minute start no second one, then starts `politburo heartbeat` as a process of its own and returns. A time kept from the future, after the clock went back, counts as due. The heartbeat makes one call; if the server says a later session holds the position, it keeps that stop beside the state (`<position>.stop.json`), and the next tool-use hook tells the agent, once, on standard error with exit 2, which Claude Code shows to the agent after the tool has run. Each file names the session it was kept for, so a later session of the position starts afresh.
+The tool-use hook keeps, beside the session's state, when it last started a heartbeat (`<position>.heartbeat.json`, mode 600, as the state is). When a minute or more has passed by that time, it keeps the new time first, so tool calls in the same minute start no second one, then starts `politburo heartbeat` as a process of its own and returns. A time kept from the future, after the clock went back, counts as due. The heartbeat makes one call; if the server says a later session holds the position, it keeps that stop beside the state (`<position>.stop.json`), and every tool-use hook after it tells the agent, on standard error with exit 2, which Claude Code shows to the agent after the tool has run; it tells it after every tool call, not once, since a subagent's tool calls run the hook too and the line reaches only the model that made the call. No heartbeat is sent after a stop. Two tool calls at once can both find a minute passed and start two heartbeats; that costs one call and is left so. Each file names the session it was kept for, so a later session of the position starts afresh.
 
 ### When something is wrong
 
@@ -34,7 +34,7 @@ A hook never fails or blocks a session. With no server configured (`POLITBURO_UR
 
 - No dependencies installed (no `node_modules` in the checkout) or no `node` on the `PATH`: the session-start hook says to install them and run it again; the tool-use hook says nothing.
 - The workspace missing, or a server URL the CLI refuses: one line, and to tell the person who started the session.
-- Several positions kept in one home and none named: one line naming `POLITBURO_POSITION`.
+- Several positions kept in one home and none named: one line saying the session's environment must name one in `POLITBURO_POSITION`.
 - State that cannot be read: one line, then how to report in again.
 - The time could not be kept, or the heartbeat's process could not start: one line from the tool-use hook, which Claude Code does not show to the agent; no heartbeat is sent.
 
@@ -44,7 +44,7 @@ A deployment sets these in the cloud environment that runs the sessions. The rep
 
 | Setting | What it is |
 | --- | --- |
-| `POLITBURO_URL` | The control plane's base URL, `https:`, such as `https://politburo.example.org`. Unset, the kit does nothing |
+| `POLITBURO_URL` | The control plane's base URL, `https:`, such as `https://politburo.example.org`. Unset, the kit does nothing. It is also the variable a person's own commands read, so a person who exports it in a shell and starts Claude Code in this checkout sees the report-in text at each start, which says to carry on when the first prompt carries no code |
 | `POLITBURO_WORKSPACE` | The workspace the sessions belong to |
 | `POLITBURO_TOPOLOGY` | The topology, for commands a person runs from the session; a session acts in the topology it enrolled in |
 | `POLITBURO_HOME` | Where the session's state is kept. The default, `~/.politburo`, is under the home folder, which survived a container restart in the test of 11 Dec 2026; set it only if the home folder does not survive in your environment |
@@ -75,6 +75,6 @@ From the Claude Code hooks documentation, read 17 Dec 2026:
 - `SessionStart` fires with `source` set to `startup`, `resume`, `clear`, `compact` or `fork`; a group with no matcher fires on all of them. Its plain standard output, on exit 0, is added to the agent's context.
 - `PostToolUse` fires after every tool call when the matcher is `"*"`. Its plain standard output is not given to the agent; on exit 2 its standard error is shown to the agent, and the tool has already run. Any other exit is a non-blocking error.
 - Standard error from a hook that exits 0 never reaches the agent.
-- A hook's output reaches the agent up to 10,000 characters; beyond that it is saved to a file and only a preview is shown, so the charter and the instructions are kept well within it.
+- A hook's output reaches the agent up to 10,000 characters; beyond that it is saved to a file and only a preview of 2,000 is shown, so the session-start hook prints the listener and the instructions first, and the charter only when the whole fits.
 
 The kit's hooks are synchronous: `async` hooks deliver their output only at the next turn, and the tool-use hook returns in the time Node takes to start, since it never waits for the network.

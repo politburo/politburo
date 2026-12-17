@@ -190,10 +190,12 @@ describe("the repository's Claude Code settings", () => {
 
     const first = await shell(command, env);
 
-    // The hook has ended; the heartbeat it started is still waiting for its answer, or still starting.
+    // The hook has ended though the heartbeat it started cannot have been
+    // answered: the test answers it only below. A hook that waited for its
+    // heartbeat would never end, and the test would time out.
     expect(first).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
-    expect(held.every((response) => !response.writableEnded)).toBe(true);
     await until(() => held.length === 1);
+    expect(held[0]?.writableEnded).toBe(false);
     expect(heard[0]?.url).toBe("/w/acme/v1/heartbeat");
     expect(heard[0]?.headers.authorization).toBe(`Bearer ${TOKEN}`);
     // The server says a later session holds the position; the heartbeat keeps the stop for the next hook.

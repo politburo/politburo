@@ -29,7 +29,7 @@ export async function heartbeat(io: Io, args: readonly string[]): Promise<ExitCo
   if (result.kind === "stop") {
     // Kept for the tool-use hook, which started this heartbeat detached and so never sees how it ends.
     try {
-      await keepStop(home, state, { code: result.code, told: false });
+      await keepStop({ home, session: state, code: result.code });
     } catch (error) {
       io.stderr(`politburo: the stop could not be kept for the next hook (${errorCode(error)}).\n`);
     }
