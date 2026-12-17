@@ -107,6 +107,16 @@
       }
     },
     {
+      "includes": ["packages/host-cloudflare/src/index.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noDefaultExport": "off"
+          }
+        }
+      }
+    },
+    {
       "includes": ["packages/*/src/index.ts"],
       "linter": {
         "rules": {

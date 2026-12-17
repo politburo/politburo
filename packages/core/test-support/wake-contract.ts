@@ -5,8 +5,10 @@ import type { Wake } from "../src/wake/wake.ts";
 
 /**
  * A wake under test, with a way to read the time its host would call at. The
- * core cannot read that time; only a test of the host can, such as through a
- * Durable Object's `getAlarm`.
+ * core cannot read that time; only a test of the host can, such as by reading
+ * what a Durable Object keeps of it. A platform alarm may not hold the time
+ * asked for: the contract asks for times long past, which an alarm moves to
+ * the present.
  */
 export type WakeUnderTest = { readonly wake: Wake; readonly waiting: () => Promise<Instant | undefined> };
 

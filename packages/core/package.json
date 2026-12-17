@@ -8,7 +8,10 @@
   "exports": {
     ".": "./src/index.ts",
     "./contract/storage": "./test-support/storage-contract.ts",
-    "./contract/event-store": "./test-support/event-store-contract.ts"
+    "./contract/event-store": "./test-support/event-store-contract.ts",
+    "./contract/identity": "./test-support/identity-contract.ts",
+    "./contract/secrets": "./test-support/secrets-contract.ts",
+    "./contract/wake": "./test-support/wake-contract.ts"
   },
   "scripts": {
     "typecheck": "tsc -p . && tsc -p tsconfig.test.json"
