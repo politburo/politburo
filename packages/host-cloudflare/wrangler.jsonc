@@ -1,7 +1,7 @@
 // The Worker as the tests run it. It holds no account, route or other detail
 // of a deployment: deploying is a later step, with a maintainer's account.
 //
-// A deployment sets three values of its own, none of them in this file:
+// A deployment sets these values of its own, none of them in this file:
 //   OWNER_TOKEN        secret   The owner's credential, sent as
 //                               `Authorization: Owner <token>`; 32 bytes or
 //                               more. Unset, nobody is the owner.
@@ -10,10 +10,18 @@
 //                               derived from; 32 bytes or more. Never change
 //                               it back to an earlier value: the codes and
 //                               tokens issued under it would check again.
+//   RECEIVE_HOLD_LIMIT_MS setting The longest the object holds a receive
+//                               that asked to wait, in milliseconds, from
+//                               1000 to 300000. Unset, 50000. Keep it below
+//                               the idle timeout of anything between the
+//                               listener and the Worker.
 // The tests set their own values in vitest.config.ts.
 {
   "name": "politburo",
   "main": "src/index.ts",
+  // From 2026-11-17 on, the platform aborts an incoming request's `signal`
+  // when the client goes away (`enable_request_signal`), which releases a
+  // held receive whose listener has gone. Keep the date at or after it.
   "compatibility_date": "2026-12-01",
   "durable_objects": {
     "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceObject" }]

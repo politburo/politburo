@@ -5,15 +5,17 @@ import {
   instant,
   openWorkspace,
   Secret,
+  type Served,
   type Storage,
   serveHttp,
-  silentNotify,
   unavailableRunner,
 } from "@politburo/core";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { faultResponse, logFault, routeUnknown } from "../host-answer/host-answer.ts";
 import { ObjectWake } from "../object-wake/object-wake.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
+import { holdLimit, holdReceive, ReceiveHolds } from "../receive-hold/receive-hold.ts";
+import { readBody } from "../request-body/request-body.ts";
 import { type WorkspaceId, workspaceId } from "../workspace-id/workspace-id.ts";
 import { WorkspaceSecrets } from "../workspace-secrets/workspace-secrets.ts";
 
@@ -21,13 +23,16 @@ import { WorkspaceSecrets } from "../workspace-secrets/workspace-secrets.ts";
  * One workspace: one Durable Object, named by the workspace, holding its
  * event log and query models in the object's built-in SQLite.
  *
- * It keeps nothing of the workspace in memory. The platform may evict the
- * object between any two calls, and a new instance reads only what was
- * committed. `storage` is the core's view of the object's SQLite; it is a
- * field, not a method, so it is not callable over RPC.
+ * It keeps nothing of the workspace in memory but the receives it holds,
+ * whose loss costs nothing: the listener asks again. The platform may evict
+ * or restart the object between any two calls, and a new instance reads only
+ * what was committed. `storage` and `holds` are fields, not methods, so they
+ * are not callable over RPC; the Worker reaches the object by `fetch`.
  */
 export class WorkspaceObject extends DurableObject {
   readonly storage: Storage;
+  /** The receives held now, and the object's notify. The only thing kept in memory between calls. */
+  readonly holds: ReceiveHolds = new ReceiveHolds();
   readonly #wake: ObjectWake;
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
@@ -37,27 +42,36 @@ export class WorkspaceObject extends DurableObject {
   }
 
   /**
-   * Answers one request to this workspace, called by the Worker over RPC
-   * with the request's path starting at `/v1`. The workspace is the name
-   * this object was got by, which the platform gives it, so no caller can
-   * name another. Opens the workspace, which changes nothing once it is up to
-   * date, and passes the request to the core's `serveHttp` with a host made
-   * for this request and a fresh call context: the platform's clock, and a
-   * random UUID for each new id.
+   * Answers one request to this workspace, passed by the Worker's `fetch` with the
+   * request's path starting at `/v1`. The workspace is the name this object
+   * was got by, which the platform gives it, so no caller can name another.
+   * Opens the workspace, which changes nothing once it is up to date, and
+   * passes the request to the core's `serveHttp` with a host made for this
+   * request and a fresh call context for each ask: the platform's clock, and
+   * a random UUID for each new id.
    *
    * A workspace comes into being at the first request from a person, the
    * owner. Any other request to a workspace never opened is 404
    * `route_unknown` and writes nothing, so a caller with no credential cannot
-   * make the deployment keep a database for every name it sends.
+   * make the deployment keep a database for every name it sends. That check
+   * comes before anything else, the hold included.
    *
-   * A receive that asked to wait is answered at once: the core's `wait` is
-   * not held yet, which is a correct answer, since the wait asked for is the
-   * longest.
+   * A receive that asked to wait and found nothing is held here, by
+   * `holdReceive`, until the notice for its position, the wait asked for or
+   * the host's limit, whichever comes first, and then served again. The
+   * Worker reaches the object by `fetch`, not RPC, because the platform
+   * carries the caller's going away to the request's `signal` over `fetch`
+   * and cannot send an `AbortSignal` over RPC; a hold whose caller has gone
+   * is released and nothing more is served for it. The body is read once,
+   * and each ask is served a request built afresh from its bytes.
+   *
+   * While a receive is held the object serves other requests: the hold
+   * awaits a promise, not storage, so the platform's input gate is open.
    *
    * A throw is a fault. It is logged here, where it was met, and answered
    * 500 with a fixed body, so no detail of it leaves the object.
    */
-  async serve(request: Request): Promise<Response> {
+  override async fetch(request: Request): Promise<Response> {
     try {
       const name = this.ctx.id.name;
       const id = name === undefined ? undefined : workspaceId(name);
@@ -66,14 +80,29 @@ export class WorkspaceObject extends DurableObject {
       if (!(await this.#opened()) && (await host.identity.identify(request)).kind !== "person") {
         return routeUnknown();
       }
-      const context = callContext();
-      await openWorkspace(this.storage, { at: context.now });
-      const { response } = await serveHttp({ request, host, context });
-      return response;
+      await openWorkspace(this.storage, { at: callContext().now });
+      return await holdReceive({
+        ask: await askFor(request, host),
+        holds: this.holds,
+        limit: () => holdLimit(this.env.RECEIVE_HOLD_LIMIT_MS),
+        signal: request.signal,
+      });
     } catch (error) {
       logFault("the workspace object", error);
       return faultResponse();
     }
+  }
+
+  /**
+   * The platform's alarm, set by wake from the earliest time the core asked
+   * for. It spends that time when it is due and does nothing else: nothing
+   * in the core asks to be woken until wake has work (package 12), so there
+   * is no core entry to call yet. It tolerates firing late or more than once:
+   * with no time waiting it does nothing, and before the time waiting, which
+   * the platform never fires, it sets the alarm for that time again.
+   */
+  override async alarm(): Promise<void> {
+    await this.#wake.spend(callContext().now);
   }
 
   // Whether the workspace was ever opened: its database holds a table. The
@@ -91,7 +120,7 @@ export class WorkspaceObject extends DurableObject {
     return {
       storage: this.storage,
       wake: this.#wake,
-      notify: silentNotify,
+      notify: this.holds,
       identity: new OwnerIdentity({ token: secretOf(OWNER_TOKEN), personId: OWNER_PERSON_ID }),
       secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(DEPLOYMENT_SECRET) }),
       runner: unavailableRunner,
@@ -104,6 +133,20 @@ const OWN_TABLES =
 
 function secretOf(value: string | undefined): Secret<string> | undefined {
   return value === undefined ? undefined : new Secret(value);
+}
+
+// One ask of the request: served a request built afresh from the body's
+// bytes, read once here and no further than the core would, with a new call
+// context, so every ask reads the body whole and none reuses another's.
+async function askFor(request: Request, host: Host): Promise<() => Promise<Served>> {
+  const { url, method, headers } = request;
+  const body = await readBody(request);
+  return () =>
+    serveHttp({
+      request: new Request(url, { method, headers, body: body === null ? null : body.slice() }),
+      host,
+      context: callContext(),
+    });
 }
 
 function callContext(): CallContext {

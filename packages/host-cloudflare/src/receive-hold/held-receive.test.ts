@@ -1,0 +1,338 @@
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
+import {
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  RECEIVE_WAIT_MAX,
+  readLog,
+  receivedAnswer,
+  reportedInAnswer,
+  type StoredEvent,
+  sentAnswer,
+} from "@politburo/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
+import { HOLDS_MAX, HOLDS_PER_POSITION_MAX, holdLimit } from "./receive-hold.ts";
+
+// The waiting receive through the Worker, in the Workers runtime against a
+// real Durable Object: a listener's receive is held by the object while
+// other requests, on other connections, are served. Every step is a request
+// to the Worker's default export. The object is reached into only to read
+// how many receives it holds, so a test knows when to act, polled from the
+// test's own timers, and to read the log at the end.
+
+const ORIGIN = "https://politburo.invalid";
+
+// The host's limit as the tests set it, a few seconds, so a hold that reaches
+// it ends in a test's time. The default, 50 seconds, and the setting's bounds
+// are tested on the hold alone, with a fake clock.
+const TEST_LIMIT = holdLimit(env.RECEIVE_HOLD_LIMIT_MS);
+const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+
+type Answer = { readonly status: number; readonly body: unknown };
+
+function ownerToken(): string {
+  if (env.OWNER_TOKEN === undefined) throw new Error("The test configuration sets OWNER_TOKEN");
+  return env.OWNER_TOKEN;
+}
+
+async function post(
+  workspace: string,
+  request: {
+    readonly operation: string;
+    readonly authorization: string | undefined;
+    readonly body: unknown;
+    readonly signal?: AbortSignal;
+  },
+): Promise<Answer> {
+  const { operation, authorization, body, signal } = request;
+  const response = await exports.default.fetch(
+    new Request(`${ORIGIN}/w/${workspace}/v1/${operation}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(authorization === undefined ? {} : { authorization }) },
+      body: JSON.stringify(body),
+      ...(signal === undefined ? {} : { signal }),
+    }),
+  );
+  return { status: response.status, body: await response.json() };
+}
+
+function resultOf(answer: Answer): unknown {
+  const body = answer.body;
+  if (answer.status !== 200 || typeof body !== "object" || body === null || !("result" in body)) {
+    throw new Error(`Expected a result, got ${answer.status} ${JSON.stringify(body)}`);
+  }
+  return body.result;
+}
+
+function stubOf(workspace: string): DurableObjectStub<WorkspaceObject> {
+  return env.WORKSPACE.getByName(workspace);
+}
+
+/** How many receives the workspace's object holds now. */
+function holdsOf(workspace: string): Promise<number> {
+  return runInDurableObject(stubOf(workspace), async ({ holds }: WorkspaceObject) => holds.size);
+}
+
+/** Settles once the workspace's object holds `count` receives. */
+async function held(workspace: string, count: number): Promise<void> {
+  while ((await holdsOf(workspace)) !== count) await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
+function log(workspace: string): Promise<readonly StoredEvent[]> {
+  return runInDurableObject(stubOf(workspace), ({ storage }: WorkspaceObject) =>
+    storage.transaction((tx) => readLog(tx, { after: 0, limit: 1000 })),
+  );
+}
+
+/**
+ * A workspace with a topology of two positions, and a session reported in
+ * at each: the lead sends, the worker's listener receives.
+ */
+async function world(workspace: string) {
+  const owner = `Owner ${ownerToken()}`;
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await post(workspace, {
+        operation: "apply_topology",
+        authorization: owner,
+        body: { commandId: "apply", topology: "build", baseVersion: 0, document: TEAM },
+      }),
+    ),
+  );
+  const positionOf = (key: string): string => {
+    const found = applied.positions.find((position) => position.key === key);
+    if (found === undefined) throw new Error(`No position ${key}`);
+    return found.id;
+  };
+  const reportIn = async (position: string, name: string) => {
+    const { code } = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await post(workspace, {
+          operation: "issue_enrolment_code",
+          authorization: owner,
+          body: { commandId: `issue-${name}`, topology: "build", position },
+        }),
+      ),
+    );
+    return reportedInAnswer.parse(
+      resultOf(
+        await post(workspace, { operation: "report_in", authorization: undefined, body: { commandId: name, code } }),
+      ),
+    );
+  };
+  const workerPosition = positionOf("payments/worker");
+  const lead = await reportIn(positionOf("payments/lead"), "lead");
+  const worker = await reportIn(workerPosition, "worker");
+  let sends = 0;
+  return {
+    worker,
+    workerPosition,
+    reportIn,
+    /** The worker's listener asks for its mail after the cursor, waiting as long as `wait` says. */
+    listen: (request: { readonly wait: number; readonly signal?: AbortSignal; readonly after?: number }) =>
+      post(workspace, {
+        operation: "receive",
+        authorization: `Bearer ${worker.mailboxToken.text}`,
+        body: { topology: "build", after: request.after ?? worker.mail.next, wait: request.wait },
+        ...(request.signal === undefined ? {} : { signal: request.signal }),
+      }),
+    /** The lead sends a message to the worker's position. */
+    send: async () => {
+      sends += 1;
+      return sentAnswer.parse(
+        resultOf(
+          await post(workspace, {
+            operation: "send",
+            authorization: `Bearer ${lead.token}`,
+            body: {
+              commandId: `send-${sends}`,
+              topology: "build",
+              to: { kind: "position", position: workerPosition },
+              kind: "direct",
+              body: `Message ${sends}`,
+            },
+          }),
+        ),
+      );
+    },
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("a waiting receive through the Worker", () => {
+  it("is held, and answered by a message sent from another connection", async () => {
+    const workspace = "held-alpha";
+    const { listen, send } = await world(workspace);
+    const started = performance.now();
+    const listening = listen({ wait: RECEIVE_WAIT_MAX });
+    await held(workspace, 1);
+
+    const sent = await send();
+
+    const received = receivedAnswer.parse(resultOf(await listening));
+    expect(received.notices).toEqual([
+      { delivery: sent.deliveries[0], message: sent.message, cursor: expect.any(Number) },
+    ]);
+    // Answered by the notice, not by the final ask at the limit, which would find the mail too.
+    expect(performance.now() - started).toBeLessThan(TEST_LIMIT);
+    expect(await holdsOf(workspace)).toBe(0);
+  }, 20_000);
+
+  it("ends every hold on the position at one notice", async () => {
+    const workspace = "held-beta";
+    const { listen, send } = await world(workspace);
+    const listening = [listen({ wait: RECEIVE_WAIT_MAX }), listen({ wait: RECEIVE_WAIT_MAX })];
+    await held(workspace, 2);
+
+    const sent = await send();
+
+    const answers = await Promise.all(listening);
+    expect(
+      answers.map((answer) => receivedAnswer.parse(resultOf(answer)).notices.map(({ message }) => message)),
+    ).toEqual([[sent.message], [sent.message]]);
+  }, 20_000);
+
+  it("returns empty at the wait asked for when it is shorter than the host's limit", async () => {
+    const workspace = "held-gamma";
+    const { listen, worker } = await world(workspace);
+    const started = performance.now();
+
+    const answer = await listen({ wait: 1_000 });
+
+    const took = performance.now() - started;
+    expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: worker.mail.next });
+    expect(took).toBeGreaterThanOrEqual(1_000);
+    expect(took).toBeLessThan(TEST_LIMIT);
+    expect(await holdsOf(workspace)).toBe(0);
+  }, 20_000);
+
+  it("returns empty at the host's limit when the wait asked for is longer", async () => {
+    const workspace = "held-delta";
+    const { listen, worker } = await world(workspace);
+    const started = performance.now();
+
+    const answer = await listen({ wait: RECEIVE_WAIT_MAX });
+
+    expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: worker.mail.next });
+    expect(performance.now() - started).toBeGreaterThanOrEqual(TEST_LIMIT);
+    expect(await holdsOf(workspace)).toBe(0);
+  }, 20_000);
+
+  it("sends a refused re-ask as it is: a session replaced while it waited is told to stop", async () => {
+    const workspace = "held-epsilon";
+    const { send, reportIn, workerPosition, worker } = await world(workspace);
+    const listening = post(workspace, {
+      operation: "receive",
+      authorization: `Bearer ${worker.token}`,
+      body: { topology: "build", after: worker.mail.next, wait: RECEIVE_WAIT_MAX },
+    });
+    await held(workspace, 1);
+
+    await reportIn(workerPosition, "worker-again");
+    await send();
+
+    expect(await listening).toEqual({ status: 401, body: { error: { code: "session_replaced", stop: true } } });
+  }, 20_000);
+
+  it("is released when its caller goes away, and nothing is served on its behalf", async () => {
+    const workspace = "held-zeta";
+    const { listen, send } = await world(workspace);
+    const going = new AbortController();
+    const started = performance.now();
+    const listening = listen({ wait: RECEIVE_WAIT_MAX, signal: going.signal }).catch((error: unknown) => error);
+    await held(workspace, 1);
+
+    going.abort();
+    await held(workspace, 0);
+    await send();
+
+    // Released by the caller going away, not by the limit.
+    expect(performance.now() - started).toBeLessThan(TEST_LIMIT);
+    expect(await listening).toBeInstanceOf(Error);
+    const types = (await log(workspace)).map((event) => event.type);
+    expect(types.slice(-2)).toEqual(["MessageStored", "DeliveryCreated"]);
+    expect(types).not.toContain("DeliveryHandedOver");
+  }, 20_000);
+
+  it("loses only the hold when its object restarts: the next receive from the same cursor returns the mail", async () => {
+    const workspace = "held-eta";
+    const { listen, send } = await world(workspace);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const lost = listen({ wait: RECEIVE_WAIT_MAX });
+    await held(workspace, 1);
+
+    // The platform resets the object, as a restart does: its calls in flight end with an error.
+    await expect(
+      runInDurableObject(stubOf(workspace), (_instance: WorkspaceObject, state) => state.abort("restarted")),
+    ).rejects.toThrow("restarted");
+    expect(await lost).toEqual({ status: 500, body: { error: { code: "fault" } } });
+    expect(await holdsOf(workspace)).toBe(0);
+    const sent = await send();
+    const received = receivedAnswer.parse(resultOf(await listen({ wait: RECEIVE_WAIT_MAX })));
+
+    expect(received.notices.map(({ message }) => message)).toEqual([sent.message]);
+    expect(JSON.stringify(logged.mock.calls)).toContain("a fault in the Worker");
+  }, 20_000);
+});
+
+describe("the cap on holds", () => {
+  /** Takes `count` holds in the workspace's object on positions no receive waits for. */
+  function fill(workspace: string, count: number): Promise<void> {
+    return runInDurableObject(stubOf(workspace), async ({ holds }: WorkspaceObject) => {
+      for (let index = 0; index < count; index += 1) holds.take(`elsewhere-${index}`);
+    });
+  }
+
+  it(`holds a receive that is the ${HOLDS_MAX}th`, async () => {
+    const workspace = "cap-alpha";
+    const { listen, send } = await world(workspace);
+    await fill(workspace, HOLDS_MAX - 1);
+    const listening = listen({ wait: RECEIVE_WAIT_MAX });
+    await held(workspace, HOLDS_MAX);
+
+    const sent = await send();
+
+    expect(receivedAnswer.parse(resultOf(await listening)).notices.map(({ message }) => message)).toEqual([
+      sent.message,
+    ]);
+    await evictDurableObject(stubOf(workspace));
+  }, 20_000);
+
+  it("answers a receive past the cap at once, empty, without a hold", async () => {
+    const workspace = "cap-beta";
+    const { listen, worker } = await world(workspace);
+    await fill(workspace, HOLDS_MAX);
+
+    const answer = await listen({ wait: RECEIVE_WAIT_MAX });
+
+    expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: worker.mail.next });
+    expect(await holdsOf(workspace)).toBe(HOLDS_MAX);
+    await evictDurableObject(stubOf(workspace));
+  }, 20_000);
+
+  it(`holds a receive that is its position's ${HOLDS_PER_POSITION_MAX}th, and answers one past that at once`, async () => {
+    const workspace = "cap-gamma";
+    const { listen, send, workerPosition, worker } = await world(workspace);
+    const taken = await runInDurableObject(stubOf(workspace), async ({ holds }: WorkspaceObject) => {
+      for (let index = 0; index < HOLDS_PER_POSITION_MAX - 1; index += 1) holds.take(workerPosition);
+      return holds.size;
+    });
+    const atTheCap = listen({ wait: RECEIVE_WAIT_MAX });
+    await held(workspace, HOLDS_PER_POSITION_MAX);
+
+    const pastTheCap = await listen({ wait: RECEIVE_WAIT_MAX });
+    const sent = await send();
+
+    expect(taken).toBe(HOLDS_PER_POSITION_MAX - 1);
+    expect(receivedAnswer.parse(resultOf(pastTheCap))).toEqual({ notices: [], next: worker.mail.next });
+    expect(receivedAnswer.parse(resultOf(await atTheCap)).notices.map(({ message }) => message)).toEqual([
+      sent.message,
+    ]);
+    await evictDurableObject(stubOf(workspace));
+  }, 20_000);
+});

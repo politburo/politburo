@@ -215,8 +215,8 @@ describe("a fault", () => {
     const request = (): Request => new Request(`${ORIGIN}/v1/apply_topology`, { method: "POST" });
 
     const responses = [
-      await env.WORKSPACE.getByName("a.b").serve(request()),
-      await env.WORKSPACE.get(env.WORKSPACE.newUniqueId()).serve(request()),
+      await env.WORKSPACE.getByName("a.b").fetch(request()),
+      await env.WORKSPACE.get(env.WORKSPACE.newUniqueId()).fetch(request()),
     ];
 
     const answers = await Promise.all(

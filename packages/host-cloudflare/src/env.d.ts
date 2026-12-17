@@ -14,6 +14,8 @@ declare global {
       readonly OWNER_PERSON_ID?: string;
       /** Secret. What each workspace's credential key is derived from; 32 bytes or more. */
       readonly DEPLOYMENT_SECRET?: string;
+      /** Setting. The host's limit on a held receive, in milliseconds, from 1000 to 300000. Absent: 50000. */
+      readonly RECEIVE_HOLD_LIMIT_MS?: string;
     }
 
     // The main module, so `exports.default` in the tests is typed as the Worker.
