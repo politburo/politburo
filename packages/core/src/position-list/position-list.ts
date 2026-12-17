@@ -67,6 +67,8 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         return;
       case "SessionBound":
         // A position's own events arrive in its stream's order, so the latest binding is the last one projected.
+        // A binding with no row is left alone, as the inbox leaves a handover: a test world's given creation,
+        // appended without a projection, is followed by bindings through `handle`.
         storedGeneration.parse(event.payload.generation);
         await tx.exec("UPDATE position_list SET generation = ? WHERE position_id = ?", [
           event.payload.generation,

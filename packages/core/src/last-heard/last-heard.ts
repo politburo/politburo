@@ -38,7 +38,9 @@ export type Presence = { readonly lastHeardAt?: Instant; readonly present: boole
  * `now`. Present means bound, heard from in that generation, and heard from
  * no more than {@link PRESENCE_WINDOW} before `now`. A contact of an earlier
  * generation is an earlier session's, and says nothing of the current one:
- * no time, and not present.
+ * no time, and not present. A contact later than `now`, which a call that
+ * committed while this one waited can record, is present, with its time as
+ * recorded.
  *
  * Throws on a contact of a later generation than the binding, or of any
  * generation for a position never bound: a contact is recorded only for a

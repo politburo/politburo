@@ -167,16 +167,22 @@ describe("a page of a topology's list", () => {
   it.each([
     ["a cursor of -1", -1, 100],
     ["a cursor that is not an integer", 1.5, 100],
+    ["a cursor past the largest a number holds exactly", Number.MAX_SAFE_INTEGER + 1, 100],
     ["a limit of 0", 0, 0],
     ["a limit of 101, one past the bound", 0, 101],
   ])("throws for %s", async (_name, after, limit) => {
     await expect(read(BUILD, after, limit)).rejects.toThrow(RangeError);
   });
 
-  it("reads a limit at the bound", async () => {
+  it("reads a limit at the bound, and from the largest cursor there is", async () => {
     await givenProjected(created(LEAD, "lead"));
 
     expect(ids(await read(BUILD, 0, 100))).toEqual([LEAD]);
+    expect(await read(BUILD, Number.MAX_SAFE_INTEGER)).toEqual({
+      entries: [],
+      next: Number.MAX_SAFE_INTEGER,
+      more: false,
+    });
   });
 });
 

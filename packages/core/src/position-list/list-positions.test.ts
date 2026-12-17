@@ -274,6 +274,16 @@ describe("pages", () => {
     expect(page.more).toBe(false);
   });
 
+  it("lists nothing from the largest cursor there is", async () => {
+    await applied();
+
+    expect(await listed(REPORTED_AT, { after: Number.MAX_SAFE_INTEGER })).toEqual({
+      positions: [],
+      next: Number.MAX_SAFE_INTEGER,
+      more: false,
+    });
+  });
+
   it("lists 101 positions in two pages, 100 and then the 101st, from the cursor the first gives", async () => {
     const { positions } = await applied(sized(100));
     expect(positions).toHaveLength(101);
