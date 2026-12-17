@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { EXIT } from "./exit-code/exit-code.ts";
 import type { Io } from "./io/io.ts";
-import { POSITIONS_PAGES_MAX } from "./person/positions.ts";
+import { age, POSITIONS_PAGES_MAX } from "./person/positions.ts";
 import { REFUSAL_SENTENCES } from "./refusal/refusal.ts";
 import { run } from "./run/run.ts";
 
@@ -457,6 +457,12 @@ describe("status", () => {
 
     expect(ran.stdout).toContain("role lead\\x1b[2J\\u009b in team");
     expect(json.stdout).toContain('"role":"lead\\u001b[2J\\u009b"');
+    writeFileSync(lead.file, JSON.stringify({ ...jsonOf(lead.file), server: "https://a\u001b[2J.example.org" }));
+    const otherServer = await lead.as(["status"]);
+    expect([otherServer.exit, otherServer.stdout]).toEqual([
+      EXIT.refused,
+      `No session is kept here for workspace acme at ${server.url}: position ${lead.position} enrolled at https://a\\x1b[2J.example.org.\n`,
+    ]);
   });
 });
 
@@ -520,6 +526,15 @@ describe("positions --as-person", () => {
     expect(ahead.stdout).toBe(
       `a/b  team a  role b  id p-1  generation 3  present  last heard 0s ago at ${new Date(now + 5_000).toISOString()}\n`,
     );
+  });
+
+  it("tells an age in seconds, minutes, hours and days, each up to its bound and the next past it", () => {
+    const second = 1_000;
+    const hour = 60 * MINUTE;
+    expect(
+      [-1, 0, 999, 119_999, 120_000, 120 * MINUTE - 1, 120 * MINUTE, 48 * hour - 1, 48 * hour, 30 * 24 * hour].map(age),
+    ).toEqual(["0s", "0s", "0s", "119s", "2m", "119m", "2h", "47h", "2d", "30d"]);
+    expect(age(59 * second)).toBe("59s");
   });
 
   it("gives the positions as the server gave them with --json", async () => {
