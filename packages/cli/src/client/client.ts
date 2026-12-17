@@ -1,0 +1,145 @@
+import type { OperationName, Secret } from "@politburo/core";
+import { z } from "zod";
+import type { Server } from "../configuration/configuration.ts";
+
+// The one module that calls the server. It builds the URL from the base and
+// the workspace, sends the credential the call needs, and reads the answer
+// with the core's own schema, so a change to the protocol fails here as it
+// does in the server. What it returns never holds a credential or a request
+// body, so no caller can print one by printing a result.
+
+/**
+ * The credential a call carries. A session's token and its listener's
+ * mailbox token are both `Bearer`; a person's owner token is `Owner`, since
+ * the HTTP boundary reads every bearer token as an agent's. Report-in takes
+ * none: its code is in the body.
+ */
+export type Credential =
+  | { readonly kind: "none" }
+  | { readonly kind: "bearer"; readonly token: Secret<string> }
+  | { readonly kind: "owner"; readonly token: Secret<string> };
+
+/**
+ * How a call ended.
+ *
+ * - `ok`: the answer's `result`, read by the operation's schema.
+ * - `refused`: an `error` with its code and the refusal's other fields, such as `path` or `current`.
+ * - `stop`: a refusal with `stop: true`: a later session holds this position, and this session must stop.
+ * - `fault`: an answer, with its status, that is not a result or a refusal: the server failed (500 or more), or answered with something the schemas do not read; `reason` says which, never what was sent.
+ * - `network`: no answer came: the connection failed or the call timed out.
+ */
+export type CallResult<T> =
+  | { readonly kind: "ok"; readonly value: T }
+  | {
+      readonly kind: "refused";
+      readonly status: number;
+      readonly code: string;
+      readonly fields: Readonly<Record<string, unknown>>;
+    }
+  | { readonly kind: "stop"; readonly code: string }
+  | { readonly kind: "fault"; readonly status: number; readonly reason: string }
+  | { readonly kind: "network"; readonly reason: string };
+
+/** How long a call may take before it ends as `network`, unless the call says otherwise. */
+export const CALL_TIMEOUT_DEFAULT = 30_000;
+
+const refusal = z.strictObject({
+  error: z.looseObject({ code: z.string().min(1), stop: z.literal(true).exactOptional() }),
+});
+const answered = z.strictObject({ result: z.unknown() });
+
+/** POSTs one call, as JSON, to `{base}/w/{workspace}/v1/{operation}`, and reads its answer. */
+export async function call<T>(request: {
+  readonly server: Server;
+  readonly operation: OperationName;
+  readonly body: object;
+  readonly credential: Credential;
+  /** The schema the answer's `result` is read by: one of the core's exported answer schemas. */
+  readonly answer: z.ZodType<T>;
+  readonly timeout?: number;
+}): Promise<CallResult<T>> {
+  const { server, operation, body, credential, answer } = request;
+  const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
+  if (credential.kind === "bearer") headers.authorization = `Bearer ${credential.token.reveal()}`;
+  if (credential.kind === "owner") headers.authorization = `Owner ${credential.token.reveal()}`;
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(`${server.base}/w/${server.workspace}/v1/${operation}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(request.timeout ?? CALL_TIMEOUT_DEFAULT),
+      // A redirect is never followed: on a 307 or 308 fetch would send the body,
+      // which can hold a code, to wherever it points, another origin included.
+      redirect: "manual",
+    });
+    text = await response.text();
+  } catch (error) {
+    return { kind: "network", reason: networkReason(error) };
+  }
+  const { status } = response;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { kind: "fault", status, reason: `the server answered ${status} with a body that is not JSON` };
+  }
+  if (status === 200) {
+    const envelope = answered.safeParse(parsed);
+    const result = envelope.success ? answer.safeParse(envelope.data.result) : undefined;
+    return result?.success === true
+      ? { kind: "ok", value: result.data }
+      : { kind: "fault", status, reason: "the server's answer is not one this command reads" };
+  }
+  const refused = refusal.safeParse(parsed);
+  if (!refused.success || status < 400) {
+    return { kind: "fault", status, reason: `the server answered ${status} with no error this command reads` };
+  }
+  const { code, stop, ...fields } = refused.data.error;
+  if (status >= 500) return { kind: "fault", status, reason: `the server answered ${status} ${code}` };
+  if (stop === true) return { kind: "stop", code };
+  return { kind: "refused", status, code, fields };
+}
+
+// What went wrong on the way, from the error's name or its cause's code:
+// never its message, which could one day hold what was sent.
+function networkReason(error: unknown): string {
+  if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+    return "the call timed out";
+  }
+  const cause = error instanceof Error ? error.cause : undefined;
+  const code =
+    typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string"
+      ? cause.code
+      : undefined;
+  return code === undefined ? "the server could not be reached" : `the server could not be reached (${code})`;
+}
+
+/** The wait before each attempt after the first, in milliseconds: a call is made at most three times. */
+export const RETRY_WAITS: readonly number[] = [1_000, 3_000];
+
+/**
+ * {@link call}, made again after a network failure or a fault answered 500
+ * or more, once after each of {@link RETRY_WAITS}, with the same body, so a
+ * changing call keeps its command id and a retry the server already handled
+ * returns the first answer. Nothing else is retried: a result, a refusal, a
+ * stop, and a fault under 500, such as a page from the wrong server, which
+ * asking again would not change.
+ */
+export async function callRetrying<T>(
+  request: Parameters<typeof call<T>>[0],
+  wait: (milliseconds: number) => Promise<void>,
+): Promise<CallResult<T>> {
+  let result = await call(request);
+  for (const milliseconds of RETRY_WAITS) {
+    if (!retryable(result)) return result;
+    await wait(milliseconds);
+    result = await call(request);
+  }
+  return result;
+}
+
+function retryable(result: CallResult<unknown>): boolean {
+  return result.kind === "network" || (result.kind === "fault" && result.status >= 500);
+}

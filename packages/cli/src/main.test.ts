@@ -1,0 +1,192 @@
+import { execFile, execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
+import { type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EXIT } from "./exit-code/exit-code.ts";
+
+// The entry point run as its own process, from source, with Node stripping
+// the types: no build step. These tests start their own servers and give the
+// process an environment of their own, so a proxy set where the tests run
+// cannot reach it.
+
+const MAIN = join(import.meta.dirname, "main.ts");
+const ADA = { person: "ada-credential" } as const;
+const DOCUMENT = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
+
+let folder: string;
+let closers: (() => Promise<void>)[];
+beforeEach(() => {
+  folder = mkdtempSync(join(tmpdir(), "politburo-main-"));
+  closers = [];
+});
+afterEach(async () => {
+  for (const close of closers) await close();
+  rmSync(folder, { recursive: true, force: true });
+});
+
+async function serve(options: Parameters<typeof loopbackServer>[0] = {}): Promise<LoopbackServer> {
+  const server = await loopbackServer(options);
+  closers.push(() => server.close());
+  return server;
+}
+
+/** Applies a topology in the workspace `acme` and issues a code for its lead. */
+async function codeFor(server: LoopbackServer): Promise<string> {
+  const world = server.world("acme");
+  world.host.identity.signIn(ADA.person, "ada");
+  const applied = await world.post(
+    "apply_topology",
+    { commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT },
+    ADA,
+  );
+  const position = appliedTopologyAnswer.parse(bodyResult(applied.body)).positions[0]?.id;
+  const issued = await world.post("issue_enrolment_code", { commandId: "issue", topology: "build", position }, ADA);
+  return issuedEnrolmentCodeAnswer.parse(bodyResult(issued.body)).code;
+}
+
+function bodyResult(body: unknown): unknown {
+  if (typeof body !== "object" || body === null || !("result" in body)) throw new Error(JSON.stringify(body));
+  return body.result;
+}
+
+// Node writes its own warnings on some admitted versions: 24.0, for one,
+// warn that type stripping is experimental. They are Node's, not the CLI's.
+function withoutNodeWarnings(stderr: string): string {
+  return stderr
+    .split(/(?<=\n)/)
+    .filter((line) => !/^\(node:\d+\) \w*Warning: /.test(line) && !line.startsWith("(Use `node --trace-warnings"))
+    .join("");
+}
+
+type Exited = { readonly exit: number; readonly stdout: string; readonly stderr: string };
+
+/** Runs `node main.ts` with exactly the environment given, besides PATH. */
+function politburo(argv: readonly string[], env: Readonly<Record<string, string>>): Promise<Exited> {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [MAIN, ...argv],
+      { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 30_000 },
+      (error, stdout, stderr) => {
+        const exit = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+        resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
+      },
+    );
+  });
+}
+
+describe("the entry point", () => {
+  it("runs from the checkout with no build step", async () => {
+    const version = await politburo(["--version"], {});
+    expect(version).toEqual({ exit: EXIT.ok, stdout: "politburo 0.0.0\n", stderr: "" });
+
+    const server = await serve();
+    const code = await codeFor(server);
+    const enrolled = await politburo(["enrol"], {
+      POLITBURO_URL: server.url,
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: join(folder, "state"),
+      POLITBURO_ENROLMENT_CODE: code,
+    });
+
+    expect([enrolled.exit, enrolled.stderr]).toEqual([EXIT.ok, ""]);
+    expect(enrolled.stdout).toMatch(/^Enrolled as position /);
+    expect(enrolled.stdout).not.toContain(code);
+  });
+
+  it("ends with the usage code for a usage error", async () => {
+    expect((await politburo(["enrol"], {})).exit).toBe(EXIT.usage);
+  });
+});
+
+/** A forward proxy on the loopback that tunnels CONNECT and records each target. */
+async function proxy(): Promise<{ readonly url: string; readonly tunnels: readonly string[] }> {
+  const tunnels: string[] = [];
+  const server: Server = createServer((_request, response) => {
+    response.writeHead(405).end();
+  });
+  server.on("connect", (request, socket, head) => {
+    const target = request.url ?? "";
+    tunnels.push(target);
+    const [host = "", port = ""] = target.split(":");
+    const upstream = connect(Number(port), host, () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      upstream.write(head);
+      upstream.pipe(socket);
+      socket.pipe(upstream);
+    });
+    upstream.on("error", () => socket.destroy());
+    socket.on("error", () => upstream.destroy());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  closers.push(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("The proxy has no port");
+  return { url: `http://127.0.0.1:${address.port}`, tunnels };
+}
+
+/** A key and a certificate for 127.0.0.1, made for this test run by openssl. */
+function certificate(): { readonly key: string; readonly cert: string; readonly file: string } {
+  const key = join(folder, "key.pem");
+  const file = join(folder, "cert.pem");
+  execFileSync(
+    "openssl",
+    [
+      ...["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1"],
+      ...["-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", file],
+    ],
+    { stdio: "ignore" },
+  );
+  return { key: readFileSync(key, "utf8"), cert: readFileSync(file, "utf8"), file };
+}
+
+describe("a proxy named in the environment", () => {
+  it("carries the call to an HTTPS server, as a cloud session's proxy must", async () => {
+    const tls = certificate();
+    const server = await serve({ tls: { key: tls.key, cert: tls.cert } });
+    const code = await codeFor(server);
+    const through = await proxy();
+
+    const enrolled = await politburo(["enrol"], {
+      POLITBURO_URL: server.url,
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: join(folder, "state"),
+      POLITBURO_ENROLMENT_CODE: code,
+      HTTPS_PROXY: through.url,
+      NODE_EXTRA_CA_CERTS: tls.file,
+    });
+
+    expect([enrolled.exit, enrolled.stderr]).toEqual([EXIT.ok, ""]);
+    expect(through.tunnels).toEqual([new URL(server.url).host]);
+    expect(server.seen.map((seen) => seen.path)).toEqual(["/w/acme/v1/report_in"]);
+  });
+
+  it("is the only way out: with the proxy gone, the call fails rather than going around it", async () => {
+    const tls = certificate();
+    const server = await serve({ tls: { key: tls.key, cert: tls.cert } });
+    const through = await proxy();
+    const gone = through.url;
+    await closers.pop()?.();
+
+    const enrolled = await politburo(["enrol", "--json"], {
+      POLITBURO_URL: server.url,
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: join(folder, "state"),
+      POLITBURO_ENROLMENT_CODE: "nobody.0000",
+      HTTPS_PROXY: gone,
+      NODE_EXTRA_CA_CERTS: tls.file,
+    });
+
+    expect(enrolled.exit).toBe(EXIT.fault);
+    expect(JSON.parse(enrolled.stderr)).toEqual({ error: { code: "network", reason: expect.any(String) } });
+    expect(server.seen).toEqual([]);
+  }, 30_000);
+});

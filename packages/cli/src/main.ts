@@ -1,18 +1,77 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { text } from "node:stream/consumers";
+import { setTimeout } from "node:timers/promises";
+import { unreachable } from "@politburo/core";
+import { EXIT } from "./exit-code/exit-code.ts";
+import { type ProxyLaunch, proxyLaunch, USE_ENV_PROXY } from "./proxy/proxy.ts";
+import { callsServer, run } from "./run/run.ts";
 
-// Runs from source: Node strips the types itself, so there is no build step.
-const manifest: unknown = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-const version =
-  typeof manifest === "object" && manifest !== null && "version" in manifest ? String(manifest.version) : "unknown";
+// The entry point. Runs from source: Node strips the types itself, so there
+// is no build step. It decides how to reach the network, then hands the
+// process's arguments, environment and streams to the command.
 
-const [command] = process.argv.slice(2);
-switch (command) {
-  case "--version":
-  case "version":
-    process.stdout.write(`politburo ${version}\n`);
+// A command that calls no server, such as `version`, runs here whatever the proxy.
+const launch: ProxyLaunch = callsServer(process.argv[2])
+  ? proxyLaunch({ env: process.env, execArgv: process.execArgv, version: process.versions.node })
+  : { kind: "direct" };
+switch (launch.kind) {
+  case "direct": {
+    const manifest: unknown = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+    const version =
+      typeof manifest === "object" && manifest !== null && "version" in manifest && typeof manifest.version === "string"
+        ? manifest.version
+        : "unknown";
+    process.exitCode = await run(
+      {
+        argv: process.argv.slice(2),
+        env: process.env,
+        stdin: () => text(process.stdin),
+        stdinIsTerminal: process.stdin.isTTY === true,
+        stdout: (written) => process.stdout.write(written),
+        stderr: (written) => process.stderr.write(written),
+        home: homedir(),
+        sleep: (milliseconds) => setTimeout(milliseconds),
+      },
+      version,
+    );
+    break;
+  }
+  case "relaunch": {
+    // Node honours the proxy only when told at start-up, so the CLI starts once
+    // more with the setting, sharing this process's streams, and ends as it does.
+    // Node 22 warns that its proxy agent is experimental on every run; the
+    // warning would land among what the CLI writes, so it is turned off.
+    const quiet = "--disable-warning=UNDICI-EHPA";
+    const child = spawn(process.execPath, [quiet, ...process.execArgv, ...process.argv.slice(1)], {
+      stdio: "inherit",
+      env: { ...process.env, [USE_ENV_PROXY]: "1" },
+    });
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    for (const signal of signals) process.on(signal, () => child.kill(signal));
+    child.on("error", (error) => {
+      const reason = "code" in error && typeof error.code === "string" ? error.code : error.name;
+      process.stderr.write(`politburo: the CLI could not start itself again to use the proxy (${reason}).\n`);
+      process.exitCode = EXIT.fault;
+    });
+    child.on("exit", (code, signal) => {
+      if (signal !== null) {
+        for (const forwarded of signals) process.removeAllListeners(forwarded);
+        process.kill(process.pid, signal);
+        return;
+      }
+      process.exitCode = code ?? EXIT.fault;
+    });
+    break;
+  }
+  case "unsupported":
+    process.stderr.write(
+      `politburo: a proxy is named in the environment, and Node ${launch.version} cannot send calls through it. Use Node 22.21 or later, or 24 or later.\n`,
+    );
+    process.exitCode = EXIT.fault;
     break;
   default:
-    process.stderr.write("Usage: politburo --version\n");
-    process.exitCode = 2;
+    unreachable(launch);
 }

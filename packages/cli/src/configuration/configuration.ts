@@ -1,0 +1,70 @@
+import { join } from "node:path";
+import { err, type Id, type IdConstructor, idConstructor, ok, type Result } from "@politburo/core";
+
+// Where the server is, and where state is kept. Nothing is built in: the
+// server's base URL and the workspace come from the environment, and a flag
+// overrides each.
+
+/** The environment's names, each read in one place. */
+export const ENV = {
+  url: "POLITBURO_URL",
+  workspace: "POLITBURO_WORKSPACE",
+  enrolmentCode: "POLITBURO_ENROLMENT_CODE",
+  home: "POLITBURO_HOME",
+  position: "POLITBURO_POSITION",
+} as const;
+
+/** A command used wrongly, with a message for the person or agent who ran it. It never holds a secret. */
+export type UsageError = { readonly code: "usage"; readonly message: string };
+
+export function usage(message: string): Result<never, UsageError> {
+  return err({ code: "usage", message });
+}
+
+/** A workspace's id, with the core's id syntax, as the host's path names it. */
+export type WorkspaceId = Id<"WorkspaceId">;
+
+export const workspaceId: IdConstructor<"WorkspaceId"> = idConstructor("WorkspaceId");
+
+/** The server a command calls: its base URL, without `/w/...`, and the workspace. */
+export type Server = { readonly base: string; readonly workspace: WorkspaceId };
+
+/**
+ * The server from the flags, else the environment. The base is an `http:`
+ * or `https:` URL with no credentials, query or fragment; a trailing slash
+ * is dropped, and a path is kept, so a server behind a prefix works.
+ */
+export function serverFrom(given: {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly url: string | undefined;
+  readonly workspace: string | undefined;
+}): Result<Server, UsageError> {
+  const url = nonEmpty(given.url) ?? nonEmpty(given.env[ENV.url]);
+  if (url === undefined) return usage(`No server: set ${ENV.url} or pass --url.`);
+  const base = URL.parse(url);
+  if (base === null || (base.protocol !== "http:" && base.protocol !== "https:")) {
+    return usage(`The server's URL must be an http: or https: URL, such as https://politburo.example.org.`);
+  }
+  if (base.username !== "" || base.password !== "" || base.search !== "" || base.hash !== "") {
+    return usage("The server's URL must hold no user name, password, query or fragment.");
+  }
+  const workspaceText = nonEmpty(given.workspace) ?? nonEmpty(given.env[ENV.workspace]);
+  if (workspaceText === undefined) return usage(`No workspace: set ${ENV.workspace} or pass --workspace.`);
+  const workspace = workspaceId(workspaceText);
+  if (!workspace.ok) {
+    return usage("A workspace is 1 to 64 ASCII letters, digits, '_' and '-', starting with a letter or a digit.");
+  }
+  return ok({ base: base.href.replace(/\/+$/, ""), workspace: workspace.value });
+}
+
+/** The folder state is kept in: `POLITBURO_HOME`, else `.politburo` in the user's home folder. */
+export function stateHome(given: {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly home: string;
+}): string {
+  return nonEmpty(given.env[ENV.home]) ?? join(given.home, ".politburo");
+}
+
+function nonEmpty(text: string | undefined): string | undefined {
+  return text === undefined || text === "" ? undefined : text;
+}

@@ -1,0 +1,146 @@
+import { type ReportedInAnswer, reportedInAnswer, Secret } from "@politburo/core";
+import { parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
+import { callRetrying } from "../client/client.ts";
+import { ENV, serverFrom, stateHome } from "../configuration/configuration.ts";
+import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import { failCall, failUsage } from "../failure/failure.ts";
+import type { Io } from "../io/io.ts";
+import {
+  parseState,
+  readState,
+  type SessionState,
+  STATE_FORMAT,
+  type StoredState,
+  stateFile,
+  writeState,
+} from "../state/state.ts";
+
+// `politburo enrol`: redeems an enrolment code at report-in and keeps what
+// the session needs for every later command. The code comes from the
+// environment or standard input, never an argument, which other processes
+// can read. A second enrol for the same position replaces its state.
+
+/** What a person is told after a refusal report-in can give. */
+const HINTS: Readonly<Record<string, string>> = {
+  enrolment_code_invalid: "The code is not one this workspace issued. Check the server, the workspace and the code.",
+  enrolment_code_used: "A code is used once. Ask an owner of the topology for a new one.",
+  enrolment_code_expired: "The code has expired. Ask an owner of the topology for a new one.",
+};
+
+/**
+ * The command id of every report-in the CLI sends. The server scopes a
+ * report-in's command id to the code it presents, so one id for every code
+ * is one command per code: running `enrol` again with the same code, after an
+ * answer that never arrived or state that could not be kept, gets the same
+ * session back rather than `enrolment_code_used`. A random id per invocation
+ * would lose the code instead. Nothing derived from the code is sent as the
+ * id, since the server stores a digest over it.
+ */
+export const ENROL_COMMAND_ID = "enrol";
+
+export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> {
+  const options = parseOptions(args, SERVER_OPTIONS);
+  // `--json` is read from the arguments as given, so even a usage error is written as JSON when asked.
+  const json = options.ok ? options.value.json === true : args.includes("--json");
+  if (!options.ok) return failUsage(io, { json, message: options.error.message });
+  const server = serverFrom({ env: io.env, url: options.value.url, workspace: options.value.workspace });
+  if (!server.ok) return failUsage(io, { json, message: server.error.message });
+
+  const missing = `No enrolment code: set ${ENV.enrolmentCode} or give the code on standard input.`;
+  const given = io.env[ENV.enrolmentCode];
+  // A terminal would wait, without a word, for an end of input a person rarely thinks to type.
+  if ((given === undefined || given === "") && io.stdinIsTerminal) return failUsage(io, { json, message: missing });
+  const code = new Secret((given === undefined || given === "" ? await io.stdin() : given).trim());
+  if (code.reveal() === "") return failUsage(io, { json, message: missing });
+
+  const result = await callRetrying(
+    {
+      server: server.value,
+      operation: "report_in",
+      body: { commandId: ENROL_COMMAND_ID, code: code.reveal() },
+      credential: { kind: "none" },
+      answer: reportedInAnswer,
+    },
+    io.sleep,
+  );
+  if (result.kind !== "ok") return failCall(io, { json, failure: result, hints: HINTS });
+  const answer = result.value;
+
+  // Each membership has its charter, naming the topology; report-in gives one today.
+  const topology = answer.charters[0]?.topology;
+  const state =
+    topology === undefined
+      ? undefined
+      : parseState({
+          format: STATE_FORMAT,
+          server: server.value.base,
+          workspace: server.value.workspace,
+          topology,
+          position: answer.position,
+          key: answer.key,
+          team: answer.team,
+          role: answer.role,
+          generation: answer.generation,
+          sessionToken: answer.token,
+          mailboxToken: answer.mailboxToken,
+          cursor: answer.mail.next,
+        } satisfies StoredState);
+  if (state === undefined || !state.ok) {
+    return failCall(io, {
+      json,
+      failure: {
+        kind: "fault",
+        status: 200,
+        reason: "the server's answer to report-in names no topology or position this CLI can keep",
+      },
+    });
+  }
+  const home = stateHome({ env: io.env, home: io.home });
+  // A code already redeemed gives its own session back, so an old code run
+  // again would put a replaced session's tokens over the current one's.
+  const kept = await readState(stateFile(home, state.value));
+  // Generations count within one server's workspace: state kept from another
+  // server is no later session of this one.
+  if (kept.ok && kept.value.server === state.value.server && kept.value.generation > state.value.generation) {
+    return failCall(io, { json, failure: { kind: "stop", code: "session_replaced" } });
+  }
+  let file: string;
+  try {
+    file = await writeState(home, state.value);
+  } catch (error) {
+    const reason =
+      error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "an error";
+    io.stderr(
+      json
+        ? `${JSON.stringify({ error: { code: "state_not_kept", reason } })}\n`
+        : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). Make the folder writable and run enrol again with the same code: it gives the same session back.\n`,
+    );
+    return EXIT.fault;
+  }
+  io.stdout(json ? `${JSON.stringify(withoutTokens(answer))}\n` : describe(answer, state.value, file));
+  return EXIT.ok;
+}
+
+/** The whole answer, for a script, with neither token in it. */
+function withoutTokens(answer: ReportedInAnswer): object {
+  const { token: _session, mailboxToken, ...rest } = answer;
+  return { ...rest, mailboxToken: { validUntil: mailboxToken.validUntil } };
+}
+
+// Lines an agent reads at the start of a session: who it is, its charter, and the mail waiting.
+function describe(answer: ReportedInAnswer, state: SessionState, file: string): string {
+  const waiting = answer.mail.notices.length;
+  const mail =
+    waiting === 0
+      ? "No mail is waiting."
+      : `${waiting} ${waiting === 1 ? "delivery is" : "deliveries are"} waiting${answer.mail.more ? ", and more after them" : ""}.`;
+  return [
+    `Enrolled as position ${answer.position} (${answer.key}): role ${answer.role} in team ${answer.team} of topology ${state.topology}, generation ${answer.generation}.`,
+    "",
+    ...answer.charters.map((charter) => charter.text),
+    "",
+    mail,
+    `State kept in ${file}.`,
+    "",
+  ].join("\n");
+}

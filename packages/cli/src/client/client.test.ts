@@ -1,0 +1,315 @@
+import { createServer } from "node:http";
+import { appliedTopologyAnswer, issuedMailboxTokenAnswer, Secret } from "@politburo/core";
+import {
+  type Interception,
+  type LoopbackServer,
+  loopbackServer,
+  type SeenRequest,
+} from "@politburo/core/test-support/http-server";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { workspaceId } from "../configuration/configuration.ts";
+import { type CallResult, call, callRetrying, RETRY_WAITS } from "./client.ts";
+
+// The client against the core over real HTTP on the loopback: each kind of
+// ending from a real route where one gives it, and from an answer the test
+// makes where none can.
+
+let server: LoopbackServer;
+let intercept: ((seen: SeenRequest, count: number) => Interception | undefined) | undefined;
+
+beforeEach(async () => {
+  intercept = undefined;
+  server = await loopbackServer({ intercept: (seen, count) => intercept?.(seen, count) });
+  server.world("acme").host.identity.signIn("ada-credential", "ada");
+});
+afterEach(() => server.close());
+
+const acme = () => {
+  const workspace = workspaceId("acme");
+  if (!workspace.ok) throw new Error("acme is a workspace id");
+  return { base: server.url, workspace: workspace.value };
+};
+
+const DOCUMENT = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
+
+function apply(commandId: string, document: unknown = DOCUMENT): Promise<CallResult<unknown>> {
+  return call({
+    server: acme(),
+    operation: "apply_topology",
+    body: { commandId, topology: "build", baseVersion: 0, document },
+    credential: { kind: "none" },
+    answer: appliedTopologyAnswer,
+  });
+}
+
+const answerWith = (status: number, body: string, contentType?: string): Interception =>
+  contentType === undefined ? { kind: "answer", status, body } : { kind: "answer", status, body, contentType };
+
+describe("the client", () => {
+  it("posts JSON to {base}/w/{workspace}/v1/{operation} and reads the result with the operation's schema", async () => {
+    intercept = (seen) =>
+      seen.headers.authorization === undefined
+        ? undefined
+        : answerWith(200, JSON.stringify({ result: { topology: "build", version: 1, positions: [] } }));
+
+    const result = await call({
+      server: acme(),
+      operation: "apply_topology",
+      body: { commandId: "c-1", topology: "build", baseVersion: 0, document: DOCUMENT },
+      credential: { kind: "owner", token: new Secret("owner-token") },
+      answer: appliedTopologyAnswer,
+    });
+
+    expect(result).toEqual({ kind: "ok", value: { topology: "build", version: 1, positions: [] } });
+    expect(server.seen[0]).toEqual({
+      method: "POST",
+      path: "/w/acme/v1/apply_topology",
+      headers: expect.objectContaining({
+        "content-type": "application/json",
+        accept: "application/json",
+        authorization: "Owner owner-token",
+      }),
+      body: JSON.stringify({ commandId: "c-1", topology: "build", baseVersion: 0, document: DOCUMENT }),
+    });
+  });
+
+  it("sends a session's or a listener's token as Bearer, and no header for none", async () => {
+    intercept = () => answerWith(200, JSON.stringify({ result: { text: "t", validUntil: 1 } }));
+    const issue = (credential: Parameters<typeof call>[0]["credential"]) =>
+      call({
+        server: acme(),
+        operation: "issue_mailbox_token",
+        body: {},
+        credential,
+        answer: issuedMailboxTokenAnswer,
+      });
+
+    await issue({ kind: "bearer", token: new Secret("session-token") });
+    await issue({ kind: "none" });
+
+    expect(server.seen.map((seen) => seen.headers.authorization)).toEqual(["Bearer session-token", undefined]);
+  });
+
+  it("keeps a path in the base and drops nothing else", async () => {
+    intercept = () => answerWith(404, JSON.stringify({ error: { code: "route_unknown" } }));
+
+    await call({
+      server: { ...acme(), base: `${server.url}/behind/a/prefix` },
+      operation: "issue_mailbox_token",
+      body: {},
+      credential: { kind: "none" },
+      answer: issuedMailboxTokenAnswer,
+    });
+
+    expect(server.seen[0]?.path).toBe("/behind/a/prefix/w/acme/v1/issue_mailbox_token");
+  });
+
+  it("gives a real refusal its code and its other fields", async () => {
+    const result = await call({
+      server: acme(),
+      operation: "apply_topology",
+      body: { commandId: "c-1", topology: "build", baseVersion: 0, unknown: true },
+      credential: { kind: "none" },
+      answer: appliedTopologyAnswer,
+    });
+
+    expect(result).toEqual({ kind: "refused", status: 401, code: "caller_unidentified", fields: {} });
+  });
+
+  it("gives a refusal's fields, such as the path of a request the server could not read", async () => {
+    intercept = () => answerWith(400, JSON.stringify({ error: { code: "request_invalid", path: ["document"] } }));
+
+    expect(await apply("c-1")).toEqual({
+      kind: "refused",
+      status: 400,
+      code: "request_invalid",
+      fields: { path: ["document"] },
+    });
+  });
+
+  it("gives a stop for a refusal that carries stop", async () => {
+    intercept = () => answerWith(401, JSON.stringify({ error: { code: "session_replaced", stop: true } }));
+
+    expect(await apply("c-1")).toEqual({ kind: "stop", code: "session_replaced" });
+  });
+
+  it("gives a fault for a 500, whatever its body", async () => {
+    intercept = () => answerWith(500, JSON.stringify({ error: { code: "fault" } }));
+    expect(await apply("c-1")).toEqual({ kind: "fault", status: 500, reason: "the server answered 500 fault" });
+
+    intercept = () => answerWith(502, JSON.stringify({ error: { code: "session_replaced", stop: true } }));
+    expect(await apply("c-2")).toEqual({
+      kind: "fault",
+      status: 502,
+      reason: "the server answered 502 session_replaced",
+    });
+  });
+
+  it("gives a fault for an answer the schemas do not read", async () => {
+    const cases: readonly [Interception, string][] = [
+      [
+        answerWith(502, "<html>Bad gateway</html>", "text/html"),
+        "the server answered 502 with a body that is not JSON",
+      ],
+      [
+        answerWith(200, JSON.stringify({ result: { topology: "build" } })),
+        "the server's answer is not one this command reads",
+      ],
+      [
+        answerWith(200, JSON.stringify({ topology: "build", version: 1, positions: [] })),
+        "the server's answer is not one this command reads",
+      ],
+      [
+        answerWith(403, JSON.stringify({ message: "forbidden" })),
+        "the server answered 403 with no error this command reads",
+      ],
+      [
+        answerWith(403, JSON.stringify({ error: { code: "" } })),
+        "the server answered 403 with no error this command reads",
+      ],
+      [
+        answerWith(302, JSON.stringify({ error: { code: "moved" } })),
+        "the server answered 302 with no error this command reads",
+      ],
+    ];
+    for (const [answer, reason] of cases) {
+      intercept = () => answer;
+      const status = answer.kind === "answer" ? answer.status : 0;
+      expect(await apply(`c-${reason.length}`)).toEqual({ kind: "fault", status, reason });
+    }
+  });
+
+  it("follows no redirect, so a body that may hold a code goes nowhere else", async () => {
+    const elsewhere = await loopbackServer();
+    try {
+      for (const status of [301, 302, 307, 308]) {
+        intercept = () => ({
+          kind: "answer",
+          status,
+          body: JSON.stringify({ error: { code: "moved" } }),
+          headers: { location: `${elsewhere.url}/w/acme/v1/apply_topology` },
+        });
+        expect(await apply(`c-${status}`)).toEqual({
+          kind: "fault",
+          status,
+          reason: `the server answered ${status} with no error this command reads`,
+        });
+      }
+      expect(elsewhere.seen).toEqual([]);
+    } finally {
+      await elsewhere.close();
+    }
+  });
+
+  it("gives a network failure when the connection drops, when nothing listens and when the call times out", async () => {
+    intercept = () => ({ kind: "drop" });
+    expect(await apply("c-1")).toEqual({
+      kind: "network",
+      reason: expect.stringMatching(/^the server could not be reached/),
+    });
+
+    const silent = createServer(() => {});
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    const address = silent.address();
+    if (address === null || typeof address === "string") throw new Error("No port");
+    const timedOut = await call({
+      server: { ...acme(), base: `http://127.0.0.1:${address.port}` },
+      operation: "issue_mailbox_token",
+      body: {},
+      credential: { kind: "none" },
+      answer: issuedMailboxTokenAnswer,
+      timeout: 100,
+    });
+    silent.closeAllConnections();
+    await new Promise<void>((resolve) => silent.close(() => resolve()));
+    expect(timedOut).toEqual({ kind: "network", reason: "the call timed out" });
+
+    const refused = await call({
+      server: { ...acme(), base: `http://127.0.0.1:${address.port}` },
+      operation: "issue_mailbox_token",
+      body: {},
+      credential: { kind: "none" },
+      answer: issuedMailboxTokenAnswer,
+    });
+    expect(refused).toEqual({ kind: "network", reason: "the server could not be reached (ECONNREFUSED)" });
+  });
+
+  it("never puts the credential or the body in what it returns", async () => {
+    const endings: Interception[] = [
+      answerWith(500, JSON.stringify({ error: { code: "fault" } })),
+      answerWith(200, "not json"),
+      answerWith(401, JSON.stringify({ error: { code: "session_token_invalid" } })),
+      { kind: "drop" },
+    ];
+    for (const ending of endings) {
+      intercept = () => ending;
+      const result = await call({
+        server: acme(),
+        operation: "send",
+        body: { commandId: "c-1", body: "the-body-text" },
+        credential: { kind: "bearer", token: new Secret("the-token-text") },
+        answer: appliedTopologyAnswer,
+      });
+      expect(JSON.stringify(result)).not.toMatch(/the-body-text|the-token-text/);
+    }
+  });
+});
+
+describe("retrying", () => {
+  const retried = (waits: number[]) =>
+    callRetrying(
+      {
+        server: acme(),
+        operation: "apply_topology",
+        body: { commandId: "c-1", topology: "build", baseVersion: 0, document: DOCUMENT },
+        credential: { kind: "none" },
+        answer: appliedTopologyAnswer,
+      },
+      (milliseconds) => {
+        waits.push(milliseconds);
+        return Promise.resolve();
+      },
+    );
+
+  it("calls again after a fault of 500 or more or a network failure, with the same body, three times in all", async () => {
+    intercept = (_seen, count) =>
+      count === 1 ? answerWith(500, JSON.stringify({ error: { code: "fault" } })) : { kind: "drop" };
+    const waits: number[] = [];
+
+    const result = await retried(waits);
+
+    expect(result.kind).toBe("network");
+    expect(waits).toEqual(RETRY_WAITS);
+    expect(server.seen).toHaveLength(3);
+    expect(new Set(server.seen.map((seen) => seen.body)).size).toBe(1);
+  });
+
+  it("stops at the first answer after a failure", async () => {
+    intercept = (_seen, count) =>
+      count === 1
+        ? { kind: "drop" }
+        : answerWith(200, JSON.stringify({ result: { topology: "build", version: 1, positions: [] } }));
+    const waits: number[] = [];
+
+    expect((await retried(waits)).kind).toBe("ok");
+    expect([waits, server.seen.length]).toEqual([[1_000], 2]);
+  });
+
+  it("never calls again after a refusal, a stop or a fault under 500, which asking again would not change", async () => {
+    for (const [status, body] of [
+      [401, JSON.stringify({ error: { code: "caller_unidentified" } })],
+      [401, JSON.stringify({ error: { code: "session_replaced", stop: true } })],
+      [404, "<html>Not found</html>"],
+      [499, JSON.stringify({ message: "no error" })],
+      [200, JSON.stringify({ result: { topology: "build" } })],
+    ] as const) {
+      intercept = () => answerWith(status, body);
+      const waits: number[] = [];
+      const before = server.seen.length;
+
+      await retried(waits);
+
+      expect([waits, server.seen.length - before]).toEqual([[], 1]);
+    }
+  });
+});

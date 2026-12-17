@@ -97,6 +97,31 @@
       }
     },
     {
+      "includes": ["packages/cli/src/**", "!packages/cli/src/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "@politburo/core/contract/*",
+                      "@politburo/core/test-support/*",
+                      "**/test-support",
+                      "**/test-support/**"
+                    ],
+                    "message": "The core's test support is for tests; the CLI's source cannot import it."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["**/vitest.config.ts"],
       "linter": {
         "rules": {

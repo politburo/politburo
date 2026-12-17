@@ -12,7 +12,8 @@
     "./contract/identity": "./test-support/identity-contract.ts",
     "./contract/secrets": "./test-support/secrets-contract.ts",
     "./contract/wake": "./test-support/wake-contract.ts",
-    "./contract/notify": "./test-support/notify-contract.ts"
+    "./contract/notify": "./test-support/notify-contract.ts",
+    "./test-support/http-server": "./test-support/http/http-server.ts"
   },
   "scripts": {
     "typecheck": "tsc -p . && tsc -p tsconfig.test.json"
