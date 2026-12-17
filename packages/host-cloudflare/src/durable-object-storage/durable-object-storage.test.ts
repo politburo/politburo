@@ -55,6 +55,37 @@ describe("Durable Object storage: what only this host does", () => {
     expect(rows).toEqual([{ id: "second" }]);
   });
 
+  it("runs a transaction from another call only after one that awaits ends", async () => {
+    const stub = newStub();
+    const steps: string[] = [];
+    await runInDurableObject(stub, ({ storage }: WorkspaceObject) =>
+      storage.transaction((tx) => tx.exec("CREATE TABLE note (id TEXT PRIMARY KEY)", [])),
+    );
+
+    const first = runInDurableObject(stub, ({ storage }: WorkspaceObject) =>
+      storage.transaction(async (tx) => {
+        await tx.exec("INSERT INTO note (id) VALUES (?)", ["first"]);
+        steps.push("first wrote");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        steps.push("first refused");
+        throw new Error("decision refused");
+      }),
+    );
+    // Sent once the first call is inside its transaction.
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const second = runInDurableObject(stub, ({ storage }: WorkspaceObject) =>
+      storage.transaction(async (tx) => {
+        steps.push("second began");
+        await tx.exec("INSERT INTO note (id) VALUES (?)", ["second"]);
+        return tx.query("SELECT id FROM note", []);
+      }),
+    );
+
+    await expect(first).rejects.toThrow("decision refused");
+    expect(await second).toEqual([{ id: "second" }]);
+    expect(steps).toEqual(["first wrote", "first refused", "second began"]);
+  });
+
   it("binds only the bytes of a view over part of a larger buffer", async () => {
     const storage = freshObject();
     const view = new Uint8Array([0x01, 0x02, 0x03, 0x04]).subarray(1, 3);
@@ -66,32 +97,5 @@ describe("Durable Object storage: what only this host does", () => {
     });
 
     expect(row?.body).toEqual(new Uint8Array([0x02, 0x03]));
-  });
-
-  it.each([
-    ["OR ROLLBACK", "INSERT OR ROLLBACK INTO note (id) VALUES ('n1')"],
-    ["or rollback in lower case", "insert or rollback into note (id) values ('n1')"],
-    [
-      "a trigger that raises ROLLBACK",
-      "CREATE TRIGGER note_once BEFORE INSERT ON note BEGIN SELECT RAISE(ROLLBACK, 'refused'); END",
-    ],
-  ])("refuses %s before it runs, and the object goes on serving", async (_name, statement) => {
-    const storage = freshObject();
-    await storage.transaction(async (tx) => {
-      await tx.exec("CREATE TABLE note (id TEXT PRIMARY KEY)", []);
-      await tx.exec("INSERT INTO note (id) VALUES (?)", ["n1"]);
-    });
-
-    const refused = storage.transaction(async (tx) => {
-      await tx.exec("INSERT INTO note (id) VALUES (?)", ["n2"]);
-      await tx.exec(statement, []);
-    });
-
-    await expect(refused).rejects.toThrow(/may not end its transaction itself/);
-    const rows = await storage.transaction(async (tx) => {
-      await tx.exec("INSERT INTO note (id) VALUES (?)", ["n3"]);
-      return tx.query("SELECT id FROM note ORDER BY id", []);
-    });
-    expect(rows).toEqual([{ id: "n1" }, { id: "n3" }]);
   });
 });

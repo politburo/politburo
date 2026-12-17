@@ -1,4 +1,10 @@
-import type { SqlValue, Storage, StorageRow, StorageTransaction } from "@politburo/core";
+import {
+  refuseTransactionControl,
+  type SqlValue,
+  type Storage,
+  type StorageRow,
+  type StorageTransaction,
+} from "@politburo/core";
 
 /**
  * The core's `Storage` over a Durable Object's built-in SQLite.
@@ -28,7 +34,9 @@ export class DurableObjectStorageAdapter implements Storage {
         params: readonly SqlValue[],
       ): SqlStorageCursor<Record<string, SqlStorageValue>> => {
         if (ended) throw new Error("This transaction has ended; its handle can no longer be used");
-        refuseEndingTransaction(statement);
+        // The platform refuses BEGIN, COMMIT and the like itself, but not a
+        // statement that makes SQLite end the transaction, which breaks the object.
+        refuseTransactionControl(statement);
         return sql.exec(statement, ...params.map(toBinding));
       };
       const tx: StorageTransaction = {
@@ -47,20 +55,6 @@ export class DurableObjectStorageAdapter implements Storage {
         ended = true;
       }
     });
-  }
-}
-
-/**
- * SQLite ends a transaction itself on `OR ROLLBACK` or a trigger's
- * `RAISE(ROLLBACK)`. Under a Durable Object that breaks the object: the call
- * fails with "internal error", the statement's own error is lost, and later
- * calls to the object fail too. The storage contract forbids such a
- * statement, so it is refused here before it runs. The platform itself
- * refuses `BEGIN`, `SAVEPOINT` and a bare `ROLLBACK`.
- */
-function refuseEndingTransaction(statement: string): void {
-  if (/\bROLLBACK\b/i.test(statement)) {
-    throw new Error(`A statement may not end its transaction itself, as ROLLBACK does: ${statement}`);
   }
 }
 

@@ -313,7 +313,13 @@ export {
 export { Secret } from "./secret/secret.ts";
 export type { Secrets, SecretsError } from "./secrets/secrets.ts";
 export { type MigrationStep, migrate } from "./storage/migrations.ts";
-export type { SqlValue, Storage, StorageRow, StorageTransaction } from "./storage/storage.ts";
+export {
+  refuseTransactionControl,
+  type SqlValue,
+  type Storage,
+  type StorageRow,
+  type StorageTransaction,
+} from "./storage/storage.ts";
 export {
   addDuration,
   type Duration,

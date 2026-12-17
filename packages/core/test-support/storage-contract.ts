@@ -118,5 +118,51 @@ export function describeStorageContract(name: string, open: () => Storage): void
       const rows = await storage.transaction((tx) => tx.query("SELECT id FROM note", []));
       expect(rows).toEqual([]);
     });
+
+    it.each([
+      ["OR ROLLBACK", "INSERT OR ROLLBACK INTO note (id) VALUES ('n9')"],
+      ["or rollback in lower case", "insert or rollback into note (id) values ('n9')"],
+      [
+        "a trigger that raises ROLLBACK",
+        "CREATE TRIGGER note_once BEFORE INSERT ON note BEGIN SELECT RAISE(ROLLBACK, 'refused'); END",
+      ],
+      ["BEGIN", "BEGIN"],
+      ["COMMIT", "COMMIT"],
+      ["END", "  end transaction"],
+      ["SAVEPOINT", "SAVEPOINT inner"],
+      ["RELEASE", "RELEASE inner"],
+      ["ROLLBACK", "ROLLBACK"],
+    ])("refuses %s before it runs, and goes on serving", async (_name, statement) => {
+      const storage = open();
+      await storage.transaction(async (tx) => {
+        await tx.exec("CREATE TABLE note (id TEXT PRIMARY KEY)", []);
+        await tx.exec("INSERT INTO note (id) VALUES (?)", ["n1"]);
+      });
+
+      const refused = storage.transaction(async (tx) => {
+        await tx.exec("INSERT INTO note (id) VALUES (?)", ["n2"]);
+        await tx.exec(statement, []);
+      });
+
+      await expect(refused).rejects.toThrow(/may not begin or end a transaction/);
+      const rows = await storage.transaction(async (tx) => {
+        await tx.exec("INSERT INTO note (id) VALUES (?)", ["n3"]);
+        return tx.query("SELECT id FROM note ORDER BY id", []);
+      });
+      expect(rows).toEqual([{ id: "n1" }, { id: "n3" }]);
+    });
+
+    it("runs a statement with a trigger that raises ABORT, or a name that only contains the word", async () => {
+      const storage = open();
+
+      const rows = await storage.transaction(async (tx) => {
+        await tx.exec("CREATE TABLE note (id TEXT PRIMARY KEY, rollback_reason TEXT)", []);
+        await tx.exec("CREATE TRIGGER note_kept BEFORE DELETE ON note BEGIN SELECT RAISE(ABORT, 'kept'); END", []);
+        await tx.exec("INSERT INTO note (id, rollback_reason) VALUES (?, ?)", ["n1", "none"]);
+        return tx.query("SELECT id, rollback_reason FROM note", []);
+      });
+
+      expect(rows).toEqual([{ id: "n1", rollback_reason: "none" }]);
+    });
   });
 }

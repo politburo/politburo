@@ -95,6 +95,7 @@ const VALUES = [
   "receiveMail",
   "receiveRequest",
   "receivedAnswer",
+  "refuseTransactionControl",
   "reportIn",
   "reportInRequest",
   "reportedInAnswer",

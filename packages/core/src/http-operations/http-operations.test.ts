@@ -92,6 +92,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "readLog",
   "readStream",
   "rebuildProjector",
+  "refuseTransactionControl",
   "serveHttp",
   // Credential checks: the boundary's caller rules run the first two, and report-in the third.
   "authenticateSessionToken",

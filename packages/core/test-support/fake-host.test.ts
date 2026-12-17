@@ -29,22 +29,6 @@ function open(): FakeHostStorage {
 describeStorageContract("fake host over a SQLite file", open);
 describeEventStoreContract("fake host over a SQLite file", open);
 
-// SQLite ends the transaction itself on OR ROLLBACK or RAISE(ROLLBACK). The
-// storage contract forbids such a statement, since a Durable Object cannot
-// survive one; the fake runs it and reports its error, not a failed rollback.
-describe("fake host over a SQLite file: a statement that ends its transaction", () => {
-  it("reports the error that ended a transaction, not a failed rollback", async () => {
-    const storage = open();
-    await storage.transaction((tx) => tx.exec("CREATE TABLE note (id TEXT PRIMARY KEY)", []));
-    await storage.transaction((tx) => tx.exec("INSERT INTO note (id) VALUES (?)", ["n1"]));
-
-    // OR ROLLBACK makes SQLite end the transaction itself before the error reaches the store.
-    const failing = storage.transaction((tx) => tx.exec("INSERT OR ROLLBACK INTO note (id) VALUES (?)", ["n1"]));
-
-    await expect(failing).rejects.toThrow(/UNIQUE constraint failed/);
-  });
-});
-
 describe("fakeHost", () => {
   it("builds every part the core needs, and refuses every run by default", async () => {
     const host: Host = fakeHost(open());
