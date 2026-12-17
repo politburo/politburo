@@ -73,7 +73,7 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result });
+  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "session" });
   const answer = result.value;
 
   // Each membership has its charter, naming the topology; report-in gives one today.
@@ -103,6 +103,7 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
         status: 200,
         reason: "the server's answer to report-in names no topology or position this CLI can keep",
       },
+      caller: "session",
     });
   }
   const home = stateHome({ env: io.env, home: io.home });
@@ -112,7 +113,7 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
   // Generations count within one server's workspace: state kept from another
   // server is no later session of this one.
   if (kept.ok && kept.value.server === state.value.server && kept.value.generation > state.value.generation) {
-    return failCall(io, { json, failure: { kind: "stop", code: "session_replaced" } });
+    return failCall(io, { json, failure: { kind: "stop", code: "session_replaced" }, caller: "session" });
   }
   let file: string;
   try {

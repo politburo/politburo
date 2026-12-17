@@ -66,7 +66,7 @@ export async function issueCode(io: Io, args: readonly string[]): Promise<ExitCo
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result });
+  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
   const code = result.value;
   // A command id names one command: reused for another position, the server
   // gives back the first one's code, which must not go to this position's session.

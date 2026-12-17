@@ -27,7 +27,13 @@ import { openSession, SESSION_OPTIONS, type Session } from "./session.ts";
 // the stop code when told to stop, and waits longer each time after a failure
 // or an empty answer that did not hold.
 
-const OPTIONS = { ...SESSION_OPTIONS, wait: { type: "string" }, once: { type: "boolean" } } as const;
+const OPTIONS = {
+  ...SESSION_OPTIONS,
+  wait: { type: "string" },
+  once: { type: "boolean" },
+  // Taken only to be refused with a sentence of its own: a person is never notified.
+  "as-person": { type: "boolean" },
+} as const;
 
 /**
  * The wait each receive asks for, in milliseconds, unless `--wait` or
@@ -68,6 +74,13 @@ export async function listen(io: Io, args: readonly string[]): Promise<ExitCode>
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const values = options.value;
+  if (values["as-person"] === true) {
+    return failUsage(io, {
+      json,
+      message:
+        "listen is a session's command, since a person is never notified: list a person's mail with inbox --as-person.",
+    });
+  }
   // An empty variable is as good as none; an empty flag is a value given wrongly.
   const environment = io.env[ENV.listenWait];
   const wait =
@@ -250,7 +263,7 @@ class Listener {
     switch (result.kind) {
       case "refused":
       case "stop":
-        return { kind: "end", exit: failCall(this.#io, { json: this.#json, failure: result }) };
+        return { kind: "end", exit: failCall(this.#io, { json: this.#json, failure: result, caller: "session" }) };
       case "fault":
         return this.#backOff({ code: "fault", line: `the server failed: ${result.reason}`, failure: result });
       case "network":
@@ -284,7 +297,11 @@ class Listener {
         // A later enrol of the position: this session must stop, as the server would say.
         return {
           kind: "end",
-          exit: failCall(this.#io, { json: this.#json, failure: { kind: "stop", code: "session_replaced" } }),
+          exit: failCall(this.#io, {
+            json: this.#json,
+            failure: { kind: "stop", code: "session_replaced" },
+            caller: "session",
+          }),
         };
       case "not_kept":
         this.#io.stderr(

@@ -67,6 +67,14 @@ standard input:
               --person <id>        Their workspace user id.
               --role owner         Default: owner, the one role so far.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
+  send, inbox, read, ack --as-person
+            Act on the person's own mailbox instead of a session's.
+              --topology <name>    Default: POLITBURO_TOPOLOGY.
+              --after <cursor>     inbox lists after it. Default: 0.
+                                   The cursor to pass next goes to
+                                   standard error; nothing is kept.
+            With the token on standard input, send's body comes from
+            --body or --body-file.
 
   version   Print the CLI's version.
   help      Print this text.
@@ -76,9 +84,11 @@ Options for a command that calls the server:
   --workspace <id>    The workspace. Default: POLITBURO_WORKSPACE.
   --json              Print JSON for scripts instead of lines for people.
 
-Options for send, inbox, read, ack and listen:
+Options for send, inbox, read, ack and listen as a session:
   --position <id>     Which enrolled position to act as, when a workspace
-                      has several. Default: POLITBURO_POSITION.
+                      has several. Default: POLITBURO_POSITION. An owner
+                      token in the environment changes nothing without
+                      --as-person.
 
 State is kept in POLITBURO_HOME, else ~/.politburo.
 

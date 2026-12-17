@@ -11,7 +11,7 @@ import {
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
-import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
+import { PERSON_SENTENCES, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { contentCommandId, TOPOLOGY_FILE_MAX_BYTES, YAML_ALIAS_APPEARANCES_MAX } from "./apply.ts";
 
@@ -459,6 +459,25 @@ describe("the owner token", () => {
     expect([ran.exit, ran.stderr]).toEqual([
       EXIT.refused,
       `politburo: refused: caller_unidentified\n${REFUSAL_SENTENCES.caller_unidentified}\n`,
+    ]);
+  });
+
+  it.each([
+    ["apply", () => ["apply", file("team.yaml", YAML_TEAM)]],
+    ["issue-code", () => ["issue-code", "p-1", "--topology", "build"]],
+    ["bind-role", () => ["bind-role", "--person", "bea", "--topology", "build"]],
+  ])("%s prints a stop as the refusal it is, since a person holds no position to stop", async (_, argv) => {
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 401,
+      body: JSON.stringify({ error: { code: "session_replaced", stop: true } }),
+    }));
+
+    const ran = await cli(argv());
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: session_replaced\n${PERSON_SENTENCES.session_replaced}\n`,
     ]);
   });
 

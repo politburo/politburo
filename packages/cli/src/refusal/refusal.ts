@@ -17,8 +17,11 @@ type SessionOperation =
   | "ack_processing"
   | "issue_mailbox_token";
 
+/** The routes a person's mail commands call, with the owner token: a session's mail routes, but the mailbox token's. */
+type PersonMailOperation = "send" | "receive" | "fetch" | "ack_receipt" | "ack_processing";
+
 /** The routes a person's commands call, with the owner token. */
-type PersonOperation = "apply_topology" | "issue_enrolment_code" | "bind_role" | "unbind_role";
+type PersonOperation = "apply_topology" | "issue_enrolment_code" | "bind_role" | "unbind_role" | PersonMailOperation;
 
 /** Every refusal one of the named routes can give, its caller rule's and the route's own included. */
 type RefusalOf<Name extends OperationName> = {
@@ -47,7 +50,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   caller_unidentified:
     "The server did not know who is calling: a session enrols again to get a session token, and a person checks the owner token given in POLITBURO_OWNER_TOKEN or on standard input.",
   caller_not_allowed:
-    "This route is not for this kind of caller: a session's commands and a person's commands call different routes, so report it as a bug.",
+    "The server does not take this kind of caller on this route: check that it runs the version of Politburo this CLI was made for, or report it as a bug.",
   session_token_invalid:
     "The server did not take the session token: check POLITBURO_URL and the workspace are the ones the session enrolled at, or enrol again.",
   session_replaced: "A later session has reported in for this position, so this one must stop working as it.",
@@ -112,9 +115,68 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "A topology always keeps an owner, and this is its last: bind another owner first, then unbind this one.",
 };
 
-/** The sentence for a code, or `undefined` for a code the table does not have. */
-export function refusalSentence(code: string): string | undefined {
-  const sentences: Readonly<Record<string, string>> = REFUSAL_SENTENCES;
+/** Who a command acts as: a session with its token, or a person with the owner token. */
+export type Caller = "session" | "person";
+
+/**
+ * The codes a person is told in words of their own: those a person's mail
+ * routes give of their own, as opposed to their callers' rules' and the
+ * boundary's, which are said the same to a session and a person, and the
+ * three only a session's or a listener's token can get. A session's words
+ * for them talk of its position, its enrol and its charter, which a person
+ * has none of, and the compiler asks for a person's when the core adds a
+ * code to those routes.
+ */
+type PersonCode =
+  | Exclude<
+      RefusalOf<PersonMailOperation>["code"],
+      RefusalOf<"issue_mailbox_token">["code"] | "mailbox_token_invalid" | BoundaryRefusal["code"]
+    >
+  | Extract<RefusalCode, "session_token_invalid" | "session_replaced" | "mailbox_token_invalid">;
+
+// A code that only a session's call can get, which a person's call getting
+// would be the server's fault, not the person's.
+const SESSION_ONLY = "Only a session's call is answered so, not a person's: report it as a bug.";
+
+/** One sentence for each code a person is told in words of their own, as `REFUSAL_SENTENCES` says them to a session. */
+export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
+  session_token_invalid: SESSION_ONLY,
+  session_replaced: SESSION_ONLY,
+  mailbox_token_invalid: SESSION_ONLY,
+  send_not_authorised:
+    "No role you hold in this topology may send that kind of message to that recipient: an owner directs and messages its positions, and no person sends to people.",
+  message_sender_unknown: SESSION_ONLY,
+  message_sender_not_current: SESSION_ONLY,
+  message_sender_earlier_session: SESSION_ONLY,
+  message_recipient_unknown:
+    "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
+  message_body_too_large: REFUSAL_SENTENCES.message_body_too_large,
+  message_body_invalid: REFUSAL_SENTENCES.message_body_invalid,
+  message_reference_invalid: REFUSAL_SENTENCES.message_reference_invalid,
+  mailbox_unknown:
+    "You hold no role in this topology, so you have no mailbox in it: check --topology or POLITBURO_TOPOLOGY and the owner token, or ask an owner to bind you with bind-role.",
+  mailbox_session_not_current: SESSION_ONLY,
+  receive_cursor_invalid:
+    "The cursor is not one the server takes: run inbox --as-person without --after to list from the start.",
+  delivery_unknown:
+    "No delivery with that id is in your mailbox: check the id, which inbox --as-person prints first on each line.",
+  delivery_not_handed_over:
+    "The delivery has not been handed over yet: read it, or list it with inbox --as-person, before acking receipt.",
+  delivery_receipt_already_acked: "You have already acked receipt of the delivery: nothing more is needed for receipt.",
+  delivery_receipt_not_acked:
+    "You have not acked receipt of the delivery: run politburo ack --as-person with the delivery id first, then ack processing.",
+  delivery_processing_already_acked: REFUSAL_SENTENCES.delivery_processing_already_acked,
+};
+
+/**
+ * The sentence for a code, said to the caller given, or `undefined` for a
+ * code neither table has. A person's own table is read first, then the one
+ * both share.
+ */
+export function refusalSentence(code: string, caller: Caller = "session"): string | undefined {
   // Own keys only: a code such as `constructor` has no sentence.
+  const person: Readonly<Record<string, string>> = PERSON_SENTENCES;
+  if (caller === "person" && Object.hasOwn(person, code)) return person[code];
+  const sentences: Readonly<Record<string, string>> = REFUSAL_SENTENCES;
   return Object.hasOwn(sentences, code) ? sentences[code] : undefined;
 }
