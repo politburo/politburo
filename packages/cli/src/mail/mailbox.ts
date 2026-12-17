@@ -51,11 +51,12 @@ export function callerOf(given: Acting): Caller {
 
 /**
  * Whether a person's owner token is to come from standard input, which a
- * send's body then cannot: the two would run together.
+ * send's body then cannot: the two would run together. A terminal never
+ * gives the token, which `openOwner` refuses to wait for there.
  */
 export function ownerTokenOnStdin(io: Io, given: Acting): boolean {
   const set = io.env[ENV.ownerToken];
-  return callerOf(given) === "person" && (set === undefined || set === "");
+  return callerOf(given) === "person" && (set === undefined || set === "") && !io.stdinIsTerminal;
 }
 
 /**

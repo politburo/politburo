@@ -24,6 +24,8 @@ let root: string;
 let onHeld: () => void;
 
 beforeEach(async () => {
+  // Each test's search starts empty, so finding what it printed shows its own output was searched.
+  written.length = 0;
   onHeld = () => {};
   server = await loopbackServer({
     hold: { limit: (longest) => setTimeout(Math.min(longest, HOLD_LIMIT)), held: () => onHeld() },

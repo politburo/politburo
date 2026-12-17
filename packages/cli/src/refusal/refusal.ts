@@ -50,7 +50,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   caller_unidentified:
     "The server did not know who is calling: a session enrols again to get a session token, and a person checks the owner token given in POLITBURO_OWNER_TOKEN or on standard input.",
   caller_not_allowed:
-    "This route is not for this kind of caller: a session's commands and a person's commands call different routes, so report it as a bug.",
+    "The server does not take this kind of caller on this route: check that it runs the version of Politburo this CLI was made for, or report it as a bug.",
   session_token_invalid:
     "The server did not take the session token: check POLITBURO_URL and the workspace are the ones the session enrolled at, or enrol again.",
   session_replaced: "A later session has reported in for this position, so this one must stop working as it.",
@@ -119,23 +119,30 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
 export type Caller = "session" | "person";
 
 /**
- * The codes a person's mail routes give of their own, as opposed to their
- * callers' rules' and the boundary's, which are said the same to a session
- * and a person. A session's words for them talk of its position, its enrol
- * and its charter, which a person has none of, so a person gets words of
- * their own, and the compiler asks for them when the core adds a code.
+ * The codes a person is told in words of their own: those a person's mail
+ * routes give of their own, as opposed to their callers' rules' and the
+ * boundary's, which are said the same to a session and a person, and the
+ * three only a session's or a listener's token can get. A session's words
+ * for them talk of its position, its enrol and its charter, which a person
+ * has none of, and the compiler asks for a person's when the core adds a
+ * code to those routes.
  */
-type PersonMailCode = Exclude<
-  RefusalOf<PersonMailOperation>["code"],
-  RefusalOf<"issue_mailbox_token">["code"] | "mailbox_token_invalid" | BoundaryRefusal["code"]
->;
+type PersonCode =
+  | Exclude<
+      RefusalOf<PersonMailOperation>["code"],
+      RefusalOf<"issue_mailbox_token">["code"] | "mailbox_token_invalid" | BoundaryRefusal["code"]
+    >
+  | Extract<RefusalCode, "session_token_invalid" | "session_replaced" | "mailbox_token_invalid">;
 
 // A code that only a session's call can get, which a person's call getting
 // would be the server's fault, not the person's.
-const SESSION_ONLY = "Only a session's call is refused so, not a person's: report it as a bug.";
+const SESSION_ONLY = "Only a session's call is answered so, not a person's: report it as a bug.";
 
-/** One sentence for each code of a person's mail routes, said to a person, as `REFUSAL_SENTENCES` is to a session. */
-export const PERSON_MAIL_SENTENCES: Readonly<Record<PersonMailCode, string>> = {
+/** One sentence for each code a person is told in words of their own, as `REFUSAL_SENTENCES` says them to a session. */
+export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
+  session_token_invalid: SESSION_ONLY,
+  session_replaced: SESSION_ONLY,
+  mailbox_token_invalid: SESSION_ONLY,
   send_not_authorised:
     "No role you hold in this topology may send that kind of message to that recipient: an owner directs and messages its positions, and no person sends to people.",
   message_sender_unknown: SESSION_ONLY,
@@ -168,7 +175,7 @@ export const PERSON_MAIL_SENTENCES: Readonly<Record<PersonMailCode, string>> = {
  */
 export function refusalSentence(code: string, caller: Caller = "session"): string | undefined {
   // Own keys only: a code such as `constructor` has no sentence.
-  const person: Readonly<Record<string, string>> = PERSON_MAIL_SENTENCES;
+  const person: Readonly<Record<string, string>> = PERSON_SENTENCES;
   if (caller === "person" && Object.hasOwn(person, code)) return person[code];
   const sentences: Readonly<Record<string, string>> = REFUSAL_SENTENCES;
   return Object.hasOwn(sentences, code) ? sentences[code] : undefined;

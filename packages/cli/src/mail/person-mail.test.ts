@@ -11,7 +11,7 @@ import {
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
-import { PERSON_MAIL_SENTENCES, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
+import { PERSON_SENTENCES, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 
 // A person's own mail: `send`, `inbox`, `read` and `ack` with `--as-person`,
@@ -305,6 +305,16 @@ describe("send --as-person", () => {
     );
   });
 
+  it("says there is no body, not that standard input carries the token, when standard input is a terminal", async () => {
+    const ran = await cli(["send", "--as-person", "--to", "p-1"], {
+      env: { POLITBURO_TOPOLOGY: "build" },
+      stdinIsTerminal: true,
+    });
+
+    expect([ran.exit, ran.stdinRead, server.seen.length]).toEqual([EXIT.usage, false, 0]);
+    expect(ran.stderr).toBe("politburo: No body: give it by --body, --body-file or standard input.\n");
+  });
+
   it("reads the body from standard input when the token is in the environment", async () => {
     const { worker } = await workspace();
 
@@ -321,7 +331,7 @@ describe("send --as-person", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
     expect(ran.stderr).toBe(
-      `politburo: refused: send_not_authorised {"grantKind":"direct"}\n${PERSON_MAIL_SENTENCES.send_not_authorised}\n`,
+      `politburo: refused: send_not_authorised {"grantKind":"direct"}\n${PERSON_SENTENCES.send_not_authorised}\n`,
     );
   });
 
@@ -460,7 +470,7 @@ describe("inbox --as-person", () => {
     const ran = await asAda(["inbox", "--topology", "elsewhere"]);
 
     expect(ran.exit).toBe(EXIT.refused);
-    expect(ran.stderr).toBe(`politburo: refused: mailbox_unknown\n${PERSON_MAIL_SENTENCES.mailbox_unknown}\n`);
+    expect(ran.stderr).toBe(`politburo: refused: mailbox_unknown\n${PERSON_SENTENCES.mailbox_unknown}\n`);
   });
 });
 
@@ -504,7 +514,7 @@ describe("read --as-person", () => {
     const ran = await asAda(["read", "d-1"]);
 
     expect(ran.exit).toBe(EXIT.refused);
-    expect(ran.stderr).toBe(`politburo: refused: delivery_unknown\n${PERSON_MAIL_SENTENCES.delivery_unknown}\n`);
+    expect(ran.stderr).toBe(`politburo: refused: delivery_unknown\n${PERSON_SENTENCES.delivery_unknown}\n`);
   });
 });
 
@@ -547,7 +557,7 @@ describe("ack --as-person", () => {
 
     expect(ran.exit).toBe(EXIT.refused);
     expect(ran.stderr).toBe(
-      `politburo: refused: delivery_receipt_not_acked\n${PERSON_MAIL_SENTENCES.delivery_receipt_not_acked}\n`,
+      `politburo: refused: delivery_receipt_not_acked\n${PERSON_SENTENCES.delivery_receipt_not_acked}\n`,
     );
   });
 });
@@ -639,7 +649,7 @@ describe("a person's mail commands", () => {
 });
 
 describe("a person's refusals", () => {
-  it.each(Object.entries(PERSON_MAIL_SENTENCES))(
+  it.each(Object.entries(PERSON_SENTENCES))(
     "prints %s as its code with a person's sentence, as a refusal even for a code that stops a session",
     async (code, sentence) => {
       const answer = Object.entries(REFUSALS).find(([known]) => known === code)?.[1];
@@ -671,7 +681,7 @@ describe("a person's refusals", () => {
     const ran = await session.as(["ack", "d-1"], { env: ADA });
 
     expect(ran.stderr).toBe(`politburo: refused: mailbox_unknown\n${REFUSAL_SENTENCES.mailbox_unknown}\n`);
-    expect(REFUSAL_SENTENCES.mailbox_unknown).not.toBe(PERSON_MAIL_SENTENCES.mailbox_unknown);
+    expect(REFUSAL_SENTENCES.mailbox_unknown).not.toBe(PERSON_SENTENCES.mailbox_unknown);
   });
 });
 

@@ -34,7 +34,7 @@ export type Rerun = "safe" | "may_repeat";
  * refusals has for it said to the caller, or the code alone for one it
  * lacks. A stop tells a session to stop working as its position; a person
  * has no position to stop holding, so a stop answered to a person's call is
- * written as the refusal it is, which says to report it.
+ * written as the refusal it is, with a person's sentence that says to report it.
  */
 export function failCall(
   io: Io,
@@ -42,10 +42,11 @@ export function failCall(
     readonly json: boolean;
     readonly failure: CallFailure;
     readonly rerun?: Rerun;
-    readonly caller?: Caller;
+    /** Who called, which no default chooses, so a command that forgets it does not compile. */
+    readonly caller: Caller;
   },
 ): ExitCode {
-  const { json, rerun = "safe", caller = "session" } = given;
+  const { json, rerun = "safe", caller } = given;
   const failure: CallFailure =
     given.failure.kind === "stop" && caller === "person"
       ? { kind: "refused", status: 401, code: given.failure.code, fields: {} }

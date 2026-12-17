@@ -263,7 +263,7 @@ class Listener {
     switch (result.kind) {
       case "refused":
       case "stop":
-        return { kind: "end", exit: failCall(this.#io, { json: this.#json, failure: result }) };
+        return { kind: "end", exit: failCall(this.#io, { json: this.#json, failure: result, caller: "session" }) };
       case "fault":
         return this.#backOff({ code: "fault", line: `the server failed: ${result.reason}`, failure: result });
       case "network":
@@ -297,7 +297,11 @@ class Listener {
         // A later enrol of the position: this session must stop, as the server would say.
         return {
           kind: "end",
-          exit: failCall(this.#io, { json: this.#json, failure: { kind: "stop", code: "session_replaced" } }),
+          exit: failCall(this.#io, {
+            json: this.#json,
+            failure: { kind: "stop", code: "session_replaced" },
+            caller: "session",
+          }),
         };
       case "not_kept":
         this.#io.stderr(

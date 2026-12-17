@@ -11,7 +11,7 @@ import {
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
-import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
+import { PERSON_SENTENCES, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { contentCommandId, TOPOLOGY_FILE_MAX_BYTES, YAML_ALIAS_APPEARANCES_MAX } from "./apply.ts";
 
@@ -477,7 +477,7 @@ describe("the owner token", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([
       EXIT.refused,
-      `politburo: refused: session_replaced\n${REFUSAL_SENTENCES.session_replaced}\n`,
+      `politburo: refused: session_replaced\n${PERSON_SENTENCES.session_replaced}\n`,
     ]);
   });
 

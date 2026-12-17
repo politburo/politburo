@@ -101,7 +101,7 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
     case "kept":
       return EXIT.ok;
     case "replaced":
-      return failCall(io, { json, failure: { kind: "stop", code: "session_replaced" } });
+      return failCall(io, { json, failure: { kind: "stop", code: "session_replaced" }, caller: "session" });
     case "not_kept":
       io.stderr(
         json
