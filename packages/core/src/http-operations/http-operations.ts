@@ -393,12 +393,12 @@ const unbindRoleRoute: Route<CallerRefusal | RoleBindingsError> = route({
   answer: bindingFrom,
 });
 
-// A bind or an unbind stores one event, and no policy follows either.
+// The binding's own event comes first in its outcome; a policy's would follow it.
 function bindingFrom(outcome: readonly StoredEvent[]): RoleBindingAnswer {
-  const [only, ...rest] = outcome;
-  if (only?.stream.kind !== RoleBindings.streamKind || rest.length > 0)
-    throw new Error("A role binding stored an outcome that is not its one event");
-  const event = parseEvent(RoleBindings, only);
+  const [first] = outcome;
+  if (first?.stream.kind !== RoleBindings.streamKind)
+    throw new Error("A role binding stored an outcome that does not open with its own event");
+  const event = parseEvent(RoleBindings, first);
   return { topology: event.stream.id, person: event.payload.person, role: event.payload.role };
 }
 

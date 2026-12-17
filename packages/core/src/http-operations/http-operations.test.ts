@@ -26,7 +26,13 @@ import {
 
 type CoreValue = keyof typeof core;
 
-/** The operation each route runs, by its name in the entry point. */
+/**
+ * The exported operation each route serves, by its name in the entry point.
+ * That a route does what its operation does is each route's own tests' to
+ * show; this map is what places the export, so it is not also listed below.
+ * `issue_mailbox_token` signs with the function `issueMailboxToken` wraps,
+ * since its caller rule has already checked the session token.
+ */
 const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   apply_topology: "applyTopology",
   issue_enrolment_code: "issueEnrolmentCode",
