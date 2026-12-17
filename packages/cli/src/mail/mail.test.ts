@@ -380,13 +380,31 @@ describe("send", () => {
     expect(ran.stderr).toContain("No body");
   });
 
-  it("sends a body given on standard input even when it is empty, leaving its judgement to the server", async () => {
+  it("is a usage error, calling nothing, for an empty body from any source", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const before = server.seen.length;
+    const file = join(root, "empty.txt");
+    writeFileSync(file, "");
+
+    for (const [argv, given] of [
+      [["--body", ""], {}],
+      [["--body-file", file], {}],
+      [[], { stdin: "" }],
+    ] as const) {
+      const ran = await worker.as(["send", "--to-owners", "--kind", "inform", ...argv], given);
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.usage, "politburo: The body is empty: give the message's text.\n"]);
+    }
+    expect(server.seen.length).toBe(before);
+  });
+
+  it("sends a body of one space, which is text", async () => {
     const { enrol } = await workspace();
     const worker = await enrol("payments/worker");
 
-    await sent(worker, ["--to-owners", "--kind", "inform"], { stdin: "" });
+    await sent(worker, ["--to-owners", "--kind", "inform"], { stdin: " " });
 
-    expect(bodyOf(callsTo("send")[0]).body).toBe("");
+    expect(bodyOf(callsTo("send")[0]).body).toBe(" ");
   });
 
   it("is a usage error for a body that is not UTF-8, or a body file that cannot be read, naming no path", async () => {

@@ -48,6 +48,8 @@ export async function send(io: Io, args: readonly string[]): Promise<ExitCode> {
   if (!session.ok) return failUsage(io, { json, message: session.error.message });
   const body = await bodyFrom(io, values);
   if (!body.ok) return failUsage(io, { json, message: body.error.message });
+  // An empty message carries nothing, and a standard input closed by mistake would send one.
+  if (body.value === "") return failUsage(io, { json, message: "The body is empty: give the message's text." });
 
   const request = {
     // Made once, so every retry of this invocation carries it and the server stores one message.
