@@ -205,7 +205,7 @@ it("runs a person's mail both ways with the CLI alone: the owner to a position, 
   });
 }, 20_000);
 
-it("runs a lead's path with the CLI alone: it finds the worker's id with positions, and directs it", async () => {
+it("runs a lead's path with the CLI alone: it finds the worker's id with positions and directs it, and the worker informs it back", async () => {
   const owner = { POLITBURO_OWNER_TOKEN: OWNER_TOKEN, POLITBURO_TOPOLOGY: "build" };
   const topology = join(root, "build.yaml");
   writeFileSync(
@@ -247,9 +247,28 @@ it("runs a lead's path with the CLI alone: it finds the worker's id with positio
   const read = await as("worker", ["read", delivery]);
   expect(read.stdout).toBe(`kind: direct\nfrom: position ${lead} (generation 1)\n\nShip the release notes.`);
 
+  // The worker finds the lead it may only message the same way, and informs it, as the standing instructions say.
+  const workerListed = await as("worker", ["positions"]);
+  const leadLine = workerListed.stdout.split("\n").find((each) => each.startsWith("payments/lead ")) ?? "";
+  expect(leadLine).toMatch(/ {2}may message$/);
+  const leadId = / {2}id (?<id>\S+) {2}/.exec(leadLine)?.groups?.id ?? "";
+  const reply = await as("worker", ["send", "--to", leadId, "--kind", "inform", "--body", "Shipped."]);
+  expect([reply.exit, reply.stderr]).toEqual([EXIT.ok, ""]);
+  const leadInbox = await as("lead", ["inbox"]);
+  const [toLead = "", replied = ""] = leadInbox.stdout.trimEnd().split(" ");
+  expect(replied).toBe(reply.stdout.trimEnd());
+  const leadRead = await as("lead", ["read", toLead]);
+  expect(leadRead.stdout).toBe(`kind: inform\nfrom: position ${worker} (generation 1)\n\nShipped.`);
+
   expectNoSecret({
-    printed: [worker, delivery],
-    secrets: [OWNER_TOKEN, code.stdout.trimEnd(), workerCode.stdout.trimEnd(), ...tokensIn("lead", lead)],
+    printed: [worker, delivery, toLead],
+    secrets: [
+      OWNER_TOKEN,
+      code.stdout.trimEnd(),
+      workerCode.stdout.trimEnd(),
+      ...tokensIn("lead", lead),
+      ...tokensIn("worker", worker),
+    ],
   });
 }, 20_000);
 

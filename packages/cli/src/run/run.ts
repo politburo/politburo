@@ -51,9 +51,10 @@ Commands:
             heard. One call, never made again after a failure.
   charter   Print the charter enrol kept, without a call.
   positions List the positions of the session's topology it may send to,
-            its own included, one line each: key, team, role, id,
+            and its own, one line each: key, team, role, id,
             generation or unbound, present or not present, when last
-            heard from, and may direct, may message or this session.
+            heard from, and may direct, may message (send with
+            --kind inform) or this session.
   status    Say, without a call, whether a session is kept here for the
             server and workspace, and for which position. Exits 0 when
             one is, 1 when none is, 2 for a usage error, which includes

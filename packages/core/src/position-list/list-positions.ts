@@ -118,8 +118,8 @@ export function addressingOf(
  * (see {@link addressingOf}), each with how; the others are passed over, and
  * the page holds the next positions it is given, so a session paging to the
  * end is given each exactly once. `next` is the cursor of the last position
- * read, given or passed over, and `more` says whether a position it is given
- * follows.
+ * given, or `after` when none is, and `more` says whether a position it is
+ * given follows.
  *
  * The caller's standing, the list and every last contact are read in one
  * transaction, so the generation each contact is compared with is the
@@ -180,10 +180,10 @@ async function chooserFor(
     case "position": {
       const { model: position } = await load(tx, Position, caller.position);
       const { state } = position;
-      if (state.status === "absent" || state.topology !== topology) {
-        return err({ code: "position_list_session_unknown" });
-      }
+      if (state.status === "absent") return err({ code: "position_list_session_unknown" });
+      // Before the topology, so a replaced session is told to stop whatever topology it names.
       if (!position.admits(caller.generation)) return err({ code: "session_replaced" });
+      if (state.topology !== topology) return err({ code: "position_list_session_unknown" });
       const { model: applied } = await load(tx, Topology, topology);
       if (applied.state.status !== "applied") {
         throw new Error(`Position ${caller.position} is of topology ${topology}, which was never applied`);
@@ -211,8 +211,9 @@ async function chooserFor(
  * The next positions after `after` that `choose` gives, at most
  * {@link POSITION_LIST_PAGE_MAX}, reading the list a page at a time until the
  * page is full and one more is found, or the list ends. `next` is the cursor
- * of the last position read before the one more, given or passed over, so
- * the next page starts with it; `more` says whether it was found.
+ * of the last position given, or `after` when none is, as the list's own
+ * pages say it, so a caller learns nothing of the positions passed over, not
+ * even that any follow; `more` says whether one more was found.
  */
 async function chosenPage(
   tx: StorageTransaction,
@@ -224,17 +225,17 @@ async function chosenPage(
 }> {
   const { topology, choose } = read;
   const chosen: { readonly entry: PositionListEntry; readonly addressing?: Addressing }[] = [];
-  let next = read.after;
-  for (;;) {
-    const page = await readPositionList(tx, { topology, after: next, limit: POSITION_LIST_PAGE_MAX });
+  const next = (): number => chosen.at(-1)?.entry.cursor ?? read.after;
+  for (let at = read.after; ; ) {
+    const page = await readPositionList(tx, { topology, after: at, limit: POSITION_LIST_PAGE_MAX });
     for (const entry of page.entries) {
       const choice = choose(entry);
       if (choice.kind === "given") {
-        if (chosen.length === POSITION_LIST_PAGE_MAX) return { chosen, next, more: true };
+        if (chosen.length === POSITION_LIST_PAGE_MAX) return { chosen, next: next(), more: true };
         chosen.push(choice.addressing === undefined ? { entry } : { entry, addressing: choice.addressing });
       }
-      next = entry.cursor;
     }
-    if (!page.more) return { chosen, next, more: false };
+    if (!page.more) return { chosen, next: next(), more: false };
+    at = page.next;
   }
 }

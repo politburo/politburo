@@ -324,7 +324,10 @@ describe("a session lists the positions it may send to", () => {
 
   const bearer = (token: string, now = REPORTED_AT): PostOptions => ({ authorization: `Bearer ${token}`, now });
 
-  async function listedBy(token: string, now = REPORTED_AT, body: object = {}): Promise<ListedPositionsAnswer> {
+  async function listedBy(
+    token: string,
+    { now = REPORTED_AT, body = {} }: { readonly now?: number; readonly body?: object } = {},
+  ): Promise<ListedPositionsAnswer> {
     return listedPositionsAnswer.parse(resultOf(await list(bearer(token, now), body)));
   }
 
@@ -371,7 +374,7 @@ describe("a session lists the positions it may send to", () => {
     await reportIn(id("payments/worker-1"), "worker", REPORTED_AT + 1_000);
     const at = REPORTED_AT + 5_000;
 
-    const answer = await listedBy(token, at);
+    const answer = await listedBy(token, { now: at });
 
     expect(answer.positions.find((each) => each.key === "payments/lead")).toEqual({
       id: id("payments/lead"),
@@ -403,7 +406,7 @@ describe("a session lists the positions it may send to", () => {
     const token = await reportIn(id("payments/lead"), "lead");
     const later = REPORTED_AT + 5 * WINDOW;
 
-    await listedBy(token, later);
+    await listedBy(token, { now: later });
 
     expect(await listedOne(id("payments/lead"), later)).toMatchObject({ lastHeardAt: later, present: true });
   });
@@ -423,12 +426,12 @@ describe("a session lists the positions it may send to", () => {
 
   describe("pages", () => {
     /**
-     * A boss who directs every `x` in the topology, and thirteen teams of
-     * ten `x` and ten `y` each, then a team of `y` alone: 121 positions the
-     * boss is given (its own and 120 `x`), with positions it is not given
-     * between them, across every page, and after the last.
+     * A boss who directs every `x` in the topology, and teams of `x` and
+     * `y` (ten of each, but `lastX` in the last), then a team of `y` alone:
+     * positions the boss is given (its own and every `x`), with positions it
+     * is not given between them, across every page, and after the last.
      */
-    const CROWD = {
+    const crowd = ({ teams, lastX }: { readonly teams: number; readonly lastX: number }) => ({
       topology: "build",
       roles: {
         boss: { grants: [{ may: "direct", over: "topology", to: ["x"] }] },
@@ -438,38 +441,61 @@ describe("a session lists the positions it may send to", () => {
       teams: {
         t00: { boss: { role: "boss" } },
         ...Object.fromEntries(
-          Array.from({ length: 12 }, (_, index) => [
+          Array.from({ length: teams }, (_, index) => [
             `t${String(index + 1).padStart(2, "0")}`,
-            { x: { role: "x", count: 10 }, y: { role: "y", count: 10 } },
+            { x: { role: "x", count: index + 1 === teams ? lastX : 10 }, y: { role: "y", count: 10 } },
           ]),
         ),
-        t13: { y: { role: "y", count: 10 } },
+        t99: { y: { role: "y", count: 10 } },
       },
-    };
+    });
 
-    it("pages through exactly the positions the session is given, each once, 100 to a page, with more saying whether one it is given follows", async () => {
-      const { positions } = await applied(CROWD);
-      const boss = positions.find((each) => each.key === "t00/boss");
-      if (boss === undefined) throw new Error("No boss");
-      const token = await reportIn(boss.id, "boss");
-      const everyone: string[] = [];
-      for (let after = 0, more = true; more; ) {
-        const page = await listed(REPORTED_AT, { after });
-        everyone.push(...page.positions.filter((each) => each.role !== "y").map((each) => each.id));
-        after = page.next;
+    /** The boss's token, every position the boss is given in the order an owner lists them, and the owner's last cursor. */
+    async function boss(document: object): Promise<{
+      readonly token: string;
+      readonly given: readonly string[];
+      readonly last: number;
+    }> {
+      const { positions } = await applied(document);
+      const found = positions.find((each) => each.key === "t00/boss");
+      if (found === undefined) throw new Error("No boss");
+      const token = await reportIn(found.id, "boss");
+      const given: string[] = [];
+      let last = 0;
+      for (let more = true; more; ) {
+        const page = await listed(REPORTED_AT, { after: last });
+        given.push(...page.positions.filter((each) => each.role !== "y").map((each) => each.id));
+        last = page.next;
         more = page.more;
       }
-      expect(everyone).toHaveLength(121);
+      return { token, given, last };
+    }
 
-      const first = await listedBy(token, REPORTED_AT);
-      const second = await listedBy(token, REPORTED_AT, { after: first.next });
-      const third = await listedBy(token, REPORTED_AT, { after: second.next });
+    it("pages through exactly the positions the session is given, each once, 100 to a page, with more saying whether one it is given follows", async () => {
+      const { token, given, last } = await boss(crowd({ teams: 12, lastX: 10 }));
+      expect(given).toHaveLength(121);
+
+      const first = await listedBy(token);
+      const second = await listedBy(token, { body: { after: first.next } });
+      const third = await listedBy(token, { body: { after: second.next } });
 
       expect(first.positions).toHaveLength(100);
       expect(first.more).toBe(true);
       expect(second.more).toBe(false);
-      expect([...first.positions, ...second.positions].map((each) => each.id)).toEqual(everyone);
+      expect([...first.positions, ...second.positions].map((each) => each.id)).toEqual(given);
       expect(third).toEqual({ positions: [], next: second.next, more: false });
+      // The cursor stops at the last position given, so it tells nothing of those passed over after it.
+      expect(second.next).toBeLessThan(last);
+    });
+
+    it("gives 100 positions in one page, with no more after it, though positions it is not given follow", async () => {
+      const { token, given } = await boss(crowd({ teams: 10, lastX: 9 }));
+      expect(given).toHaveLength(100);
+
+      const page = await listedBy(token);
+
+      expect(page.positions.map((each) => each.id)).toEqual(given);
+      expect(page.more).toBe(false);
     });
   });
 });
@@ -527,6 +553,26 @@ describe("refusals of a session", () => {
     );
 
     expect(listedAsFirst).toEqual({ ok: false, error: { code: "session_replaced" } });
+  });
+
+  it("tells a replaced session to stop whatever topology it names, before it is judged in that topology", async () => {
+    const [lead] = (await applied()).positions;
+    if (lead === undefined) throw new Error("The apply made no position");
+    await boundUnheard(lead.id, "first");
+    await boundUnheard(lead.id, "second");
+
+    const listedElsewhere = await world.core((core, host, context) =>
+      core.listPositions(host, {
+        request: {
+          topology: made(core.topologyName("other")),
+          caller: { kind: "position", position: made(core.positionId(lead.id)), generation: 1 },
+          after: 0,
+        },
+        context,
+      }),
+    );
+
+    expect(listedElsewhere).toEqual({ ok: false, error: { code: "session_replaced" } });
   });
 
   it("refuses a listener's mailbox token, which is for receiving alone", async () => {
