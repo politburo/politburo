@@ -7,6 +7,9 @@ import { inbox } from "../mail/inbox.ts";
 import { LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN, listen } from "../mail/listen.ts";
 import { read } from "../mail/read.ts";
 import { send } from "../mail/send.ts";
+import { apply } from "../person/apply.ts";
+import { issueCode } from "../person/issue-code.ts";
+import { bindRole, unbindRole } from "../person/role.ts";
 
 // The command line's dispatch: the first argument names the command, and the
 // rest are its options. The entry point gives the process's own streams and
@@ -39,6 +42,30 @@ Commands:
               --wait <ms>     How long each receive may be held, from
                               ${LISTEN_WAIT_MIN} to ${LISTEN_WAIT_MAX}. Default: POLITBURO_LISTEN_WAIT,
                               else ${LISTEN_WAIT_DEFAULT}.
+
+A person's commands, with the owner token from POLITBURO_OWNER_TOKEN or
+standard input:
+  apply <file>
+            Apply a topology file, YAML or JSON, to the topology it names,
+            and print the version and a line per position: id, key.
+              --base-version <n>   The version it replaces. Default: 0.
+              --command-id <id>    The command's id. Default: one made
+                                   from the file and the base, so a re-run
+                                   of the same file is a retry.
+  issue-code <position>
+            Issue an enrolment code for a position, and print the code
+            alone, for POLITBURO_ENROLMENT_CODE; its expiry goes to
+            standard error.
+              --topology <name>    Default: POLITBURO_TOPOLOGY.
+              --command-id <id>    Run again with the same id, it prints
+                                   the same code. Default: a new id, and
+                                   a new code, each run.
+  bind-role, unbind-role
+            Bind a person to a role in a topology, or unbind them.
+              --person <id>        Their workspace user id.
+              --role owner         Default: owner, the one role so far.
+              --topology <name>    Default: POLITBURO_TOPOLOGY.
+
   version   Print the CLI's version.
   help      Print this text.
 
@@ -60,7 +87,18 @@ interrupted, its cursor kept, and waits out faults and network failures
 instead of ending.
 `;
 
-const SERVER_COMMANDS: ReadonlySet<string> = new Set(["enrol", "send", "inbox", "read", "ack", "listen"]);
+const SERVER_COMMANDS: ReadonlySet<string> = new Set([
+  "enrol",
+  "send",
+  "inbox",
+  "read",
+  "ack",
+  "listen",
+  "apply",
+  "issue-code",
+  "bind-role",
+  "unbind-role",
+]);
 
 /** Whether the command calls the server, and so needs the network as the environment names it. */
 export function callsServer(command: string | undefined): boolean {
@@ -87,6 +125,14 @@ export async function run(io: Io, version: string): Promise<ExitCode> {
       return ack(io, args);
     case "listen":
       return listen(io, args);
+    case "apply":
+      return apply(io, args);
+    case "issue-code":
+      return issueCode(io, args);
+    case "bind-role":
+      return bindRole(io, args);
+    case "unbind-role":
+      return unbindRole(io, args);
     case "version":
     case "--version":
       io.stdout(`politburo ${version}\n`);
