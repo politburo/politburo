@@ -5,3 +5,9 @@ coverage/
 .enola/
 .tools/
 .claude/worktrees/
+# A deployer's local secrets and settings, which Wrangler reads from beside a
+# configuration file: never committed.
+.env
+.env.*
+.dev.vars
+.dev.vars.*

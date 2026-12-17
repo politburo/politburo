@@ -1,0 +1,39 @@
+// An example of a deployment's own Wrangler configuration. Copy it to a file
+// outside this repository, give it the deployment's own values, and deploy
+// with it (see README.md in this package):
+//
+//   pnpm --dir packages/host-cloudflare run deploy-worker /path/outside/politburo.jsonc
+//
+// The deploy script names the Worker's entry point itself, so this file needs
+// no `main` and may sit anywhere. Everything below the line marked "kept equal"
+// must stay equal to wrangler.jsonc, which the tests use; a test checks that
+// this example does. When wrangler.jsonc gains a migration, every deployment's
+// file gains it too, before the next deploy.
+//
+// The secrets are not here, and never in any file: set OWNER_TOKEN and
+// DEPLOYMENT_SECRET with `wrangler secret put`, as the README shows.
+{
+  // The Worker's name in the account. Wrangler takes the account from the
+  // credential it is run with; give "account_id" here when that credential
+  // reaches more than one account.
+  "name": "politburo",
+  // Serve the Worker on a custom domain of a zone in the account, and not on
+  // the account's workers.dev subdomain.
+  "routes": [{ "pattern": "politburo.example.org", "custom_domain": true }],
+  "workers_dev": false,
+  "vars": {
+    // The person id the owner token identifies, in every workspace.
+    "OWNER_PERSON_ID": "owner",
+    // The longest a receive that asked to wait is held, in milliseconds, from
+    // 1000 to 300000; 50000 when left out. Keep it below the idle timeout of
+    // anything between a listener and the Worker.
+    "RECEIVE_HOLD_LIMIT_MS": "50000"
+  },
+
+  // Kept equal to wrangler.jsonc.
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] }]
+}

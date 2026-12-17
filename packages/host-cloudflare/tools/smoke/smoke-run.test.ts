@@ -1,0 +1,206 @@
+import { env, exports } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { runSmoke, type SmokeFetch } from "./smoke-run.ts";
+
+// The smoke run's steps in the Workers runtime, against a real Durable Object:
+// its `fetch` is the Worker's own default export, so a request and its
+// signal reach the Worker as the platform hands them over, with no local
+// server in between. Here every step passes, the disconnect included, which
+// Wrangler's local dev server cannot show (see `smoke.test.ts`). The answers
+// are kept, so the test can look for each code and token the Worker gave the
+// run in the record the run printed. A Worker that answers wrongly is made by
+// changing one answer on its way back, which shows that the run checks every
+// answer it reads.
+
+const ORIGIN = "https://politburo.invalid";
+/** Short pauses for the runs other than the first: the hold limit in the tests is 3 seconds. */
+const QUICK_PAUSE_MS = 200;
+
+function setting(value: string | undefined, name: string): string {
+  if (value === undefined) throw new Error(`The test configuration sets ${name}`);
+  return value;
+}
+
+const OWNER_TOKEN = setting(env.OWNER_TOKEN, "OWNER_TOKEN");
+const DEPLOYMENT_SECRET = setting(env.DEPLOYMENT_SECRET, "DEPLOYMENT_SECRET");
+
+type Body = Readonly<Record<string, unknown>>;
+
+/** What a changed Worker does to the answer to the request at `index`, counted from 0 in the order the run sends them. */
+type Change =
+  /** Answers the request itself, 500 `fault`, without passing it to the Worker. */
+  | { readonly kind: "fault"; readonly index: number }
+  /** Passes the request to the Worker and changes the answer's JSON body, keeping its status. */
+  | { readonly kind: "rewrite"; readonly index: number; readonly body: (body: Body) => unknown };
+
+/** The run's `fetch`: the Worker's default export, keeping each answer's text, with one answer changed if asked. */
+function through(answers: string[], change: Change | undefined): SmokeFetch {
+  let count = 0;
+  return async (url, init) => {
+    const index = count;
+    count += 1;
+    if (change?.kind === "fault" && change.index === index) {
+      return Response.json({ error: { code: "fault" } }, { status: 500 });
+    }
+    const response = await exports.default.fetch(new Request(url, init));
+    const text = await response.text();
+    answers.push(text);
+    if (change?.kind === "rewrite" && change.index === index) {
+      return Response.json(change.body(JSON.parse(text)), { status: response.status });
+    }
+    return new Response(text, { status: response.status, headers: response.headers });
+  };
+}
+
+/** Every string under a key named `code`, `token` or `text` in the answers: the codes and tokens the Worker gave. */
+function credentialsIn(texts: readonly string[]): readonly string[] {
+  const found: string[] = [];
+  const walk = (value: unknown, key: string): void => {
+    if (typeof value === "string") {
+      if (["code", "token", "text"].includes(key)) found.push(value);
+    } else if (Array.isArray(value)) {
+      for (const item of value) walk(item, key);
+    } else if (typeof value === "object" && value !== null) {
+      for (const [name, inner] of Object.entries(value)) walk(inner, name);
+    }
+  };
+  for (const text of texts) walk(JSON.parse(text), "");
+  return found;
+}
+
+function slices(secret: string): readonly string[] {
+  return [secret, secret.slice(0, 12), secret.slice(-12)];
+}
+
+type Ran = { readonly outcome: string; readonly out: string; readonly answers: readonly string[] };
+
+async function smoke(
+  workspace: string,
+  options: { readonly change?: Change; readonly pauseMs?: number } = {},
+): Promise<Ran> {
+  const answers: string[] = [];
+  const lines: string[] = [];
+  const outcome = await runSmoke({
+    fetch: through(answers, options.change),
+    baseUrl: `${ORIGIN}/`,
+    workspace,
+    ownerToken: OWNER_TOKEN,
+    print: (line) => lines.push(line),
+    ...(options.pauseMs === undefined ? {} : { pauseMs: options.pauseMs }),
+  });
+  return { outcome, out: lines.join("\n"), answers };
+}
+
+function rows(out: string): readonly string[] {
+  return out.split("\n").filter((line) => /^\| \d+ \|/.test(line));
+}
+
+function resultField(body: Body, key: string): unknown {
+  const result = body.result;
+  return typeof result === "object" && result !== null ? Reflect.get(result, key) : undefined;
+}
+
+function withResult(body: Body, fields: Body): unknown {
+  const result = body.result;
+  return { result: { ...(typeof result === "object" && result !== null ? result : {}), ...fields } };
+}
+
+// Each keeps the answer's status and changes what its step checks in the body.
+const REWRITES: readonly {
+  readonly name: string;
+  readonly index: number;
+  readonly step: number;
+  readonly body: (body: Body) => unknown;
+}[] = [
+  { name: "a topology without its positions", index: 0, step: 1, body: (body) => withResult(body, { positions: [] }) },
+  { name: "a session of another generation", index: 2, step: 3, body: (body) => withResult(body, { generation: 2 }) },
+  { name: "a held receive with no notice", index: 5, step: 7, body: (body) => withResult(body, { notices: [] }) },
+  { name: "a send with no delivery", index: 6, step: 6, body: (body) => withResult(body, { deliveries: [] }) },
+  { name: "a fetch of another body", index: 7, step: 8, body: (body) => withResult(body, { body: "another body" }) },
+  {
+    name: "a fetch from another session",
+    index: 7,
+    step: 8,
+    body: (body) => withResult(body, { sender: { ...Object(resultField(body, "sender")), generation: 2 } }),
+  },
+  {
+    name: "a replaced session's refusal without stop",
+    index: 12,
+    step: 13,
+    body: () => ({ error: { code: "session_replaced" } }),
+  },
+  {
+    name: "a receive that returns the second message twice",
+    index: 16,
+    step: 17,
+    body: (body) => {
+      const notices = resultField(body, "notices");
+      return withResult(body, { notices: Array.isArray(notices) ? [...notices, ...notices] : notices });
+    },
+  },
+];
+
+describe("the smoke run's steps, through the Worker in the Workers runtime", () => {
+  it("passes every step, and its record holds no code, token or secret", async () => {
+    const { outcome, out, answers } = await smoke("smoke-run");
+
+    expect(out).toContain("All 17 steps passed.");
+    expect(outcome).toBe("passed");
+    const record = rows(out);
+    expect(record).toHaveLength(17);
+    expect(record.filter((line) => !line.includes("| pass |"))).toEqual([]);
+    expect(record[6]).toMatch(/\| 200, held \d+ ms \|$/);
+    expect(record[13]).toContain("| disconnected |");
+    expect(record[15]).toContain("| 409 delivery_not_handed_over |");
+    expect(out).toMatch(/The workspace "smoke-run" now exists on this deployment and holds this run's test data/);
+    expect(out).not.toContain(ORIGIN);
+
+    // The search finds what it looks for: three codes, and from each of three report-ins a session token and a mailbox token.
+    const credentials = credentialsIn(answers).filter((value) => value.length >= 32);
+    expect(credentials.length).toBeGreaterThanOrEqual(9);
+    for (const secret of [OWNER_TOKEN, DEPLOYMENT_SECRET, ...credentials]) {
+      for (const part of slices(secret)) expect(out).not.toContain(part);
+    }
+  }, 30_000);
+
+  it("runs again in the same workspace, under a new topology and new command ids", async () => {
+    await smoke("smoke-again", { pauseMs: QUICK_PAUSE_MS });
+    const { outcome, out } = await smoke("smoke-again", { pauseMs: QUICK_PAUSE_MS });
+
+    expect(out).toContain("All 17 steps passed.");
+    expect(outcome).toBe("passed");
+  }, 30_000);
+
+  it("fails, naming a step, when any one answer is a fault", async () => {
+    const whole = await smoke("smoke-count", { pauseMs: QUICK_PAUSE_MS });
+    expect(whole.outcome).toBe("passed");
+    // The disconnected receive has no answer, so the run sends one request more than it keeps answers.
+    const requests = whole.answers.length + 1;
+    expect(requests).toBe(17);
+
+    const runs = await Promise.all(
+      Array.from({ length: requests }, (_, index) =>
+        smoke(`smoke-fault-${index}`, { change: { kind: "fault", index }, pauseMs: QUICK_PAUSE_MS }),
+      ),
+    );
+    for (const [index, ran] of runs.entries()) {
+      expect([index, ran.outcome]).toEqual([index, "failed"]);
+      expect(ran.out).toMatch(/\nFailed at step \d+, ".+": .+\./);
+      expect(rows(ran.out).at(-1)).toContain("| FAIL |");
+    }
+  }, 60_000);
+
+  it.each(REWRITES.map((rewrite, id) => ({ ...rewrite, id })))(
+    "fails at step $step for $name",
+    async ({ id, index, step, body }) => {
+      const ran = await smoke(`smoke-rewrite-${id}`, {
+        change: { kind: "rewrite", index, body },
+        pauseMs: QUICK_PAUSE_MS,
+      });
+
+      expect(ran.outcome).toBe("failed");
+      expect(ran.out).toMatch(new RegExp(`\\nFailed at step ${step}, `));
+    },
+    30_000,
+  );
+});

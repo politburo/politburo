@@ -1,0 +1,12 @@
+{
+  // The host's tools and their tests run in Node: the smoke run and the
+  // checks of the deploy configuration. They stay out of the Worker's bundle,
+  // which starts at src/index.ts, and out of its check for the Workers types.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["tools"],
+  // Runs in the Workers runtime, and is checked with its types by tsconfig.test.json.
+  "exclude": ["tools/smoke/smoke-run.test.ts"]
+}
