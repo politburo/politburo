@@ -16,7 +16,8 @@
   },
   "dependencies": {
     "@politburo/core": "workspace:*",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@types/node": "22.20.7",
