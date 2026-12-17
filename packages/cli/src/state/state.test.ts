@@ -111,8 +111,14 @@ describe("writing state", () => {
   });
 
   it("throws rather than write what it could not read back", async () => {
-    await expect(writeState(join(root, "home"), { ...STATE, generation: 0 })).rejects.toThrow();
+    // The brand keeps a position that is not an id out at compile time; Object.assign's
+    // intersection type lets a test pass one anyway, as untyped JSON spread in could.
+    const escaping = Object.assign({}, STATE, { position: "../escape" });
+    for (const state of [escaping, { ...STATE, generation: 0 }]) {
+      await expect(writeState(join(root, "home"), state)).rejects.toThrow();
+    }
     expect(() => statSync(join(root, "home", "sessions"))).toThrow();
+    expect(() => statSync(join(root, "home", "escape.json"))).toThrow();
   });
 });
 

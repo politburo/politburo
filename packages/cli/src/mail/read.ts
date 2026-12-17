@@ -33,7 +33,9 @@ export async function read(io: Io, args: readonly string[]): Promise<ExitCode> {
     io.sleep,
   );
   if (result.kind !== "ok") return failCall(io, { json, failure: result });
-  io.stdout(json ? `${JSON.stringify(result.value)}\n` : describe(result.value, io.stdoutIsTerminal));
+  io.stdout(
+    json ? `${jsonText(result.value)}\n` : describe(result.value, io.stdoutIsTerminal ? "terminal" : "pipe_or_file"),
+  );
   return EXIT.ok;
 }
 
@@ -41,14 +43,14 @@ export async function read(io: Io, args: readonly string[]): Promise<ExitCode> {
 // added after it: a body that ends without a newline ends the output so.
 // The header's values are always made visible, so none, such as a person's
 // id from the host's identity, can add a line that reads as a header's.
-function describe(message: FetchedAnswer, terminal: boolean): string {
+function describe(message: FetchedAnswer, output: "terminal" | "pipe_or_file"): string {
   const header = [
     `kind: ${message.kind}`,
     `from: ${senderOf(message.sender)}`,
     ...(message.reference === undefined ? [] : [`reference: ${message.reference}`]),
   ];
   const lines = header.map((line) => escaped(line, ANY_CONTROL)).join("\n");
-  return `${lines}\n\n${terminal ? visible(message.body) : message.body}`;
+  return `${lines}\n\n${output === "terminal" ? visible(message.body) : message.body}`;
 }
 
 function senderOf(sender: FetchedAnswer["sender"]): string {
@@ -72,7 +74,7 @@ const CONTROL_BUT_TAB_AND_NEWLINE = /[^\P{Cc}\t\n]/gu;
  * as a command to itself: a sender could otherwise rewrite what the reader
  * sees, the header included. Each is shown as `\xHH` or `\u00HH`; a tab and a
  * newline are kept. Only a terminal is given this; a pipe or a file gets the
- * body exactly, and `--json` gives it escaped as JSON.
+ * body exactly, and `--json` gives it escaped as JSON (see {@link jsonText}).
  */
 function visible(body: string): string {
   return escaped(body, CONTROL_BUT_TAB_AND_NEWLINE);
@@ -84,4 +86,17 @@ function escaped(text: string, pattern: RegExp): string {
     const hex = code.toString(16).padStart(2, "0");
     return code < 0x80 ? `\\x${hex}` : `\\u00${hex}`;
   });
+}
+
+// DEL and C1 controls, which JSON.stringify leaves as they are.
+const LEFT_BY_JSON = /[\u007f-\u009f]/gu;
+
+/**
+ * The answer as JSON with every control character escaped: `JSON.stringify`
+ * escapes C0 but leaves DEL and C1, which a terminal may read as commands
+ * (U+009B begins a sequence as the escape does). The escapes are JSON's own,
+ * so the text parses to the same value.
+ */
+function jsonText(answer: FetchedAnswer): string {
+  return JSON.stringify(answer).replace(LEFT_BY_JSON, (character) => `\\u00${character.charCodeAt(0).toString(16)}`);
 }

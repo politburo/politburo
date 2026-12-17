@@ -250,13 +250,16 @@ export type CursorKept =
  * session `state` was read as: the same server and generation. The file is
  * read again first, since an enrol may have replaced it while the command
  * ran, and writing the state read earlier would put a replaced session's
- * tokens over the current one's. A file gone or unreadable is not written
+ * tokens over the current one's; a cursor the file already holds past
+ * `cursor` is left as it is. A file gone or unreadable is not written
  * again: the session's state is whatever removed it.
  */
 export async function keepCursor(home: string, state: SessionState, cursor: number): Promise<CursorKept> {
   const kept = await findState({ home, workspace: state.workspace, position: state.position });
   if (!kept.ok) return { kind: "not_kept", reason: kept.error.code };
   if (kept.value.server !== state.server || kept.value.generation !== state.generation) return { kind: "replaced" };
+  // Another command, such as `listen`, may have moved it further meanwhile: a cursor never goes back.
+  if (cursor <= kept.value.cursor) return { kind: "kept" };
   try {
     await writeState(home, { ...kept.value, cursor });
   } catch (error) {

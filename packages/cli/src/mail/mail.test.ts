@@ -562,14 +562,18 @@ describe("inbox", () => {
     mailUntil(cursor + INBOX_RECEIVES_MAX);
     const before = server.seen.length;
 
+    const unadvanced = await worker.as(["inbox"]);
     const ran = await worker.as(["inbox", "--advance"]);
     const json = await worker.as(["inbox", "--json"]);
 
+    expect(unadvanced.stderr).toBe(
+      `politburo: more mail may wait after cursor ${cursor + INBOX_RECEIVES_MAX}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox --advance to keep the cursor past them, then run it again.\n`,
+    );
     expect(ran.exit).toBe(EXIT.ok);
-    expect(callsTo("receive", before)).toHaveLength(INBOX_RECEIVES_MAX + 1);
+    expect(callsTo("receive", before)).toHaveLength(2 * INBOX_RECEIVES_MAX + 1);
     expect(ran.stdout.trimEnd().split("\n")).toHaveLength(INBOX_RECEIVES_MAX);
     expect(ran.stderr).toBe(
-      `politburo: more mail may wait after cursor ${cursor + INBOX_RECEIVES_MAX}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox --advance to keep the cursor past them, then run it again.\n`,
+      `politburo: more mail may wait after cursor ${cursor + INBOX_RECEIVES_MAX}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox again to read on.\n`,
     );
     expect(stateIn(worker.file).cursor).toBe(cursor + INBOX_RECEIVES_MAX);
     // The next inbox starts where the last stopped, and finds the page after it empty.
@@ -590,6 +594,24 @@ describe("inbox", () => {
     expect(ran.exit).toBe(EXIT.stop);
     expect(ran.stderr).toContain("this session must stop (session_replaced)");
     expect(JSON.parse(readFileSync(worker.file, "utf8"))).toEqual(later);
+  });
+
+  it("leaves a cursor another command moved further meanwhile, since a cursor never goes back", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const further = { ...JSON.parse(readFileSync(worker.file, "utf8")), cursor: 1_000_000 };
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/receive")) writeFileSync(worker.file, JSON.stringify(further), { mode: 0o600 });
+      return undefined;
+    });
+
+    const ran = await worker.as(["inbox", "--advance"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).not.toBe("");
+    expect(stateIn(worker.file).cursor).toBe(1_000_000);
   });
 
   it("keeps no cursor, and ends with the fault code, when the state was removed meanwhile", async () => {
@@ -697,6 +719,21 @@ describe("read", () => {
       stamp: expect.objectContaining({ actedAs: "position", topology: "build" }),
       body: "One.",
     });
+  });
+
+  it("escapes DEL and C1 controls in --json as well as C0, so the JSON is the same value with no control in it", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const body = "a\u001b[2J\u007f\u009b2J\u0085 é";
+    await sent(lead, ["--to", worker.position], { stdin: body });
+    const [delivery] = await inboxOf(worker);
+
+    const ran = await worker.as(["read", delivery ?? "", "--json"]);
+
+    expect(ran.stdout).not.toMatch(/\p{Cc}(?!$)/u);
+    expect(ran.stdout).toContain("\\u007f\\u009b2J\\u0085");
+    expect(fetchedAnswer.parse(JSON.parse(ran.stdout)).body).toBe(body);
   });
 
   it("is a usage error, repeating nothing, for no delivery, two, or one that is not an id", async () => {
@@ -924,7 +961,7 @@ describe("a session's commands", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
     expect(ran.stderr).toBe(
-      `politburo: this session must stop (session_replaced): a later session holds its position.\n${REFUSAL_SENTENCES.session_replaced}\n`,
+      `politburo: this session must stop (session_replaced).\n${REFUSAL_SENTENCES.session_replaced}\n`,
     );
   });
 
@@ -938,6 +975,14 @@ describe("a session's commands", () => {
 
     expect([ran.exit, ran.waits, ran.made.length]).toEqual([EXIT.fault, [1_000, 3_000], 1]);
     expect(new Set(callsTo("send", before).map((call) => bodyOf(call).commandId)).size).toBe(1);
+    // A re-run is a new command id, so a send does not say running it again is safe.
+    expect(ran.stderr).toBe(
+      "politburo: the server failed: the server answered 500 fault. The message may have been stored: running send again sends it under a new command id, so check with the recipient first.\n",
+    );
+    const read = await worker.as(["read", "d-1"]);
+    expect(read.stderr).toBe(
+      "politburo: the server failed: the server answered 500 fault. Running the command again is safe.\n",
+    );
   });
 });
 
@@ -965,7 +1010,7 @@ describe("refusals", () => {
       if (answer.stop === true) {
         expect([ran.exit, ran.stderr]).toEqual([
           EXIT.stop,
-          `politburo: this session must stop (${code}): a later session holds its position.\n${sentence}\n`,
+          `politburo: this session must stop (${code}).\n${sentence}\n`,
         ]);
       } else {
         expect([ran.exit, ran.stderr]).toEqual([EXIT.refused, `politburo: refused: ${code}\n${sentence}\n`]);

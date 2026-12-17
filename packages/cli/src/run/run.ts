@@ -37,14 +37,17 @@ Commands:
 Options for a command that calls the server:
   --url <base>        The server's base URL. Default: POLITBURO_URL.
   --workspace <id>    The workspace. Default: POLITBURO_WORKSPACE.
+  --json              Print JSON for scripts instead of lines for people.
+
+Options for send, inbox, read and ack:
   --position <id>     Which enrolled position to act as, when a workspace
                       has several. Default: POLITBURO_POSITION.
-  --json              Print JSON for scripts instead of lines for people.
 
 State is kept in POLITBURO_HOME, else ~/.politburo.
 
 Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
-4 a fault or network failure (running the command again is safe).
+4 a fault or network failure (running the command again is safe, except
+send, which may then send the message twice).
 `;
 
 const SERVER_COMMANDS: ReadonlySet<string> = new Set(["enrol", "send", "inbox", "read", "ack"]);

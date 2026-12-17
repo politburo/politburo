@@ -68,8 +68,12 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
       : notices.map((notice) => `${notice.delivery} ${notice.message} ${notice.cursor}\n`).join(""),
   );
   if (more && !json) {
+    const then =
+      values.advance === true
+        ? "Run inbox again to read on."
+        : "Run inbox --advance to keep the cursor past them, then run it again.";
     io.stderr(
-      `politburo: more mail may wait after cursor ${next}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox --advance to keep the cursor past them, then run it again.\n`,
+      `politburo: more mail may wait after cursor ${next}: inbox stops after ${INBOX_RECEIVES_MAX} pages. ${then}\n`,
     );
   }
   if (values.advance !== true) return EXIT.ok;

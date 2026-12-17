@@ -68,7 +68,7 @@ export async function send(io: Io, args: readonly string[]): Promise<ExitCode> {
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result });
+  if (result.kind !== "ok") return failCall(io, { json, failure: result, rerun: "may_repeat" });
   io.stdout(json ? `${JSON.stringify(result.value)}\n` : `${result.value.message}\n`);
   return EXIT.ok;
 }
