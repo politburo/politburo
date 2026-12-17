@@ -11,3 +11,4 @@ coverage/
 .env.*
 .dev.vars
 .dev.vars.*
+.claude/settings.local.json
