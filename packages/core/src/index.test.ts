@@ -48,6 +48,7 @@ const VALUES = [
   "authenticateSessionToken",
   "authoriseSend",
   "bindRole",
+  "bindRoleRequest",
   "buildCharter",
   "checkEnrolmentCode",
   "checkMailboxToken",
@@ -97,6 +98,7 @@ const VALUES = [
   "reportIn",
   "reportInRequest",
   "reportedInAnswer",
+  "roleBindingAnswer",
   "sendMessage",
   "sendRequest",
   "sentAnswer",
@@ -105,6 +107,7 @@ const VALUES = [
   "topologyName",
   "unavailableRunner",
   "unbindRole",
+  "unbindRoleRequest",
   "unreachable",
 ];
 
