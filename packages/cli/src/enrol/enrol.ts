@@ -6,6 +6,7 @@ import { ENV, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
+import { CHARTER_FORMAT, writeCharters } from "../state/kept-charter.ts";
 import {
   errorCode,
   readState,
@@ -17,7 +18,7 @@ import {
 } from "../state/state.ts";
 
 // `politburo enrol`: redeems an enrolment code at report-in and keeps what
-// the session needs for every later command. The code comes from the
+// the session needs for every later command, and its charters beside it. The code comes from the
 // environment or standard input, never an argument, which other processes
 // can read. A second enrol for the same position replaces its state.
 
@@ -115,9 +116,26 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
   if (kept.ok && kept.value.server === state.value.server && kept.value.generation > state.value.generation) {
     return failCall(io, { json, failure: { kind: "stop", code: "session_replaced" }, caller: "session" });
   }
+  // The same session given back, as when enrol runs again to keep its charter:
+  // the cursor its listener kept stays, since report-in's cursor is past the
+  // waiting mail, which enrol prints only as a count, and moving to it would
+  // keep the listener from ever printing those notices.
+  const same = kept.ok && kept.value.server === state.value.server && kept.value.generation === state.value.generation;
+  const keeping = same ? { ...state.value, cursor: kept.value.cursor } : state.value;
   let file: string;
   try {
-    file = await writeState(home, state.value);
+    // The charters first: state written without them would leave a session
+    // whose charter command prints nothing, while charters written without
+    // the state are a later generation's, which no session prints.
+    await writeCharters(home, {
+      format: CHARTER_FORMAT,
+      server: state.value.server,
+      workspace: state.value.workspace,
+      position: state.value.position,
+      generation: state.value.generation,
+      charters: answer.charters.map(({ topology: named, version, text }) => ({ topology: named, version, text })),
+    });
+    file = await writeState(home, keeping);
   } catch (error) {
     const reason = errorCode(error);
     io.stderr(
@@ -151,6 +169,7 @@ function describe(answer: SessionAnswer, state: SessionState, file: string): str
     "",
     mail,
     `State kept in ${file}.`,
+    "The charter is kept beside it: politburo charter prints it again.",
     "",
   ].join("\n");
 }

@@ -1,6 +1,8 @@
+import { charter } from "../charter/charter.ts";
 import { enrol } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
+import { heartbeat } from "../heartbeat/heartbeat.ts";
 import type { Io } from "../io/io.ts";
 import { ack } from "../mail/ack.ts";
 import { inbox } from "../mail/inbox.ts";
@@ -9,7 +11,9 @@ import { read } from "../mail/read.ts";
 import { send } from "../mail/send.ts";
 import { apply } from "../person/apply.ts";
 import { issueCode } from "../person/issue-code.ts";
+import { positions } from "../person/positions.ts";
 import { bindRole, unbindRole } from "../person/role.ts";
+import { status } from "../status/status.ts";
 
 // The command line's dispatch: the first argument names the command, and the
 // rest are its options. The entry point gives the process's own streams and
@@ -42,6 +46,13 @@ Commands:
               --wait <ms>     How long each receive may be held, from
                               ${LISTEN_WAIT_MIN} to ${LISTEN_WAIT_MAX}. Default: POLITBURO_LISTEN_WAIT,
                               else ${LISTEN_WAIT_DEFAULT}.
+  heartbeat Tell the server the session is alive; prints nothing when
+            heard. One call, never made again after a failure.
+  charter   Print the charter enrol kept, without a call.
+  status    Say, without a call, whether a session is kept here for the
+            server and workspace, and for which position. Exits 0 when
+            one is, 1 when none is, 2 for a usage error, which includes
+            no server configured.
 
 A person's commands, with the owner token from POLITBURO_OWNER_TOKEN or
 standard input:
@@ -67,6 +78,11 @@ standard input:
               --person <id>        Their workspace user id.
               --role owner         Default: owner, the one role so far.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
+  positions --as-person
+            List a topology's positions, one line each: key, team, role,
+            id, generation or unbound, present or not present, and when
+            last heard from.
+              --topology <name>    Default: POLITBURO_TOPOLOGY.
   send, inbox, read, ack --as-person
             Act on the person's own mailbox instead of a session's.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
@@ -84,7 +100,8 @@ Options for a command that calls the server:
   --workspace <id>    The workspace. Default: POLITBURO_WORKSPACE.
   --json              Print JSON for scripts instead of lines for people.
 
-Options for send, inbox, read, ack and listen as a session:
+Options for send, inbox, read, ack, listen, heartbeat, charter and status
+as a session:
   --position <id>     Which enrolled position to act as, when a workspace
                       has several. Default: POLITBURO_POSITION. An owner
                       token in the environment changes nothing without
@@ -96,7 +113,8 @@ Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
 send, which may then send the message twice). listen ends with 0 when
 interrupted, its cursor kept, and waits out faults and network failures
-instead of ending.
+instead of ending. status ends with 1 when no session is kept, and a
+heartbeat that is told to stop ends with 3.
 `;
 
 const SERVER_COMMANDS: ReadonlySet<string> = new Set([
@@ -110,6 +128,8 @@ const SERVER_COMMANDS: ReadonlySet<string> = new Set([
   "issue-code",
   "bind-role",
   "unbind-role",
+  "heartbeat",
+  "positions",
 ]);
 
 /** Whether the command calls the server, and so needs the network as the environment names it. */
@@ -145,6 +165,14 @@ export async function run(io: Io, version: string): Promise<ExitCode> {
       return bindRole(io, args);
     case "unbind-role":
       return unbindRole(io, args);
+    case "heartbeat":
+      return heartbeat(io, args);
+    case "charter":
+      return charter(io, args);
+    case "status":
+      return status(io, args);
+    case "positions":
+      return positions(io, args);
     case "version":
     case "--version":
       io.stdout(`politburo ${version}\n`);

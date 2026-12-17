@@ -92,8 +92,8 @@ export async function issueCode(io: Io, args: readonly string[]): Promise<ExitCo
   return EXIT.ok;
 }
 
-// An instant as ISO 8601, or as milliseconds for one past what a date can hold.
-function when(milliseconds: number): string {
+/** An instant as ISO 8601, or as milliseconds for one past what a date can hold. */
+export function when(milliseconds: number): string {
   const at = new Date(milliseconds);
   return Number.isNaN(at.getTime()) ? `${milliseconds} milliseconds after the epoch` : at.toISOString();
 }

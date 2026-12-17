@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CHARTER_FORMAT, readCharters, writeCharters } from "./kept-charter.ts";
 import {
   findState,
   parseState,
@@ -97,6 +98,39 @@ describe("writing state", () => {
     } finally {
       process.umask(before);
     }
+  });
+
+  it("keeps the charters beside the state, mode 600 in folders of 700 whatever the umask, where findState passes them over", async () => {
+    const home = join(root, "home");
+    mkdirSync(home, { mode: 0o700 });
+    const kept = {
+      format: CHARTER_FORMAT,
+      server: STORED.server,
+      workspace: STORED.workspace,
+      position: STORED.position,
+      generation: STORED.generation,
+      charters: [{ topology: "build", version: 1, text: "You are the lead." }],
+    };
+    const before = process.umask(0o277);
+    try {
+      const file = await writeCharters(home, kept);
+      expect(file).toBe(join(home, "sessions", "acme", "lead-1.charter.json"));
+      expect([mode(file), mode(join(home, "sessions")), mode(join(home, "sessions", "acme"))]).toEqual([
+        0o600, 0o700, 0o700,
+      ]);
+    } finally {
+      process.umask(before);
+    }
+    await writeState(home, STATE);
+    expect(await readCharters(home, STATE)).toEqual({ ok: true, value: kept });
+    expect(await readCharters(home, { ...STATE, server: "https://other.example.org" })).toEqual({
+      ok: false,
+      error: { code: "charter_other_session" },
+    });
+    expect(revealed(await findState({ home, workspace: "acme", position: undefined }))).toEqual(
+      revealed({ ok: true, value: STATE }),
+    );
+    await expect(writeCharters(home, { ...kept, charters: [] })).rejects.toThrow("do not read");
   });
 
   it("replaces the position's state whole and leaves no file beside it", async () => {

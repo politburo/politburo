@@ -65,9 +65,11 @@ export async function openSession(
   });
 }
 
-// What to do about state that cannot be used. A file's path names only the
-// home, the workspace and a position, none of them secret.
-function stateMessage(error: StateError, server: Server): string {
+/**
+ * What to do about state that cannot be used. A file's path names only the
+ * home, the workspace and a position, none of them secret.
+ */
+export function stateMessage(error: StateError, server: Server): string {
   switch (error.code) {
     case "state_absent":
       return `No session has enrolled here in workspace ${server.workspace}: run politburo enrol first.`;
