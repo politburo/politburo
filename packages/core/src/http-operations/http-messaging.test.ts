@@ -8,8 +8,13 @@ import {
   type RouteModules,
   resultOf,
 } from "../../test-support/http/http-world.ts";
+import { made } from "../../test-support/topology/topology-world.ts";
+import { commandId } from "../event/event.ts";
+import { storedCommandId } from "../http-caller/http-caller.ts";
 import type { JsonObject } from "../json/json.ts";
+import { positionId } from "../position-id/position-id.ts";
 import type { Result } from "../result/result.ts";
+import { topologyName } from "../topology-document/topology-names.ts";
 import {
   ackedAnswer,
   appliedTopologyAnswer,
@@ -711,6 +716,36 @@ describe("command ids", () => {
 
     expect(retry.body).toEqual(first.body);
     expect(await world.log()).toEqual(log);
+  });
+
+  it("tells a later session retrying a send that an earlier session's replacement refused, without telling it to stop", async () => {
+    const { lead, worker } = await staffed();
+    const later = await reportIn(lead.position, "lead-2");
+    // The first session's send, under the id the boundary stores for "send", refused: a later session held the position by then.
+    const stored = await storedCommandId({
+      operation: "send",
+      owner: { kind: "position", id: lead.position },
+      given: made(commandId("send")),
+    });
+    const refused = await world.core((loaded, host, context) =>
+      loaded.sendMessage(host, {
+        command: {
+          commandId: stored,
+          topology: made(topologyName("build")),
+          sender: { kind: "position", position: made(positionId(lead.position)), generation: 1 },
+          to: { kind: "position", position: made(positionId(worker.position)) },
+          kind: "direct",
+          body: BODY,
+        },
+        context,
+      }),
+    );
+    expect(refused).toEqual({ ok: false, error: { code: "message_sender_not_current" } });
+
+    expect(refusal(await send(as(later.token), toPosition(worker.position)))).toEqual({
+      status: 409,
+      error: { code: "message_sender_earlier_session" },
+    });
   });
 
   it("keeps the same send id from another caller as a separate command", async () => {

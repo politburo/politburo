@@ -87,7 +87,7 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
 }): Route<R | E> {
   return {
     async serve({ operation, request, host, context }) {
-      const caller = await definition.caller.resolve(request, host, context);
+      const caller = await definition.caller.resolve({ request, host, context });
       if (!caller.ok) return caller;
       const body = await readJson(request);
       if (!body.ok) return body;

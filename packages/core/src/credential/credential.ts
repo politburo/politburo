@@ -44,8 +44,10 @@ const SHAPE = /^(?<subject>.*)\.(?<code>[0-9a-f]{64})$/;
  * The subject a presented text claims, read by shape alone and not checked:
  * what precedes the code, or absent when the text does not have a
  * credential's shape. Only for what may be known of a credential before it
- * is verified, such as the id an enrolment code names, which is not secret;
- * never for deciding anything a caller may do.
+ * is verified, such as the id an enrolment code names, which is not secret,
+ * or which check a text is for; never for deciding anything a caller may do.
+ * Once the text has passed `verify`, what it claims is what the code covers,
+ * since each kind's reader accepts one text per value.
  */
 export function claimedSubject(presented: Secret<string>): string | undefined {
   return SHAPE.exec(presented.reveal())?.groups?.subject;

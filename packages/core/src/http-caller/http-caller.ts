@@ -45,12 +45,16 @@ export type ListenerCaller = MailboxTokenCaller & { readonly validUntil: Instant
  * credentials are read.
  */
 export interface CallerRule<C, R extends DomainError> {
-  resolve(request: Request, host: Host, context: CallContext): Promise<Result<C, R>>;
+  resolve(call: {
+    readonly request: Request;
+    readonly host: Host;
+    readonly context: CallContext;
+  }): Promise<Result<C, R>>;
 }
 
 /** A person only. An agent's request, with a token that checks, is `caller_not_allowed`. */
 export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
-  async resolve(request, host) {
+  async resolve({ request, host }) {
     const caller = await callerOf(request, host);
     if (!caller.ok) return caller;
     return caller.value.kind === "person" ? ok(caller.value) : err({ code: "caller_not_allowed" });
@@ -59,7 +63,7 @@ export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
 
 /** A position's session only. A person the host identified is `caller_not_allowed`. */
 export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
-  async resolve(request, host) {
+  async resolve({ request, host }) {
     const caller = await callerOf(request, host);
     if (!caller.ok) return caller;
     return caller.value.kind === "position" ? ok(caller.value) : err({ code: "caller_not_allowed" });
@@ -68,7 +72,7 @@ export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
 
 /** A person or a position's session, whichever the request carries. */
 export const PERSON_OR_SESSION: CallerRule<PersonCaller | SessionCaller, CallerRefusal> = {
-  resolve: (request, host) => callerOf(request, host),
+  resolve: ({ request, host }) => callerOf(request, host),
 };
 
 /**
@@ -80,13 +84,14 @@ export const PERSON_OR_SESSION: CallerRule<PersonCaller | SessionCaller, CallerR
  * check decides. A text of neither shape is `session_token_invalid`.
  */
 export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller, ReceiverRefusal> = {
-  async resolve(request, host, context) {
+  async resolve({ request, host, context }) {
     const token = bearerToken(request);
     if (token === undefined) return personOf(request, host);
     const claimed = mailboxTokenSubject(claimedSubject(token) ?? "");
     if (!claimed.ok) return authenticateSessionToken(host, token);
     const listener = await checkMailboxToken(host, { token, now: context.now });
-    // The token checked, so the subject it claims is the one its code covers.
+    // The token checked, and its kind's reader accepts one text per value, so
+    // the subject the text claims is the one its code covers.
     return listener.ok ? ok({ ...listener.value, validUntil: claimed.value.validUntil }) : listener;
   },
 };

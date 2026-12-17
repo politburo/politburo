@@ -1,5 +1,6 @@
 import type { StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
+import type { Host } from "../../src/host/host.ts";
 import type { RefusalCode, Served } from "../../src/http-boundary/http-boundary.ts";
 import type { Route } from "../../src/http-route/http-route.ts";
 import type { Caller } from "../../src/identity/identity.ts";
@@ -19,7 +20,7 @@ import { holdReceive } from "../waiting-receive.ts";
 // what earlier requests committed. The host holds a credential key, and a test
 // signs people in through `host.identity`.
 
-type Core = typeof import("../../src/index.ts");
+export type Core = typeof import("../../src/index.ts");
 type Boundary = typeof import("../../src/http-boundary/http-boundary.ts");
 
 /**
@@ -70,6 +71,8 @@ export interface HttpWorld {
     },
     make: () => Request,
   ): Promise<Answer>;
+  /** Runs `run` with the core's own modules and the host, in a call of its own at `now`, 10 000 when absent: for what no route does. */
+  core<T>(run: (loaded: Core, host: Host, context: CallContext) => Promise<T>, now?: number): Promise<T>;
   /** The whole log, in log order. */
   log(): Promise<readonly StoredEvent[]>;
   /** The command ids of every stored outcome. */
@@ -176,6 +179,7 @@ export function httpWorld(): HttpWorld {
       });
     },
     send,
+    core: (run, now = 10_000) => call(core, (loaded, host) => run(loaded, host, at(now))),
     serveRoutes: (routes, make) =>
       call(
         async () => ({

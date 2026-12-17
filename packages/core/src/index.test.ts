@@ -73,7 +73,6 @@ const VALUES = [
   "issuedEnrolmentCodeAnswer",
   "issuedMailboxTokenAnswer",
   "load",
-  "mailboxTokenFor",
   "measureBody",
   "messageId",
   "migrate",

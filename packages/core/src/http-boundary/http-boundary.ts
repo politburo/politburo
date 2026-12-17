@@ -73,6 +73,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   enrolment_code_expired: { status: 401 },
   message_sender_unknown: { status: 404 },
   message_sender_not_current: { status: 401, stop: true },
+  message_sender_earlier_session: { status: 409 },
   message_recipient_unknown: { status: 404 },
   send_not_authorised: { status: 403 },
   message_body_too_large: { status: 413 },
@@ -96,7 +97,9 @@ const PATH = /^\/v1\/(?<operation>[a-z_]+)$/;
  * sending it. A host that holds it waits for the notice for `wait.position`'s
  * mail (see `Notify`), at most `wait.longest` and no longer than its own
  * limit; at the notice it serves the same request again, as a new call with
- * a new context, and sends that answer instead. A host that offers no waiting
+ * a new context, and sends that answer instead. Serving reads the request's
+ * body, so the host serves a `clone()` it took before the first serve, or a
+ * request it builds afresh, never the one already served. A host that offers no waiting
  * receive sends `response` at once, which is a correct answer: the wait asked
  * for is the longest, and a host may answer sooner.
  *

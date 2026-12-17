@@ -45,7 +45,7 @@ import { type SentMessage, sendMessage } from "../message/message-handlers.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
 import type { Addressee, MessageSender } from "../message-party/message-party.ts";
 import { parseEvent } from "../model/model.ts";
-import type { SessionCaller } from "../position/session-token.ts";
+import { type SessionCaller, standingOf } from "../position/session-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { type ReportedIn, type ReportInError, reportIn } from "../report-in/report-in.ts";
 import { err, ok, type Result } from "../result/result.ts";
@@ -356,18 +356,34 @@ export const sentAnswer: z.ZodType<SentAnswer> = z.strictObject({
   deliveries: z.array(z.string()),
 });
 
-const sendRoute: Route<CallerRefusal | SendError> = route({
+/**
+ * A later session retried, under the same command id, a send of an earlier
+ * session of its position that was refused as `message_sender_not_current`:
+ * that refusal told the earlier session to stop, and is not this one's. The
+ * message was not sent; send it again under a new command id.
+ */
+export type MessageSenderEarlierSession = { readonly code: "message_sender_earlier_session" };
+
+const sendRoute: Route<CallerRefusal | SendError | MessageSenderEarlierSession> = route({
   caller: PERSON_OR_SESSION,
   input: sendRequest,
-  run: async (host, { operation, caller, input, context }) => {
+  run: async (
+    host,
+    { operation, caller, input, context },
+  ): Promise<Result<SentMessage, SendError | MessageSenderEarlierSession>> => {
     const { commandId: given, reference, ...named } = input;
     // A position without its generation, so a later session's retry returns the first answer.
     const stored = await storedCommandId({ operation, owner: ownerOf(caller), given });
     const command = { commandId: stored, ...named, sender: senderOf(caller) };
-    return sendMessage(host, {
+    const sent = await sendMessage(host, {
       command: reference === undefined ? command : { ...command, reference },
       context,
     });
+    if (sent.ok || sent.error.code !== "message_sender_not_current" || caller.kind !== "position") return sent;
+    // Refused for this session only if a later binding came after its token
+    // was checked, and bindings never go back, so a session still current
+    // was given an earlier session's stored refusal: it must not be told to stop.
+    return (await standingOf(host, caller)) === "current" ? err({ code: "message_sender_earlier_session" }) : sent;
   },
   answer: (sent: SentMessage) => ({ message: sent.message, deliveries: sent.deliveries }),
 });
@@ -659,7 +675,7 @@ export type Operations = {
   readonly apply_topology: Route<CallerRefusal | TopologyError>;
   readonly issue_enrolment_code: Route<CallerRefusal | EnrolmentCodeError>;
   readonly report_in: Route<ReportInError>;
-  readonly send: Route<CallerRefusal | SendError>;
+  readonly send: Route<CallerRefusal | SendError | MessageSenderEarlierSession>;
   readonly receive: Route<ReceiverRefusal | ReceiveError>;
   readonly fetch: Route<CallerRefusal | HandOverError>;
   readonly ack_receipt: Route<CallerRefusal | ReceiptAckError>;

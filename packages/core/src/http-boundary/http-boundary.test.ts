@@ -540,6 +540,7 @@ describe("refusals", () => {
       | "enrolment_code_expired"
       | "message_sender_unknown"
       | "message_sender_not_current"
+      | "message_sender_earlier_session"
       | "message_recipient_unknown"
       | "send_not_authorised"
       | "message_body_too_large"

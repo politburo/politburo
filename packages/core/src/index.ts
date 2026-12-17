@@ -208,7 +208,6 @@ export {
   type MailboxTokenError,
   type MailboxTokenHost,
   type MailboxTokenInvalid,
-  mailboxTokenFor,
 } from "./mailbox-token/mailbox-token.ts";
 export {
   type DeliveryEntry,
