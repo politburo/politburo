@@ -52,6 +52,7 @@ politburo apply topology/build.yaml          # the version, then "<position id> 
 politburo issue-code <position id> > code    # the code alone on standard output; its expiry on standard error
 politburo bind-role --person <user id>       # --role owner is the default and the one role so far
 politburo unbind-role --person <user id>
+politburo positions --as-person              # a line per position: key, team, role, id, generation or unbound, present or not, last heard
 ```
 
 `apply` reads YAML or JSON and applies the topology the file names. Running it again with the same file is a retry, so a lost answer costs nothing; after a refusal whose cause you have put right, run it with `--fresh`. `issue-code` prints the enrolment code, the one secret the CLI prints, so it can go straight to the session that is to report in; each run issues a new code, or the same one again with the same `--command-id`. A code is used once and lasts an hour.
@@ -82,7 +83,12 @@ politburo inbox                              # "<delivery> <message> <cursor>" p
 politburo read <delivery>                    # kind, sender and reference, then the body
 politburo ack <delivery>                     # receipt; add --finished, --declined or --blocked for processing
 politburo listen                             # a line per notice as mail arrives, until interrupted
+politburo heartbeat                          # tells the server the session is alive; prints nothing
+politburo charter                            # prints the charter enrol kept, without a call
+politburo status                             # which position's session is kept here, without a call
 ```
+
+`enrol` keeps the charter beside the state, so `charter` prints it again after a restart. `status` exits 0 when a session is kept for the configured server and workspace, 1 when none is, and 2 for a usage error such as no server configured, so a hook can branch on it. `heartbeat` makes one call and never retries it; it exits 3 when a later session holds the position.
 
 `listen` keeps its cursor after each line, so run again it carries on where it stopped; `--once` ends it after the first notices, for a monitor that arms it again. `--json` gives one JSON object per answer for scripts. Exit codes are 0 done, 1 refused, 2 a usage error, 3 this session must stop (a later session holds its position), and 4 a fault or a network failure.
 

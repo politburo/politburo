@@ -1,0 +1,682 @@
+import { mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
+import {
+  type Interception,
+  type LoopbackServer,
+  loopbackServer,
+  type SeenRequest,
+} from "@politburo/core/test-support/http-server";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { EXIT } from "./exit-code/exit-code.ts";
+import type { Io } from "./io/io.ts";
+import { POSITIONS_PAGES_MAX } from "./person/positions.ts";
+import { REFUSAL_SENTENCES } from "./refusal/refusal.ts";
+import { run } from "./run/run.ts";
+
+// The commands a session's hooks and its owner use around its work:
+// `heartbeat`, `charter`, `status` and `positions --as-person`, run in-process
+// against the core over real HTTP on the loopback, with the fake host behind
+// it. The server's clock and the CLI's are one value the tests move, so
+// presence and ages are exact.
+
+/** Ada's owner token: as long as a deployed host requires, 32 bytes or more. */
+const ADA_TOKEN = "ada-owner-token-for-tests-only-5e1b7c3d9f";
+const BEA_TOKEN = "bea-owner-token-for-tests-only-8a4f2e6c1d";
+const ADA = { person: "ada-owner-token-for-tests-only-5e1b7c3d9f" } as const;
+const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+
+/** 17 Dec 2026, 09:00 UTC, in milliseconds since the epoch. */
+const START = Date.UTC(2026, 11, 17, 9, 0, 0);
+const MINUTE = 60_000;
+
+// Every byte the commands wrote, every secret they were given or kept, and
+// ids that are printed, for the search at the end.
+const written: string[] = [];
+const secrets = new Set<string>([ADA_TOKEN, BEA_TOKEN]);
+const printedIds = new Set<string>();
+
+let server: LoopbackServer;
+let root: string;
+let now: number;
+let interceptions: ((seen: SeenRequest, count: number) => Interception | undefined)[];
+
+beforeEach(async () => {
+  interceptions = [];
+  now = START;
+  server = await loopbackServer({
+    intercept: (seen, count) => interceptions.map((intercept) => intercept(seen, count)).find(Boolean),
+    now: () => now,
+  });
+  server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
+  server.world("acme").host.identity.signIn(BEA_TOKEN, "bea");
+  root = mkdtempSync(join(tmpdir(), "politburo-kit-"));
+});
+afterEach(async () => {
+  await server.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+let ids = 0;
+const nextId = (prefix: string): string => {
+  ids += 1;
+  return `${prefix}-${ids}`;
+};
+
+type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string; readonly calls: number };
+
+type Given = { readonly env?: Readonly<Record<string, string>> };
+
+/** Runs the CLI in-process with the state folder, arguments and environment given, and counts the calls it made. */
+async function cli(home: string, argv: readonly string[], given: Given = {}): Promise<Ran> {
+  let stdout = "";
+  let stderr = "";
+  const before = server.seen.length;
+  const io: Io = {
+    argv,
+    env: {
+      POLITBURO_URL: server.url,
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: home,
+      POLITBURO_TOPOLOGY: "build",
+      ...given.env,
+    },
+    stdinIsTerminal: false,
+    stdin: () => Promise.resolve(new Uint8Array()),
+    stdout: (text) => {
+      stdout += text;
+      written.push(text);
+    },
+    print: (text) => {
+      io.stdout(text);
+      return Promise.resolve("written");
+    },
+    stdoutIsTerminal: false,
+    stderr: (text) => {
+      stderr += text;
+      written.push(text);
+    },
+    home: join(root, "user-home"),
+    sleep: () => Promise.resolve(),
+    now: () => now,
+    interrupt: new AbortController().signal,
+    newCommandId: () => nextId("command"),
+  };
+  const exit = await run(io, "0.0.0-test");
+  return { exit, stdout, stderr, calls: server.seen.length - before };
+}
+
+/** Runs the CLI as Ada, a person, with her owner token. */
+const asAda = (argv: readonly string[]): Promise<Ran> =>
+  cli(join(root, "ada"), argv, { env: { POLITBURO_OWNER_TOKEN: ADA_TOKEN } });
+
+function resultOf(answer: { readonly status: number; readonly body: unknown }): unknown {
+  const body = answer.body;
+  if (answer.status !== 200 || typeof body !== "object" || body === null || !("result" in body)) {
+    throw new Error(`Expected a result, got ${answer.status} ${JSON.stringify(body)}`);
+  }
+  return body.result;
+}
+
+function callsTo(operation: string, from = 0): readonly SeenRequest[] {
+  return server.seen.slice(from).filter((seen) => seen.path === `/w/acme/v1/${operation}`);
+}
+
+/** A session enrolled by `politburo enrol` into a state folder of its own. */
+type Session = {
+  readonly position: string;
+  readonly home: string;
+  readonly file: string;
+  readonly charterFile: string;
+  /** What enrol printed. */
+  readonly enrolled: string;
+  readonly as: (argv: readonly string[], given?: Given) => Promise<Ran>;
+};
+
+/** A workspace with the team applied by Ada, and a way to enrol a session for each of its positions. */
+async function workspace() {
+  const world = server.world("acme");
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: nextId("apply"), topology: "build", baseVersion: 0, document: TEAM },
+        { ...ADA, now },
+      ),
+    ),
+  );
+  const positionOf = (key: string): string => {
+    const found = applied.positions.find((position) => position.key === key);
+    if (found === undefined) throw new Error(`No position ${key}`);
+    printedIds.add(found.id);
+    return found.id;
+  };
+  const issue = async (key: string): Promise<string> => {
+    const issued = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await world.post(
+          "issue_enrolment_code",
+          { commandId: nextId("issue"), topology: "build", position: positionOf(key) },
+          { ...ADA, now },
+        ),
+      ),
+    );
+    secrets.add(issued.code);
+    return issued.code;
+  };
+  const enrol = async (key: string, home: string = join(root, key.replace("payments/", ""))): Promise<Session> => {
+    const position = positionOf(key);
+    const code = await issue(key);
+    const enrolled = await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } });
+    expect([enrolled.exit, enrolled.stderr]).toEqual([EXIT.ok, ""]);
+    const file = join(home, "sessions", "acme", `${position}.json`);
+    noteTokens(file);
+    return {
+      position,
+      home,
+      file,
+      charterFile: join(home, "sessions", "acme", `${position}.charter.json`),
+      enrolled: enrolled.stdout,
+      as: (argv, given) => cli(home, argv, given),
+    };
+  };
+  return { world, positionOf, issue, enrol };
+}
+
+/** Notes the tokens a state file holds for the search. */
+function noteTokens(file: string): void {
+  const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (typeof value !== "object" || value === null) throw new Error("State is not an object");
+  if ("sessionToken" in value && typeof value.sessionToken === "string") secrets.add(value.sessionToken);
+  if ("mailboxToken" in value && typeof value.mailboxToken === "object" && value.mailboxToken !== null) {
+    if ("text" in value.mailboxToken && typeof value.mailboxToken.text === "string") {
+      secrets.add(value.mailboxToken.text);
+    }
+  }
+}
+
+function jsonOf(file: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (typeof value !== "object" || value === null) throw new Error("Not an object");
+  return Object.fromEntries(Object.entries(value));
+}
+
+const mode = (path: string): number => statSync(path).mode & 0o777;
+
+describe("heartbeat", () => {
+  it("sends one heartbeat with the session token and an empty body, and prints nothing", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const token = jsonOf(lead.file).sessionToken;
+    now += 5 * MINUTE;
+    const before = server.seen.length;
+
+    const ran = await lead.as(["heartbeat"]);
+
+    expect(ran).toEqual({ exit: EXIT.ok, stdout: "", stderr: "", calls: 1 });
+    const [sent] = callsTo("heartbeat", before);
+    expect(sent?.headers.authorization).toBe(`Bearer ${token}`);
+    expect(JSON.parse(sent?.body ?? "")).toEqual({});
+    // The server heard from the session at the heartbeat's time.
+    const [listed] = JSON.parse((await asAda(["positions", "--as-person", "--json"])).stdout).positions;
+    expect(listed).toMatchObject({ id: lead.position, generation: 1, lastHeardAt: START + 5 * MINUTE, present: true });
+  });
+
+  it("ends with the stop code and one line when a later session holds the position", async () => {
+    const { enrol } = await workspace();
+    const first = await enrol("payments/lead");
+    await enrol("payments/lead", join(root, "later"));
+
+    const ran = await first.as(["heartbeat"]);
+    const json = await first.as(["heartbeat", "--json"]);
+
+    expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.stop, "", 1]);
+    expect(ran.stderr).toBe(
+      `politburo: this session must stop (session_replaced): ${REFUSAL_SENTENCES.session_replaced}\n`,
+    );
+    expect([json.exit, json.stderr]).toEqual([EXIT.stop, '{"error":{"code":"session_replaced","stop":true}}\n']);
+  });
+
+  it("is made once, never again, after a fault or a network failure, and ends with the fault code", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    interceptions.push((seen) =>
+      seen.path.endsWith("/heartbeat")
+        ? { kind: "answer", status: 503, body: '{"error":{"code":"fault"}}' }
+        : undefined,
+    );
+
+    const fault = await lead.as(["heartbeat"]);
+
+    expect([fault.exit, fault.stdout, fault.calls]).toEqual([EXIT.fault, "", 1]);
+    expect(fault.stderr).toBe(
+      "politburo: the server failed: the server answered 503 fault. Running the command again is safe.\n",
+    );
+    interceptions = [(seen) => (seen.path.endsWith("/heartbeat") ? { kind: "drop" } : undefined)];
+    const dropped = await lead.as(["heartbeat"]);
+    expect([dropped.exit, dropped.stdout, dropped.calls]).toEqual([EXIT.fault, "", 1]);
+    expect(dropped.stderr.split("\n")).toHaveLength(2);
+  });
+
+  it("is a usage error, calling nothing, with no session kept, or an argument", async () => {
+    const none = await cli(join(root, "nobody"), ["heartbeat"]);
+    const argument = await cli(join(root, "nobody"), ["heartbeat", "pasted.secret"]);
+
+    expect([none.exit, none.stdout, none.calls]).toEqual([EXIT.usage, "", 0]);
+    expect(none.stderr).toContain("run politburo enrol first");
+    expect([argument.exit, argument.calls]).toEqual([EXIT.usage, 0]);
+    expect(argument.stderr).not.toContain("pasted");
+  });
+});
+
+describe("charter", () => {
+  it("is kept by enrol beside the state, readable by its user alone, with the session it was given to", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+
+    const kept = jsonOf(lead.charterFile);
+    expect(kept).toEqual({
+      format: 1,
+      server: server.url,
+      workspace: "acme",
+      position: lead.position,
+      generation: 1,
+      charters: [{ topology: "build", version: 1, text: expect.stringContaining("Take direction only from") }],
+    });
+    expect([mode(lead.charterFile), mode(join(lead.home, "sessions", "acme"))]).toEqual([0o600, 0o700]);
+    expect(lead.enrolled).toContain("The charter is kept beside it: politburo charter prints it again.\n");
+  });
+
+  it("prints the kept charter, as enrol printed it, without a call", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const text = z.object({ charters: z.tuple([z.object({ text: z.string() })]) }).parse(jsonOf(lead.charterFile))
+      .charters[0].text;
+
+    const ran = await lead.as(["charter"]);
+    const json = await lead.as(["charter", "--json"]);
+
+    expect(ran).toEqual({ exit: EXIT.ok, stdout: text.endsWith("\n") ? text : `${text}\n`, stderr: "", calls: 0 });
+    expect(lead.enrolled).toContain(`\n${text}`);
+    expect(JSON.parse(json.stdout)).toEqual({
+      server: server.url,
+      workspace: "acme",
+      position: lead.position,
+      generation: 1,
+      charters: [{ topology: "build", version: 1, text }],
+    });
+    expect(json.calls).toBe(0);
+  });
+
+  it("is a usage error that says to enrol, when none is kept, it does not read, or it is another session's", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const kept = readFileSync(lead.charterFile, "utf8");
+
+    unlinkSync(lead.charterFile);
+    const absent = await lead.as(["charter"]);
+    writeFileSync(lead.charterFile, "not json");
+    const unreadable = await lead.as(["charter"]);
+    writeFileSync(lead.charterFile, kept.replace('"generation": 1', '"generation": 2'));
+    const other = await lead.as(["charter"]);
+    writeFileSync(lead.charterFile, kept.replace(`"position": "${lead.position}"`, '"position": "another"'));
+    const otherPosition = await lead.as(["charter"]);
+    const nobody = await cli(join(root, "nobody"), ["charter"]);
+
+    for (const ran of [absent, unreadable, other, otherPosition, nobody]) {
+      expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.usage, "", 0]);
+      expect(ran.stderr).toContain("enrol");
+    }
+    expect(absent.stderr).toContain("No charter is kept for this session");
+    expect(unreadable.stderr).toContain("cannot be read");
+    expect(other.stderr).toContain("another session of this position");
+    expect(otherPosition.stderr).toContain("another session of this position");
+    // The state alone is still a session: its other commands run.
+    expect((await lead.as(["status"])).exit).toBe(EXIT.ok);
+  });
+
+  it("is kept again by enrol run again with the same code, under the same generation", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    expect((await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } })).exit).toBe(EXIT.ok);
+    const file = join(home, "sessions", "acme", `${positionOf("payments/lead")}.charter.json`);
+    noteTokens(join(home, "sessions", "acme", `${positionOf("payments/lead")}.json`));
+    unlinkSync(file);
+
+    const again = await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } });
+
+    expect(again.exit).toBe(EXIT.ok);
+    expect(jsonOf(file)).toMatchObject({ generation: 1 });
+    expect((await cli(home, ["charter"])).exit).toBe(EXIT.ok);
+  });
+
+  it("keeps nothing when the charters cannot be kept, and says so with the fault code", async () => {
+    const { issue } = await workspace();
+    const blocked = join(root, "blocked");
+    writeFileSync(blocked, "a file where the state folder should be");
+
+    const ran = await cli(blocked, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") } });
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    expect(ran.stderr).toContain("its state could not be kept");
+  });
+});
+
+describe("status", () => {
+  it("says which position's session is kept, with exit 0 and no call", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+
+    const ran = await lead.as(["status"]);
+    const json = await lead.as(["status", "--json"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      stdout: `Enrolled as position ${lead.position} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.\n`,
+      stderr: "",
+      calls: 0,
+    });
+    expect([json.exit, json.calls]).toEqual([EXIT.ok, 0]);
+    expect(JSON.parse(json.stdout)).toEqual({
+      kept: true,
+      server: server.url,
+      workspace: "acme",
+      topology: "build",
+      position: lead.position,
+      key: "payments/lead",
+      team: "payments",
+      role: "lead",
+      generation: 1,
+    });
+  });
+
+  it("ends with 1 when no session is kept for the server and workspace, another server's included", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const other = "https://politburo.example.org";
+
+    const none = await cli(join(root, "nobody"), ["status"]);
+    const otherWorkspace = await lead.as(["status", "--workspace", "elsewhere"]);
+    const otherServer = await lead.as(["status", "--url", other]);
+    const json = await cli(join(root, "nobody"), ["status", "--json"]);
+
+    expect([none.exit, none.stderr, none.calls]).toEqual([EXIT.refused, "", 0]);
+    expect(none.stdout).toBe(
+      `No session is kept here for workspace acme at ${server.url}: run politburo enrol with an enrolment code.\n`,
+    );
+    expect([otherWorkspace.exit, otherWorkspace.stdout]).toEqual([
+      EXIT.refused,
+      `No session is kept here for workspace elsewhere at ${server.url}: run politburo enrol with an enrolment code.\n`,
+    ]);
+    expect([otherServer.exit, otherServer.stdout, otherServer.calls]).toEqual([
+      EXIT.refused,
+      `No session is kept here for workspace acme at ${other}: position ${lead.position} enrolled at ${server.url}.\n`,
+      0,
+    ]);
+    expect([json.exit, JSON.parse(json.stdout)]).toEqual([
+      EXIT.refused,
+      { kept: false, server: server.url, workspace: "acme" },
+    ]);
+  });
+
+  it("is a usage error with no server, with several positions and none named, or with state that does not read", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    const lead = await enrol("payments/lead", home);
+    const worker = await enrol("payments/worker", home);
+
+    const noServer = await cli(home, ["status"], { env: { POLITBURO_URL: "" } });
+    const several = await cli(home, ["status"]);
+    const named = await cli(home, ["status", "--position", worker.position]);
+    const fromEnvironment = await cli(home, ["status"], { env: { POLITBURO_POSITION: lead.position } });
+    writeFileSync(lead.file, "not json");
+    const unreadable = await cli(home, ["status", "--position", lead.position]);
+
+    expect([noServer.exit, noServer.stdout]).toEqual([EXIT.usage, ""]);
+    expect(noServer.stderr).toContain("No server");
+    expect([several.exit, several.stdout]).toEqual([EXIT.usage, ""]);
+    expect(several.stderr).toContain("POLITBURO_POSITION");
+    expect(named.exit).toBe(EXIT.ok);
+    expect(named.stdout).toContain(`position ${worker.position} (payments/worker)`);
+    expect(fromEnvironment.stdout).toContain(`position ${lead.position} (payments/lead)`);
+    expect([unreadable.exit, unreadable.stdout]).toEqual([EXIT.usage, ""]);
+    expect(unreadable.stderr).toContain("cannot be read");
+    expect(server.seen.filter((seen) => !/report_in|apply_topology|issue_enrolment_code/.test(seen.path))).toEqual([]);
+  });
+
+  it("shows the control characters in what it prints from the state", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    writeFileSync(lead.file, JSON.stringify({ ...jsonOf(lead.file), role: "lead\u001b[2J\u009b" }));
+
+    const ran = await lead.as(["status"]);
+    const json = await lead.as(["status", "--json"]);
+
+    expect(ran.stdout).toContain("role lead\\x1b[2J\\u009b in team");
+    expect(json.stdout).toContain('"role":"lead\\u001b[2J\\u009b"');
+  });
+});
+
+describe("positions --as-person", () => {
+  it("lists each position with its binding, presence and when it was last heard from", async () => {
+    const { enrol, positionOf } = await workspace();
+    const lead = await enrol("payments/lead");
+    now += 90_000;
+    const before = server.seen.length;
+
+    const ran = await asAda(["positions", "--as-person"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(
+      [
+        `payments/lead  team payments  role lead  id ${lead.position}  generation 1  present  last heard 90s ago at 2026-12-17T09:00:00.000Z`,
+        `payments/worker  team payments  role worker  id ${positionOf("payments/worker")}  unbound  not present  never heard from`,
+        "",
+      ].join("\n"),
+    );
+    const [call] = callsTo("list_positions", before);
+    expect(call?.headers.authorization).toBe(`Owner ${ADA_TOKEN}`);
+    expect(JSON.parse(call?.body ?? "")).toEqual({ topology: "build", after: 0 });
+  });
+
+  it("prints present as the server gave it, and never a negative age", async () => {
+    const { enrol } = await workspace();
+    await enrol("payments/lead");
+    now += 15 * MINUTE + 1;
+
+    const late = await asAda(["positions", "--as-person"]);
+    // The CLI's clock behind the server's: the contact seems to come from the future.
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                positions: [
+                  {
+                    id: "p-1",
+                    key: "a/b",
+                    team: "a",
+                    role: "b",
+                    generation: 3,
+                    lastHeardAt: now + 5_000,
+                    present: true,
+                  },
+                ],
+                next: 1,
+                more: false,
+              },
+            }),
+          }
+        : undefined,
+    );
+    const ahead = await asAda(["positions", "--as-person"]);
+
+    expect(late.stdout.split("\n")[0]).toContain("generation 1  not present  last heard 15m ago at");
+    expect(ahead.stdout).toBe(
+      `a/b  team a  role b  id p-1  generation 3  present  last heard 0s ago at ${new Date(now + 5_000).toISOString()}\n`,
+    );
+  });
+
+  it("gives the positions as the server gave them with --json", async () => {
+    const { enrol, positionOf } = await workspace();
+    const lead = await enrol("payments/lead");
+
+    const ran = await asAda(["positions", "--as-person", "--json"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(ran.stdout)).toEqual({
+      positions: [
+        {
+          id: lead.position,
+          key: "payments/lead",
+          team: "payments",
+          role: "lead",
+          generation: 1,
+          lastHeardAt: START,
+          present: true,
+        },
+        {
+          id: positionOf("payments/worker"),
+          key: "payments/worker",
+          team: "payments",
+          role: "worker",
+          present: false,
+        },
+      ],
+      next: expect.any(Number),
+      more: false,
+    });
+  });
+
+  // Pages the test answers itself: page n holds one position, and says more follow while n < last.
+  function pagesUntil(last: number): void {
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/list_positions")) return undefined;
+      const after = Number(JSON.parse(seen.body).after);
+      const page = after + 1;
+      return {
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify({
+          result: {
+            positions: [{ id: `p-${page}`, key: `t/r-${page}`, team: "t", role: "r", present: false }],
+            next: page,
+            more: page < last,
+          },
+        }),
+      };
+    });
+  }
+
+  it("pages until no more follow, up to the bound: at the bound it needs no more", async () => {
+    pagesUntil(POSITIONS_PAGES_MAX);
+
+    const ran = await asAda(["positions", "--as-person"]);
+
+    expect([ran.exit, ran.stderr, ran.calls]).toEqual([EXIT.ok, "", POSITIONS_PAGES_MAX]);
+    expect(ran.stdout.trimEnd().split("\n")).toHaveLength(POSITIONS_PAGES_MAX);
+    expect(callsTo("list_positions").map((seen) => JSON.parse(seen.body).after)).toEqual(
+      Array.from({ length: POSITIONS_PAGES_MAX }, (_, index) => index),
+    );
+  });
+
+  it("stops at the bound with positions still following, and says more may follow", async () => {
+    pagesUntil(POSITIONS_PAGES_MAX + 1);
+
+    const ran = await asAda(["positions", "--as-person"]);
+    const json = await asAda(["positions", "--as-person", "--json"]);
+
+    expect([ran.exit, ran.calls]).toEqual([EXIT.ok, POSITIONS_PAGES_MAX]);
+    expect(ran.stdout.trimEnd().split("\n")).toHaveLength(POSITIONS_PAGES_MAX);
+    expect(ran.stderr).toBe(
+      `politburo: more positions may follow: positions stops after ${POSITIONS_PAGES_MAX} pages of the server's.\n`,
+    );
+    expect([json.stderr, JSON.parse(json.stdout).more, JSON.parse(json.stdout).next]).toEqual([
+      "",
+      true,
+      POSITIONS_PAGES_MAX,
+    ]);
+  });
+
+  it("shows the control characters in the server's text", async () => {
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                positions: [{ id: "p-1", key: "a/b\nc", team: "a\u001b[2J", role: "b\u009b", present: false }],
+                next: 1,
+                more: false,
+              },
+            }),
+          }
+        : undefined,
+    );
+
+    const ran = await asAda(["positions", "--as-person"]);
+    const json = await asAda(["positions", "--as-person", "--json"]);
+
+    expect(ran.stdout).toBe(
+      "a/b\\x0ac  team a\\x1b[2J  role b\\u009b  id p-1  unbound  not present  never heard from\n",
+    );
+    expect(json.stdout).toContain('"role":"b\\u009b"');
+  });
+
+  it("is refused, with the code and a sentence, for a person who is not an owner", async () => {
+    await workspace();
+
+    const ran = await cli(join(root, "bea"), ["positions", "--as-person"], {
+      env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN },
+    });
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(ran.stderr).toBe(
+      `politburo: refused: position_list_not_owner\n${REFUSAL_SENTENCES.position_list_not_owner}\n`,
+    );
+  });
+
+  it("is a usage error, calling nothing, without --as-person, without a topology, or with an argument", async () => {
+    const withoutPerson = await asAda(["positions"]);
+    const noTopology = await cli(join(root, "ada"), ["positions", "--as-person"], {
+      env: { POLITBURO_OWNER_TOKEN: ADA_TOKEN, POLITBURO_TOPOLOGY: "" },
+    });
+    const argument = await asAda(["positions", "--as-person", "pasted.secret"]);
+
+    expect([withoutPerson.exit, withoutPerson.stdout]).toEqual([EXIT.usage, ""]);
+    expect(withoutPerson.stderr).toContain("run it with --as-person");
+    expect([noTopology.exit, noTopology.stderr]).toEqual([
+      EXIT.usage,
+      "politburo: No topology: set POLITBURO_TOPOLOGY or pass --topology.\n",
+    ]);
+    expect(argument.exit).toBe(EXIT.usage);
+    expect(argument.stderr).not.toContain("pasted");
+    expect(server.seen).toEqual([]);
+  });
+});
+
+// The search covers every byte every test above wrote to either stream. It
+// first finds ids that are printed, so a search that finds nothing is not a
+// search that could not find anything.
+afterAll(() => {
+  const everything = written.join("");
+  expect(printedIds.size).toBeGreaterThanOrEqual(2);
+  for (const id of printedIds) expect(everything).toContain(id);
+  expect(secrets.size).toBeGreaterThan(5);
+  for (const secret of secrets) {
+    expect(everything).not.toContain(secret);
+    // No part of it either: every run of 16 characters of its secret part,
+    // a token's or a code's authentication code, or an owner token whole.
+    const mac = secret.slice(secret.lastIndexOf(".") + 1);
+    expect(mac.length).toBeGreaterThanOrEqual(32);
+    for (let start = 0; start + 16 <= mac.length; start += 1) {
+      expect(everything).not.toContain(mac.slice(start, start + 16));
+    }
+  }
+});

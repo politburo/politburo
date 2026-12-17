@@ -1,0 +1,86 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { err, ok, type Result } from "@politburo/core";
+import { z } from "zod";
+import { isAbsent, keepFile, type SessionState, workspaceFolder } from "./state.ts";
+
+// The charters a session was given at report-in, kept beside its state so
+// `politburo charter` can print them again, after a restart, without a call.
+// They hold nothing secret: the control plane generates each from the
+// applied topology, and until re-apply (package 13) a binding's charter does
+// not change. The file names the session it was kept for, so a charter is
+// never printed for a later session than the one it was given to.
+
+/** The version of the file's shape. */
+export const CHARTER_FORMAT: 1 = 1;
+
+/** The charters as the file holds them, with the session they were given to. */
+export type KeptCharters = {
+  readonly format: typeof CHARTER_FORMAT;
+  readonly server: string;
+  readonly workspace: string;
+  readonly position: string;
+  readonly generation: number;
+  readonly charters: readonly { readonly topology: string; readonly version: number; readonly text: string }[];
+};
+
+const keptSchema: z.ZodType<KeptCharters> = z.strictObject({
+  format: z.literal(CHARTER_FORMAT),
+  server: z.string().min(1),
+  workspace: z.string().min(1),
+  position: z.string().min(1),
+  generation: z.int().min(1),
+  charters: z.array(z.strictObject({ topology: z.string(), version: z.int(), text: z.string() })).min(1),
+});
+
+/**
+ * The file of one position's charters, beside its state:
+ * `<position>.charter.json`. A position id holds no dot, so `findState`,
+ * which takes a file's name less `.json` as a position, passes over it.
+ */
+export function charterFile(home: string, at: { readonly workspace: string; readonly position: string }): string {
+  return join(workspaceFolder(home, at.workspace), `${at.position}.charter.json`);
+}
+
+/** Writes the charters in place of any the position had, as the state is written. Returns the file's path. */
+export async function writeCharters(home: string, kept: KeptCharters): Promise<string> {
+  // The store never writes what it could not read back.
+  if (!keptSchema.safeParse(kept).success) throw new Error("The charters do not read as kept charters");
+  const file = charterFile(home, kept);
+  await keepFile({ home, workspace: kept.workspace, file, text: `${JSON.stringify(kept, null, 2)}\n` });
+  return file;
+}
+
+/**
+ * Reads the charters kept for the session `state` holds: `charter_absent`
+ * when there is no file, `charter_unreadable` when it does not read, and
+ * `charter_other_session` when it was kept for another server, workspace,
+ * position or generation, such as when the state was written by a later
+ * enrol and the charter was not.
+ */
+export async function readCharters(
+  home: string,
+  state: Pick<SessionState, "server" | "workspace" | "position" | "generation">,
+): Promise<Result<KeptCharters, { readonly code: "charter_absent" | "charter_unreadable" | "charter_other_session" }>> {
+  let text: string;
+  try {
+    text = await readFile(charterFile(home, state), "utf8");
+  } catch (error) {
+    return err({ code: isAbsent(error) ? "charter_absent" : "charter_unreadable" });
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return err({ code: "charter_unreadable" });
+  }
+  const parsed = keptSchema.safeParse(value);
+  if (!parsed.success) return err({ code: "charter_unreadable" });
+  const kept = parsed.data;
+  const same =
+    kept.server === state.server &&
+    kept.workspace === state.workspace &&
+    kept.position === state.position &&
+    kept.generation === state.generation;
+  return same ? ok(kept) : err({ code: "charter_other_session" });
+}

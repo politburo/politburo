@@ -293,7 +293,9 @@ describe("enrol", () => {
     expect(readFileSync(join(home, "sessions", "acme", `${worker}.json`), "utf8")).toBe(workerBefore);
     expect(readFileSync(otherFile, "utf8")).toBe(otherBefore);
     // Written beside and renamed: nothing is left behind.
-    expect(readdirSync(join(home, "sessions", "acme")).sort()).toEqual([`${lead}.json`, `${worker}.json`].sort());
+    expect(readdirSync(join(home, "sessions", "acme")).sort()).toEqual(
+      [`${lead}.json`, `${lead}.charter.json`, `${worker}.json`, `${worker}.charter.json`].sort(),
+    );
   });
 
   it("keeps the state readable by its user alone", async () => {

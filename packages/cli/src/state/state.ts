@@ -121,13 +121,8 @@ export function stateFile(home: string, state: { readonly workspace: string; rea
 }
 
 /**
- * Writes the state in place of any the position had, atomically: a new file
- * beside it, made with mode 600 and synced, is renamed over the old, so a
- * reader finds the old state or the new and never part of one. The folders
- * the state sits in are made with mode 700; the two of them that are the
- * CLI's own (`sessions` and the workspace's) are set to 700 if they exist
- * with another, and a home folder that already exists is left as it is.
- * Returns the file's path.
+ * Writes the state in place of any the position had, atomically and readable
+ * by its user alone, through {@link keepFile}. Returns the file's path.
  */
 export async function writeState(home: string, state: SessionState): Promise<string> {
   const stored: StoredState = {
@@ -137,20 +132,39 @@ export async function writeState(home: string, state: SessionState): Promise<str
   };
   // The store never writes what it could not read back.
   if (!parseState(stored).ok) throw new Error("The session's state does not read as state");
-  const folder = workspaceFolder(home, state.workspace);
+  const file = stateFile(home, state);
+  await keepFile({ home, workspace: state.workspace, file, text: `${JSON.stringify(stored, null, 2)}\n` });
+  return file;
+}
+
+/**
+ * Writes a file of a workspace's session folder in place of any there,
+ * atomically: a new file beside it, made with mode 600 and synced, is renamed
+ * over the old, so a reader finds the old file or the new and never part of
+ * one. The folders it sits in are made with mode 700; the two of them that
+ * are the CLI's own (`sessions` and the workspace's) are set to 700 if they
+ * exist with another, and a home folder that already exists is left as it is.
+ */
+export async function keepFile(given: {
+  readonly home: string;
+  readonly workspace: string;
+  readonly file: string;
+  readonly text: string;
+}): Promise<void> {
+  const { home, workspace, file, text } = given;
+  const folder = workspaceFolder(home, workspace);
   await mkdir(home, { recursive: true, mode: 0o700 });
   for (const own of [join(home, "sessions"), folder]) {
     await mkdir(own, { recursive: true, mode: 0o700 });
     await chmod(own, 0o700);
   }
-  const file = stateFile(home, state);
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temporary, "wx", 0o600);
     try {
       // The mode given to open is narrowed by the umask, never widened; set it whatever the umask.
       await handle.chmod(0o600);
-      await handle.writeFile(`${JSON.stringify(stored, null, 2)}\n`, "utf8");
+      await handle.writeFile(text, "utf8");
       await handle.sync();
     } finally {
       await handle.close();
@@ -160,7 +174,6 @@ export async function writeState(home: string, state: SessionState): Promise<str
     await rm(temporary, { force: true });
     throw error;
   }
-  return file;
 }
 
 /** Reads one position's state. A file that is absent, or does not read as state, is an error, not a crash. */
@@ -229,8 +242,8 @@ async function readStateOf(
   return read;
 }
 
-// Only "no such file" is absence; any other failure to read is a state that cannot be used.
-function isAbsent(error: unknown): boolean {
+/** Whether a file system error is "no such file": any other failure to read is a file that cannot be used. */
+export function isAbsent(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
