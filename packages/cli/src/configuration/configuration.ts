@@ -30,9 +30,10 @@ export const workspaceId: IdConstructor<"WorkspaceId"> = idConstructor("Workspac
 export type Server = { readonly base: string; readonly workspace: WorkspaceId };
 
 /**
- * The server from the flags, else the environment. The base is an `http:`
- * or `https:` URL with no credentials, query or fragment; a trailing slash
- * is dropped, and a path is kept, so a server behind a prefix works.
+ * The server from the flags, else the environment. The base is an `https:`
+ * URL with no credentials, query or fragment, or an `http:` one whose host is
+ * the loopback (see {@link isLoopback}); a trailing slash is dropped, and a
+ * path is kept, so a server behind a prefix works.
  */
 export function serverFrom(given: {
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -48,6 +49,14 @@ export function serverFrom(given: {
   if (base.username !== "" || base.password !== "" || base.search !== "" || base.hash !== "") {
     return usage("The server's URL must hold no user name, password, query or fragment.");
   }
+  // Plain HTTP carries the token in the clear, and a host that redirects it to
+  // HTTPS has been sent the token before the redirect, which the client does not
+  // follow: so it is for a server on this machine alone.
+  if (base.protocol === "http:" && !isLoopback(base.hostname)) {
+    return usage(
+      "The server's URL must be https:, such as https://politburo.example.org; plain http: is for a server on the loopback (localhost, 127.0.0.0/8 or [::1]) only.",
+    );
+  }
   const workspaceText = nonEmpty(given.workspace) ?? nonEmpty(given.env[ENV.workspace]);
   if (workspaceText === undefined) return usage(`No workspace: set ${ENV.workspace} or pass --workspace.`);
   const workspace = workspaceId(workspaceText);
@@ -55,6 +64,14 @@ export function serverFrom(given: {
     return usage("A workspace is 1 to 64 ASCII letters, digits, '_' and '-', starting with a letter or a digit.");
   }
   return ok({ base: base.href.replace(/\/+$/, ""), workspace: workspace.value });
+}
+
+// An address in 127.0.0.0/8 as the URL parser writes it, which turns `127.1` and the like into four decimal parts.
+const LOOPBACK_V4 = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+/** Whether a URL's host, as `URL` gives it, is this machine's loopback: `localhost`, 127.0.0.0/8 or `[::1]`. */
+export function isLoopback(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "[::1]" || LOOPBACK_V4.test(hostname);
 }
 
 /** The folder state is kept in: `POLITBURO_HOME`, else `.politburo` in the user's home folder. */
