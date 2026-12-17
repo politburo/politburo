@@ -138,3 +138,35 @@ describe("fake host over a SQLite file: calls started together in one transactio
     expect(stored).toEqual([]);
   });
 });
+
+// node:sqlite binds a zero-length byte array differently on different Node
+// lines, so what the fake host does with one is pinned here per line, not in
+// the contract. The core refuses an empty message body before storage
+// (`message_body_empty`), so no host need hold one; this keeps the difference
+// visible should anything else ever bind an empty BLOB.
+describe("fake host over a SQLite file: a zero-length byte array", () => {
+  const nodeLine = Number(process.versions.node.split(".")[0]);
+
+  it.each([
+    ["a new empty array", () => new Uint8Array(0)],
+    ["the UTF-8 of an empty text", () => new TextEncoder().encode("")],
+  ])("binds %s as Node's line allows, in a BLOB NOT NULL column", async (_name, bytes) => {
+    const storage = open();
+    await storage.transaction((tx) => tx.exec("CREATE TABLE note (body BLOB NOT NULL)", []));
+
+    const insert = storage.transaction((tx) => tx.exec("INSERT INTO note (body) VALUES (?)", [bytes()]));
+
+    if (nodeLine < 26) {
+      // Node 22 binds the array's missing data pointer as NULL.
+      await expect(insert).rejects.toThrow(/NOT NULL constraint failed/);
+      expect(await storage.transaction((tx) => tx.query("SELECT body FROM note", []))).toEqual([]);
+    } else {
+      await insert;
+      expect(
+        await storage.transaction((tx) =>
+          tx.query("SELECT typeof(body) AS kind, length(body) AS size, body FROM note", []),
+        ),
+      ).toEqual([{ kind: "blob", size: 0, body: new Uint8Array(0) }]);
+    }
+  });
+});

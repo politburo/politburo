@@ -100,4 +100,19 @@ describe("Durable Object storage: what only this host does", () => {
 
     expect(row?.body).toEqual(new Uint8Array([0x02, 0x03]));
   });
+
+  // Pinned because Node's own SQLite binding differs by line (see the fake
+  // host's tests): the core refuses an empty message body before storage, so
+  // no host need hold one, but what each does is known.
+  it("binds a zero-length byte array as an empty BLOB, which a NOT NULL column takes and reads back", async () => {
+    const storage = freshObject();
+
+    const rows = await storage.transaction(async (tx) => {
+      await tx.exec("CREATE TABLE note (body BLOB NOT NULL)", []);
+      await tx.exec("INSERT INTO note (body) VALUES (?)", [new Uint8Array(0)]);
+      return tx.query("SELECT typeof(body) AS kind, length(body) AS size, body FROM note", []);
+    });
+
+    expect(rows).toEqual([{ kind: "blob", size: 0, body: new Uint8Array(0) }]);
+  });
 });
