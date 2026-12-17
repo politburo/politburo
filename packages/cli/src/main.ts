@@ -25,13 +25,15 @@ switch (launch.kind) {
       typeof manifest === "object" && manifest !== null && "version" in manifest && typeof manifest.version === "string"
         ? manifest.version
         : "unknown";
-    // A command that keeps running until stopped, `listen`, ends on a signal by
-    // itself, so it can keep its cursor first; every other command is ended by
-    // the signal as usual.
+    // A command that keeps running until stopped, `listen`, ends on an
+    // interrupt or a termination by itself, so it can keep its cursor first;
+    // every other command is ended by the signal as usual. Only the first is
+    // caught, so a second ends it at once if ending cleanly hangs. A hang-up is
+    // left alone: catching it would undo `nohup`, which ignores it.
     const interrupt = new AbortController();
     if (endsOnSignal(process.argv[2])) {
-      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-        process.on(signal, () => interrupt.abort());
+      for (const signal of ["SIGINT", "SIGTERM"] as const) {
+        process.once(signal, () => interrupt.abort());
       }
     }
     process.exitCode = await run(

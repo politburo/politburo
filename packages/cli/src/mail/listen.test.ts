@@ -396,6 +396,7 @@ describe("listen", () => {
         [["--wait", "1e4"], {}],
         [["--wait=-1000"], {}],
         [["--wait", "1000.5"], {}],
+        [["--wait", ""], {}],
         [[], { POLITBURO_LISTEN_WAIT: "soon" }],
       ] as const) {
         const heard = await worker.as(["listen", ...argv], { env });
@@ -457,6 +458,30 @@ describe("listen", () => {
       expect(callsTo("issue_mailbox_token")).toHaveLength(1);
       expect(callsTo("receive")).toHaveLength(2);
       expect(stateIn(worker.file).mailboxToken.validUntil).toBe(serverClock + HOUR);
+      expect(lines(heard.stdout)).toHaveLength(1);
+    });
+
+    it("is renewed again when the server refuses it after a failure, since a token may run out during one", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      clock = stateIn(worker.file).mailboxToken.validUntil;
+      serverClock = clock;
+      let receives = 0;
+      interceptions.push((seen) => {
+        if (!seen.path.endsWith("/receive")) return undefined;
+        receives += 1;
+        if (receives === 1) return { kind: "drop" };
+        if (receives === 2) {
+          return { kind: "answer", status: 401, body: JSON.stringify({ error: { code: "mailbox_token_invalid" } }) };
+        }
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect([heard.exit, heard.waits]).toEqual([EXIT.ok, [1_000]]);
+      expect(callsTo("issue_mailbox_token")).toHaveLength(2);
+      expect(callsTo("receive")).toHaveLength(3);
       expect(lines(heard.stdout)).toHaveLength(1);
     });
 

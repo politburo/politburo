@@ -68,7 +68,14 @@ export async function listen(io: Io, args: readonly string[]): Promise<ExitCode>
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const values = options.value;
-  const wait = waitFrom(values.wait ?? io.env[ENV.listenWait]);
+  // An empty variable is as good as none; an empty flag is a value given wrongly.
+  const environment = io.env[ENV.listenWait];
+  const wait =
+    values.wait !== undefined
+      ? waitFrom(values.wait)
+      : environment === undefined || environment === ""
+        ? ok(LISTEN_WAIT_DEFAULT)
+        : waitFrom(environment);
   if (!wait.ok) return failUsage(io, { json, message: wait.error.message });
   const session = await openSession(io, values);
   if (!session.ok) return failUsage(io, { json, message: session.error.message });
@@ -76,8 +83,7 @@ export async function listen(io: Io, args: readonly string[]): Promise<ExitCode>
 }
 
 // The wait from a flag or the environment: whole milliseconds within the bounds.
-function waitFrom(given: string | undefined): Result<number, UsageError> {
-  if (given === undefined || given === "") return ok(LISTEN_WAIT_DEFAULT);
+function waitFrom(given: string): Result<number, UsageError> {
   const milliseconds = /^[0-9]{1,7}$/.test(given) ? Number(given) : Number.NaN;
   if (!(milliseconds >= LISTEN_WAIT_MIN && milliseconds <= LISTEN_WAIT_MAX)) {
     return usage(
@@ -102,8 +108,10 @@ class Listener {
   readonly #once: boolean;
   #state: SessionState;
   #failures = 0;
-  // Whether the mailbox token in use was issued since the last receive answered,
-  // so a refusal of it is not met by asking for yet another.
+  // Whether the mailbox token in use was issued after the last receive was
+  // made, so a refusal of it is not met by asking for yet another. Any receive
+  // made, whatever its ending, makes it not fresh: a token issued before a long
+  // failure may have run out by the time the server answers.
   #fresh = false;
   // Whether the server refused the mailbox token, whatever the clock says of it.
   #refused = false;
@@ -176,14 +184,15 @@ class Listener {
       timeout: this.#wait + CALL_TIMEOUT_DEFAULT,
       signal: this.#io.interrupt,
     });
+    const fresh = this.#fresh;
+    this.#fresh = false;
     if (result.kind !== "ok") {
-      if (result.kind === "refused" && result.code === "mailbox_token_invalid" && !this.#fresh) {
+      if (result.kind === "refused" && result.code === "mailbox_token_invalid" && !fresh) {
         this.#refused = true;
         return AGAIN;
       }
       return this.#failed(result);
     }
-    this.#fresh = false;
     const { notices, next } = result.value;
     for (const notice of notices) {
       this.#print(notice);
