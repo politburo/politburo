@@ -2,6 +2,7 @@ import { unreachable } from "@politburo/core";
 import type { CallResult } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
+import { refusalSentence } from "../refusal/refusal.ts";
 
 // How a command ends when it did not do its work: a line on standard error
 // for a person, or one JSON object there with `--json`, and the exit code
@@ -20,26 +21,19 @@ export function failUsage(io: Io, given: { readonly json: boolean; readonly mess
 }
 
 /**
- * Writes how a call failed and gives its exit code. `hints` adds a line for
- * a person after a refusal whose code it names.
+ * Writes how a call failed and gives its exit code. A refusal or a stop is
+ * written as its code, then, for a person, the sentence the table of
+ * refusals has for it, or the code alone for one it lacks.
  */
-export function failCall(
-  io: Io,
-  given: {
-    readonly json: boolean;
-    readonly failure: CallFailure;
-    readonly hints?: Readonly<Record<string, string>>;
-  },
-): ExitCode {
-  const { json, failure, hints = {} } = given;
+export function failCall(io: Io, given: { readonly json: boolean; readonly failure: CallFailure }): ExitCode {
+  const { json, failure } = given;
   switch (failure.kind) {
     case "refused": {
-      const hint = Object.hasOwn(hints, failure.code) ? hints[failure.code] : undefined;
       const fields = Object.keys(failure.fields).length === 0 ? "" : ` ${JSON.stringify(failure.fields)}`;
       io.stderr(
         json
           ? `${JSON.stringify({ error: { ...failure.fields, code: failure.code } })}\n`
-          : `politburo: refused: ${failure.code}${fields}\n${hint === undefined ? "" : `${hint}\n`}`,
+          : `politburo: refused: ${failure.code}${fields}\n${sentenceLine(failure.code)}`,
       );
       return EXIT.refused;
     }
@@ -47,7 +41,7 @@ export function failCall(
       io.stderr(
         json
           ? `${JSON.stringify({ error: { code: failure.code, stop: true } })}\n`
-          : `politburo: this session must stop (${failure.code}): a later session holds its position.\n`,
+          : `politburo: this session must stop (${failure.code}): a later session holds its position.\n${sentenceLine(failure.code)}`,
       );
       return EXIT.stop;
     case "fault":
@@ -61,4 +55,9 @@ export function failCall(
     default:
       return unreachable(failure);
   }
+}
+
+function sentenceLine(code: string): string {
+  const sentence = refusalSentence(code);
+  return sentence === undefined ? "" : `${sentence}\n`;
 }

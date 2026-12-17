@@ -1,7 +1,6 @@
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Secret } from "@politburo/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   findState,
@@ -36,11 +35,9 @@ const STORED: StoredState = {
 
 /** State as a command holds it, its tokens wrapped. */
 function held(stored: StoredState): SessionState {
-  return {
-    ...stored,
-    sessionToken: new Secret(stored.sessionToken),
-    mailboxToken: { text: new Secret(stored.mailboxToken.text), validUntil: stored.mailboxToken.validUntil },
-  };
+  const state = parseState(stored);
+  if (!state.ok) throw new Error("Not state");
+  return state.value;
 }
 
 const STATE: SessionState = held(STORED);
@@ -105,7 +102,7 @@ describe("writing state", () => {
   it("replaces the position's state whole and leaves no file beside it", async () => {
     const home = join(root, "home");
     await writeState(home, STATE);
-    await writeState(home, { ...STATE, position: "worker-1", key: "payments/worker" });
+    await writeState(home, held({ ...STORED, position: "worker-1", key: "payments/worker" }));
 
     const file = await writeState(home, held({ ...STORED, generation: 2, sessionToken: "lead-1.2.mac" }));
 
@@ -114,8 +111,8 @@ describe("writing state", () => {
   });
 
   it("throws rather than write what it could not read back", async () => {
-    await expect(writeState(join(root, "home"), { ...STATE, position: "../escape" })).rejects.toThrow();
-    expect(() => statSync(join(root, "home", "sessions", "escape.json"))).toThrow();
+    await expect(writeState(join(root, "home"), { ...STATE, generation: 0 })).rejects.toThrow();
+    expect(() => statSync(join(root, "home", "sessions"))).toThrow();
   });
 });
 
@@ -164,7 +161,7 @@ describe("finding the state a command acts as", () => {
   it("uses the only state in the workspace without asking", async () => {
     const home = join(root, "home");
     await writeState(home, STATE);
-    await writeState(home, { ...STATE, workspace: "other", position: "other-1" });
+    await writeState(home, held({ ...STORED, workspace: "other", position: "other-1" }));
 
     expect(revealed(await findState({ home, workspace: "acme", position: undefined }))).toEqual({
       ok: true,

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { text } from "node:stream/consumers";
+import { buffer } from "node:stream/consumers";
 import { setTimeout } from "node:timers/promises";
 import { unreachable } from "@politburo/core";
 import { EXIT } from "./exit-code/exit-code.ts";
@@ -28,12 +29,14 @@ switch (launch.kind) {
       {
         argv: process.argv.slice(2),
         env: process.env,
-        stdin: () => text(process.stdin),
+        stdin: async () => new Uint8Array(await buffer(process.stdin)),
         stdinIsTerminal: process.stdin.isTTY === true,
         stdout: (written) => process.stdout.write(written),
+        stdoutIsTerminal: process.stdout.isTTY === true,
         stderr: (written) => process.stderr.write(written),
         home: homedir(),
         sleep: (milliseconds) => setTimeout(milliseconds),
+        newCommandId: () => randomUUID(),
       },
       version,
     );

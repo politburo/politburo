@@ -1,9 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { err, ok, positionId, type Result, Secret, topologyName } from "@politburo/core";
+import {
+  err,
+  type Id,
+  type IdConstructor,
+  ok,
+  type PositionId,
+  positionId,
+  type Result,
+  Secret,
+  type TopologyName,
+  topologyName,
+} from "@politburo/core";
 import { z } from "zod";
-import { workspaceId } from "../configuration/configuration.ts";
+import { type WorkspaceId, workspaceId } from "../configuration/configuration.ts";
 
 // A session's state: what it learnt at report-in and needs for every later
 // command. One file per workspace and position, readable by its user alone,
@@ -13,8 +24,8 @@ import { workspaceId } from "../configuration/configuration.ts";
 /** The version of the file's shape, so a later CLI can read an older file or refuse it plainly. */
 export const STATE_FORMAT: 1 = 1;
 
-/** What one position's session keeps between commands, its tokens wrapped. */
-export type SessionState = {
+/** The state as the file holds it, and as a value made from report-in's answer gives it: ids and tokens as text. */
+export type StoredState = {
   readonly format: typeof STATE_FORMAT;
   /** The base URL the session reported in at. */
   readonly server: string;
@@ -25,20 +36,32 @@ export type SessionState = {
   readonly team: string;
   readonly role: string;
   readonly generation: number;
-  readonly sessionToken: Secret<string>;
-  readonly mailboxToken: { readonly text: Secret<string>; readonly validUntil: number };
+  readonly sessionToken: string;
+  readonly mailboxToken: { readonly text: string; readonly validUntil: number };
   /** Where the next receive starts. */
   readonly cursor: number;
 };
 
-/** The state as the file holds it, and as a value made from report-in's answer gives it: the tokens as text. */
-export type StoredState = Omit<SessionState, "sessionToken" | "mailboxToken"> & {
-  readonly sessionToken: string;
-  readonly mailboxToken: { readonly text: string; readonly validUntil: number };
+/** What one position's session keeps between commands, its ids branded and its tokens wrapped. */
+export type SessionState = Omit<
+  StoredState,
+  "workspace" | "topology" | "position" | "sessionToken" | "mailboxToken"
+> & {
+  readonly workspace: WorkspaceId;
+  readonly topology: TopologyName;
+  readonly position: PositionId;
+  readonly sessionToken: Secret<string>;
+  readonly mailboxToken: { readonly text: Secret<string>; readonly validUntil: number };
 };
 
-function id(make: (text: string) => { readonly ok: boolean }): z.ZodString {
-  return z.string().refine((text) => make(text).ok, { message: "not an id" });
+// An id read by its constructor, so the state holds the branded type the core's own code takes.
+function id<Kind extends string>(make: IdConstructor<Kind>): z.ZodType<Id<Kind>, string> {
+  return z.string().transform((input, context) => {
+    const made = make(input);
+    if (made.ok) return made.value;
+    context.issues.push({ code: "custom", input, message: made.error.code });
+    return z.NEVER;
+  });
 }
 
 const secretText = z
@@ -73,6 +96,18 @@ export type StateError =
 export function parseState(value: unknown): Result<SessionState, { readonly code: "state_invalid" }> {
   const parsed = stateSchema.safeParse(value);
   return parsed.success ? ok(parsed.data) : err({ code: "state_invalid" });
+}
+
+/** State made from what report-in answered, its tokens already wrapped, read as state is. */
+export function sessionStateFrom(
+  given: Omit<StoredState, "sessionToken" | "mailboxToken"> & Pick<SessionState, "sessionToken" | "mailboxToken">,
+): Result<SessionState, { readonly code: "state_invalid" }> {
+  const { sessionToken, mailboxToken, ...rest } = given;
+  return parseState({
+    ...rest,
+    sessionToken: sessionToken.reveal(),
+    mailboxToken: { text: mailboxToken.text.reveal(), validUntil: mailboxToken.validUntil },
+  } satisfies StoredState);
 }
 
 /** The folder of one workspace's states. */
@@ -197,4 +232,40 @@ async function readStateOf(
 // Only "no such file" is absence; any other failure to read is a state that cannot be used.
 function isAbsent(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+/**
+ * How keeping a new cursor ended: kept; not kept because the file now holds
+ * another session of the position (a later enrol replaced it); or not kept
+ * because the file could not be read or written, `reason` naming the error's
+ * code.
+ */
+export type CursorKept =
+  | { readonly kind: "kept" }
+  | { readonly kind: "replaced" }
+  | { readonly kind: "not_kept"; readonly reason: string };
+
+/**
+ * Keeps `cursor` in the position's state, if the file still holds the
+ * session `state` was read as: the same server and generation. The file is
+ * read again first, since an enrol may have replaced it while the command
+ * ran, and writing the state read earlier would put a replaced session's
+ * tokens over the current one's. A file gone or unreadable is not written
+ * again: the session's state is whatever removed it.
+ */
+export async function keepCursor(home: string, state: SessionState, cursor: number): Promise<CursorKept> {
+  const kept = await findState({ home, workspace: state.workspace, position: state.position });
+  if (!kept.ok) return { kind: "not_kept", reason: kept.error.code };
+  if (kept.value.server !== state.server || kept.value.generation !== state.generation) return { kind: "replaced" };
+  try {
+    await writeState(home, { ...kept.value, cursor });
+  } catch (error) {
+    return { kind: "not_kept", reason: errorCode(error) };
+  }
+  return { kind: "kept" };
+}
+
+/** A file system error's code, such as `EACCES`, never its message, which holds the path. */
+export function errorCode(error: unknown): string {
+  return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "an error";
 }

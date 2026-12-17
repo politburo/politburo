@@ -7,14 +7,35 @@ export type Io = {
   /** The arguments after the program's own: the command and its options. */
   readonly argv: readonly string[];
   readonly env: Readonly<Record<string, string | undefined>>;
-  /** Reads standard input to its end. Called only when a command needs it. */
-  readonly stdin: () => Promise<string>;
+  /** Reads standard input to its end, as bytes, so a message body is not changed on the way. Called only when a command needs it. */
+  readonly stdin: () => Promise<Uint8Array>;
   /** Whether standard input is a terminal, which a person would have to end by hand. */
   readonly stdinIsTerminal: boolean;
   readonly stdout: (text: string) => void;
+  /** Whether standard output is a terminal, which reads control characters in text as commands to itself. */
+  readonly stdoutIsTerminal: boolean;
   readonly stderr: (text: string) => void;
   /** The user's home folder, under which the state folder sits unless `POLITBURO_HOME` moves it. */
   readonly home: string;
   /** Waits between attempts of one call; a test passes one that does not wait. */
   readonly sleep: (milliseconds: number) => Promise<void>;
+  /**
+   * Makes a command id for one changing call: a random UUID from the entry
+   * point, so two invocations never share one. A command makes it once and
+   * keeps it across that invocation's retries.
+   */
+  readonly newCommandId: () => string;
 };
+
+/**
+ * Reads bytes as UTF-8 text exactly: a byte order mark is kept, and bytes
+ * that are not UTF-8 give `undefined` rather than U+FFFD in their place.
+ */
+export function utf8Text(bytes: Uint8Array): string | undefined {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch (error) {
+    if (error instanceof TypeError) return undefined;
+    throw error;
+  }
+}
