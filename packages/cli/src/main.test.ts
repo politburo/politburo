@@ -102,7 +102,8 @@ describe("the entry point", () => {
     expect([enrolled.exit, enrolled.stderr]).toEqual([EXIT.ok, ""]);
     expect(enrolled.stdout).toMatch(/^Enrolled as position /);
     expect(enrolled.stdout).not.toContain(code);
-  });
+    // Two processes, each starting Node and stripping the types: seconds under a full run's load.
+  }, 30_000);
 
   it("sends, lists, reads and acks mail from the checkout with no build step", async () => {
     const server = await serve();

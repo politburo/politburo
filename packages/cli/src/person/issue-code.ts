@@ -87,9 +87,7 @@ export async function issueCode(io: Io, args: readonly string[]): Promise<ExitCo
     return EXIT.fault;
   }
   if (!json) {
-    io.stderr(
-      `The code for position ${position.value} expires at ${when(code.expiresAt)}. It is used once.\n`,
-    );
+    io.stderr(`The code for position ${position.value} expires at ${when(code.expiresAt)}. It is used once.\n`);
   }
   return EXIT.ok;
 }

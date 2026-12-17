@@ -10,7 +10,7 @@ import {
   type TopologyName,
   topologyName,
 } from "@politburo/core";
-import { isAlias, isNode, parseDocument, visit } from "yaml";
+import type { Document } from "yaml";
 import { parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
@@ -121,6 +121,8 @@ async function documentFrom(
   }
   const text = utf8Text(bytes.bytes);
   if (text === undefined) return usage("The topology file is not UTF-8 text.");
+  // Loaded here, not at the top, so every other command starts without it.
+  const { isAlias, isNode, parseDocument, visit } = await import("yaml");
   // YAML 1.2 reads JSON as well, so one reader serves both. A warning, such
   // as a tag the reader does not know, is refused like an error: what the
   // file meant is then unclear, and the reader would print it otherwise.
@@ -133,7 +135,8 @@ async function documentFrom(
   }
   // An alias with no anchor before it reads as no error, and fails only as
   // the value is built, with the same kind of error as the alias bound.
-  if (hasUnresolvedAlias(parsed)) return usage("The topology file uses an alias with no anchor before it.");
+  if (hasUnresolvedAlias(parsed, { isAlias, isNode, visit }))
+    return usage("The topology file uses an alias with no anchor before it.");
   let value: unknown;
   try {
     value = parsed.toJS({ maxAliasCount: YAML_ALIAS_APPEARANCES_MAX });
@@ -159,7 +162,11 @@ async function documentFrom(
   return ok({ json: plain.value, topology: named });
 }
 
-function hasUnresolvedAlias(document: Parameters<typeof visit>[0]): boolean {
+function hasUnresolvedAlias(
+  document: Document,
+  reader: Pick<typeof import("yaml"), "isAlias" | "isNode" | "visit">,
+): boolean {
+  const { isAlias, isNode, visit } = reader;
   const anchors = new Set<string>();
   let unresolved = false;
   // Nodes are visited in the document's order, a collection before what it holds.
