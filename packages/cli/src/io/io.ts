@@ -17,8 +17,20 @@ export type Io = {
   readonly stderr: (text: string) => void;
   /** The user's home folder, under which the state folder sits unless `POLITBURO_HOME` moves it. */
   readonly home: string;
-  /** Waits between attempts of one call; a test passes one that does not wait. */
+  /**
+   * Waits between attempts of one call, and between `listen`'s receives after
+   * a failure; it ends early on an interrupt. A test passes one that does not
+   * wait.
+   */
   readonly sleep: (milliseconds: number) => Promise<void>;
+  /** The time, in milliseconds since the epoch, for `listen` to tell a held answer from an instant one and a mailbox token's end. */
+  readonly now: () => number;
+  /**
+   * Aborts when the process is asked to stop (an interrupt or a termination
+   * signal), so `listen` ends cleanly, with its cursor kept, instead of being
+   * killed in the middle of a write.
+   */
+  readonly interrupt: AbortSignal;
   /**
    * Makes a command id for one changing call: a random UUID from the entry
    * point, so two invocations never share one. A command makes it once and

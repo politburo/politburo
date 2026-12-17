@@ -128,6 +128,8 @@ async function cli(
       waits.push(milliseconds);
       return Promise.resolve();
     },
+    now: () => 10_000,
+    interrupt: new AbortController().signal,
     newCommandId: () => {
       throw new Error("enrol sends the fixed command id");
     },

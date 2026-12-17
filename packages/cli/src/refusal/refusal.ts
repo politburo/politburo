@@ -8,7 +8,14 @@ import type { BoundaryRefusal, OperationName, Operations } from "@politburo/core
 // one from a newer server, is printed alone.
 
 /** The routes a session's commands call. A person's commands add theirs when they come. */
-type SessionOperation = "report_in" | "send" | "receive" | "fetch" | "ack_receipt" | "ack_processing";
+type SessionOperation =
+  | "report_in"
+  | "send"
+  | "receive"
+  | "fetch"
+  | "ack_receipt"
+  | "ack_processing"
+  | "issue_mailbox_token";
 
 /** Every refusal one of the named routes can give, its caller rule's and the route's own included. */
 type RefusalOf<Name extends OperationName> = {

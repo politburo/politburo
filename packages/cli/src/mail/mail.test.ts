@@ -106,6 +106,8 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
       waits.push(milliseconds);
       return Promise.resolve();
     },
+    now: () => 10_000,
+    interrupt: new AbortController().signal,
     newCommandId: () => {
       const id = nextId("command");
       made.push(id);
@@ -983,7 +985,7 @@ describe("a session's commands", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
     expect(ran.stderr).toBe(
-      `politburo: this session must stop (session_replaced).\n${REFUSAL_SENTENCES.session_replaced}\n`,
+      `politburo: this session must stop (session_replaced): ${REFUSAL_SENTENCES.session_replaced}\n`,
     );
   });
 
@@ -1032,7 +1034,7 @@ describe("refusals", () => {
       if (answer.stop === true) {
         expect([ran.exit, ran.stderr]).toEqual([
           EXIT.stop,
-          `politburo: this session must stop (${code}).\n${sentence}\n`,
+          `politburo: this session must stop (${code}): ${sentence}\n`,
         ]);
       } else {
         expect([ran.exit, ran.stderr]).toEqual([EXIT.refused, `politburo: refused: ${code}\n${sentence}\n`]);

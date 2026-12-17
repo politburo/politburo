@@ -1,0 +1,662 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
+import {
+  type Interception,
+  type LoopbackServer,
+  loopbackServer,
+  type SeenRequest,
+} from "@politburo/core/test-support/http-server";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EXIT } from "../exit-code/exit-code.ts";
+import type { Io } from "../io/io.ts";
+import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
+import { run } from "../run/run.ts";
+import { BACKOFF_MAX, HELD_MIN, LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN } from "./listen.ts";
+
+// `politburo listen` runs in-process against the core over real HTTP on the
+// loopback, with the fake host behind it. The server holds a waiting receive
+// as the fake host does, until a notice or a short limit, and serves other
+// requests between the asks, so mail sent over HTTP while `listen` waits
+// ends its hold. Time for `listen` comes from a clock the test moves, and its
+// waits are recorded, not waited.
+
+const ADA = { person: "ada-credential" } as const;
+const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+/** The time the server's calls are served at, before a test moves it, and the time of the token report-in gave. */
+const START = 10_000;
+/** How long the server holds a waiting receive at most, in real time, when a test lets it hold. */
+const HOLD_LIMIT = 2_000;
+/** The lifetime of a mailbox token, as the core issues it. */
+const HOUR = 3_600_000;
+
+const written: string[] = [];
+const secrets = new Set<string>();
+const printedIds = new Set<string>();
+
+let server: LoopbackServer;
+let root: string;
+let interceptions: ((seen: SeenRequest, count: number) => Interception | undefined)[];
+/** The clock `listen` reads. */
+let clock: number;
+/** The clock the server serves at. */
+let serverClock: number;
+/** Whether a waiting receive is held, up to {@link HOLD_LIMIT}, or answered at once. */
+let holding: boolean;
+
+beforeEach(async () => {
+  interceptions = [];
+  clock = START;
+  serverClock = START;
+  holding = false;
+  server = await loopbackServer({
+    intercept: (seen, count) => interceptions.map((intercept) => intercept(seen, count)).find(Boolean),
+    hold: { limit: (longest) => (holding ? setTimeout(Math.min(longest, HOLD_LIMIT)) : Promise.resolve()) },
+    now: () => serverClock,
+  });
+  root = mkdtempSync(join(tmpdir(), "politburo-listen-"));
+});
+afterEach(async () => {
+  await server.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+let ids = 0;
+const nextId = (prefix: string): string => {
+  ids += 1;
+  return `${prefix}-${ids}`;
+};
+
+type Ran = {
+  readonly exit: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly waits: readonly number[];
+};
+
+type Given = {
+  readonly env?: Readonly<Record<string, string>>;
+  /** The interrupt; one that never aborts when absent. */
+  readonly interrupt?: AbortController;
+  /** Called at each wait, after it is recorded, with the waits so far. */
+  readonly onSleep?: (waits: readonly number[]) => void;
+  /** Called after each write to standard output. */
+  readonly onStdout?: (stdout: string) => void;
+};
+
+async function cli(home: string, argv: readonly string[], given: Given = {}): Promise<Ran> {
+  let stdout = "";
+  let stderr = "";
+  const waits: number[] = [];
+  const io: Io = {
+    argv,
+    env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: home, ...given.env },
+    stdinIsTerminal: false,
+    stdin: () => Promise.resolve(new Uint8Array()),
+    stdout: (text) => {
+      stdout += text;
+      written.push(text);
+      given.onStdout?.(stdout);
+    },
+    stdoutIsTerminal: false,
+    stderr: (text) => {
+      stderr += text;
+      written.push(text);
+    },
+    home: join(root, "user-home"),
+    sleep: (milliseconds) => {
+      waits.push(milliseconds);
+      given.onSleep?.(waits);
+      return Promise.resolve();
+    },
+    now: () => clock,
+    interrupt: (given.interrupt ?? new AbortController()).signal,
+    newCommandId: () => nextId("command"),
+  };
+  const exit = await run(io, "0.0.0-test");
+  return { exit, stdout, stderr, waits };
+}
+
+function resultOf(answer: { readonly status: number; readonly body: unknown }): unknown {
+  const body = answer.body;
+  if (answer.status !== 200 || typeof body !== "object" || body === null || !("result" in body)) {
+    throw new Error(`Expected a result, got ${answer.status} ${JSON.stringify(body)}`);
+  }
+  return body.result;
+}
+
+type Stored = {
+  readonly sessionToken: string;
+  readonly mailboxToken: { readonly text: string; readonly validUntil: number };
+  readonly cursor: number;
+  readonly generation: number;
+};
+
+/** The state in a file, its tokens noted for the search. */
+function stateIn(file: string): Stored {
+  const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("sessionToken" in value) ||
+    typeof value.sessionToken !== "string" ||
+    !("cursor" in value) ||
+    typeof value.cursor !== "number" ||
+    !("generation" in value) ||
+    typeof value.generation !== "number" ||
+    !("mailboxToken" in value) ||
+    typeof value.mailboxToken !== "object" ||
+    value.mailboxToken === null ||
+    !("text" in value.mailboxToken) ||
+    typeof value.mailboxToken.text !== "string" ||
+    !("validUntil" in value.mailboxToken) ||
+    typeof value.mailboxToken.validUntil !== "number"
+  ) {
+    throw new Error("Not state");
+  }
+  secrets.add(value.sessionToken);
+  secrets.add(value.mailboxToken.text);
+  return {
+    sessionToken: value.sessionToken,
+    mailboxToken: { text: value.mailboxToken.text, validUntil: value.mailboxToken.validUntil },
+    cursor: value.cursor,
+    generation: value.generation,
+  };
+}
+
+type Session = {
+  readonly position: string;
+  readonly home: string;
+  readonly file: string;
+  readonly as: (argv: readonly string[], given?: Given) => Promise<Ran>;
+};
+
+/** The team applied by Ada, with the lead and the worker enrolled by `politburo enrol`, each into a state folder of its own. */
+async function team(): Promise<{ readonly lead: Session; readonly worker: Session; readonly enrol: typeof enrol }> {
+  const world = server.world("acme");
+  world.host.identity.signIn(ADA.person, "ada");
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: nextId("apply"), topology: "build", baseVersion: 0, document: TEAM },
+        ADA,
+      ),
+    ),
+  );
+  async function enrol(key: string, name: string): Promise<Session> {
+    const position = applied.positions.find((each) => each.key === key)?.id ?? "";
+    const issued = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await world.post("issue_enrolment_code", { commandId: nextId("issue"), topology: "build", position }, ADA),
+      ),
+    );
+    secrets.add(issued.code);
+    const home = join(root, name);
+    const enrolled = await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: issued.code } });
+    expect(enrolled.exit).toBe(EXIT.ok);
+    const file = join(home, "sessions", "acme", `${position}.json`);
+    stateIn(file);
+    printedIds.add(position);
+    return { position, home, file, as: (argv, given) => cli(home, argv, given) };
+  }
+  return { lead: await enrol("payments/lead", "lead"), worker: await enrol("payments/worker", "worker"), enrol };
+}
+
+/** Sends a direct from `from` to `to` with `politburo send`, and gives the message id. */
+async function send(from: Session, to: Session, body = "Ship the release notes."): Promise<string> {
+  const ran = await from.as(["send", "--to", to.position, "--body", body]);
+  expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+  const message = ran.stdout.trimEnd();
+  printedIds.add(message);
+  return message;
+}
+
+/** The notice lines printed, each as its three parts. */
+function lines(
+  stdout: string,
+): readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[] {
+  return stdout
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const [delivery = "", message = "", cursor = ""] = line.split(" ");
+      printedIds.add(delivery);
+      return { delivery, message, cursor: Number(cursor) };
+    });
+}
+
+function callsTo(operation: string, from = 0): readonly SeenRequest[] {
+  return server.seen.slice(from).filter((seen) => seen.path === `/w/acme/v1/${operation}`);
+}
+
+function bodyOf(seen: SeenRequest | undefined): Record<string, unknown> {
+  const value: unknown = JSON.parse(seen?.body ?? "null");
+  if (typeof value !== "object" || value === null) throw new Error("Not an object");
+  return Object.fromEntries(Object.entries(value));
+}
+
+const answering =
+  (operation: string, status: number, error: object, times = 1) =>
+  (seen: SeenRequest): Interception | undefined => {
+    if (!seen.path.endsWith(`/${operation}`) || times === 0) return undefined;
+    times -= 1;
+    return { kind: "answer", status, body: JSON.stringify({ error }) };
+  };
+
+describe("listen", () => {
+  it("prints a line for a notice as mail arrives, with a held receive and the mailbox token", async () => {
+    const { lead, worker } = await team();
+    holding = true;
+    const token = stateIn(worker.file).mailboxToken.text;
+
+    const [heard, message] = await Promise.all([
+      worker.as(["listen", "--once"]),
+      // Sent once the receive is held: the server serves it between the asks.
+      setTimeout(200).then(() => send(lead, worker)),
+    ]);
+
+    expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+    const [notice, ...others] = lines(heard.stdout);
+    expect(others).toEqual([]);
+    expect(notice).toMatchObject({ message });
+    expect(heard.stdout).toBe(`${notice?.delivery} ${message} ${notice?.cursor}\n`);
+    const receives = callsTo("receive");
+    expect(receives).toHaveLength(1);
+    expect(receives[0]?.headers.authorization).toBe(`Bearer ${token}`);
+    expect(bodyOf(receives[0])).toEqual({ topology: "build", after: 0, wait: LISTEN_WAIT_DEFAULT });
+    expect(callsTo("issue_mailbox_token")).toEqual([]);
+    expect(stateIn(worker.file).cursor).toBe(notice?.cursor);
+  });
+
+  it("resumes from its cursor: what it printed is not printed again, and what came while it was stopped is", async () => {
+    const { lead, worker } = await team();
+    const first = await send(lead, worker, "One.");
+    const heardFirst = await worker.as(["listen", "--once"]);
+    const second = await send(lead, worker, "Two.");
+    const third = await send(lead, worker, "Three.");
+
+    const heardAgain = await worker.as(["listen", "--once"]);
+
+    expect(lines(heardFirst.stdout).map((line) => line.message)).toEqual([first]);
+    expect(heardAgain.exit).toBe(EXIT.ok);
+    const again = lines(heardAgain.stdout);
+    expect(again.map((line) => line.message)).toEqual([second, third]);
+    expect(bodyOf(callsTo("receive").at(-1))).toMatchObject({ after: lines(heardFirst.stdout)[0]?.cursor });
+    expect(stateIn(worker.file).cursor).toBe(again.at(-1)?.cursor);
+  });
+
+  it("keeps the cursor after each line it prints, before the next", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker, "One.");
+    await send(lead, worker, "Two.");
+    const cursors: number[] = [];
+
+    const heard = await worker.as(["listen", "--once"], {
+      onStdout: () => cursors.push(stateIn(worker.file).cursor),
+    });
+
+    // Read as each line is written: the line before it has its cursor kept, and this one not yet.
+    const printed = lines(heard.stdout);
+    expect(cursors).toEqual([0, printed[0]?.cursor]);
+    expect(stateIn(worker.file).cursor).toBe(printed[1]?.cursor);
+  });
+
+  it("prints one JSON object a line with --json", async () => {
+    const { lead, worker } = await team();
+    const message = await send(lead, worker);
+
+    const heard = await worker.as(["listen", "--once", "--json"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(JSON.parse(heard.stdout)).toEqual({
+      delivery: expect.any(String),
+      message,
+      cursor: expect.any(Number),
+    });
+  });
+
+  it("shows the control characters in a notice instead of passing them to the terminal", async () => {
+    const { worker } = await team();
+    const notice = { delivery: "d-\u001b[2J", message: "m-\u009b1m\u007f", cursor: 7 };
+    interceptions.push((seen) =>
+      seen.path.endsWith("/receive")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: { notices: [notice], next: 7 } }) }
+        : undefined,
+    );
+
+    const heard = await worker.as(["listen", "--once"]);
+    const json = await worker.as(["listen", "--once", "--json"]);
+
+    expect(heard.stdout).toBe("d-\\x1b[2J m-\\u009b1m\\x7f 7\n");
+    expect(json.stdout).toBe('{"delivery":"d-\\u001b[2J","message":"m-\\u009b1m\\u007f","cursor":7}\n');
+    expect(JSON.parse(json.stdout)).toEqual(notice);
+  });
+
+  it("ends cleanly on an interrupt during a held receive, with the cursor kept", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    holding = true;
+    const interrupt = new AbortController();
+    let printedAt = 0;
+
+    const started = Date.now();
+    const heard = await worker.as(["listen"], {
+      interrupt,
+      onStdout: () => {
+        printedAt = server.seen.length;
+        // Interrupted while the next receive is held.
+        void setTimeout(300).then(() => interrupt.abort());
+      },
+    });
+
+    expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+    expect(Date.now() - started).toBeLessThan(HOLD_LIMIT);
+    expect(callsTo("receive", printedAt)).toHaveLength(1);
+    expect(stateIn(worker.file).cursor).toBe(lines(heard.stdout)[0]?.cursor);
+  });
+
+  it("ends cleanly on an interrupt while it waits after a failure", async () => {
+    const { worker } = await team();
+    interceptions.push(() => ({ kind: "drop" }));
+    const interrupt = new AbortController();
+
+    const heard = await worker.as(["listen"], { interrupt, onSleep: () => interrupt.abort() });
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.waits).toEqual([1_000]);
+    expect(callsTo("receive")).toHaveLength(1);
+  });
+
+  describe("the wait it asks for", () => {
+    it("is --wait, else POLITBURO_LISTEN_WAIT, else the default, from the least to the most", async () => {
+      const { lead, worker } = await team();
+      const asked = async (argv: readonly string[], env: Readonly<Record<string, string>> = {}) => {
+        await send(lead, worker);
+        const heard = await worker.as(["listen", "--once", ...argv], { env });
+        expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+        return bodyOf(callsTo("receive").at(-1)).wait;
+      };
+
+      expect(await asked([])).toBe(LISTEN_WAIT_DEFAULT);
+      expect(await asked(["--wait", `${LISTEN_WAIT_MIN}`])).toBe(1_000);
+      expect(await asked(["--wait", `${LISTEN_WAIT_MAX}`])).toBe(300_000);
+      expect(await asked([], { POLITBURO_LISTEN_WAIT: "2000" })).toBe(2_000);
+      expect(await asked(["--wait", "3000"], { POLITBURO_LISTEN_WAIT: "2000" })).toBe(3_000);
+    });
+
+    it("is a usage error past either bound, or when it is not whole milliseconds", async () => {
+      const { worker } = await team();
+      const before = server.seen.length;
+      for (const [argv, env] of [
+        [["--wait", "999"], {}],
+        [["--wait", "300001"], {}],
+        [["--wait", "1e4"], {}],
+        [["--wait=-1000"], {}],
+        [["--wait", "1000.5"], {}],
+        [[], { POLITBURO_LISTEN_WAIT: "soon" }],
+      ] as const) {
+        const heard = await worker.as(["listen", ...argv], { env });
+        expect([heard.exit, heard.stderr]).toEqual([
+          EXIT.usage,
+          "politburo: The wait is whole milliseconds from 1000 to 300000, given by --wait or POLITBURO_LISTEN_WAIT.\n",
+        ]);
+      }
+      expect(server.seen.length).toBe(before);
+    });
+  });
+
+  describe("its mailbox token", () => {
+    it("is renewed with the session token once it would run out before a hold of the whole wait, and kept", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      const before = stateIn(worker.file);
+      // The token runs out one millisecond short of a whole hold.
+      clock = before.mailboxToken.validUntil - LISTEN_WAIT_DEFAULT + 1;
+      serverClock = clock;
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+      const [issue] = callsTo("issue_mailbox_token");
+      expect(issue?.headers.authorization).toBe(`Bearer ${before.sessionToken}`);
+      expect(bodyOf(issue)).toEqual({});
+      const after = stateIn(worker.file);
+      expect(after.mailboxToken.validUntil).toBe(serverClock + HOUR);
+      expect(after.mailboxToken.text).not.toBe(before.mailboxToken.text);
+      expect(after.sessionToken).toBe(before.sessionToken);
+      expect(callsTo("receive").at(-1)?.headers.authorization).toBe(`Bearer ${after.mailboxToken.text}`);
+      expect(lines(heard.stdout)).toHaveLength(1);
+    });
+
+    it("is kept as it is while a hold of the whole wait ends by the time it runs out", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      const before = stateIn(worker.file);
+      clock = before.mailboxToken.validUntil - LISTEN_WAIT_DEFAULT;
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(callsTo("issue_mailbox_token")).toEqual([]);
+      expect(callsTo("receive").at(-1)?.headers.authorization).toBe(`Bearer ${before.mailboxToken.text}`);
+      expect(stateIn(worker.file).mailboxToken).toEqual(before.mailboxToken);
+    });
+
+    it("is renewed when the server refuses it, whatever the clock says", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      serverClock = START + 60_000;
+      interceptions.push(answering("receive", 401, { code: "mailbox_token_invalid" }));
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+      expect(callsTo("issue_mailbox_token")).toHaveLength(1);
+      expect(callsTo("receive")).toHaveLength(2);
+      expect(stateIn(worker.file).mailboxToken.validUntil).toBe(serverClock + HOUR);
+      expect(lines(heard.stdout)).toHaveLength(1);
+    });
+
+    it("ends listen as a refusal when the server refuses a token just issued", async () => {
+      const { worker } = await team();
+      interceptions.push(answering("receive", 401, { code: "mailbox_token_invalid" }, 2));
+
+      const heard = await worker.as(["listen"]);
+
+      expect([heard.exit, heard.stderr]).toEqual([
+        EXIT.refused,
+        `politburo: refused: mailbox_token_invalid\n${REFUSAL_SENTENCES.mailbox_token_invalid}\n`,
+      ]);
+      expect(callsTo("issue_mailbox_token")).toHaveLength(1);
+      expect(callsTo("receive")).toHaveLength(2);
+    });
+
+    it("cannot be renewed once a later session holds the position, which ends listen with the stop code", async () => {
+      const { worker, enrol } = await team();
+      await enrol("payments/worker", "worker-again");
+      clock = stateIn(worker.file).mailboxToken.validUntil;
+
+      const heard = await worker.as(["listen"]);
+
+      expect([heard.exit, heard.stderr]).toEqual([
+        EXIT.stop,
+        `politburo: this session must stop (session_replaced): ${REFUSAL_SENTENCES.session_replaced}\n`,
+      ]);
+      expect(callsTo("receive")).toEqual([]);
+    });
+  });
+
+  describe("told to stop", () => {
+    it("ends with the stop code and one plain line when a later session holds the position", async () => {
+      const { worker, enrol } = await team();
+      await enrol("payments/worker", "worker-again");
+
+      const heard = await worker.as(["listen"]);
+
+      expect([heard.exit, heard.stderr]).toEqual([
+        EXIT.stop,
+        `politburo: this session must stop (session_replaced): ${REFUSAL_SENTENCES.session_replaced}\n`,
+      ]);
+      expect(heard.stdout).toBe("");
+    });
+
+    it("ends with the stop code when its state file now holds a later session", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) {
+          writeFileSync(worker.file, readFileSync(worker.file, "utf8").replace('"generation": 1', '"generation": 2'));
+        }
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen"]);
+
+      expect(heard.exit).toBe(EXIT.stop);
+      expect(heard.stderr).toBe(
+        `politburo: this session must stop (session_replaced): ${REFUSAL_SENTENCES.session_replaced}\n`,
+      );
+      expect(lines(heard.stdout)).toHaveLength(1);
+      expect(stateIn(worker.file)).toMatchObject({ generation: 2, cursor: 0 });
+    });
+
+    it("ends with the fault code when its cursor cannot be kept", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) rmSync(worker.file);
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen", "--json"]);
+
+      expect(heard.exit).toBe(EXIT.fault);
+      expect(JSON.parse(heard.stderr)).toEqual({ error: { code: "state_not_kept", reason: "state_absent" } });
+    });
+  });
+
+  describe("after a failure or an answer that did not hold", () => {
+    it("waits longer each time, up to a bound, then the bound each time", async () => {
+      const { worker } = await team();
+      const interrupt = new AbortController();
+
+      // The clock does not move, so each empty answer came at once.
+      const heard = await worker.as(["listen"], {
+        interrupt,
+        onSleep: (waits) => {
+          if (waits.length === 9) interrupt.abort();
+        },
+      });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(heard.waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, BACKOFF_MAX, BACKOFF_MAX]);
+      expect(callsTo("receive")).toHaveLength(9);
+      expect(heard.stderr.split("\n")[0]).toBe(
+        "politburo: the server answered at once with no mail, which a busy host does; asking again in 1 s.",
+      );
+    });
+
+    it("counts an empty answer as held from HELD_MIN, and returns to the first wait after one", async () => {
+      const { worker } = await team();
+      const interrupt = new AbortController();
+      // How far each receive moves the clock while the server answers it.
+      const took = [0, HELD_MIN - 1, HELD_MIN, 0];
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) clock += took.shift() ?? 0;
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen"], {
+        interrupt,
+        onSleep: (waits) => {
+          if (waits.length === 3) interrupt.abort();
+        },
+      });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(heard.waits).toEqual([1_000, 2_000, 1_000]);
+      expect(callsTo("receive")).toHaveLength(4);
+    });
+
+    it("waits after a fault or a network failure, and returns to the first wait after mail", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      const interrupt = new AbortController();
+      let receives = 0;
+      interceptions.push((seen) => {
+        if (!seen.path.endsWith("/receive")) return undefined;
+        receives += 1;
+        if (receives === 1) return { kind: "answer", status: 500, body: JSON.stringify({ error: { code: "fault" } }) };
+        if (receives === 2) return { kind: "drop" };
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen", "--json"], {
+        interrupt,
+        onSleep: (waits) => {
+          if (waits.length === 3) interrupt.abort();
+        },
+      });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      // The fault, the network failure, then mail; then an empty answer at once starts again from the first.
+      expect(heard.waits).toEqual([1_000, 2_000, 1_000]);
+      expect(
+        heard.stdout
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toEqual([{ delivery: expect.any(String), message: expect.any(String), cursor: expect.any(Number) }]);
+      expect(
+        heard.stderr
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toEqual([
+        { waiting: { code: "fault", status: 500, reason: "the server answered 500 fault", milliseconds: 1_000 } },
+        { waiting: { code: "network", reason: expect.any(String), milliseconds: 2_000 } },
+        { waiting: { code: "not_held", milliseconds: 1_000 } },
+      ]);
+    });
+
+    it("waits after a failure to renew its token, renews it then, and receives with it whatever its clock says", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      // Its clock is an hour ahead of the server's, so every token the server issues looks spent to it.
+      clock = stateIn(worker.file).mailboxToken.validUntil;
+      interceptions.push((seen) =>
+        seen.path.endsWith("/issue_mailbox_token") && callsTo("issue_mailbox_token").length === 1
+          ? { kind: "drop" }
+          : undefined,
+      );
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect([heard.exit, heard.waits]).toEqual([EXIT.ok, [1_000]]);
+      expect(callsTo("issue_mailbox_token")).toHaveLength(2);
+      expect(callsTo("receive")).toHaveLength(1);
+      expect(lines(heard.stdout)).toHaveLength(1);
+    });
+  });
+});
+
+// The search covers every byte every test above wrote to either stream, as
+// the mail commands' does: first ids that are printed, so a search that
+// finds nothing is not a search that could not find anything.
+afterAll(() => {
+  const everything = written.join("");
+  expect(printedIds.size).toBeGreaterThan(3);
+  for (const id of printedIds) expect(everything).toContain(id);
+  expect(secrets.size).toBeGreaterThan(3);
+  for (const secret of secrets) {
+    expect(everything).not.toContain(secret);
+    const mac = secret.slice(secret.lastIndexOf(".") + 1);
+    expect(mac.length).toBeGreaterThanOrEqual(32);
+    for (let start = 0; start + 16 <= mac.length; start += 1) {
+      expect(everything).not.toContain(mac.slice(start, start + 16));
+    }
+  }
+});

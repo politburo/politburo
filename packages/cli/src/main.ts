@@ -8,7 +8,7 @@ import { setTimeout } from "node:timers/promises";
 import { unreachable } from "@politburo/core";
 import { EXIT } from "./exit-code/exit-code.ts";
 import { type ProxyLaunch, proxyLaunch, USE_ENV_PROXY } from "./proxy/proxy.ts";
-import { callsServer, run } from "./run/run.ts";
+import { callsServer, endsOnSignal, run } from "./run/run.ts";
 
 // The entry point. Runs from source: Node strips the types itself, so there
 // is no build step. It decides how to reach the network, then hands the
@@ -25,6 +25,15 @@ switch (launch.kind) {
       typeof manifest === "object" && manifest !== null && "version" in manifest && typeof manifest.version === "string"
         ? manifest.version
         : "unknown";
+    // A command that keeps running until stopped, `listen`, ends on a signal by
+    // itself, so it can keep its cursor first; every other command is ended by
+    // the signal as usual.
+    const interrupt = new AbortController();
+    if (endsOnSignal(process.argv[2])) {
+      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+        process.on(signal, () => interrupt.abort());
+      }
+    }
     process.exitCode = await run(
       {
         argv: process.argv.slice(2),
@@ -35,7 +44,13 @@ switch (launch.kind) {
         stdoutIsTerminal: process.stdout.isTTY === true,
         stderr: (written) => process.stderr.write(written),
         home: homedir(),
-        sleep: (milliseconds) => setTimeout(milliseconds),
+        // An interrupt ends a wait early, and the command looks at the interrupt next.
+        sleep: (milliseconds) =>
+          setTimeout(milliseconds, undefined, { signal: interrupt.signal }).catch((error: unknown) => {
+            if (!interrupt.signal.aborted) throw error;
+          }),
+        now: () => Date.now(),
+        interrupt: interrupt.signal,
         newCommandId: () => randomUUID(),
       },
       version,

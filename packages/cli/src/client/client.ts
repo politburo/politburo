@@ -57,6 +57,8 @@ export async function call<T>(request: {
   /** The schema the answer's `result` is read by: one of the core's exported answer schemas. */
   readonly answer: z.ZodType<T>;
   readonly timeout?: number;
+  /** Ends the call early, as `network`, when it aborts: `listen` gives the interrupt. */
+  readonly signal?: AbortSignal;
 }): Promise<CallResult<T>> {
   const { server, operation, body, credential, answer } = request;
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
@@ -69,7 +71,10 @@ export async function call<T>(request: {
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(request.timeout ?? CALL_TIMEOUT_DEFAULT),
+      signal: AbortSignal.any([
+        AbortSignal.timeout(request.timeout ?? CALL_TIMEOUT_DEFAULT),
+        ...(request.signal === undefined ? [] : [request.signal]),
+      ]),
       // A redirect is never followed: on a 307 or 308 fetch would send the body,
       // which can hold a code, to wherever it points, another origin included.
       redirect: "manual",

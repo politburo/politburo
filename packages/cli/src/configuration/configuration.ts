@@ -12,6 +12,7 @@ export const ENV = {
   enrolmentCode: "POLITBURO_ENROLMENT_CODE",
   home: "POLITBURO_HOME",
   position: "POLITBURO_POSITION",
+  listenWait: "POLITBURO_LISTEN_WAIT",
 } as const;
 
 /** A command used wrongly, with a message for the person or agent who ran it. It never holds a secret. */
