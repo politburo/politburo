@@ -292,6 +292,7 @@ export {
 } from "./position/session-token.ts";
 export { type PositionId, positionId } from "./position-id/position-id.ts";
 export {
+  type Addressing,
   type ListedPosition,
   type ListPositions,
   listPositions,

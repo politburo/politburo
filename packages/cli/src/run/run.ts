@@ -12,8 +12,8 @@ import { read } from "../mail/read.ts";
 import { send } from "../mail/send.ts";
 import { apply } from "../person/apply.ts";
 import { issueCode } from "../person/issue-code.ts";
-import { positions } from "../person/positions.ts";
 import { bindRole, unbindRole } from "../person/role.ts";
+import { positions } from "../positions/positions.ts";
 import { status } from "../status/status.ts";
 
 // The command line's dispatch: the first argument names the command, and the
@@ -50,6 +50,10 @@ Commands:
   heartbeat Tell the server the session is alive; prints nothing when
             heard. One call, never made again after a failure.
   charter   Print the charter enrol kept, without a call.
+  positions List the positions of the session's topology it may send to,
+            its own included, one line each: key, team, role, id,
+            generation or unbound, present or not present, when last
+            heard from, and may direct, may message or this session.
   status    Say, without a call, whether a session is kept here for the
             server and workspace, and for which position. Exits 0 when
             one is, 1 when none is, 2 for a usage error, which includes
@@ -89,9 +93,8 @@ standard input:
               --role owner         Default: owner, the one role so far.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
   positions --as-person
-            List a topology's positions, one line each: key, team, role,
-            id, generation or unbound, present or not present, and when
-            last heard from.
+            List every position of a topology, one line each, as a
+            session's positions does but without how it may address it.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
   send, inbox, read, ack --as-person
             Act on the person's own mailbox instead of a session's.

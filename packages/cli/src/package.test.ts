@@ -12,7 +12,8 @@ import { run } from "./run/run.ts";
 // against the core over real HTTP on the loopback: an owner applies a
 // topology file and issues two codes, two sessions enrol, one sends, the
 // other's `listen` prints the notice from a held receive, and it reads and
-// acks; then a person's own mail both ways. Each run has its own environment
+// acks; then a person's own mail both ways; then a lead that finds the
+// worker it directs with `positions`. Each run has its own environment
 // and state folder; nothing is set up through the server's routes directly.
 
 const OWNER_TOKEN = "owner-token-for-the-package-path-test-9c41e7";
@@ -201,6 +202,54 @@ it("runs a person's mail both ways with the CLI alone: the owner to a position, 
   expectNoSecret({
     printed: [toWorker, toOwner],
     secrets: [OWNER_TOKEN, code.stdout.trimEnd(), ...tokensIn("worker", worker)],
+  });
+}, 20_000);
+
+it("runs a lead's path with the CLI alone: it finds the worker's id with positions, and directs it", async () => {
+  const owner = { POLITBURO_OWNER_TOKEN: OWNER_TOKEN, POLITBURO_TOPOLOGY: "build" };
+  const topology = join(root, "build.yaml");
+  writeFileSync(
+    topology,
+    "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n    worker: { role: worker }\n  ledger:\n    worker: { role: worker }\n",
+  );
+  const applied = await as("owner", ["apply", topology], owner);
+  expect(applied.exit).toBe(EXIT.ok);
+  // The owner hands the lead its code; the lead is told no other position's id.
+  const lead =
+    applied.stdout
+      .split("\n")
+      .find((line) => line.endsWith(" payments/lead"))
+      ?.split(" ")[0] ?? "";
+  const code = await as("owner", ["issue-code", lead], owner);
+  const enrolled = await as("lead", ["enrol"], { POLITBURO_ENROLMENT_CODE: code.stdout.trimEnd() });
+  expect([code.exit, enrolled.exit]).toEqual([EXIT.ok, EXIT.ok]);
+
+  const listed = await as("lead", ["positions"]);
+  expect([listed.exit, listed.stderr]).toEqual([EXIT.ok, ""]);
+  const lines = listed.stdout.trimEnd().split("\n");
+  // Its own position and the worker it may direct; the ledger's worker, which no grant of its reaches, is not listed.
+  expect(lines).toHaveLength(2);
+  const line = lines.find((each) => each.startsWith("payments/worker ")) ?? "";
+  expect(line).toMatch(/ {2}may direct$/);
+  const worker = / {2}id (?<id>\S+) {2}/.exec(line)?.groups?.id ?? "";
+
+  const sent = await as("lead", ["send", "--to", worker, "--body", "Ship the release notes."]);
+  expect([sent.exit, sent.stderr]).toEqual([EXIT.ok, ""]);
+
+  // The worker the list named is the one the owner applied, and the directive is in its mailbox.
+  const workerCode = await as("owner", ["issue-code", worker], owner);
+  const workerEnrolled = await as("worker", ["enrol"], { POLITBURO_ENROLMENT_CODE: workerCode.stdout.trimEnd() });
+  expect(workerEnrolled.stdout).toContain(`Enrolled as position ${worker} (payments/worker)`);
+  // Report-in handed over the mail that waited, so it is listed from the start.
+  const inbox = await as("worker", ["inbox", "--all"]);
+  const [delivery = "", message = ""] = inbox.stdout.trimEnd().split(" ");
+  expect(message).toBe(sent.stdout.trimEnd());
+  const read = await as("worker", ["read", delivery]);
+  expect(read.stdout).toBe(`kind: direct\nfrom: position ${lead} (generation 1)\n\nShip the release notes.`);
+
+  expectNoSecret({
+    printed: [worker, delivery],
+    secrets: [OWNER_TOKEN, code.stdout.trimEnd(), workerCode.stdout.trimEnd(), ...tokensIn("lead", lead)],
   });
 }, 20_000);
 

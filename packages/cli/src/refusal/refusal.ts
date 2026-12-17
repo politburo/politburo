@@ -16,7 +16,8 @@ type SessionOperation =
   | "ack_receipt"
   | "ack_processing"
   | "issue_mailbox_token"
-  | "heartbeat";
+  | "heartbeat"
+  | "list_positions";
 
 /** The routes a person's mail commands call, with the owner token: a session's mail routes, but the mailbox token's. */
 type PersonMailOperation = "send" | "receive" | "fetch" | "ack_receipt" | "ack_processing";
@@ -123,6 +124,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "A topology always keeps an owner, and this is its last: bind another owner first, then unbind this one.",
   position_list_not_owner:
     "Only an owner of the topology may list its positions: check --topology or POLITBURO_TOPOLOGY, and the owner token, or ask an owner to bind you with bind-role.",
+  position_list_session_unknown:
+    "The server does not know this session's position in the topology its state names: enrol again, or ask an owner of the topology.",
 };
 
 /** Who a command acts as: a session with its token, or a person with the owner token. */

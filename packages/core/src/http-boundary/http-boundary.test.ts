@@ -573,6 +573,7 @@ describe("refusals", () => {
       | "delivery_receipt_not_acked"
       | "delivery_processing_already_acked"
       | "position_list_not_owner"
+      | "position_list_session_unknown"
     >();
     // The three codes that mean a later session holds the position, and no others, tell a session to stop.
     expect(Object.entries(REFUSALS).flatMap(([code, { stop }]) => (stop === true ? [code] : []))).toEqual([

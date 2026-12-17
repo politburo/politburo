@@ -12,12 +12,13 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { EXIT } from "./exit-code/exit-code.ts";
 import type { Io } from "./io/io.ts";
-import { age, POSITIONS_PAGES_MAX } from "./person/positions.ts";
+import { age, POSITIONS_PAGES_MAX } from "./positions/positions.ts";
 import { REFUSAL_SENTENCES } from "./refusal/refusal.ts";
 import { run } from "./run/run.ts";
 
 // The commands a session's hooks and its owner use around its work:
-// `heartbeat`, `charter`, `status` and `positions --as-person`, run in-process
+// `heartbeat`, `charter`, `status` and `positions`, a session's and with
+// `--as-person` a person's, run in-process
 // against the core over real HTTP on the loopback, with the fake host behind
 // it. The server's clock and the CLI's are one value the tests move, so
 // presence and ages are exact.
@@ -697,15 +698,15 @@ describe("positions --as-person", () => {
     );
   });
 
-  it("is a usage error, calling nothing, without --as-person, without a topology, or with an argument", async () => {
-    const withoutPerson = await asAda(["positions"]);
+  it("is a usage error, calling nothing, without a topology, with --position, or with an argument", async () => {
+    const withPosition = await asAda(["positions", "--as-person", "--position", "p-1"]);
     const noTopology = await cli(join(root, "ada"), ["positions", "--as-person"], {
       env: { POLITBURO_OWNER_TOKEN: ADA_TOKEN, POLITBURO_TOPOLOGY: "" },
     });
     const argument = await asAda(["positions", "--as-person", "pasted.secret"]);
 
-    expect([withoutPerson.exit, withoutPerson.stdout]).toEqual([EXIT.usage, ""]);
-    expect(withoutPerson.stderr).toContain("run it with --as-person");
+    expect([withPosition.exit, withPosition.stdout]).toEqual([EXIT.usage, ""]);
+    expect(withPosition.stderr).toContain("--as-person acts as a person, who holds none");
     expect([noTopology.exit, noTopology.stderr]).toEqual([
       EXIT.usage,
       "politburo: No topology: set POLITBURO_TOPOLOGY or pass --topology.\n",
@@ -713,6 +714,131 @@ describe("positions --as-person", () => {
     expect(argument.exit).toBe(EXIT.usage);
     expect(argument.stderr).not.toContain("pasted");
     expect(server.seen).toEqual([]);
+  });
+});
+
+describe("positions, as a session", () => {
+  it("lists the session's own position and each it may direct, saying so, with the session token and its topology", async () => {
+    const { enrol, positionOf } = await workspace();
+    const lead = await enrol("payments/lead");
+    now += 90_000;
+    const before = server.seen.length;
+
+    const ran = await lead.as(["positions"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(
+      [
+        // Its own line says it was heard from now: the list is itself a contact.
+        `payments/lead  team payments  role lead  id ${lead.position}  generation 1  present  last heard 0s ago at 2026-12-17T09:01:30.000Z  this session`,
+        `payments/worker  team payments  role worker  id ${positionOf("payments/worker")}  unbound  not present  never heard from  may direct`,
+        "",
+      ].join("\n"),
+    );
+    const [call] = callsTo("list_positions", before);
+    expect(call?.headers.authorization).toMatch(/^Bearer /);
+    expect(JSON.parse(call?.body ?? "")).toEqual({ topology: "build", after: 0 });
+  });
+
+  it("says a position the session may only message is one it may message", async () => {
+    const { enrol, positionOf } = await workspace();
+    const worker = await enrol("payments/worker");
+
+    const ran = await worker.as(["positions"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout.split("\n")[0]).toBe(
+      `payments/lead  team payments  role lead  id ${positionOf("payments/lead")}  unbound  not present  never heard from  may message`,
+    );
+    expect(ran.stdout.split("\n")[1]).toMatch(/^payments\/worker .* this session$/);
+  });
+
+  it("gives the server's answer, how each may be addressed included, with --json", async () => {
+    const { enrol, positionOf } = await workspace();
+    const lead = await enrol("payments/lead");
+
+    const ran = await lead.as(["positions", "--json"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(ran.stdout).positions).toEqual([
+      {
+        id: lead.position,
+        key: "payments/lead",
+        team: "payments",
+        role: "lead",
+        generation: 1,
+        lastHeardAt: START,
+        present: true,
+        addressing: "self",
+      },
+      {
+        id: positionOf("payments/worker"),
+        key: "payments/worker",
+        team: "payments",
+        role: "worker",
+        present: false,
+        addressing: "direct",
+      },
+    ]);
+  });
+
+  it("acts as the session, not a person, when an owner token is in the environment without --as-person", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const before = server.seen.length;
+
+    const ran = await lead.as(["positions"], { env: { POLITBURO_OWNER_TOKEN: ADA_TOKEN } });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain("this session");
+    expect(callsTo("list_positions", before)[0]?.headers.authorization).toMatch(/^Bearer /);
+  });
+
+  it("ends with the stop code when a later session holds the position", async () => {
+    const { enrol } = await workspace();
+    const first = await enrol("payments/lead");
+    await enrol("payments/lead", join(root, "second"));
+
+    const ran = await first.as(["positions"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
+    expect(ran.stderr).toBe(
+      `politburo: this session must stop (session_replaced): ${REFUSAL_SENTENCES.session_replaced}\n`,
+    );
+  });
+
+  it("is refused, with the code and a sentence, when the server does not know the session in its topology", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? { kind: "answer", status: 404, body: JSON.stringify({ error: { code: "position_list_session_unknown" } }) }
+        : undefined,
+    );
+
+    const ran = await lead.as(["positions"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(ran.stderr).toBe(
+      `politburo: refused: position_list_session_unknown\n${REFUSAL_SENTENCES.position_list_session_unknown}\n`,
+    );
+  });
+
+  it("is a usage error, calling nothing, with --topology, or with no session enrolled", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const before = server.seen.length;
+
+    const topology = await lead.as(["positions", "--topology", "build"]);
+    const none = await cli(join(root, "nobody"), ["positions"]);
+
+    expect([topology.exit, topology.stdout]).toEqual([EXIT.usage, ""]);
+    expect(topology.stderr).toBe(
+      "politburo: --topology is for --as-person: a session acts in the topology it enrolled in.\n",
+    );
+    expect([none.exit, none.stdout]).toEqual([EXIT.usage, ""]);
+    expect(none.stderr).toContain("run politburo enrol first");
+    expect(server.seen.length).toBe(before);
   });
 });
 
