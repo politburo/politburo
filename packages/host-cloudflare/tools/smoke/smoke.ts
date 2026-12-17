@@ -55,7 +55,11 @@ function settings(): { readonly baseUrl: string; readonly workspace: string; rea
     return `Set ${missing.join(", ")}.`;
   }
   if (!isOrigin(baseUrl)) {
-    return "POLITBURO_BASE_URL is not the Worker's http or https origin, with no path, query or credentials.";
+    return "POLITBURO_BASE_URL is not the Worker's https origin (or http on this machine), with no path, query or credentials.";
+  }
+  // Headers refuses such a value with an error that quotes it, and the run prints its errors.
+  if (!/^[\x21-\x7e]+$/.test(ownerToken)) {
+    return "POLITBURO_OWNER_TOKEN holds a character a header cannot carry: only visible ASCII, with no spaces or line breaks.";
   }
   if (!idConstructor("WorkspaceId")(workspace).ok) {
     return "POLITBURO_WORKSPACE is not a workspace id: 1 to 64 ASCII letters, digits, _ and -, starting with a letter or a digit.";
@@ -63,12 +67,17 @@ function settings(): { readonly baseUrl: string; readonly workspace: string; rea
   return { baseUrl, workspace, ownerToken };
 }
 
-/** An http or https URL with nothing past its origin but a trailing slash. */
+/**
+ * An https URL, or an http one for a Worker on this machine, with nothing past
+ * its origin but a trailing slash. Plain http elsewhere would send the owner
+ * token in the clear.
+ */
 function isOrigin(text: string): boolean {
   if (!URL.canParse(text)) return false;
   const url = new URL(text);
+  const local = ["localhost", "[::1]"].includes(url.hostname) || /^127\.\d+\.\d+\.\d+$/.test(url.hostname);
   return (
-    ["http:", "https:"].includes(url.protocol) &&
+    (url.protocol === "https:" || (url.protocol === "http:" && local)) &&
     url.pathname === "/" &&
     url.search === "" &&
     url.hash === "" &&

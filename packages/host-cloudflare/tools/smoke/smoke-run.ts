@@ -97,6 +97,8 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
       method: "POST",
       headers: { "content-type": "application/json", ...(authorization === undefined ? {} : { authorization }) },
       body: JSON.stringify(sent.body),
+      // The Worker never redirects, and following one would resend a code or a token elsewhere.
+      redirect: "manual",
       ...(sent.signal === undefined ? {} : { signal: sent.signal }),
     });
     reached = true;

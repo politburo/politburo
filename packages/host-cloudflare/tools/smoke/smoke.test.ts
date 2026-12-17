@@ -162,10 +162,12 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
     });
   });
 
-  it("refuses a base URL that is not an http or https origin, and a workspace outside the id syntax", async () => {
+  it("refuses a base URL that is not an https origin or a local http one, a workspace outside the id syntax and a token no header can carry", async () => {
     const owner = { POLITBURO_OWNER_TOKEN: OWNER_TOKEN };
     for (const url of [
       "ftp://example.org",
+      "http://example.org",
+      "http://127.example.org",
       "not a url",
       "https://example.org/politburo",
       "https://example.org/?x=1",
@@ -174,12 +176,20 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
     ]) {
       expect(await smoke({ ...owner, POLITBURO_BASE_URL: url, POLITBURO_WORKSPACE: "smoke" })).toEqual({
         code: 2,
-        out: "Smoke run not started: POLITBURO_BASE_URL is not the Worker's http or https origin, with no path, query or credentials.\n",
+        out: "Smoke run not started: POLITBURO_BASE_URL is not the Worker's https origin (or http on this machine), with no path, query or credentials.\n",
       });
     }
     expect(await smoke({ ...owner, POLITBURO_BASE_URL: base, POLITBURO_WORKSPACE: "not/a/workspace" })).toEqual({
       code: 2,
       out: "Smoke run not started: POLITBURO_WORKSPACE is not a workspace id: 1 to 64 ASCII letters, digits, _ and -, starting with a letter or a digit.\n",
     });
+    for (const token of [`${OWNER_TOKEN}\nX-Other: 1`, `${OWNER_TOKEN} x`, `${OWNER_TOKEN}\u00e9`]) {
+      expect(
+        await smoke({ POLITBURO_OWNER_TOKEN: token, POLITBURO_BASE_URL: base, POLITBURO_WORKSPACE: "smoke" }),
+      ).toEqual({
+        code: 2,
+        out: "Smoke run not started: POLITBURO_OWNER_TOKEN holds a character a header cannot carry: only visible ASCII, with no spaces or line breaks.\n",
+      });
+    }
   });
 });
