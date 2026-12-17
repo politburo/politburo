@@ -132,6 +132,10 @@ export {
   type FetchRequest,
   fetchedAnswer,
   fetchRequest,
+  type HeartbeatAnswer,
+  type HeartbeatRequest,
+  heartbeatAnswer,
+  heartbeatRequest,
   type IssuedEnrolmentCodeAnswer,
   type IssuedMailboxTokenAnswer,
   type IssueEnrolmentCodeRequest,
@@ -187,6 +191,7 @@ export {
 } from "./inbox/inbox.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
+export { type LastHeard, lastHeardFrom, recordContact } from "./last-heard/last-heard.ts";
 export {
   ackProcessing,
   ackReceipt,

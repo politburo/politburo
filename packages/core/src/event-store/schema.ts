@@ -36,6 +36,14 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * position and a person of the same id never share one) and its state as
  * text that the reader parses, not a CHECK constraint, so a later state needs
  * no new step. See `inbox`.
+ *
+ * Step 6 is a partial index over the inbox's outstanding mail.
+ *
+ * Step 7 is when each position's session was last heard from: one row per
+ * position, with the generation of the binding heard from and the time. It is
+ * a plain table, not an event: a contact changes no model. The HTTP boundary
+ * writes it for every call it accepts under a session token or a mailbox
+ * token, and for report-in. See `last-heard`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -136,6 +144,17 @@ END`,
       // Partial, so a mailbox's outstanding mail is found without passing the
       // deliveries already processed, which only grow in number.
       "CREATE INDEX inbox_outstanding ON inbox (mailbox, sequence) WHERE state <> 'processing_acked'",
+    ],
+  },
+  {
+    step: 7,
+    name: "last_heard",
+    statements: [
+      `CREATE TABLE last_heard (
+  position_id TEXT PRIMARY KEY,
+  generation INTEGER NOT NULL,
+  heard_at INTEGER NOT NULL
+)`,
     ],
   },
 ];

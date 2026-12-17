@@ -31,7 +31,10 @@ type CoreValue = keyof typeof core;
  * That a route does what its operation does is each route's own tests' to
  * show; this map is what places the export, so it is not also listed below.
  * `issue_mailbox_token` signs with the function `issueMailboxToken` wraps,
- * since its caller rule has already checked the session token.
+ * since its caller rule has already checked the session token. `heartbeat`
+ * does nothing but have its caller rule accept the session token, which
+ * records the contact with `recordContact`, as every caller rule does for a
+ * token that checks.
  */
 const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   apply_topology: "applyTopology",
@@ -45,6 +48,7 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   ack_receipt: "ackReceipt",
   ack_processing: "ackProcessing",
   issue_mailbox_token: "issueMailboxToken",
+  heartbeat: "recordContact",
 };
 
 /**
@@ -99,6 +103,9 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "checkEnrolmentCode",
   "checkMailboxToken",
   // Reads an operation makes: receive reads the inbox, report-in the outstanding mail, fetch the body.
+  // `lastHeardFrom` is the read of the table the caller rules write, for the
+  // listing of positions with their presence, which is not built yet.
+  "lastHeardFrom",
   "readInbox",
   "readMessageBody",
   "readOutstanding",
