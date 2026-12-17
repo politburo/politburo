@@ -137,6 +137,10 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
     },
     now: () => clock,
     interrupt: (given.interrupt ?? new AbortController()).signal,
+    cli: "politburo",
+    startDetached: () => {
+      throw new Error("Only a hook starts a process of its own");
+    },
     newCommandId: () => nextId("command"),
   };
   const exit = await run(io, "0.0.0-test");

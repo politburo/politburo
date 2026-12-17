@@ -112,6 +112,10 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
     },
     now: () => 10_000,
     interrupt: new AbortController().signal,
+    cli: "politburo",
+    startDetached: () => {
+      throw new Error("Only a hook starts a process of its own");
+    },
     newCommandId: () => {
       const id = nextId("command");
       made.push(id);

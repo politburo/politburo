@@ -26,6 +26,7 @@ Design stage, with the repository scaffold being built. The design is in [docs/d
 | [tools](tools) | The check command and ripgrep, for development only |
 | [enola-intent.yaml](enola-intent.yaml) | Architecture rules checked by enola |
 | [docs/design.md](docs/design.md) | The design document |
+| [docs/session-kit.md](docs/session-kit.md) | The session kit: the Claude Code hooks that make a session report in, arm its listener and stay present, and what a deployment sets for a cloud session |
 | [AGENTS.md](AGENTS.md) | Rules for people and agents changing this repository. Use the Node version in `.nvmrc`, run `pnpm install`, then `pnpm check` |
 | [LICENSE](LICENSE) | Apache License 2.0 |
 
@@ -91,6 +92,10 @@ politburo status                             # which position's session is kept 
 `enrol` keeps the charter beside the state, so `charter` prints it again after a restart. `status` exits 0 when a session is kept for the configured server and workspace, 1 when none is, and 2 for a usage error such as no server configured, so a hook can branch on it. `heartbeat` makes one call and never retries it; it exits 3 when a later session holds the position.
 
 `listen` keeps its cursor after each line, so run again it carries on where it stopped; `--once` ends it after the first notices, for a monitor that arms it again. `--json` gives one JSON object per answer for scripts. Exit codes are 0 done, 1 refused, 2 a usage error, 3 this session must stop (a later session holds its position), and 4 a fault or a network failure.
+
+### A Claude Code session: the session kit
+
+The repository's `.claude/settings.json` runs two hooks, `politburo hook session-start` at every start and `politburo hook tool-use` after every tool call. With `POLITBURO_URL` unset they do nothing. With it set, the first prints the charter kept, the standing instructions and the listener to arm, or how to report in with the enrolment code from the session's first prompt; the second sends a heartbeat at most once a minute without waiting for it, and tells the agent when the session was replaced. [docs/session-kit.md](docs/session-kit.md) says what the kit does at each moment and what a deployment sets for a cloud session.
 
 A proxy named in the environment (`HTTPS_PROXY` or `HTTP_PROXY`) carries every call, as a cloud session needs; the CLI starts itself again with Node's `NODE_USE_ENV_PROXY` for it. A plain-HTTP call to a server on the loopback goes through that proxy too, unless `NO_PROXY` covers the loopback.
 

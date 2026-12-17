@@ -3,6 +3,7 @@ import { enrol } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { heartbeat } from "../heartbeat/heartbeat.ts";
+import { hook } from "../hook/hook.ts";
 import type { Io } from "../io/io.ts";
 import { ack } from "../mail/ack.ts";
 import { inbox } from "../mail/inbox.ts";
@@ -53,6 +54,15 @@ Commands:
             server and workspace, and for which position. Exits 0 when
             one is, 1 when none is, 2 for a usage error, which includes
             no server configured.
+  hook session-start, hook tool-use
+            The session kit's hooks, for a project's Claude Code settings.
+            session-start prints the charter kept, the standing
+            instructions and the listener to arm, or how to report in;
+            tool-use starts a heartbeat at most once a minute, detached,
+            and tells the agent once when one learned the session was
+            replaced. Both do nothing when POLITBURO_URL is unset, and end
+            with 0 whatever goes wrong, but tool-use telling of a stop,
+            with 2, as Claude Code reads a hook's exit.
 
 A person's commands, with the owner token from POLITBURO_OWNER_TOKEN or
 standard input:
@@ -173,6 +183,8 @@ export async function run(io: Io, version: string): Promise<ExitCode> {
       return status(io, args);
     case "positions":
       return positions(io, args);
+    case "hook":
+      return hook(io, args);
     case "version":
     case "--version":
       io.stdout(`politburo ${version}\n`);

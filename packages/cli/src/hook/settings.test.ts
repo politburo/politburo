@@ -1,0 +1,248 @@
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { positionId, Secret, topologyName } from "@politburo/core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { workspaceId } from "../configuration/configuration.ts";
+import { EXIT } from "../exit-code/exit-code.ts";
+import { STATE_FORMAT, sessionStateFrom, writeState } from "../state/state.ts";
+import { HOOK_TELLS_AGENT } from "./hook.ts";
+
+// The repository's Claude Code settings, which run the session kit's hooks,
+// and their command lines run as Claude Code runs them, through `sh -c`:
+// with no server configured they exit 0 at once without starting Node, and
+// with one they start the CLI from the checkout. The last test is the one
+// real detached start: the hook returns while the heartbeat it started is
+// still waiting for its answer, and the stop that answer carries reaches the
+// next tool-use hook through what the heartbeat kept on disk.
+
+const CHECKOUT = join(import.meta.dirname, "..", "..", "..", "..");
+const SETTINGS = join(CHECKOUT, ".claude", "settings.json");
+
+const hookCommand = z.strictObject({ type: z.literal("command"), command: z.string(), timeout: z.int().min(1) });
+const settingsSchema = z.strictObject({
+  hooks: z.strictObject({
+    SessionStart: z.tuple([z.strictObject({ hooks: z.tuple([hookCommand]) })]),
+    PostToolUse: z.tuple([z.strictObject({ matcher: z.literal("*"), hooks: z.tuple([hookCommand]) })]),
+  }),
+});
+
+function settings() {
+  return settingsSchema.parse(JSON.parse(readFileSync(SETTINGS, "utf8")));
+}
+
+let folder: string;
+let closers: (() => Promise<void>)[];
+beforeEach(() => {
+  folder = mkdtempSync(join(tmpdir(), "politburo-settings-"));
+  closers = [];
+});
+afterEach(async () => {
+  for (const close of closers) await close();
+  rmSync(folder, { recursive: true, force: true });
+});
+
+type Exited = { readonly exit: number; readonly stdout: string; readonly stderr: string };
+
+// Node writes its own warnings on some admitted versions; they are Node's, not the CLI's.
+function withoutNodeWarnings(stderr: string): string {
+  return stderr
+    .split(/(?<=\n)/)
+    .filter((line) => !/^\(node:\d+\) \w*Warning: /.test(line) && !line.startsWith("(Use `node --trace-warnings"))
+    .join("");
+}
+
+/** Runs a hook's command line through `/bin/sh -c`, as Claude Code does, with exactly the environment given. */
+function shell(command: string, env: Readonly<Record<string, string>>): Promise<Exited> {
+  return new Promise((resolve) => {
+    const child = execFile("/bin/sh", ["-c", command], { env, timeout: 30_000 }, (error, stdout, stderr) => {
+      const exit = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+      resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
+    });
+    // Claude Code gives a hook its input as JSON on standard input; the hooks never read it.
+    child.stdin?.end('{"hook_event_name":"PostToolUse"}');
+  });
+}
+
+/** A folder for `PATH` that holds no `node`, so a command line that tried to start Node could not. */
+function pathWithoutNode(): string {
+  const empty = join(folder, "no-node");
+  mkdirSync(empty, { recursive: true });
+  return empty;
+}
+
+/** A folder for `PATH` whose `node` only says it was started, so a command line that starts Node prints. */
+function pathWithFakeNode(): string {
+  const fake = join(folder, "fake-node");
+  mkdirSync(fake, { recursive: true });
+  writeFileSync(join(fake, "node"), "#!/bin/sh\necho node started\nexit 1\n", { mode: 0o755 });
+  return fake;
+}
+
+/** `PATH` with this Node's folder first, then the system's own. */
+const PATH_WITH_NODE = `${dirname(process.execPath)}:/usr/bin:/bin`;
+
+describe("the repository's Claude Code settings", () => {
+  it("parse, and name the two events as Claude Code spells them, each with one command and a timeout", () => {
+    const parsed = settings();
+    expect(Object.keys(parsed.hooks)).toEqual(["SessionStart", "PostToolUse"]);
+    expect(parsed.hooks.SessionStart[0].hooks[0].command).toContain(
+      'node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook session-start',
+    );
+    expect(parsed.hooks.PostToolUse[0].hooks[0].command).toContain(
+      'node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook tool-use',
+    );
+  });
+
+  it("run nothing with no server configured: exit 0, no output, and no Node started, the variable unset or empty", async () => {
+    const { SessionStart, PostToolUse } = settings().hooks;
+    for (const command of [SessionStart[0].hooks[0].command, PostToolUse[0].hooks[0].command]) {
+      for (const url of [{}, { POLITBURO_URL: "" }]) {
+        // A `node` that says it was started, and a project folder with its dependencies: only the guard keeps it silent.
+        const fake = await shell(command, { PATH: pathWithFakeNode(), CLAUDE_PROJECT_DIR: CHECKOUT, ...url });
+        // No node on the PATH at all.
+        const none = await shell(command, { PATH: pathWithoutNode(), CLAUDE_PROJECT_DIR: CHECKOUT, ...url });
+        expect([fake, none]).toEqual([
+          { exit: EXIT.ok, stdout: "", stderr: "" },
+          { exit: EXIT.ok, stdout: "", stderr: "" },
+        ]);
+      }
+    }
+  });
+
+  it("with a server configured but no Node or no dependencies, end with 0: session-start says what to do, tool-use says nothing", async () => {
+    const { SessionStart, PostToolUse } = settings().hooks;
+    const server = { POLITBURO_URL: "https://politburo.example.org", POLITBURO_WORKSPACE: "acme" };
+    const noDependencies = join(folder, "fresh-checkout");
+    mkdirSync(noDependencies);
+    const cases = [
+      { PATH: pathWithoutNode(), CLAUDE_PROJECT_DIR: CHECKOUT, ...server },
+      { PATH: PATH_WITH_NODE, CLAUDE_PROJECT_DIR: noDependencies, HOME: folder, ...server },
+    ];
+    for (const env of cases) {
+      const start = await shell(SessionStart[0].hooks[0].command, env);
+      const tool = await shell(PostToolUse[0].hooks[0].command, env);
+      expect(start).toEqual({
+        exit: EXIT.ok,
+        stdout:
+          "politburo: the session kit cannot run yet: install the dependencies with pnpm install --frozen-lockfile, with Node on the PATH, then run node packages/cli/src/main.ts hook session-start.\n",
+        stderr: "",
+      });
+      expect(tool).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
+    }
+  });
+
+  it("start the CLI from the checkout with a server configured: session-start says how to report in", async () => {
+    const ran = await shell(settings().hooks.SessionStart[0].hooks[0].command, {
+      PATH: PATH_WITH_NODE,
+      HOME: folder,
+      CLAUDE_PROJECT_DIR: CHECKOUT,
+      POLITBURO_URL: "https://politburo.example.org",
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: join(folder, "state"),
+    });
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(
+      "Politburo: no session is kept here for workspace acme at https://politburo.example.org.",
+    );
+    expect(ran.stdout).toContain(
+      `POLITBURO_ENROLMENT_CODE=<the code> node ${join(CHECKOUT, "packages/cli/src/main.ts")} enrol`,
+    );
+  }, 30_000);
+
+  it("start the heartbeat detached: the hook returns before it is answered, and the next one tells the stop it learned", async () => {
+    // A server that holds each heartbeat until the test answers it.
+    const held: ServerResponse[] = [];
+    const heard: IncomingMessage[] = [];
+    const server: Server = createServer((request, response) => {
+      heard.push(request);
+      request.resume();
+      held.push(response);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    closers.push(
+      () =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    );
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("No port");
+    const url = `http://127.0.0.1:${address.port}`;
+    const home = join(folder, "state");
+    const position = "p-lead";
+    await keepSession({ home, server: url, position });
+    const env = {
+      PATH: PATH_WITH_NODE,
+      HOME: folder,
+      CLAUDE_PROJECT_DIR: CHECKOUT,
+      POLITBURO_URL: url,
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: home,
+    };
+    const command = settings().hooks.PostToolUse[0].hooks[0].command;
+
+    const first = await shell(command, env);
+
+    // The hook has ended; the heartbeat it started is still waiting for its answer, or still starting.
+    expect(first).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
+    expect(held.every((response) => !response.writableEnded)).toBe(true);
+    await until(() => held.length === 1);
+    expect(heard[0]?.url).toBe("/w/acme/v1/heartbeat");
+    expect(heard[0]?.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    // The server says a later session holds the position; the heartbeat keeps the stop for the next hook.
+    held[0]?.writeHead(401, { "content-type": "application/json" });
+    held[0]?.end('{"error":{"code":"session_replaced","stop":true}}');
+    await until(() => existsSync(join(home, "sessions", "acme", `${position}.stop.json`)));
+
+    const told = await shell(command, env);
+
+    expect(told).toEqual({
+      exit: HOOK_TELLS_AGENT,
+      stdout: "",
+      stderr:
+        "politburo: this session was replaced (session_replaced): a later session holds its position. Stop working as this position: send and ack nothing more, and do not arm the listener again.\n",
+    });
+    expect(held).toHaveLength(1);
+  }, 60_000);
+});
+
+const TOKEN = "p-lead.1.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/** Keeps a session's state as enrol would, for a server the test runs itself. */
+async function keepSession(given: { readonly home: string; readonly server: string; readonly position: string }) {
+  const id = <T>(made: { readonly ok: true; readonly value: T } | { readonly ok: false }): T => {
+    if (!made.ok) throw new Error("Not an id");
+    return made.value;
+  };
+  const state = sessionStateFrom({
+    format: STATE_FORMAT,
+    server: given.server,
+    workspace: id(workspaceId("acme")),
+    topology: id(topologyName("build")),
+    position: id(positionId(given.position)),
+    key: "payments/lead",
+    team: "payments",
+    role: "lead",
+    generation: 1,
+    sessionToken: new Secret(TOKEN),
+    mailboxToken: { text: new Secret(`${given.position}.1.9999.${"0".repeat(64)}`), validUntil: 9_999 },
+    cursor: 0,
+  });
+  if (!state.ok) throw new Error("Not state");
+  await writeState(given.home, state.value);
+}
+
+/** Waits, in real time, until `done` holds, for at most 20 seconds: a process started apart from the test is not awaited. */
+async function until(done: () => boolean): Promise<void> {
+  for (let waited = 0; !done(); waited += 50) {
+    if (waited > 20_000) throw new Error("Waited 20 seconds");
+    await setTimeout(50);
+  }
+}
