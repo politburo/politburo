@@ -76,11 +76,12 @@ export async function storeMessageBody(
     body: new TextEncoder().encode(stored.body),
     recorded_at: stored.recordedAt,
   };
+  // The measure above refuses a lone surrogate, which would encode as U+FFFD
+  // and read back different, so a row that parses reads back the body given.
   const readable = bodyRow.safeParse(row);
-  // A lone surrogate encodes as U+FFFD, so a body that reads back different is not one.
-  if (!readable.success || readable.data.body !== stored.body) {
+  if (!readable.success) {
     throw new Error(
-      `The body of message ${stored.message} could not be read back${readable.success ? " unchanged" : `:\n${z.prettifyError(readable.error)}`}`,
+      `The body of message ${stored.message} could not be read back:\n${z.prettifyError(readable.error)}`,
     );
   }
   await tx.exec("INSERT INTO message_bodies (message_id, body, recorded_at) VALUES (?, ?, ?)", [

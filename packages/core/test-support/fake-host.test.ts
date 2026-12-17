@@ -147,7 +147,7 @@ describe("fake host over a SQLite file: calls started together in one transactio
 // the lines seen are pinned: 22, which CI runs, and 26.
 describe("fake host over a SQLite file: a zero-length byte array", () => {
   const nodeLine = Number(process.versions.node.split(".")[0]);
-  const seen = nodeLine === 22 || nodeLine >= 26;
+  const seen = nodeLine === 22 || nodeLine === 26;
   const stored = [{ kind: "blob", size: 0, body: new Uint8Array(0) }];
 
   it.skipIf(!seen)("binds a new empty array as an empty BLOB, on every line seen", async () => {
