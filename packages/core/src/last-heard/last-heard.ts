@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import { type Instant, instant } from "../time/time.ts";
+import { type Duration, duration, type Instant, instant } from "../time/time.ts";
 
 // When the control plane last heard from each position's session: one row per
 // position, holding the generation of the binding heard from and the time.
@@ -9,6 +9,59 @@ import { type Instant, instant } from "../time/time.ts";
 // every call a session makes. Only what follows from a lapse, wake's, will be
 // an event (package 12). The table is a write-side table of the core, not a
 // query model: no projector writes it, and a rebuild does not touch it.
+
+/**
+ * How long after its last contact a position's session counts as present:
+ * 15 minutes. A listener asks at least every five minutes and the heartbeat
+ * hook fires as tools are used, so fifteen covers one long tool call. A
+ * constant until wake (package 12) needs it to be a setting.
+ */
+export const PRESENCE_WINDOW: Duration = fifteenMinutes();
+
+function fifteenMinutes(): Duration {
+  const made = duration(15 * 60 * 1_000);
+  if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
+  return made.value;
+}
+
+/**
+ * What a position's last contact says of its current binding: when the
+ * binding's session was last heard from, absent when it has not been, and
+ * whether it is present. Computed when asked, never stored: it is a
+ * conclusion from the last contact and the call's time.
+ */
+export type Presence = { readonly lastHeardAt?: Instant; readonly present: boolean };
+
+/**
+ * The presence of a position whose current binding is `generation` (absent
+ * for a position with no session bound), given its last contact `heard`, at
+ * `now`. Present means bound, heard from in that generation, and heard from
+ * no more than {@link PRESENCE_WINDOW} before `now`. A contact of an earlier
+ * generation is an earlier session's, and says nothing of the current one:
+ * no time, and not present. A contact later than `now`, which a call that
+ * committed while this one waited can record, is present, with its time as
+ * recorded.
+ *
+ * Throws on a contact of a later generation than the binding, or of any
+ * generation for a position never bound: a contact is recorded only for a
+ * generation its token proved current, after the binding committed, so read
+ * in one transaction with the binding that is corruption.
+ */
+export function presenceOf(seen: {
+  readonly generation: number | undefined;
+  readonly heard: LastHeard | undefined;
+  readonly now: Instant;
+}): Presence {
+  const { generation, heard, now } = seen;
+  if (heard === undefined) return { present: false };
+  if (generation === undefined || heard.generation > generation) {
+    throw new Error(
+      `Position ${heard.position} was heard from in generation ${heard.generation}, past its binding's ${generation ?? "none"}`,
+    );
+  }
+  if (heard.generation < generation) return { present: false };
+  return { lastHeardAt: heard.at, present: now - heard.at <= PRESENCE_WINDOW };
+}
 
 /** The last contact from one position's session: the generation of its binding, and when. */
 export type LastHeard = {

@@ -48,6 +48,7 @@ import type { Addressee, MessageSender } from "../message-party/message-party.ts
 import { parseEvent } from "../model/model.ts";
 import { type SessionCaller, standingOf } from "../position/session-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
+import { listPositions, type PositionList, type PositionListError } from "../position-list/list-positions.ts";
 import { type ReportedIn, type ReportInError, reportIn } from "../report-in/report-in.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import {
@@ -780,6 +781,66 @@ const heartbeatRoute: Route<CallerRefusal> = route({
   answer: () => ({}),
 });
 
+// --- list_positions -----------------------------------------------------------
+
+/**
+ * List a topology's positions, each with its binding and presence, from the
+ * cursor `after`: 0 the first time, then the `next` the last page returned,
+ * while `more` is true. The caller is a person, and the operation judges
+ * whether they are an owner of the topology. A read: no command id.
+ */
+export type ListPositionsRequest = { readonly topology: TopologyName; readonly after: number };
+
+export const listPositionsRequest: z.ZodType<ListPositionsRequest> = z.strictObject({
+  topology: idOf(topologyName),
+  // An integer a number holds exactly, which `listPositions` requires.
+  after: z.int().min(0).max(Number.MAX_SAFE_INTEGER),
+});
+
+/** One position as {@link ListedPositionsAnswer} carries it. */
+export type ListedPositionAnswer = {
+  readonly id: string;
+  readonly key: string;
+  readonly team: string;
+  readonly role: string;
+  /** The generation of its current binding; absent while no session is bound. */
+  readonly generation?: number;
+  /** When its current binding's session was last heard from, in milliseconds since the epoch; absent when it has not been. */
+  readonly lastHeardAt?: number;
+  readonly present: boolean;
+};
+
+/** A page of a topology's positions, at most 100, the cursor to list from next, and whether more follow it. */
+export type ListedPositionsAnswer = {
+  readonly positions: readonly ListedPositionAnswer[];
+  readonly next: number;
+  readonly more: boolean;
+};
+
+export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = z.strictObject({
+  positions: z.array(
+    z.strictObject({
+      id: z.string(),
+      key: z.string(),
+      team: z.string(),
+      role: z.string(),
+      generation: z.int().exactOptional(),
+      lastHeardAt: z.int().exactOptional(),
+      present: z.boolean(),
+    }),
+  ),
+  next: z.int(),
+  more: z.boolean(),
+});
+
+const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
+  caller: PERSON,
+  input: listPositionsRequest,
+  run: (host, { caller, input, context }) =>
+    listPositions(host, { request: { topology: input.topology, caller, after: input.after }, context }),
+  answer: (list: PositionList): ListedPositionsAnswer => list,
+});
+
 // --- the table --------------------------------------------------------------
 
 /**
@@ -800,6 +861,7 @@ export type Operations = {
   readonly ack_processing: Route<CallerRefusal | ProcessingAckError>;
   readonly issue_mailbox_token: Route<CallerRefusal>;
   readonly heartbeat: Route<CallerRefusal>;
+  readonly list_positions: Route<CallerRefusal | PositionListError>;
 };
 
 export type OperationName = keyof Operations;
@@ -817,6 +879,7 @@ export const OPERATIONS: Operations = {
   ack_processing: ackProcessingRoute,
   issue_mailbox_token: issueMailboxTokenRoute,
   heartbeat: heartbeatRoute,
+  list_positions: listPositionsRoute,
 };
 
 /** Every refusal any operation in the table can give, the route's own included. */
