@@ -20,9 +20,9 @@ import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 // Workers runtime against a real Durable Object: every step is a request to
 // the Worker's default export, and nothing is set up by reaching into the
 // object. The object is evicted along the way, so each request opens the
-// workspace afresh. Receive does not wait yet: an empty receive that asks to
-// wait is answered at once, and the run receives again after the send.
-// The log and the tables are read only to check what the run left behind.
+// workspace afresh. The listener's receive is held by the object and
+// answered by the send. The log and the tables are read only to check what
+// the run left behind, and the holds only to know when to send.
 
 const ORIGIN = "https://politburo.invalid";
 const WORKSPACE = "run";
@@ -68,6 +68,14 @@ function resultOf(answer: Answer): unknown {
 
 function inWorkspace<T>(workspace: string, read: (instance: WorkspaceObject) => Promise<T>): Promise<T> {
   return runInDurableObject(env.WORKSPACE.getByName(workspace), read);
+}
+
+/** Settles once the workspace's object holds `count` receives, polled from the test's own timers. */
+async function held(workspace: string, count: number): Promise<void> {
+  for (;;) {
+    if ((await inWorkspace(workspace, async ({ holds }) => holds.size)) === count) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 function log(workspace: string): Promise<readonly StoredEvent[]> {
@@ -168,12 +176,12 @@ describe("one run through the Worker", () => {
     ]);
     await evict();
 
-    // The worker's listener asks to wait and is answered at once, with nothing: the Worker holds no wait yet.
+    // The worker's listener asks to wait, and is held by the object.
     const listen = { topology: "build", after: worker.mail.next, wait: RECEIVE_WAIT_MAX };
-    const empty = receivedAnswer.parse(resultOf(await bearing(worker.mailboxToken.text)("receive", listen)));
-    expect(empty.notices).toEqual([]);
+    const listening = bearing(worker.mailboxToken.text)("receive", listen);
+    await held(WORKSPACE, 1);
 
-    // The lead sends to the worker, and the listener's next receive finds it.
+    // The lead sends to the worker from another connection, and the held receive answers with it.
     const sent = sentAnswer.parse(
       resultOf(
         await bearing(lead.token)("send", {
@@ -185,7 +193,7 @@ describe("one run through the Worker", () => {
         }),
       ),
     );
-    const received = receivedAnswer.parse(resultOf(await bearing(worker.mailboxToken.text)("receive", listen)));
+    const received = receivedAnswer.parse(resultOf(await listening));
     expect(received.notices).toEqual([
       { delivery: sent.deliveries[0], message: sent.message, cursor: expect.any(Number) },
     ]);
