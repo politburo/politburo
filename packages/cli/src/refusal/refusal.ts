@@ -68,6 +68,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "No position or person with that name is in this topology: check the position id, or that the topology has an owner.",
   send_not_authorised:
     "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol printed.",
+  message_body_empty: "The body is empty: give the message's text, at least one character.",
   message_body_too_large:
     "The body is longer than 64 KiB of UTF-8: send a shorter one, or put the rest where a reference can point.",
   message_body_invalid: "The body is not well-formed text: send text that is UTF-8 throughout.",
@@ -150,6 +151,7 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   message_sender_earlier_session: SESSION_ONLY,
   message_recipient_unknown:
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
+  message_body_empty: REFUSAL_SENTENCES.message_body_empty,
   message_body_too_large: REFUSAL_SENTENCES.message_body_too_large,
   message_body_invalid: REFUSAL_SENTENCES.message_body_invalid,
   message_reference_invalid: REFUSAL_SENTENCES.message_reference_invalid,

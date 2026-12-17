@@ -18,14 +18,19 @@ const MESSAGE = made(messageId("message-1"));
 const AT = made(instant(5_000));
 
 describe("measuring a body", () => {
-  it("gives its size in bytes of UTF-8, up to 64 KiB", () => {
-    expect(measureBody("")).toEqual({ ok: true, value: 0 });
+  it("gives its size in bytes of UTF-8, from one byte up to 64 KiB", () => {
+    expect(measureBody("a")).toEqual({ ok: true, value: 1 });
     expect(measureBody("a€")).toEqual({ ok: true, value: 4 });
     expect(measureBody("a".repeat(MESSAGE_BODY_MAX_BYTES))).toEqual({ ok: true, value: MESSAGE_BODY_MAX_BYTES });
     expect(measureBody("a".repeat(MESSAGE_BODY_MAX_BYTES + 1))).toEqual({
       ok: false,
       error: { code: "message_body_too_large" },
     });
+  });
+
+  it("refuses an empty text, and takes whitespace alone", () => {
+    expect(measureBody("")).toEqual({ ok: false, error: { code: "message_body_empty" } });
+    expect(measureBody(" ")).toEqual({ ok: true, value: 1 });
   });
 
   it("refuses text that is not well-formed, whatever its size", () => {
@@ -68,10 +73,13 @@ describe("the bodies table", () => {
     expect(await world.bodies()).toEqual([]);
   });
 
-  it("throws, writing nothing, on a body it could not read back", async () => {
+  it.each([
+    ["not well-formed", "\uD800", "message_body_invalid"],
+    ["empty, which hosts bind differently", "", "message_body_empty"],
+  ])("throws, writing nothing, on a body that is not one: %s", async (_name, body, code) => {
     await expect(
-      world.inTransaction((_core, tx) => storeMessageBody(tx, { message: MESSAGE, body: "\uD800", recordedAt: AT })),
-    ).rejects.toThrow(/The body of message message-1 could not be read back/);
+      world.inTransaction((_core, tx) => storeMessageBody(tx, { message: MESSAGE, body, recordedAt: AT })),
+    ).rejects.toThrow(`The body of message message-1 is not one: ${code}`);
 
     expect(await world.bodies()).toEqual([]);
   });
@@ -98,6 +106,16 @@ describe("the bodies table", () => {
     );
 
     await expect(world.body(MESSAGE)).rejects.toThrow(/The body of message message-1 does not parse/);
+  });
+
+  it("reads an empty body a host stored before empty bodies were refused", async () => {
+    // An empty BLOB literal, so the row is empty on every Node line, whatever
+    // node:sqlite does when it binds a zero-length array.
+    await world.inTransaction((_core, tx) =>
+      tx.exec("INSERT INTO message_bodies (message_id, body, recorded_at) VALUES (?, X'', ?)", [MESSAGE, AT]),
+    );
+
+    expect(await world.body(MESSAGE)).toBe("");
   });
 
   it("reads a stored body that starts with a byte order mark, keeping the mark", async () => {
