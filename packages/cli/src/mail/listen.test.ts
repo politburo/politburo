@@ -691,6 +691,38 @@ describe("listen", () => {
       ]);
     });
 
+    it("waits after the host's 503 host_unavailable as after a fault, saying it is passing, and then hears the mail", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      const interrupt = new AbortController();
+      let receives = 0;
+      interceptions.push((seen) => {
+        if (!seen.path.endsWith("/receive")) return undefined;
+        receives += 1;
+        return receives <= 2
+          ? { kind: "answer", status: 503, body: JSON.stringify({ error: { code: "host_unavailable" } }) }
+          : undefined;
+      });
+
+      const heard = await worker.as(["listen"], {
+        interrupt,
+        onSleep: (waits) => {
+          if (waits.length === 3) interrupt.abort();
+        },
+      });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      // Two of them back off as faults do, then mail; then an empty answer at once starts again from the first.
+      expect(heard.waits).toEqual([1_000, 2_000, 1_000]);
+      expect(heard.stdout.trimEnd().split("\n")).toHaveLength(1);
+      const unavailable =
+        "politburo: the server failed: the server answered 503 host_unavailable, which the server gives while it restarts; asking again shortly is expected to work;";
+      expect(heard.stderr.split("\n").slice(0, 2)).toEqual([
+        `${unavailable} asking again in 1 s.`,
+        `${unavailable} asking again in 2 s.`,
+      ]);
+    });
+
     it("waits after a failure to renew its token, renews it then, and receives with it whatever its clock says", async () => {
       const { lead, worker } = await team();
       await send(lead, worker);
