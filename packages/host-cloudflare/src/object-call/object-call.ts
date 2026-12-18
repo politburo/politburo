@@ -1,5 +1,6 @@
 import { faultResponse, logFault, logNotice, unavailableResponse } from "../host-answer/host-answer.ts";
 import { readBody } from "../request-body/request-body.ts";
+import { WAIT_SPENT_HEADER } from "../wait-spent/wait-spent.ts";
 
 /** What the Worker needs of a workspace's object: its `fetch`, through a stub. */
 export interface ObjectStub {
@@ -34,9 +35,14 @@ export function afterThrow(error: unknown): "ask_again" | "answer" {
  * through a new stub, since the platform may leave a stub that threw broken.
  * That is logged as a notice, not a fault. If the second try throws as well,
  * the answer is 503 `host_unavailable` with `Retry-After`, logged as a notice
- * too. Any other throw, at either try, is a fault: logged as one and
- * answered 500. A caller that went away before the first try threw is not
- * asked for again. Every command is safe to send again under its command id,
+ * too. The second try tells the object, in `WAIT_SPENT_HEADER`, how many
+ * milliseconds have gone since this call was first taken, so a receive held
+ * again waits only what is left of the wait its caller asked for, and not
+ * the whole wait again, after which its caller would have gone. The header
+ * is removed from the caller's request, so only the Worker sets it, and
+ * only on the second try. Any other throw, at either try, is a fault:
+ * logged as one and answered 500. A caller that went away before the first
+ * try threw is not asked for again. Every command is safe to send again under its command id,
  * and a receive asked again hands over what is still outstanding, so a
  * handover a cut-off call recorded stays recorded and is handed over again.
  */
@@ -46,8 +52,11 @@ export async function callObject(given: {
   readonly url: URL;
   /** A new stub for the workspace's object, made for each try. */
   readonly stub: () => ObjectStub;
+  /** The platform's clock, in milliseconds; it moves across the awaited calls to the object. */
+  readonly now: () => number;
 }): Promise<Response> {
-  const { request, url, stub } = given;
+  const { request, url, stub, now } = given;
+  const taken = now();
   const operation = operationOf(url);
   let body: Uint8Array | null;
   try {
@@ -59,12 +68,14 @@ export async function callObject(given: {
   const { method, signal } = request;
   // The body sent may be shorter than the one given, cut at the core's bound
   // and a byte, so its length is left for the runtime to set.
+  // Only the Worker may say how much of a wait has gone.
   const headers = new Headers(request.headers);
   headers.delete("content-length");
-  const ask = (): Promise<Response> =>
-    stub().fetch(new Request(url, { method, headers, signal, body: body === null ? null : body.slice() }));
+  headers.delete(WAIT_SPENT_HEADER);
+  const ask = (sent: Headers): Promise<Response> =>
+    stub().fetch(new Request(url, { method, headers: sent, signal, body: body === null ? null : body.slice() }));
   try {
-    return await ask();
+    return await ask(headers);
   } catch (first) {
     if (afterThrow(first) === "answer") {
       logFault("the Worker", first);
@@ -77,8 +88,11 @@ export async function callObject(given: {
       return unavailableResponse();
     }
     logNotice(`the workspace's object was cut off during ${operation}; asking it once more`, first);
+    const again = new Headers(headers);
+    // A clock that went back counts as nothing gone, never as time added.
+    again.set(WAIT_SPENT_HEADER, String(Math.max(0, now() - taken)));
     try {
-      return await ask();
+      return await ask(again);
     } catch (second) {
       if (afterThrow(second) === "answer") {
         logFault("the Worker", second);

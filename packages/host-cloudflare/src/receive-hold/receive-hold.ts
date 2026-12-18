@@ -165,8 +165,10 @@ export function startWaiting(ends: {
  * a wait, wait for the notice, the limit or the caller going away; then,
  * unless the caller went away, serve once more and send that answer,
  * whatever it is: mail, nothing, or a refusal such as a session replaced
- * during the hold. The hold lasts no longer than the wait asked for or the
- * host's limit, whichever is shorter. Past {@link HOLDS_MAX} holds, or
+ * during the hold. The hold lasts no longer than what is left of the wait
+ * asked for, once `spent` is taken from it, or the host's limit, whichever
+ * is shorter; with nothing left the first answer is sent at once, as for a
+ * receive that asked for no wait. Past {@link HOLDS_MAX} holds, or
  * {@link HOLDS_PER_POSITION_MAX} for the position, the
  * first answer is sent at once. The hold is released however this ends,
  * a throw from `ask` included.
@@ -176,13 +178,21 @@ export async function holdReceive(held: {
   readonly holds: ReceiveHolds;
   /** The host's limit on a hold, read only when the core asks for a wait. */
   readonly limit: () => number;
+  /**
+   * How much of the wait asked for has gone already, in milliseconds: 0 for
+   * a request asked once, and the time since the Worker first took the call
+   * when it asks again after a cut-off (see `WAIT_SPENT_HEADER`).
+   */
+  readonly spent: number;
   /** Aborts when the caller goes away. */
   readonly signal: AbortSignal;
 }): Promise<Response> {
   const { ask, holds, signal } = held;
   const first = await ask();
   if (first.wait === undefined || signal.aborted) return first.response;
-  const limit = Math.min(first.wait.longest, held.limit());
+  const left = first.wait.longest - held.spent;
+  if (left <= 0) return first.response;
+  const limit = Math.min(left, held.limit());
   const hold = holds.take(first.wait.position);
   if (hold === undefined) return first.response;
   // The limit runs from when the hold is taken, so the second ask counts against it.

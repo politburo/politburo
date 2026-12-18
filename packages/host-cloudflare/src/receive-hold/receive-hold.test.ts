@@ -237,7 +237,12 @@ describe("a held receive", () => {
 
   function hold(
     asked: ReturnType<typeof asks>,
-    options: { readonly holds?: ReceiveHolds; readonly signal?: AbortSignal; readonly longest?: number } = {},
+    options: {
+      readonly holds?: ReceiveHolds;
+      readonly signal?: AbortSignal;
+      readonly longest?: number;
+      readonly spent?: number;
+    } = {},
   ) {
     const holds = options.holds ?? new ReceiveHolds();
     let limitRead = 0;
@@ -248,6 +253,7 @@ describe("a held receive", () => {
         limitRead += 1;
         return LIMIT;
       },
+      spent: options.spent ?? 0,
       signal: options.signal ?? new AbortController().signal,
     });
     return { response, holds, limitRead: () => limitRead };
@@ -328,6 +334,63 @@ describe("a held receive", () => {
 
     expect(await text(response)).toBe("empty");
     expect(asked.count()).toBe(3);
+  });
+
+  it("lasts only what is left of the wait asked for once the time spent is taken from it", async () => {
+    vi.useFakeTimers();
+    const asked = asks(["empty", "empty", "empty"]);
+    const { response } = hold(asked, { longest: 2_000, spent: 500 });
+
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(asked.count()).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await text(response)).toBe("empty");
+    expect(asked.count()).toBe(3);
+  });
+
+  it("lasts the host's limit when what is left of the wait is longer", async () => {
+    vi.useFakeTimers();
+    const asked = asks(["empty", "empty", "empty"]);
+    const { response } = hold(asked, { longest: LIMIT + 2_000, spent: 1_000 });
+
+    await vi.advanceTimersByTimeAsync(LIMIT - 1);
+    expect(asked.count()).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await text(response)).toBe("empty");
+    expect(asked.count()).toBe(3);
+  });
+
+  it("holds the last millisecond when the time spent is one short of the wait asked for", async () => {
+    vi.useFakeTimers();
+    const asked = asks(["empty", "empty", "empty"]);
+    const { response, holds } = hold(asked, { longest: 2_000, spent: 1_999 });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect([asked.count(), holds.size]).toEqual([2, 1]);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await text(response)).toBe("empty");
+    expect([asked.count(), holds.size]).toEqual([3, 0]);
+  });
+
+  it("is answered at once, asked once and without a hold, when the time spent is the whole wait asked for", async () => {
+    const asked = asks(["empty"]);
+
+    const { response, holds, limitRead } = hold(asked, { longest: 2_000, spent: 2_000 });
+
+    expect(await text(response)).toBe("empty");
+    expect([asked.count(), holds.size, limitRead()]).toEqual([1, 0, 0]);
+  });
+
+  it("is answered at once, asked once and without a hold, when the time spent is past the wait asked for", async () => {
+    const asked = asks(["empty"]);
+
+    const { response, holds } = hold(asked, { longest: 2_000, spent: 2_001 });
+
+    expect(await text(response)).toBe("empty");
+    expect([asked.count(), holds.size]).toEqual([1, 0]);
   });
 
   it("is released, and asked nothing more, when its caller goes away", async () => {

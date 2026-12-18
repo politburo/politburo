@@ -15,6 +15,7 @@ import {
 } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { callObject, type ObjectStub } from "../object-call/object-call.ts";
+import { WAIT_SPENT_HEADER } from "../wait-spent/wait-spent.ts";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 import { HOLDS_MAX, HOLDS_PER_POSITION_MAX, holdLimit } from "./receive-hold.ts";
 
@@ -148,7 +149,7 @@ async function world(workspace: string) {
      * platform marks the error of an object reset. The local runtime's reset
      * throws with no mark, so the test adds it.
      */
-    listenMarked: async (marks: Readonly<Record<string, boolean>>) => {
+    listenMarked: async (marks: Readonly<Record<string, boolean>>, wait: number = RECEIVE_WAIT_MAX) => {
       let made = 0;
       const stub = (): ObjectStub => {
         made += 1;
@@ -164,10 +165,11 @@ async function world(workspace: string) {
         request: new Request(`${ORIGIN}/w/${workspace}/v1/receive`, {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${worker.mailboxToken.text}` },
-          body: JSON.stringify({ topology: "build", after: worker.mail.next, wait: RECEIVE_WAIT_MAX }),
+          body: JSON.stringify({ topology: "build", after: worker.mail.next, wait }),
         }),
         url: new URL(`${ORIGIN}/v1/receive`),
         stub,
+        now: () => Date.now(),
       });
       return {
         stubs: made,
@@ -184,6 +186,29 @@ async function world(workspace: string) {
         body: { topology: "build", after: request.after ?? worker.mail.next, wait: request.wait },
         ...(request.signal === undefined ? {} : { signal: request.signal }),
       }),
+    /**
+     * The worker's listener asks for its mail with the header that says how
+     * much of the wait has gone, set to `spent`: to the Worker, as a caller
+     * from outside would, or to the object itself, as only the Worker does.
+     */
+    listenSpent: async (request: {
+      readonly wait: number;
+      readonly spent: string;
+      readonly to: "worker" | "object";
+    }) => {
+      const { wait, spent, to } = request;
+      const asked = new Request(to === "worker" ? `${ORIGIN}/w/${workspace}/v1/receive` : `${ORIGIN}/v1/receive`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${worker.mailboxToken.text}`,
+          [WAIT_SPENT_HEADER]: spent,
+        },
+        body: JSON.stringify({ topology: "build", after: worker.mail.next, wait }),
+      });
+      const response = await (to === "worker" ? exports.default.fetch(asked) : stubOf(workspace).fetch(asked));
+      return { status: response.status, body: await response.json() };
+    },
     /** The lead sends a message to the worker's position. */
     send: async () => {
       sends += 1;
@@ -379,6 +404,53 @@ describe("a held receive cut off by a reset the platform marks retryable", () =>
     expect(faults).not.toHaveBeenCalled();
   }, 20_000);
 
+  // The wait asked for is shorter than the test's hold limit, so the hold
+  // ends at what is left of it. Cut off a while into its hold, a second hold
+  // of the whole wait again would end a pause past the wait first asked for.
+  it("ends empty inside the wait first asked for, the second hold taking only what is left", async () => {
+    const workspace = "reset-wait-alpha";
+    const { listenMarked, worker } = await world(workspace);
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    const wait = 2_000;
+    const pause = 1_200;
+    const margin = 600;
+    expect(wait).toBeLessThan(TEST_LIMIT);
+    const started = performance.now();
+    const listening = listenMarked({ retryable: true }, wait);
+    await held(workspace, 1);
+    await new Promise((resolve) => setTimeout(resolve, pause));
+
+    await reset(workspace);
+
+    const answer = await listening;
+    const took = performance.now() - started;
+    expect(answer.stubs).toBe(2);
+    expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: worker.mail.next });
+    expect(took).toBeGreaterThanOrEqual(wait);
+    expect(took).toBeLessThan(wait + margin);
+    expect(await holdsOf(workspace)).toBe(0);
+  }, 20_000);
+
+  it("ends with the mail that comes during the second hold, inside the wait first asked for", async () => {
+    const workspace = "reset-wait-beta";
+    const { listenMarked, send } = await world(workspace);
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    const wait = 2_500;
+    const started = performance.now();
+    const listening = listenMarked({ retryable: true }, wait);
+    await held(workspace, 1);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    await reset(workspace);
+    await held(workspace, 1);
+    const sent = await send();
+
+    const answer = await listening;
+    expect(answer.stubs).toBe(2);
+    expect(receivedAnswer.parse(resultOf(answer)).notices.map(({ message }) => message)).toEqual([sent.message]);
+    expect(performance.now() - started).toBeLessThan(wait);
+  }, 20_000);
+
   it("is answered 503 host_unavailable when the second try is cut off too", async () => {
     const workspace = "reset-beta";
     const { listenMarked, listen, send } = await world(workspace);
@@ -423,6 +495,49 @@ describe("a held receive cut off by a reset the platform marks retryable", () =>
     expect(await holdsOf(workspace)).toBe(0);
     expect(notices).not.toHaveBeenCalled();
     expect(faults).toHaveBeenCalledTimes(1);
+  }, 20_000);
+});
+
+describe("the time spent on a wait, as the Worker tells the object", () => {
+  it("leaves the object holding only what is left of the wait asked for", async () => {
+    const workspace = "spent-alpha";
+    const { listenSpent, worker } = await world(workspace);
+    const started = performance.now();
+
+    const answer = await listenSpent({ wait: 2_000, spent: "1000", to: "object" });
+
+    const took = performance.now() - started;
+    expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: worker.mail.next });
+    expect(took).toBeGreaterThanOrEqual(1_000);
+    expect(took).toBeLessThan(2_000);
+  }, 20_000);
+
+  it("has the object answer at once, without a hold, when the whole wait has gone", async () => {
+    const workspace = "spent-beta";
+    const { listenSpent, worker } = await world(workspace);
+    const started = performance.now();
+
+    const answer = await listenSpent({ wait: 2_000, spent: "2000", to: "object" });
+
+    expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: worker.mail.next });
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(await holdsOf(workspace)).toBe(0);
+  }, 20_000);
+
+  it("changes nothing when a caller sends it to the Worker: the hold lasts the wait asked for", async () => {
+    const workspace = "spent-gamma";
+    const { listenSpent, worker } = await world(workspace);
+    const started = performance.now();
+
+    const answers = [
+      await listenSpent({ wait: 1_000, spent: "1000", to: "worker" }),
+      await listenSpent({ wait: 1_000, spent: "not a number", to: "worker" }),
+    ];
+
+    for (const answer of answers) {
+      expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: worker.mail.next });
+    }
+    expect(performance.now() - started).toBeGreaterThanOrEqual(2_000);
   }, 20_000);
 });
 
