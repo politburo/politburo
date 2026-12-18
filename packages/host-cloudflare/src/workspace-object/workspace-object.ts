@@ -16,6 +16,7 @@ import { ObjectWake } from "../object-wake/object-wake.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { holdLimit, holdReceive, ReceiveHolds } from "../receive-hold/receive-hold.ts";
 import { readBody } from "../request-body/request-body.ts";
+import { waitSpent } from "../wait-spent/wait-spent.ts";
 import { type WorkspaceId, workspaceId } from "../workspace-id/workspace-id.ts";
 import { WorkspaceSecrets } from "../workspace-secrets/workspace-secrets.ts";
 
@@ -62,8 +63,11 @@ export class WorkspaceObject extends DurableObject {
    * Worker reaches the object by `fetch`, not RPC, because the platform
    * carries the caller's going away to the request's `signal` over `fetch`
    * and cannot send an `AbortSignal` over RPC; a hold whose caller has gone
-   * is released and nothing more is served for it. The body is read once,
-   * and each ask is served a request built afresh from its bytes.
+   * is released and nothing more is served for it. When the Worker asks
+   * again after a cut-off, it says how much of the wait has gone already
+   * (`WAIT_SPENT_HEADER`), and the hold takes only what is left. The body
+   * is read once, and each ask is served a request built afresh from its
+   * bytes.
    *
    * While a receive is held the object serves other requests: the hold
    * awaits a promise, not storage, so the platform's input gate is open.
@@ -77,6 +81,8 @@ export class WorkspaceObject extends DurableObject {
       const id = name === undefined ? undefined : workspaceId(name);
       if (id === undefined || !id.ok) throw new Error("A workspace object was got by no name in the id syntax");
       const host = this.#hostFor(id.value);
+      // Read first, so a bad value from the Worker faults before any work.
+      const spent = waitSpent(request.headers);
       if (!(await this.#opened()) && (await host.identity.identify(request)).kind !== "person") {
         return routeUnknown();
       }
@@ -85,6 +91,7 @@ export class WorkspaceObject extends DurableObject {
         ask: await askFor(request, host),
         holds: this.holds,
         limit: () => holdLimit(this.env.RECEIVE_HOLD_LIMIT_MS),
+        spent,
         signal: request.signal,
       });
     } catch (error) {

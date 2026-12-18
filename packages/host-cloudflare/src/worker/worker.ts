@@ -20,8 +20,9 @@ const PATH = /^\/w\/(?<workspace>[^/]+)(?<core>\/v1\/.*)$/;
  * The object answers every request it is given, a fault included. A throw
  * from the stub is the platform's: one it marks as safe to retry, such as an
  * object reset while it holds a receive, is asked once more through a new
- * stub and is 503 `host_unavailable` if cut off again; any other is answered
- * 500 here (see `callObject`).
+ * stub, telling the object how much of the caller's wait has gone, and is
+ * 503 `host_unavailable` if cut off again; any other is answered 500 here
+ * (see `callObject`).
  */
 export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Response> } = {
   async fetch(request, env) {
@@ -30,6 +31,6 @@ export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Res
     const workspace = routed?.workspace === undefined ? undefined : workspaceId(routed.workspace);
     if (routed?.core === undefined || workspace === undefined || !workspace.ok) return routeUnknown();
     url.pathname = routed.core;
-    return callObject({ request, url, stub: () => env.WORKSPACE.getByName(workspace.value) });
+    return callObject({ request, url, stub: () => env.WORKSPACE.getByName(workspace.value), now: () => Date.now() });
   },
 };

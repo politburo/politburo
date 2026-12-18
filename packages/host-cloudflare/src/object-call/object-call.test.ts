@@ -1,5 +1,6 @@
 import { REQUEST_BODY_MAX_BYTES } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WAIT_SPENT_HEADER } from "../wait-spent/wait-spent.ts";
 import { afterThrow, callObject, type ObjectStub } from "./object-call.ts";
 
 // The Worker's call to a workspace's object, with stubs of the test's own: the
@@ -16,7 +17,12 @@ function thrown(marks: Readonly<Record<string, unknown>>, message = RESET): Erro
   return Object.assign(new Error(message), marks);
 }
 
-type Seen = { readonly url: string; readonly method: string; readonly headers: unknown; readonly body: Uint8Array };
+type Seen = {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: Uint8Array;
+};
 
 /**
  * Stubs that answer in turn: each try makes a new stub, which throws the
@@ -60,6 +66,9 @@ function receiveRequest(init: { readonly body?: BodyInit; readonly signal?: Abor
 }
 
 const URL_TO_OBJECT = new URL(`${ORIGIN}/v1/receive`);
+
+/** A clock that does not move, for the tests that are not about the time spent. */
+const still = (): number => 0;
 
 async function answerOf(response: Response) {
   return { status: response.status, retryAfter: response.headers.get("retry-after"), body: await response.json() };
@@ -108,7 +117,7 @@ describe("the Worker's call to the object", () => {
     const body = JSON.stringify({ topology: "build", after: 3, wait: 50_000 });
 
     const answer = await answerOf(
-      await callObject({ request: receiveRequest({ body }), url: URL_TO_OBJECT, stub: tries.stub }),
+      await callObject({ request: receiveRequest({ body }), url: URL_TO_OBJECT, stub: tries.stub, now: still }),
     );
 
     expect(answer).toEqual({ status: 200, retryAfter: null, body: { result: { answered: 2 } } });
@@ -119,7 +128,7 @@ describe("the Worker's call to the object", () => {
       headers: { "content-type": "application/json", authorization: "Bearer not-a-real-token" },
       body: new TextEncoder().encode(body),
     };
-    expect(tries.seen).toEqual([expected, expected]);
+    expect(tries.seen).toEqual([expected, { ...expected, headers: { ...expected.headers, [WAIT_SPENT_HEADER]: "0" } }]);
     expect(notices).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(notices.mock.calls)).toContain("receive");
     expect(JSON.stringify(notices.mock.calls)).toContain(RESET);
@@ -132,7 +141,7 @@ describe("the Worker's call to the object", () => {
     const tries = stubs([]);
 
     const answer = await answerOf(
-      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub }),
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub, now: still }),
     );
 
     expect(answer.body).toEqual({ result: { answered: 1 } });
@@ -148,6 +157,7 @@ describe("the Worker's call to the object", () => {
       request: receiveRequest({ body: new Uint8Array(REQUEST_BODY_MAX_BYTES + 100).fill(0x20) }),
       url: URL_TO_OBJECT,
       stub: tries.stub,
+      now: still,
     });
 
     expect(tries.seen.map(({ body }) => body.byteLength)).toEqual([
@@ -167,11 +177,11 @@ describe("the Worker's call to the object", () => {
     });
     expect(request.headers.get("content-length")).toBe(String(size));
 
-    await callObject({ request, url: new URL(`${ORIGIN}/v1/apply_topology`), stub: tries.stub });
+    await callObject({ request, url: new URL(`${ORIGIN}/v1/apply_topology`), stub: tries.stub, now: still });
 
     expect(tries.seen.map(({ headers }) => headers)).toEqual([
       { "content-type": "application/json" },
-      { "content-type": "application/json" },
+      { "content-type": "application/json", [WAIT_SPENT_HEADER]: "0" },
     ]);
   });
 
@@ -190,7 +200,7 @@ describe("the Worker's call to the object", () => {
     };
 
     const answer = await answerOf(
-      await callObject({ request: receiveRequest({ signal: going.signal }), url: URL_TO_OBJECT, stub }),
+      await callObject({ request: receiveRequest({ signal: going.signal }), url: URL_TO_OBJECT, stub, now: still }),
     );
 
     expect(answer.status).toBe(503);
@@ -204,7 +214,12 @@ describe("the Worker's call to the object", () => {
     const going = new AbortController();
     const tries = stubs([thrown({ retryable: true })]);
 
-    await callObject({ request: receiveRequest({ signal: going.signal }), url: URL_TO_OBJECT, stub: tries.stub });
+    await callObject({
+      request: receiveRequest({ signal: going.signal }),
+      url: URL_TO_OBJECT,
+      stub: tries.stub,
+      now: still,
+    });
     going.abort();
 
     expect(tries.signals.map((signal) => signal.aborted)).toEqual([true, true]);
@@ -215,7 +230,7 @@ describe("the Worker's call to the object", () => {
     const tries = stubs([thrown({ retryable: true }), thrown({ retryable: true })]);
 
     const answer = await answerOf(
-      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub }),
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub, now: still }),
     );
 
     expect(answer).toEqual({ status: 503, retryAfter: "1", body: { error: { code: "host_unavailable" } } });
@@ -229,7 +244,7 @@ describe("the Worker's call to the object", () => {
     const tries = stubs([thrown({ retryable: true, overloaded: true }, "Durable Object is overloaded.")]);
 
     const answer = await answerOf(
-      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub }),
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub, now: still }),
     );
 
     expect(answer).toEqual({ status: 500, retryAfter: null, body: { error: { code: "fault" } } });
@@ -245,7 +260,7 @@ describe("the Worker's call to the object", () => {
     const tries = stubs([new Error(RESET)]);
 
     const answer = await answerOf(
-      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub }),
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub, now: still }),
     );
 
     expect(answer).toEqual({ status: 500, retryAfter: null, body: { error: { code: "fault" } } });
@@ -259,7 +274,7 @@ describe("the Worker's call to the object", () => {
     const tries = stubs([thrown({ retryable: true }), thrown({ retryable: true, overloaded: true })]);
 
     const answer = await answerOf(
-      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub }),
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub, now: still }),
     );
 
     expect(answer).toEqual({ status: 500, retryAfter: null, body: { error: { code: "fault" } } });
@@ -276,9 +291,75 @@ describe("the Worker's call to the object", () => {
       request: receiveRequest(),
       url: new URL(`${ORIGIN}/v1/Not-An-Operation-SECRETISH`),
       stub: tries.stub,
+      now: still,
     });
 
     expect(JSON.stringify(notices.mock.calls)).not.toContain("SECRETISH");
     expect(JSON.stringify(notices.mock.calls)).toContain("a request to no operation");
+  });
+});
+
+describe("the time spent, told to the object on the second try", () => {
+  /**
+   * A clock the stubs move: each try's stub sets it to the time given for
+   * its try before it answers or throws, as the platform's clock moves across
+   * the awaited call to the object.
+   */
+  function timed(given: {
+    readonly taken: number;
+    readonly tries: readonly number[];
+    readonly throws: readonly unknown[];
+  }) {
+    let time = given.taken;
+    const tries = stubs(given.throws);
+    const stub = (): ObjectStub => {
+      const at = given.tries[tries.made()];
+      const made = tries.stub();
+      return {
+        fetch: (request) => {
+          if (at !== undefined) time = at;
+          return made.fetch(request);
+        },
+      };
+    };
+    return { tries, stub, now: (): number => time };
+  }
+
+  function spentOf(seen: readonly Seen[]): readonly (string | undefined)[] {
+    return seen.map(({ headers }) => headers[WAIT_SPENT_HEADER]);
+  }
+
+  it("is the milliseconds since the Worker took the call, and the first try says nothing", async () => {
+    spies();
+    const { tries, stub, now } = timed({ taken: 1_000, tries: [42_000], throws: [thrown({ retryable: true })] });
+
+    await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub, now });
+
+    expect(spentOf(tries.seen)).toEqual([undefined, "41000"]);
+  });
+
+  it("drops a value the caller sent, on both tries, so no caller can lengthen or shorten a hold", async () => {
+    spies();
+    const { tries, stub, now } = timed({ taken: 1_000, tries: [42_000], throws: [thrown({ retryable: true })] });
+    const request = receiveRequest();
+    request.headers.set(WAIT_SPENT_HEADER, "0");
+    const answered = timed({ taken: 1_000, tries: [], throws: [] });
+    const once = receiveRequest();
+    once.headers.set(WAIT_SPENT_HEADER, "300000");
+
+    await callObject({ request, url: URL_TO_OBJECT, stub, now });
+    await callObject({ request: once, url: URL_TO_OBJECT, stub: answered.stub, now: answered.now });
+
+    expect(spentOf(tries.seen)).toEqual([undefined, "41000"]);
+    expect(spentOf(answered.tries.seen)).toEqual([undefined]);
+  });
+
+  it("is nothing when the clock went back, never time added", async () => {
+    spies();
+    const { tries, stub, now } = timed({ taken: 5_000, tries: [4_000], throws: [thrown({ retryable: true })] });
+
+    await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub, now });
+
+    expect(spentOf(tries.seen)).toEqual([undefined, "0"]);
   });
 });
