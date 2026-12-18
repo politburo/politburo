@@ -81,6 +81,8 @@ export class WorkspaceObject extends DurableObject {
       const id = name === undefined ? undefined : workspaceId(name);
       if (id === undefined || !id.ok) throw new Error("A workspace object was got by no name in the id syntax");
       const host = this.#hostFor(id.value);
+      // Read first, so a bad value from the Worker faults before any work.
+      const spent = waitSpent(request.headers);
       if (!(await this.#opened()) && (await host.identity.identify(request)).kind !== "person") {
         return routeUnknown();
       }
@@ -89,7 +91,7 @@ export class WorkspaceObject extends DurableObject {
         ask: await askFor(request, host),
         holds: this.holds,
         limit: () => holdLimit(this.env.RECEIVE_HOLD_LIMIT_MS),
-        spent: waitSpent(request.headers),
+        spent,
         signal: request.signal,
       });
     } catch (error) {

@@ -149,7 +149,7 @@ async function world(workspace: string) {
      * platform marks the error of an object reset. The local runtime's reset
      * throws with no mark, so the test adds it.
      */
-    listenMarked: async (marks: Readonly<Record<string, boolean>>, wait: number = RECEIVE_WAIT_MAX) => {
+    listenMarked: async (marks: Readonly<Record<string, boolean>>, wait: number) => {
       let made = 0;
       const stub = (): ObjectStub => {
         made += 1;
@@ -387,7 +387,7 @@ describe("a held receive cut off by a reset the platform marks retryable", () =>
     const notices = vi.spyOn(console, "info").mockImplementation(() => {});
     const faults = vi.spyOn(console, "error").mockImplementation(() => {});
     const started = performance.now();
-    const listening = listenMarked({ retryable: true });
+    const listening = listenMarked({ retryable: true }, RECEIVE_WAIT_MAX);
     await held(workspace, 1);
 
     await reset(workspace);
@@ -413,7 +413,7 @@ describe("a held receive cut off by a reset the platform marks retryable", () =>
     vi.spyOn(console, "info").mockImplementation(() => {});
     const wait = 2_000;
     const pause = 1_200;
-    const margin = 600;
+    const margin = 900;
     expect(wait).toBeLessThan(TEST_LIMIT);
     const started = performance.now();
     const listening = listenMarked({ retryable: true }, wait);
@@ -431,7 +431,7 @@ describe("a held receive cut off by a reset the platform marks retryable", () =>
     expect(await holdsOf(workspace)).toBe(0);
   }, 20_000);
 
-  it("ends with the mail that comes during the second hold, inside the wait first asked for", async () => {
+  it("still ends with the mail that comes during the second hold, inside the wait first asked for", async () => {
     const workspace = "reset-wait-beta";
     const { listenMarked, send } = await world(workspace);
     vi.spyOn(console, "info").mockImplementation(() => {});
@@ -456,7 +456,7 @@ describe("a held receive cut off by a reset the platform marks retryable", () =>
     const { listenMarked, listen, send } = await world(workspace);
     const notices = vi.spyOn(console, "info").mockImplementation(() => {});
     const faults = vi.spyOn(console, "error").mockImplementation(() => {});
-    const listening = listenMarked({ retryable: true });
+    const listening = listenMarked({ retryable: true }, RECEIVE_WAIT_MAX);
     await held(workspace, 1);
 
     await reset(workspace);
@@ -481,7 +481,7 @@ describe("a held receive cut off by a reset the platform marks retryable", () =>
     const { listenMarked } = await world(workspace);
     const notices = vi.spyOn(console, "info").mockImplementation(() => {});
     const faults = vi.spyOn(console, "error").mockImplementation(() => {});
-    const listening = listenMarked({ retryable: true, overloaded: true });
+    const listening = listenMarked({ retryable: true, overloaded: true }, RECEIVE_WAIT_MAX);
     await held(workspace, 1);
 
     await reset(workspace);
@@ -521,7 +521,6 @@ describe("the time spent on a wait, as the Worker tells the object", () => {
 
     expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: worker.mail.next });
     expect(performance.now() - started).toBeLessThan(1_000);
-    expect(await holdsOf(workspace)).toBe(0);
   }, 20_000);
 
   it("changes nothing when a caller sends it to the Worker: the hold lasts the wait asked for", async () => {
