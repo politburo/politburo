@@ -3,6 +3,7 @@ import type { CallResult } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { type Caller, refusalSentence } from "../refusal/refusal.ts";
+import { visibleJson } from "../visible/visible.ts";
 
 // How a command ends when it did not do its work: a line on standard error
 // for a person, or one JSON object there with `--json`, and the exit code
@@ -53,10 +54,12 @@ export function failCall(
       : given.failure;
   switch (failure.kind) {
     case "refused": {
-      const fields = Object.keys(failure.fields).length === 0 ? "" : ` ${JSON.stringify(failure.fields)}`;
+      // The fields are the server's own text, which may hold DEL or a C1
+      // control that JSON.stringify leaves as it is.
+      const fields = Object.keys(failure.fields).length === 0 ? "" : ` ${visibleJson(failure.fields)}`;
       io.stderr(
         json
-          ? `${JSON.stringify({ error: { ...failure.fields, code: failure.code } })}\n`
+          ? `${visibleJson({ error: { ...failure.fields, code: failure.code } })}\n`
           : `politburo: refused: ${failure.code}${fields}\n${sentenceLine(failure.code, caller)}`,
       );
       return EXIT.refused;

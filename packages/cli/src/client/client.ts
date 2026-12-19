@@ -23,7 +23,7 @@ export type Credential =
  * How a call ended.
  *
  * - `ok`: the answer's `result`, read by the operation's schema.
- * - `refused`: an `error` with its code and the refusal's other fields, such as `path` or `current`.
+ * - `refused`: an `error` with its code and the refusal's other fields, such as `path` or `current`. A code is always of the core's shape, safe to print as it is; the other fields are the server's text, printed only through `visibleJson`.
  * - `stop`: a refusal with `stop: true`: a later session holds this position, and this session must stop.
  * - `fault`: an answer, with its status, that is not a result or a refusal: the server failed (500 or more), or answered with something the schemas do not read; `reason` says which, never what was sent.
  * - `network`: no answer came: the connection failed or the call timed out.
@@ -43,8 +43,18 @@ export type CallResult<T> =
 /** How long a call may take before it ends as `network`, unless the call says otherwise. */
 export const CALL_TIMEOUT_DEFAULT = 30_000;
 
+/** The longest error code the client reads: the core's longest is 36 characters. */
+export const ERROR_CODE_MAX_LENGTH = 64;
+
+// An error code has the shape every code of the core and the host has:
+// lower-case ASCII letters, digits and underscores. The CLI prints a code as
+// it is, in a refusal's line and in a fault's reason, so an answer whose code
+// could hold a control character, from a server that is wrong or something
+// answering in its place, ends as a fault whose reason does not repeat it.
+const errorCode = z.string().regex(new RegExp(`^[a-z0-9_]{1,${ERROR_CODE_MAX_LENGTH}}$`));
+
 const refusal = z.strictObject({
-  error: z.looseObject({ code: z.string().min(1), stop: z.literal(true).exactOptional() }),
+  error: z.looseObject({ code: errorCode, stop: z.literal(true).exactOptional() }),
 });
 const answered = z.strictObject({ result: z.unknown() });
 
