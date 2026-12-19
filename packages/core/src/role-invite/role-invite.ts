@@ -1,0 +1,372 @@
+import { z } from "zod";
+import {
+  ENROLMENT_CODE_LIFETIME_DEFAULT,
+  ENROLMENT_CODE_LIFETIME_MAX,
+  ENROLMENT_CODE_LIFETIME_MIN,
+  type Issuer,
+} from "../enrolment-code/enrolment-code.ts";
+import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
+import type { CallContext } from "../handler/call-context.ts";
+import type { Command } from "../handler/handler.ts";
+import { isPersonId } from "../identity/identity.ts";
+import type { EventBody } from "../model/model.ts";
+import type { Position } from "../position/position.ts";
+import { type PositionId, positionId } from "../position-id/position-id.ts";
+import { type DomainError, err, ok, type Result } from "../result/result.ts";
+import type { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
+import { addDuration, type Duration, type Instant, instant } from "../time/time.ts";
+import type { Topology } from "../topology/topology.ts";
+import { storedRoleName, storedTeamPath, storedTopologyName } from "../topology-document/topology-document.ts";
+import type { RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
+
+// An invitation to hold a role in a team, in a stream of its own whose id is
+// the invite's id. An owner issues it for some number of uses, and each
+// redemption takes the first of the role's positions that no session holds
+// and binds it, through a policy, in the same command. The positions are the
+// role's in the team when the invite was issued, recorded in the issue as a
+// computed fact, so a redemption declares their streams from the invite and
+// never reads the topology's stream.
+
+export type RoleInviteIssuedPayload = {
+  readonly topology: TopologyName;
+  readonly team: TeamPath;
+  readonly role: RoleName;
+  /** How many redemptions the invite allows: 1 to the number of `positions`. */
+  readonly uses: number;
+  /** The first instant at which the invite is no longer accepted. */
+  readonly expiresAt: Instant;
+  readonly issuedBy: Issuer;
+  /** The positions of the role in the team at the time of issue, in the topology's order: the ones a redemption may take. */
+  readonly positions: readonly PositionId[];
+};
+
+/** Asserted by the person who issued the invite: issuing is their act, which the control plane records. */
+export type RoleInviteIssued = NewEvent<"RoleInviteIssued", 1, RoleInviteIssuedPayload>;
+
+export type RoleInviteRedeemedPayload = {
+  /** The position this redemption took, which the policy that follows binds. */
+  readonly position: PositionId;
+};
+
+/** Asserted by the control plane: accepting the invite and choosing the position are its own decisions. */
+export type RoleInviteRedeemed = NewEvent<"RoleInviteRedeemed", 1, RoleInviteRedeemedPayload>;
+export type RoleInviteEvent = RoleInviteIssued | RoleInviteRedeemed;
+
+const storedPositionId = z.string().transform((input, context) => {
+  const made = positionId(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
+
+const roleInviteEvents = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("RoleInviteIssued"),
+    v: z.literal(1),
+    payload: z
+      .strictObject({
+        topology: storedTopologyName,
+        team: storedTeamPath,
+        role: storedRoleName,
+        uses: z.int().min(1),
+        expiresAt: z.number().transform((input, context) => {
+          const made = instant(input);
+          if (made.ok) return made.value;
+          context.issues.push({ code: "custom", input, message: made.error.code });
+          return z.NEVER;
+        }),
+        issuedBy: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("person"), id: z.string().min(1) })]),
+        positions: z.array(storedPositionId).min(1),
+      })
+      .refine((payload) => payload.uses <= payload.positions.length, "more uses than positions")
+      .refine((payload) => new Set(payload.positions).size === payload.positions.length, "a position named twice"),
+  }),
+  z.strictObject({
+    type: z.literal("RoleInviteRedeemed"),
+    v: z.literal(1),
+    payload: z.strictObject({ position: storedPositionId }),
+  }),
+]);
+
+/**
+ * Each status carries only what exists in it: an invite never issued has no
+ * role, and `taken` lists the positions its redemptions took, in order.
+ */
+export type RoleInviteState =
+  | { readonly status: "absent" }
+  | ({ readonly status: "issued" } & RoleInviteIssuedPayload & { readonly taken: readonly PositionId[] });
+
+export type RoleInviteIssueError =
+  /** The person issuing is not an owner of the topology the command names. */
+  | { readonly code: "role_invite_not_owner" }
+  /** The topology was never applied, or holds no position of the role in the team. */
+  | { readonly code: "role_unknown" }
+  /** The uses asked for are outside 1 to the number of the role's positions in the team. */
+  | { readonly code: "role_invite_uses_out_of_range" }
+  /** The lifetime asked for is outside the enrolment code's bounds, which the invite shares. */
+  | { readonly code: "role_invite_lifetime_out_of_range" };
+
+/**
+ * A refusal to issue as the invite decides and stores it: the error, with the
+ * id of the person who asked, so a retry of the command is checked against
+ * the issuer it carries, as an enrolment code's is.
+ */
+export type IssueRoleInviteRefusal = RoleInviteIssueError & { readonly issuer: string };
+
+const refusedIssuer = z.string().refine(isPersonId, "not a person's id");
+export const issueRoleInviteRefusal: z.ZodType<IssueRoleInviteRefusal> = z.discriminatedUnion("code", [
+  z.strictObject({ code: z.literal("role_invite_not_owner"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("role_unknown"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("role_invite_uses_out_of_range"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("role_invite_lifetime_out_of_range"), issuer: refusedIssuer }),
+]);
+
+/** Why an invite cannot be redeemed. One both spent and expired is told it is spent. */
+export type RedeemRoleInviteError =
+  /** No invite of that id was issued. */
+  | { readonly code: "role_invite_invalid" }
+  /** Every use the invite allows is taken. */
+  | { readonly code: "role_invite_used" }
+  /** The call's time is at or past the invite's expiry. */
+  | { readonly code: "role_invite_expired" }
+  /** Each of the invite's positions is bound now, by a session of this invite or any other. */
+  | { readonly code: "role_invite_no_position" };
+
+/** A refusal to redeem as the invite decides and stores it: the error, with the invite's id, which is not secret. */
+export type RedeemRoleInviteRefusal = RedeemRoleInviteError & { readonly invite: RoleInviteId };
+
+const refusedInvite = z.string().transform((input, context) => {
+  const made = roleInviteId(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
+export const redeemRoleInviteRefusal: z.ZodType<RedeemRoleInviteRefusal> = z.discriminatedUnion("code", [
+  z.strictObject({ code: z.literal("role_invite_invalid"), invite: refusedInvite }),
+  z.strictObject({ code: z.literal("role_invite_used"), invite: refusedInvite }),
+  z.strictObject({ code: z.literal("role_invite_expired"), invite: refusedInvite }),
+  z.strictObject({ code: z.literal("role_invite_no_position"), invite: refusedInvite }),
+]);
+
+/**
+ * Issue an invite to hold `role` in `team` of `topology`, for `uses`
+ * redemptions (1 when absent), lasting `lifetime` from the call's time (the
+ * enrolment code's default when absent). The command names the topology so
+ * the handler can declare its stream and its role bindings' before anything
+ * is loaded.
+ */
+export type IssueRoleInvite = Command & {
+  readonly topology: TopologyName;
+  readonly team: TeamPath;
+  readonly role: RoleName;
+  readonly uses?: number;
+  readonly lifetime?: Duration;
+  readonly issuedBy: Issuer;
+};
+
+/** The command as handled: with the id of the invite to issue, which names its stream before anything is loaded. */
+export type IssueRoleInviteAs = IssueRoleInvite & { readonly invite: RoleInviteId };
+
+/**
+ * Redeem the invite `invite`. `positions` are the invite's own, as its issue
+ * recorded them, which the operation read so the handler can declare their
+ * streams before anything is loaded; none when no invite of that id exists.
+ */
+export type RedeemRoleInvite = Command & { readonly invite: RoleInviteId; readonly positions: readonly PositionId[] };
+
+type Decision<E extends DomainError> = Result<readonly RoleInviteEvent[], E>;
+
+export class RoleInvite {
+  static readonly streamKind: string = "role-invite";
+  static readonly events: z.ZodType<EventBody<RoleInviteEvent>> = roleInviteEvents;
+
+  readonly state: RoleInviteState;
+
+  private constructor(state: RoleInviteState) {
+    this.state = state;
+  }
+
+  static stream(id: RoleInviteId): StreamRef {
+    return { kind: RoleInvite.streamKind, id };
+  }
+
+  static fromEvents(events: readonly StoredEvent<RoleInviteEvent>[]): RoleInvite {
+    return events.reduce((invite, event) => invite.#evolve(event), new RoleInvite({ status: "absent" }));
+  }
+
+  /**
+   * Issue this invite, with `bindings` and `topology`, the role bindings and
+   * the applied topology of the topology the command names. The issuer is
+   * judged first: one who is not an owner is `role_invite_not_owner` and
+   * learns nothing of the topology. An owner is told `role_unknown` for a
+   * team or role that holds no position, and for a topology never applied.
+   * The uses are judged before the lifetime.
+   */
+  issue(
+    command: IssueRoleInviteAs,
+    { bindings, topology }: { readonly bindings: RoleBindings; readonly topology: Topology },
+    context: CallContext,
+  ): Decision<IssueRoleInviteRefusal> {
+    switch (this.state.status) {
+      case "absent":
+        break;
+      case "issued":
+        // The id came from the call context, which gives a new one every call.
+        throw new Error(`RoleInvite ${command.invite} is already issued: the call context gave an id already in use`);
+      default:
+        return unreachable(this.state);
+    }
+    const issuer = command.issuedBy.id;
+    if (!bindings.holds(issuer, "owner")) return err({ code: "role_invite_not_owner", issuer });
+    const positions = rolePositions(topology, command);
+    if (positions.length === 0) return err({ code: "role_unknown", issuer });
+    const uses = command.uses ?? 1;
+    if (!Number.isSafeInteger(uses) || uses < 1 || uses > positions.length) {
+      return err({ code: "role_invite_uses_out_of_range", issuer });
+    }
+    const lifetime = command.lifetime ?? ENROLMENT_CODE_LIFETIME_DEFAULT;
+    if (lifetime < ENROLMENT_CODE_LIFETIME_MIN || lifetime > ENROLMENT_CODE_LIFETIME_MAX) {
+      return err({ code: "role_invite_lifetime_out_of_range", issuer });
+    }
+    const payload: RoleInviteIssuedPayload = {
+      topology: command.topology,
+      team: command.team,
+      role: command.role,
+      uses,
+      expiresAt: addDuration(context.now, lifetime),
+      // Copied field by field: the event's schema is strict, and a key the
+      // caller's object happened to carry would make the stream unloadable.
+      issuedBy: { kind: "person", id: command.issuedBy.id },
+      positions,
+    };
+    // Read back as a load will read it, so an event the model could not load
+    // is never appended: that would make every later load of the stream throw.
+    const readBack = RoleInvite.events.safeParse({ type: "RoleInviteIssued", v: 1, payload });
+    if (!readBack.success) {
+      throw new Error(`IssueRoleInvite decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
+    }
+    return ok([
+      {
+        type: "RoleInviteIssued",
+        v: 1,
+        stream: RoleInvite.stream(command.invite),
+        assertedBy: { kind: "person", id: payload.issuedBy.id },
+        occurredAt: context.now,
+        commandId: command.commandId,
+        payload,
+      },
+    ]);
+  }
+
+  /**
+   * Redeem this invite at the call's time, with `positions`, the invite's
+   * positions loaded from their streams in the order its issue recorded. An
+   * invite never issued is `role_invite_invalid`; one whose uses are all
+   * taken is `role_invite_used`, judged before its expiry; one whose expiry is
+   * at or before the call's time is `role_invite_expired`. Otherwise it takes
+   * the first position with no session bound now, or is
+   * `role_invite_no_position` when every one is bound, by any session.
+   */
+  redeem(
+    command: RedeemRoleInvite,
+    positions: readonly Position[],
+    context: CallContext,
+  ): Decision<RedeemRoleInviteRefusal> {
+    const invite = command.invite;
+    switch (this.state.status) {
+      case "absent":
+        if (command.positions.length > 0) {
+          throw new Error(`RedeemRoleInvite names positions for invite ${invite}, which was never issued`);
+        }
+        return err({ code: "role_invite_invalid", invite });
+      case "issued":
+        break;
+      default:
+        return unreachable(this.state);
+    }
+    const recorded = this.state.positions;
+    if (
+      command.positions.length !== recorded.length ||
+      positions.length !== recorded.length ||
+      command.positions.some((each, index) => each !== recorded[index])
+    ) {
+      throw new Error(`RedeemRoleInvite names other positions than invite ${invite} recorded`);
+    }
+    if (this.state.taken.length >= this.state.uses) return err({ code: "role_invite_used", invite });
+    if (context.now >= this.state.expiresAt) return err({ code: "role_invite_expired", invite });
+    const free = recorded.find((_id, index) => positions[index]?.state.status === "created");
+    if (free === undefined) return err({ code: "role_invite_no_position", invite });
+    const payload: RoleInviteRedeemedPayload = { position: free };
+    const readBack = RoleInvite.events.safeParse({ type: "RoleInviteRedeemed", v: 1, payload });
+    if (!readBack.success) {
+      throw new Error(`RedeemRoleInvite decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
+    }
+    return ok([
+      {
+        type: "RoleInviteRedeemed",
+        v: 1,
+        stream: RoleInvite.stream(invite),
+        assertedBy: { kind: "control_plane" },
+        occurredAt: context.now,
+        commandId: command.commandId,
+        payload,
+      },
+    ]);
+  }
+
+  // Never refuses an event: the decisions above already did. An event that
+  // cannot follow the state is a bug or corruption, so it throws.
+  #evolve(event: StoredEvent<RoleInviteEvent>): RoleInvite {
+    const at = `in role-invite/${event.stream.id} at stream version ${event.streamVersion}`;
+    switch (event.type) {
+      case "RoleInviteIssued":
+        if (this.state.status !== "absent") {
+          throw new Error(`RoleInviteIssued cannot follow an invite that is ${this.state.status}, ${at}`);
+        }
+        return new RoleInvite({ status: "issued", ...event.payload, taken: [] });
+      case "RoleInviteRedeemed": {
+        if (this.state.status === "absent") {
+          throw new Error(`RoleInviteRedeemed cannot follow an invite that is absent, ${at}`);
+        }
+        const { position } = event.payload;
+        if (this.state.taken.length >= this.state.uses) {
+          throw new Error(`RoleInviteRedeemed follows an invite whose ${this.state.uses} uses are taken, ${at}`);
+        }
+        if (!this.state.positions.includes(position)) {
+          throw new Error(`RoleInviteRedeemed takes position ${position}, which the invite does not name, ${at}`);
+        }
+        if (this.state.taken.includes(position)) {
+          throw new Error(`RoleInviteRedeemed takes position ${position} a second time, ${at}`);
+        }
+        return new RoleInvite({ ...this.state, taken: [...this.state.taken, position] });
+      }
+      default:
+        return unreachable(event);
+    }
+  }
+}
+
+/** The ids of the positions of `role` in `team` in the applied topology, in the topology's order; none if it was never applied. */
+function rolePositions(
+  topology: Topology,
+  { team, role }: { readonly team: TeamPath; readonly role: RoleName },
+): readonly PositionId[] {
+  switch (topology.state.status) {
+    case "not_applied":
+      return [];
+    case "applied": {
+      const { document, positions } = topology.state;
+      return document.positions.flatMap((each, index) => {
+        if (each.team !== team || each.role !== role) return [];
+        const entry = positions[index];
+        // The topology's fold checks the two lists name the same keys in the same order.
+        if (entry === undefined || entry.key !== each.key) throw new Error(`No id recorded for position ${each.key}`);
+        return [entry.id];
+      });
+    }
+    default:
+      return unreachable(topology.state);
+  }
+}

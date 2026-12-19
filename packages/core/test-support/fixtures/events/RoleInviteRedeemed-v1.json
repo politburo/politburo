@@ -1,0 +1,19 @@
+{
+  "type": "RoleInviteRedeemed",
+  "v": 1,
+  "stream": {
+    "kind": "role-invite",
+    "id": "invite-1"
+  },
+  "streamVersion": 2,
+  "sequence": 9,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797379800000,
+  "recordedAt": 1797379800000,
+  "commandId": "redeem",
+  "payload": {
+    "position": "position-3"
+  }
+}
