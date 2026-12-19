@@ -29,6 +29,7 @@ const settingsSchema = z.strictObject({
     SessionStart: z.tuple([z.strictObject({ hooks: z.tuple([hookCommand]) })]),
     PostToolUse: z.tuple([z.strictObject({ matcher: z.literal("*"), hooks: z.tuple([hookCommand]) })]),
   }),
+  permissions: z.strictObject({ allow: z.array(z.string()) }),
 });
 
 function settings() {
@@ -99,6 +100,13 @@ describe("the repository's Claude Code settings", () => {
     expect(parsed.hooks.PostToolUse[0].hooks[0].command).toContain(
       'node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook tool-use',
     );
+  });
+
+  it("allow exactly the two tools a session uses to read and set its own title, and nothing more", () => {
+    expect(settings().permissions.allow).toEqual([
+      "mcp__claude-code-remote__set_session_title",
+      "mcp__claude-code-remote__get_session",
+    ]);
   });
 
   it("run nothing with no server configured: exit 0, no output, and no Node started, the variable unset or empty", async () => {

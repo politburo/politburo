@@ -23,5 +23,8 @@
         ]
       }
     ]
+  },
+  "permissions": {
+    "allow": ["mcp__claude-code-remote__set_session_title", "mcp__claude-code-remote__get_session"]
   }
 }
