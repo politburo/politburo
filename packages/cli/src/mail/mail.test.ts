@@ -1065,6 +1065,64 @@ describe("refusals", () => {
       expect([ran.exit, ran.stderr]).toEqual([EXIT.refused, `politburo: refused: ${code}\n`]);
     }
   });
+
+  // An escape begins a terminal sequence, and so does U+009B, a C1 control;
+  // DEL is the one control between them. None reaches what the CLI writes.
+  const CONTROLS = ["\u001b", "\u009b", "\u007f"] as const;
+  const HOSTILE = `x${CONTROLS.join("")}[2J`;
+
+  it("ends as a fault, writing none of it, when an answer's code holds control characters", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    // A refusal, a stop and a fault.
+    for (const status of [409, 401, 500]) {
+      for (const json of [false, true]) {
+        const error = status === 401 ? { code: HOSTILE, stop: true } : { code: HOSTILE };
+        interceptions.splice(0, interceptions.length, () => ({
+          kind: "answer",
+          status,
+          body: JSON.stringify({ error }),
+        }));
+
+        const ran = await worker.as(["ack", "d-1", ...(json ? ["--json"] : [])]);
+
+        expect(ran.exit).toBe(EXIT.fault);
+        expect(ran.stdout).toBe("");
+        expect(ran.stderr).toBe(
+          json
+            ? `${JSON.stringify({ error: { code: "fault", status, reason: `the server answered ${status} with no error this command reads` } })}\n`
+            : `politburo: the server failed: the server answered ${status} with no error this command reads. Running the command again is safe.\n`,
+        );
+        for (const control of CONTROLS) expect(ran.stderr).not.toContain(control);
+      }
+    }
+  });
+
+  it("writes a refusal's other fields with every control character escaped", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 400,
+      body: JSON.stringify({ error: { code: "request_invalid", path: [HOSTILE], current: HOSTILE } }),
+    }));
+
+    const plain = await worker.as(["ack", "d-1"]);
+    const json = await worker.as(["ack", "d-1", "--json"]);
+
+    const escaped = "x\\u001b\\u009b\\u007f[2J";
+    expect([plain.exit, plain.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: request_invalid {"path":["${escaped}"],"current":"${escaped}"}\n${REFUSAL_SENTENCES.request_invalid}\n`,
+    ]);
+    expect([json.exit, json.stderr]).toEqual([
+      EXIT.refused,
+      `{"error":{"path":["${escaped}"],"current":"${escaped}","code":"request_invalid"}}\n`,
+    ]);
+    // The escapes are JSON's own, so a reader of --json gets the server's text back.
+    expect(JSON.parse(json.stderr)).toEqual({ error: { path: [HOSTILE], current: HOSTILE, code: "request_invalid" } });
+    for (const control of CONTROLS) expect(plain.stderr + json.stderr).not.toContain(control);
+  });
 });
 
 // The search covers every byte every test above wrote to either stream. It

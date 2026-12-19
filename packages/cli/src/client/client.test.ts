@@ -8,7 +8,7 @@ import {
 } from "@politburo/core/test-support/http-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { workspaceId } from "../configuration/configuration.ts";
-import { type CallResult, call, callRetrying, RETRY_WAITS } from "./client.ts";
+import { type CallResult, call, callRetrying, ERROR_CODE_MAX_LENGTH, RETRY_WAITS } from "./client.ts";
 
 // The client against the core over real HTTP on the loopback: each kind of
 // ending from a real route where one gives it, and from an answer the test
@@ -187,6 +187,43 @@ describe("the client", () => {
       intercept = () => answer;
       const status = answer.kind === "answer" ? answer.status : 0;
       expect(await apply(`c-${reason.length}`)).toEqual({ kind: "fault", status, reason });
+    }
+  });
+
+  it("reads a code of the core's shape, up to the bound, and of digits too", async () => {
+    for (const code of ["a".repeat(ERROR_CODE_MAX_LENGTH), "code_2", "9"]) {
+      intercept = () => answerWith(409, JSON.stringify({ error: { code } }));
+      expect(await apply(`c-${code.length}`)).toEqual({ kind: "refused", status: 409, code, fields: {} });
+    }
+  });
+
+  it("gives a fault that does not repeat it for a code not of the core's shape, at any status", async () => {
+    const codes = [
+      "a".repeat(ERROR_CODE_MAX_LENGTH + 1),
+      "screen\u001b[2J",
+      "csi\u009b2J",
+      "del\u007f",
+      "Upper",
+      "with-dash",
+      "with space",
+      "line\nbreak",
+      "café",
+    ];
+    let id = 0;
+    for (const code of codes) {
+      for (const [status, error] of [
+        [409, { code }],
+        [401, { code, stop: true }],
+        [500, { code }],
+      ] as const) {
+        intercept = () => answerWith(status, JSON.stringify({ error }));
+        id += 1;
+        expect(await apply(`c-${id}`)).toEqual({
+          kind: "fault",
+          status,
+          reason: `the server answered ${status} with no error this command reads`,
+        });
+      }
     }
   });
 
