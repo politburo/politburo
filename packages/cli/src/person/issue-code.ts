@@ -32,7 +32,20 @@ const OPTIONS = {
 export const SOURCE_VERSION = "0.0.0";
 
 // A version npm can fetch exactly: no range and no tag, so the prompt runs the CLI it names.
-const EXACT_VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+// A numeric pre-release part has no leading zero, as SemVer has it.
+const EXACT_VERSION =
+  /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
+
+/** The longest version npm's `semver` reads. */
+const VERSION_MAX_LENGTH = 256;
+
+/** Whether npm would read the text as one exact version: within its length, and each number a safe integer, as `semver` requires. */
+function exactVersion(text: string): boolean {
+  if (text.length > VERSION_MAX_LENGTH) return false;
+  const matched = EXACT_VERSION.exec(text);
+  if (matched === null) return false;
+  return matched.slice(1, 4).every((part) => part !== undefined && Number(part) <= Number.MAX_SAFE_INTEGER);
+}
 
 /** The answer with the code wrapped as it is read, so nothing but the one line meant for it can print it. */
 type Issued = Omit<IssuedEnrolmentCodeAnswer, "code"> & { readonly code: Secret<string> };
@@ -140,7 +153,7 @@ function promptVersion(given: {
     };
   }
   // The version given is not repeated: it may be a secret pasted in the wrong place.
-  if (!EXACT_VERSION.test(named)) {
+  if (!exactVersion(named)) {
     return { kind: "usage", message: "--cli-version takes an exact published version, such as 1.2.3." };
   }
   return { kind: "text", version: named };

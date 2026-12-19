@@ -597,6 +597,13 @@ describe("issue-code", () => {
     const argv = ["issue-code", positions["payments/lead"] ?? "", "--topology", "build"];
 
     const named = await cli([...argv, "--cli-version", "1.2.3-rc.1"], { version: SOURCE_VERSION });
+    // What npm still reads: a numeric part of zero, one with letters after a leading zero, the largest safe integer and the longest version.
+    const safe = String(Number.MAX_SAFE_INTEGER);
+    for (const version of ["1.2.3-0", "1.2.3-0a.1", `${safe}.${safe}.${safe}`, `1.2.3-${"a".repeat(250)}`]) {
+      const ran = await cli([...argv, "--cli-version", version], { version: SOURCE_VERSION });
+      expect(ran.exit).toBe(EXIT.ok);
+      inviteIn(ran.stdout, version);
+    }
     const source = await cli(argv, { version: SOURCE_VERSION });
     const sourceNamed = await cli([...argv, "--cli-version", SOURCE_VERSION], { version: "1.2.3" });
 
@@ -607,7 +614,7 @@ describe("issue-code", () => {
       expect(refused.stderr).toContain("runs from source, with no published version: give the version");
     }
     // Checked before the call: no code was issued into a prompt that was not printed.
-    expect(callsTo("issue_enrolment_code")).toHaveLength(1);
+    expect(callsTo("issue_enrolment_code")).toHaveLength(5);
   });
 
   it("is a usage error, calling nothing and repeating nothing, for a --cli-version npm would not fetch exactly, or one with --json", async () => {
@@ -615,7 +622,23 @@ describe("issue-code", () => {
     const argv = ["issue-code", positions["payments/lead"] ?? "", "--topology", "build"];
     const before = server.seen.length;
 
-    for (const version of ["pasted.secret", "^1.2.3", "latest", "1.2", "01.2.3", "1.2.3-", " 1.2.3", "1.2.3+build"]) {
+    const unsafe = String(Number.MAX_SAFE_INTEGER + 1);
+    for (const version of [
+      "pasted.secret",
+      "^1.2.3",
+      "latest",
+      "1.2",
+      "01.2.3",
+      "1.2.3-",
+      " 1.2.3",
+      "1.2.3+build",
+      "1.2.3-01",
+      "1.2.3-rc.01",
+      `${unsafe}.0.0`,
+      `0.${unsafe}.0`,
+      `0.0.${unsafe}`,
+      `1.2.3-${"a".repeat(251)}`,
+    ]) {
       const ran = await cli([...argv, "--cli-version", version]);
       expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
         EXIT.usage,
