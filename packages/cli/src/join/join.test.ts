@@ -454,6 +454,33 @@ describe("join", () => {
     );
   });
 
+  it("says where this home joined when the URL and the workspace are both named elsewhere", async () => {
+    const { invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const calls = server.seen.length;
+
+    const both = await cli(["inbox"], { env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "other" } });
+    const flags = await cli(["inbox", "--url", server.url, "--workspace", "other"]);
+
+    for (const ran of [both, flags]) {
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+      expect(ran.stderr).toBe(
+        `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name.\n`,
+      );
+    }
+    expect(server.seen.length).toBe(calls);
+  });
+
+  it("acts on the URL and the workspace named in full when where it joined cannot be read", async () => {
+    const { invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    writeFileSync(join(home, "joined.json"), "{");
+
+    const named = await cli(["inbox"], { env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme" } });
+
+    expect([named.exit, named.stderr]).toEqual([EXIT.ok, ""]);
+  });
+
   it("is a usage error naming the file for where it joined kept unreadable, and join again puts it right", async () => {
     const { invite } = await workspaceWithTopology();
     const text = await invite("payments/lead");

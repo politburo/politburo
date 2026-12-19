@@ -82,7 +82,8 @@ export async function openSession(
 /**
  * The server a session's command calls, and the state folder: from the
  * flags, else the environment, else where the last `join` here reported in,
- * which is read only when the first two leave the URL or the workspace unset.
+ * which is used only when the first two leave the URL or the workspace unset,
+ * and returned whenever it reads, for a command to say where this home joined.
  */
 export async function sessionServer(
   io: Io,
@@ -92,20 +93,22 @@ export async function sessionServer(
   const set = (flag: string | undefined, name: string): boolean =>
     (flag !== undefined && flag !== "") || (io.env[name] !== undefined && io.env[name] !== "");
   const needed = !set(given.url, ENV.url) || !set(given.workspace, ENV.workspace);
-  const joined = needed ? await readJoined(home) : undefined;
-  if (joined !== undefined && !joined.ok && joined.error.code === "joined_unreadable") {
+  // Read even when the flags and the environment name both, so a command
+  // they point at a location with no session here can still say where this
+  // home joined; only a command that needs the record is refused when it
+  // cannot be read.
+  const joined = await readJoined(home);
+  if (needed && !joined.ok && joined.error.code === "joined_unreadable") {
     return usage(`Where this session joined, kept in ${joined.error.file}, cannot be read: run politburo join again.`);
   }
   const server = serverFrom({
     env: io.env,
     url: given.url,
     workspace: given.workspace,
-    kept: joined?.ok === true ? joined.value : undefined,
+    kept: joined.ok ? joined.value : undefined,
   });
   if (!server.ok) return server;
-  return ok(
-    joined?.ok === true ? { server: server.value, home, joined: joined.value } : { server: server.value, home },
-  );
+  return ok(joined.ok ? { server: server.value, home, joined: joined.value } : { server: server.value, home });
 }
 
 /**
