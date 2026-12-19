@@ -33,6 +33,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          # The whole history, so the next step can tell whether the tag's commit is on main.
+          fetch-depth: 0
+      # A tag can be pushed on any commit; only one that main holds, which review has reached, is published.
+      - name: Check the tag's commit is on main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
       # v6.1.1. Reads the pnpm version from packageManager in package.json.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       # v7.2.0. Reads the Node version from .nvmrc. No cache: a release builds from a clean install.
@@ -49,8 +56,16 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: node packages/cli/tools/build/build.ts --version "${TAG#cli-v}" --out "$RUNNER_TEMP/cli"
       - name: Publish with provenance
+        env:
+          TAG: ${{ github.ref_name }}
         working-directory: ${{ runner.temp }}/cli
-        run: npm publish --provenance --access public
+        run: |
+          # A prerelease goes out as next, so an unpinned npx never installs one.
+          case "${TAG#cli-v}" in
+            *-*) dist_tag=next ;;
+            *) dist_tag=latest ;;
+          esac
+          npm publish --provenance --access public --tag "$dist_tag"
       # The first run from the registry: the version just published, as a session would run it.
       - name: Run the published version
         env:
