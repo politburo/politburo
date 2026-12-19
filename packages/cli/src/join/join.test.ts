@@ -100,14 +100,17 @@ async function workspaceWithTopology() {
     printedIds.add(found.id);
     return found.id;
   };
-  const invite = async (key: string, named: { readonly topology?: string; readonly base?: string } = {}) => {
+  const invite = async (
+    key: string,
+    named: { readonly topology?: string; readonly base?: string; readonly workspace?: string } = {},
+  ) => {
     const answer = await world.post(
       "issue_enrolment_code",
       { commandId: commandId("issue"), topology: "build", position: positionOf(key) },
       ADA,
     );
     const code = issuedEnrolmentCodeAnswer.parse(resultOf(answer)).code;
-    const workspace = workspaceId("acme");
+    const workspace = workspaceId(named.workspace ?? "acme");
     const topology = topologyName(named.topology ?? "build");
     if (!workspace.ok || !topology.ok) throw new Error("A test's names are valid");
     const text = inviteText({
@@ -408,6 +411,33 @@ describe("join", () => {
     expect(callsRefused).toBe(calls);
     expect(named.exit).toBe(EXIT.ok);
     expect(positionOf("payments/lead")).not.toBe("");
+  });
+
+  it("refuses, before any call, to join another server or workspace from a home whose joined session is still kept", async () => {
+    const { invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const joinedBefore = readFileSync(join(home, "joined.json"), "utf8");
+    // The same server behind a prefix is another server to the CLI, and the call still reaches the loopback.
+    const elsewhere = await invite("payments/worker", { base: `${server.url}/elsewhere` });
+    const callsBefore = server.seen.length;
+
+    const refused = await cli(["join", elsewhere]);
+
+    expect([refused.exit, refused.stdout]).toEqual([EXIT.usage, ""]);
+    expect(refused.stderr).toBe(
+      `politburo: A session that joined workspace acme at ${server.url} is kept here, and one home keeps where one session joined: joining another server or workspace here would send that session's commands to this one. Join from another state folder, with POLITBURO_HOME set for this session's every command, or stop using that session and remove its state first.\n`,
+    );
+    // Another workspace at the same server is refused the same way.
+    const otherWorkspace = await cli(["join", await invite("payments/worker", { workspace: "globex" })]);
+    expect([otherWorkspace.exit, otherWorkspace.stderr]).toEqual([EXIT.usage, refused.stderr]);
+    expect(server.seen.length).toBe(callsBefore);
+    expect(readFileSync(join(home, "joined.json"), "utf8")).toBe(joinedBefore);
+
+    // Once that session's state is gone, the home is free to join elsewhere: the call is made.
+    rmSync(join(home, "sessions"), { recursive: true });
+    const allowed = await cli(["join", elsewhere]);
+    expect(allowed.stderr).not.toContain("is kept here");
+    expect(server.seen.length).toBeGreaterThan(callsBefore);
   });
 
   it("says where this home joined when another server is named for its workspace and no state is kept", async () => {

@@ -1,6 +1,6 @@
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { Secret } from "@politburo/core";
-import { ENV, type Server, serverFrom } from "../configuration/configuration.ts";
+import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { redeem } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
@@ -11,8 +11,8 @@ import { type Io, utf8Text } from "../io/io.ts";
 import { openSession } from "../mail/session.ts";
 import { readCharters } from "../state/kept-charter.ts";
 import { readStop } from "../state/kept-heartbeat.ts";
-import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
-import { errorCode, type SessionState } from "../state/state.ts";
+import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
+import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 
 // `politburo join <invite>`: what `enrol` and `hook session-start` do
@@ -41,6 +41,8 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
   if (!invite.ok) return failUsage(io, { json: false, message: invite.error.message });
   const disagreeing = disagreement(io, invite.value);
   if (disagreeing !== undefined) return failUsage(io, { json: false, message: disagreeing });
+  const occupied = await joinedElsewhere(io, invite.value.server);
+  if (occupied !== undefined) return failUsage(io, { json: false, message: occupied });
 
   const redeemed = await redeem(io, {
     server: invite.value.server,
@@ -173,4 +175,20 @@ async function joinedText(
   return whole.length <= HOOK_OUTPUT_MAX
     ? whole
     : `${before}Its role charter is too long to print here: read it whole with \`${cli} charter\`.\n${again}`;
+}
+
+// One home keeps where one session joined, and a command with nothing set
+// reads it to find its session. A second session joining another server or
+// workspace from the same home would redirect the first one's commands to
+// its own state, so it is refused before the code is spent, while the first
+// session's state is kept. Several sessions joined to one workspace are
+// already told apart: the commands ask which position is meant.
+async function joinedElsewhere(io: Io, server: Server): Promise<string | undefined> {
+  const home = stateHome({ env: io.env, home: io.home });
+  const joined = await readJoined(home);
+  if (!joined.ok) return undefined;
+  if (joined.value.server === server.base && joined.value.workspace === server.workspace) return undefined;
+  const kept = await findState({ home, workspace: joined.value.workspace, position: undefined });
+  if (!kept.ok && kept.error.code === "state_absent") return undefined;
+  return `A session that joined workspace ${joined.value.workspace} at ${joined.value.server} is kept here, and one home keeps where one session joined: joining another server or workspace here would send that session's commands to this one. Join from another state folder, with ${ENV.home} set for this session's every command, or stop using that session and remove its state first.`;
 }
