@@ -279,6 +279,7 @@ export {
   type PositionState,
   type SessionBound,
   type SessionBoundPayload,
+  type SessionSource,
   type SessionStanding,
 } from "./position/position.ts";
 export {
@@ -336,6 +337,7 @@ export {
   type UnbindRole,
 } from "./role-bindings/role-bindings.ts";
 export { bindRole, unbindRole } from "./role-bindings/role-bindings-handlers.ts";
+export type { RoleInviteId } from "./role-invite-id/role-invite-id.ts";
 export {
   type Runner,
   type RunnerError,

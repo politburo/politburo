@@ -12,6 +12,7 @@ import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { CommandId, StoredEvent } from "../event/event.ts";
 import { ID_MAX_LENGTH } from "../id/id.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
+import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { instant } from "../time/time.ts";
 import type { ApplyTopology } from "../topology/topology.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
@@ -24,7 +25,14 @@ import {
   type PositionEvent,
   type SessionBound,
 } from "./position.ts";
-import { type SessionBoundV1, upcastSessionBoundV1 } from "./position-upcasters.ts";
+import {
+  type SessionBoundV1,
+  type SessionBoundV1Payload,
+  type SessionBoundV2,
+  type SessionBoundV2Payload,
+  upcastSessionBoundV1,
+  upcastSessionBoundV2,
+} from "./position-upcasters.ts";
 
 // Given events, when ApplyTopology, then the positions it creates: the
 // topology decides the apply, and each position decides its own creation.
@@ -226,17 +234,21 @@ function stored(events: readonly PositionEvent[]): readonly StoredEvent<Position
 function bound(position: string, generation: number, code = `code-${generation}`): SessionBound {
   return {
     type: "SessionBound",
-    v: 2,
+    v: 3,
     stream: { kind: "position", id: position },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(600)),
     commandId: command(`report-${generation}`),
-    payload: { generation, enrolmentCode: made(enrolmentCodeId(code)), charterVersion: 1 },
+    payload: { generation, boundBy: { kind: "enrolment_code", id: made(enrolmentCodeId(code)) }, charterVersion: 1 },
   };
 }
 
 function bind(code: string, commandId = "report"): BindSession {
-  return { commandId: command(commandId), position: id("position-1"), enrolmentCode: made(enrolmentCodeId(code)) };
+  return {
+    commandId: command(commandId),
+    position: id("position-1"),
+    boundBy: { kind: "enrolment_code", id: made(enrolmentCodeId(code)) },
+  };
 }
 
 describe("deciding a binding", () => {
@@ -248,15 +260,29 @@ describe("deciding a binding", () => {
       value: [
         {
           type: "SessionBound",
-          v: 2,
+          v: 3,
           stream: { kind: "position", id: "position-1" },
           assertedBy: { kind: "control_plane" },
           occurredAt: 6_000,
           commandId: "report",
-          payload: { generation: 1, enrolmentCode: "code-1", charterVersion: 1 },
+          payload: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" }, charterVersion: 1 },
         },
       ],
     });
+  });
+
+  it("records what bound the session: a role invite's redemption as well as an enrolment code's, and nothing else the command carries", () => {
+    const position = Position.fromEvents(stored([created("position-1")]));
+    // Keys beyond the command's type, as a caller's object may carry: the
+    // event's schema is strict, so a binding that copied them would not load.
+    const boundBy = { kind: "role_invite" as const, id: made(roleInviteId("invite-1")), note: "dropped" };
+    const command_: BindSession = { ...{ ...bind("unused"), note: "dropped" }, boundBy };
+
+    const decided = position.bind(command_, at(6_000));
+
+    expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([
+      { generation: 1, boundBy: { kind: "role_invite", id: "invite-1" }, charterVersion: 1 },
+    ]);
   });
 
   it("replaces a bound session with the next generation", () => {
@@ -267,7 +293,7 @@ describe("deciding a binding", () => {
     const decided = position.bind(bind("code-9"), at(6_000));
 
     expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([
-      { generation: 3, enrolmentCode: "code-9", charterVersion: 1 },
+      { generation: 3, boundBy: { kind: "enrolment_code", id: "code-9" }, charterVersion: 1 },
     ]);
   });
 
@@ -277,7 +303,7 @@ describe("deciding a binding", () => {
     const decided = position.bind(bind("code-1"), at(6_000));
 
     expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([
-      { generation: 1, enrolmentCode: "code-1", charterVersion: 3 },
+      { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" }, charterVersion: 3 },
     ]);
   });
 
@@ -376,7 +402,7 @@ describe("one bound session at a time", () => {
         } else {
           expect(position.state.status === "bound" && position.state.session).toEqual({
             generation: codes.length,
-            enrolmentCode: last,
+            boundBy: { kind: "enrolment_code", id: last },
             charterVersion: 1,
           });
         }
@@ -415,28 +441,39 @@ describe("replaying a position's stream", () => {
     }
   });
 
-  it("throws on a SessionBound its schema refuses: generation 0, a fraction, an unknown key, a malformed code, an unknown version", async () => {
+  it("throws on a SessionBound its schema refuses: generation 0, a fraction, an unknown key, a malformed source, an unknown version", async () => {
     const event = bound("position-1", 1);
-    const { charterVersion: _charterVersion, ...v1Payload } = event.payload;
+    const v2Payload = { generation: 1, enrolmentCode: "code-1", charterVersion: 1 };
+    const { charterVersion: _charterVersion, ...v1Payload } = v2Payload;
+    const { charterVersion: _v3Charter, ...v3NoCharter } = event.payload;
     const refused = [
       { ...event, payload: { ...event.payload, generation: 0 } },
       { ...event, payload: { ...event.payload, generation: 1.5 } },
       { ...event, payload: { ...event.payload, session: "s-1" } },
-      { ...event, payload: { ...event.payload, enrolmentCode: "code 1" } },
+      { ...event, payload: { ...event.payload, boundBy: { kind: "enrolment_code", id: "code 1" } } },
+      { ...event, payload: { ...event.payload, boundBy: { kind: "role_invite", id: "invite 1" } } },
+      { ...event, payload: { ...event.payload, boundBy: { kind: "password", id: "code-1" } } },
+      { ...event, payload: { ...event.payload, boundBy: { kind: "enrolment_code", id: "code-1", by: "ada" } } },
+      { ...event, payload: { ...event.payload, boundBy: "code-1" } },
       { ...event, payload: { ...event.payload, charterVersion: 0 } },
-      // Version 2 always records the charter version; only version 1 lacks it.
-      { ...event, payload: v1Payload },
-      // Version 1 never recorded one, so a version 1 that carries it is not one the code wrote.
-      { ...event, v: 1 },
+      // Version 3 always records the charter version; only version 1 lacks it.
+      { ...event, payload: v3NoCharter },
+      // Version 3 names its source; a version 3 with version 2's field is not one the code wrote.
+      { ...event, payload: v2Payload },
+      { ...event, v: 2 },
+      { ...event, v: 2, payload: { ...v2Payload, enrolmentCode: "code 1" } },
+      { ...event, v: 2, payload: v1Payload },
+      // Version 1 never recorded a charter version, so a version 1 that carries it is not one the code wrote.
+      { ...event, v: 1, payload: v2Payload },
       { ...event, v: 1, payload: { ...v1Payload, generation: 0 } },
-      { ...event, v: 3 },
+      { ...event, v: 4 },
     ];
     for (const raw of refused) {
       const each = topologyWorld();
       try {
         await each.given(created("position-1"), raw);
         await expect(each.loadPosition(id("position-1"))).rejects.toThrow(
-          /Event SessionBound v[123] in position\/position-1 at stream version 2 does not parse/,
+          /Event SessionBound v[1234] in position\/position-1 at stream version 2 does not parse/,
         );
       } finally {
         each.dispose();
@@ -444,31 +481,93 @@ describe("replaying a position's stream", () => {
     }
   });
 
-  it("reads a SessionBound version 1 as version 2 with no charter version, since that binding was given no charter", async () => {
-    const { charterVersion: _charterVersion, ...payload } = bound("position-1", 1).payload;
+  it("reads a SessionBound bound by a role invite", async () => {
+    const event: SessionBound = {
+      ...bound("position-1", 1),
+      payload: {
+        generation: 1,
+        boundBy: { kind: "role_invite", id: made(roleInviteId("invite-1")) },
+        charterVersion: 1,
+      },
+    };
+    await world.given(created("position-1"), event);
+
+    const { state } = (await world.loadPosition(id("position-1"))).model;
+
+    expect(state.status === "bound" && state.session).toEqual({
+      generation: 1,
+      boundBy: { kind: "role_invite", id: "invite-1" },
+      charterVersion: 1,
+    });
+  });
+
+  it("reads a SessionBound version 1 as version 3 bound by its code, with no charter version, since that binding was given no charter", async () => {
+    const payload: SessionBoundV1Payload = { generation: 1, enrolmentCode: made(enrolmentCodeId("code-1")) };
     const v1: SessionBoundV1 = { ...bound("position-1", 1), v: 1, payload };
     await world.given(created("position-1"), v1);
 
     const { state } = (await world.loadPosition(id("position-1"))).model;
 
-    expect(state.status === "bound" && state.session).toEqual({ generation: 1, enrolmentCode: "code-1" });
+    expect(state.status === "bound" && state.session).toEqual({
+      generation: 1,
+      boundBy: { kind: "enrolment_code", id: "code-1" },
+    });
     expect(state.status === "bound" && Object.hasOwn(state.session, "charterVersion")).toBe(false);
     expect(Position.events.parse({ type: v1.type, v: v1.v, payload: v1.payload })).toEqual({
       type: "SessionBound",
-      v: 2,
-      payload: { generation: 1, enrolmentCode: "code-1" },
+      v: 3,
+      payload: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" } },
+    });
+  });
+
+  it("reads a SessionBound version 2 as version 3 bound by its code, keeping its charter version", async () => {
+    const payload: SessionBoundV2Payload = {
+      generation: 1,
+      enrolmentCode: made(enrolmentCodeId("code-1")),
+      charterVersion: 4,
+    };
+    const v2: SessionBoundV2 = { ...bound("position-1", 1), v: 2, payload };
+    await world.given(created("position-1"), v2);
+
+    const { state } = (await world.loadPosition(id("position-1"))).model;
+
+    expect(state.status === "bound" && state.session).toEqual({
+      generation: 1,
+      boundBy: { kind: "enrolment_code", id: "code-1" },
+      charterVersion: 4,
+    });
+    expect(Position.events.parse({ type: v2.type, v: v2.v, payload: v2.payload })).toEqual({
+      type: "SessionBound",
+      v: 3,
+      payload: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" }, charterVersion: 4 },
+    });
+  });
+
+  it("upcasts version 1 and version 2 alone: neither invents a field", () => {
+    const code = made(enrolmentCodeId("code-1"));
+    const fromV1 = upcastSessionBoundV2(upcastSessionBoundV1({ generation: 2, enrolmentCode: code }));
+    expect(fromV1).toEqual({ generation: 2, boundBy: { kind: "enrolment_code", id: "code-1" } });
+    expect(Object.hasOwn(fromV1, "charterVersion")).toBe(false);
+    expect(upcastSessionBoundV2({ generation: 3, enrolmentCode: code, charterVersion: 2 })).toEqual({
+      generation: 3,
+      boundBy: { kind: "enrolment_code", id: "code-1" },
+      charterVersion: 2,
     });
   });
 
   it("binds after a version 1 binding with the next generation, recording a charter version again", () => {
-    const { charterVersion: _charterVersion, ...payload } = bound("position-1", 1).payload;
-    const upcast: SessionBound = { ...bound("position-1", 1), payload: upcastSessionBoundV1(payload) };
+    const upcast: SessionBound = {
+      ...bound("position-1", 1),
+      payload: upcastSessionBoundV2(
+        upcastSessionBoundV1({ generation: 1, enrolmentCode: made(enrolmentCodeId("code-1")) }),
+      ),
+    };
     const position = Position.fromEvents(stored([created("position-1"), upcast]));
 
     const decided = position.bind(bind("code-2"), at(6_000));
 
     expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([
-      { generation: 2, enrolmentCode: "code-2", charterVersion: 1 },
+      { generation: 2, boundBy: { kind: "enrolment_code", id: "code-2" }, charterVersion: 1 },
     ]);
   });
 
