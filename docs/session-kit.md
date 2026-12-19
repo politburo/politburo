@@ -58,7 +58,7 @@ One home holds one session of a position. Two live sessions of one position must
 
 ### The first prompt
 
-An owner issues a code for the position (`politburo issue-code <position id>`) and starts the session with a prompt that delegates to the charter and carries the code:
+An owner issues a code for the position and starts the session with a prompt that delegates to the charter and carries the code. `politburo issue-code <position id> --json` gives the code in its answer, as `code`; without `--json` it prints a prompt that runs `join` with an invite instead, for a session in a repository without the kit (see the design's "The command line"):
 
 ```text
 Report in to the control plane and follow the role charter it returns. Your enrolment code is <code>.

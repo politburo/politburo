@@ -1,0 +1,194 @@
+import { type ParseArgsConfig, parseArgs } from "node:util";
+import { Secret } from "@politburo/core";
+import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
+import { redeem } from "../enrol/enrol.ts";
+import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import { failUsage } from "../failure/failure.ts";
+import { charterText, HOOK_OUTPUT_MAX } from "../hook/hook.ts";
+import { listenerCommand, standingInstructions } from "../hook/standing-instructions.ts";
+import { type Invite, parseInvite } from "../invite/invite.ts";
+import { type Io, utf8Text } from "../io/io.ts";
+import { openSession } from "../mail/session.ts";
+import { readCharters } from "../state/kept-charter.ts";
+import { readStop } from "../state/kept-heartbeat.ts";
+import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
+import { errorCode, findState, type SessionState } from "../state/state.ts";
+import { visibleLine } from "../visible/visible.ts";
+
+// `politburo join <invite>`: what `enrol` and `hook session-start` do
+// together, for a session that has nothing of Politburo but one pasted
+// line. It reports in with the invite's code, keeps the session's state and
+// where it joined, and prints what the agent needs to take part: where it
+// joined, as who, the listener to arm, the standing instructions, the
+// charter, and how to print all of it again, since a session that joined
+// without the kit's hooks is told nothing on its own after a compaction or a
+// restart. `join --again` is that reprint, from what was kept, without a
+// call. Nothing it prints holds the invite or any part of it, nor a token.
+
+const OPTIONS = { again: { type: "boolean" } } as const satisfies NonNullable<ParseArgsConfig["options"]>;
+
+const GIVE_ONE =
+  "Give the invite: politburo join <invite>, or politburo join - to read it from standard input. With --again, give none.";
+
+export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
+  const parsed = parseJoin(args);
+  if (parsed.kind === "usage") return failUsage(io, { json: false, message: parsed.message });
+  if (parsed.kind === "again") return printAgain(io);
+
+  // The argument, or standard input for `-`: a person who runs join by hand can keep it out of the shell's history.
+  const text = parsed.invite === "-" ? (utf8Text(await io.stdin()) ?? "") : parsed.invite;
+  const invite = parseInvite(new Secret(text));
+  if (!invite.ok) return failUsage(io, { json: false, message: invite.error.message });
+  const disagreeing = disagreement(io, invite.value);
+  if (disagreeing !== undefined) return failUsage(io, { json: false, message: disagreeing });
+  const occupied = await joinedElsewhere(io, invite.value.server);
+  if (occupied !== undefined) return failUsage(io, { json: false, message: occupied });
+
+  const redeemed = await redeem(io, {
+    server: invite.value.server,
+    code: invite.value.code,
+    json: false,
+    topology: invite.value.topology,
+    again: "join",
+  });
+  if (redeemed.kind === "ended") return redeemed.exit;
+  const { home, state } = redeemed;
+  try {
+    await writeJoined(home, {
+      format: JOINED_FORMAT,
+      server: state.server,
+      workspace: state.workspace,
+      topology: state.topology,
+    });
+  } catch (error) {
+    io.stderr(
+      `politburo: the session reported in, but where it joined could not be kept in ${home} (${errorCode(error)}). Make the folder writable and run join again with the same invite: it gives the same session back.\n`,
+    );
+    return EXIT.fault;
+  }
+  io.stdout(await joinedText(io.cli, { server: invite.value.server, home, state, opening: "joined" }));
+  return EXIT.ok;
+}
+
+type Parsed =
+  | { readonly kind: "join"; readonly invite: string }
+  | { readonly kind: "again" }
+  | { readonly kind: "usage"; readonly message: string };
+
+// The invite is the one positional argument, or `--again` alone. A usage
+// error repeats nothing given, which may be the invite pasted in a wrong place.
+function parseJoin(args: readonly string[]): Parsed {
+  let values: { readonly again?: boolean };
+  let positionals: readonly string[];
+  try {
+    ({ values, positionals } = parseArgs({ args: [...args], options: OPTIONS, strict: true, allowPositionals: true }));
+  } catch {
+    return { kind: "usage", message: `An unknown option, or one with a value it does not take. ${GIVE_ONE}` };
+  }
+  const [invite, ...more] = positionals;
+  if (values.again === true) return invite === undefined ? { kind: "again" } : { kind: "usage", message: GIVE_ONE };
+  return invite === undefined || more.length > 0 ? { kind: "usage", message: GIVE_ONE } : { kind: "join", invite };
+}
+
+/**
+ * A setting that names another server, workspace or topology than the
+ * invite. Taking either would be wrong: the environment would send the
+ * code where the invite did not say, and the invite would pass over what a
+ * person set on purpose. The invite's values are not repeated.
+ */
+function disagreement(io: Io, invite: Invite): string | undefined {
+  const set = (name: string): string | undefined => {
+    const value = io.env[name];
+    return value === undefined || value === "" ? undefined : value;
+  };
+  const url = set(ENV.url);
+  // The setting as the configuration reads it, so a trailing slash is no difference.
+  if (url !== undefined) {
+    const named = serverFrom({ env: {}, url, workspace: invite.server.workspace });
+    if (!named.ok || named.value.base !== invite.server.base) return differs(ENV.url, "server");
+  }
+  if (set(ENV.workspace) !== undefined && set(ENV.workspace) !== invite.server.workspace) {
+    return differs(ENV.workspace, "workspace");
+  }
+  if (set(ENV.topology) !== undefined && set(ENV.topology) !== invite.topology)
+    return differs(ENV.topology, "topology");
+  return undefined;
+}
+
+function differs(name: string, what: string): string {
+  return `${name} names another ${what} than the invite does. Unset it to join with this invite, or ask for an invite to the ${what} it names.`;
+}
+
+/** `join --again`: what join printed, from the state kept, for after a compaction or a restart. */
+async function printAgain(io: Io): Promise<ExitCode> {
+  const session = await openSession(io, {});
+  if (!session.ok) return failUsage(io, { json: false, message: session.error.message });
+  const { server, home, state } = session.value;
+  io.stdout(await joinedText(io.cli, { server, home, state, opening: "again" }));
+  return EXIT.ok;
+}
+
+/**
+ * What join prints, in order: the server's origin, the position with its
+ * team and role, the listener to arm, the standing instructions, the
+ * charter or the line to read it, and the command that prints it again.
+ */
+async function joinedText(
+  cli: string,
+  given: {
+    readonly server: Server;
+    readonly home: string;
+    readonly state: SessionState;
+    readonly opening: "joined" | "again";
+  },
+): Promise<string> {
+  const { server, home, state, opening } = given;
+  const origin = new URL(server.base).origin;
+  const again = `After a compaction or a restart, run \`${cli} join --again\` to print all of this again.\n`;
+  const stop = await readStop(home, state);
+  if (stop !== undefined) {
+    return [
+      `Politburo: this session was replaced (${visibleLine(stop.code)}): a later session holds its position.`,
+      "Stop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a new invite.",
+      "",
+    ].join("\n");
+  }
+  const before = [
+    visibleLine(
+      opening === "joined"
+        ? `Politburo: joined workspace ${server.workspace} at ${origin}.`
+        : `Politburo: this session joined workspace ${server.workspace} at ${origin}.`,
+    ),
+    visibleLine(
+      `It is position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}.`,
+    ),
+    `Now arm the listener: run \`${listenerCommand(cli)}\` under the Monitor tool. Then check for mail waiting with \`${cli} inbox\`.`,
+    "",
+    standingInstructions(cli),
+  ].join("\n");
+  const charters = await readCharters(home, state);
+  if (!charters.ok) {
+    return `${before}The charter kept for this session cannot be printed (${charters.error.code}): run join again with the invite it joined with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new invite.\n${again}`;
+  }
+  const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value)}${again}`;
+  // Past the bound an agent's tool may show only part of it, which would cut the charter short.
+  return whole.length <= HOOK_OUTPUT_MAX
+    ? whole
+    : `${before}Its role charter is too long to print here: read it whole with \`${cli} charter\`.\n${again}`;
+}
+
+// One home keeps where one session joined, and a command with nothing set
+// reads it to find its session. A second session joining another server or
+// workspace from the same home would redirect the first one's commands to
+// its own state, so it is refused before the code is spent, while the first
+// session's state is kept. Several sessions joined to one workspace are
+// already told apart: the commands ask which position is meant.
+async function joinedElsewhere(io: Io, server: Server): Promise<string | undefined> {
+  const home = stateHome({ env: io.env, home: io.home });
+  const joined = await readJoined(home);
+  if (!joined.ok) return undefined;
+  if (joined.value.server === server.base && joined.value.workspace === server.workspace) return undefined;
+  const kept = await findState({ home, workspace: joined.value.workspace, position: undefined });
+  if (!kept.ok && kept.error.code === "state_absent") return undefined;
+  return `A session that joined workspace ${joined.value.workspace} at ${joined.value.server} is kept here, and one home keeps where one session joined: joining another server or workspace here would send that session's commands to this one. Join from another state folder, with ${ENV.home} set for this session's every command, or stop using that session and remove its state first.`;
+}

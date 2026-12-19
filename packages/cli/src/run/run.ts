@@ -5,6 +5,7 @@ import { failUsage } from "../failure/failure.ts";
 import { heartbeat } from "../heartbeat/heartbeat.ts";
 import { hook } from "../hook/hook.ts";
 import type { Io } from "../io/io.ts";
+import { join } from "../join/join.ts";
 import { ack } from "../mail/ack.ts";
 import { inbox } from "../mail/inbox.ts";
 import { LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN, listen } from "../mail/listen.ts";
@@ -23,6 +24,17 @@ import { status } from "../status/status.ts";
 const USAGE: string = `Usage: politburo <command> [options]
 
 Commands:
+  join <invite> | join -
+            Report in with an invite, as an owner's issue-code prints it,
+            keep the session's state and where it joined, and print what
+            the session needs: where it joined, its position, the
+            listener to arm, the standing instructions and the charter.
+            With -, the invite comes from standard input. Any of
+            POLITBURO_URL, POLITBURO_WORKSPACE and POLITBURO_TOPOLOGY set
+            must name what the invite does. Afterwards a session's
+            commands use where it joined for what the environment leaves
+            unset.
+              --again   Print it all again, without a call.
   enrol     Report in with an enrolment code and keep the session's state.
             The code comes from POLITBURO_ENROLMENT_CODE or standard input.
   send      Send a message from the session, and print its id.
@@ -81,12 +93,16 @@ standard input:
                                    the file and the base, so a re-run of
                                    the same file is a retry.
   issue-code <position>
-            Issue an enrolment code for a position, and print the code
-            alone, for POLITBURO_ENROLMENT_CODE; its expiry goes to
-            standard error.
+            Issue an enrolment code for a position, and print the prompt
+            to paste into the session that is to staff it, with its
+            invite; the code's expiry goes to standard error. With --json,
+            the answer with the code and the invite, and no prompt.
+              --cli-version <v>    The CLI version the prompt's npx line
+                                   names. Default: this CLI's own, which
+                                   run from source is none: then give it.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
               --command-id <id>    Run again with the same id, it prints
-                                   the same code. Default: a new id, and
+                                   the same code and invite. Default: a new id, and
                                    a new code, each run.
   bind-role, unbind-role
             Bind a person to a role in a topology, or unbind them.
@@ -132,6 +148,7 @@ heartbeat that is told to stop ends with 3.
 `;
 
 const SERVER_COMMANDS: ReadonlySet<string> = new Set([
+  "join",
   "enrol",
   "send",
   "inbox",
@@ -159,6 +176,8 @@ export function endsOnSignal(command: string | undefined): boolean {
 export async function run(io: Io, version: string): Promise<ExitCode> {
   const [command, ...args] = io.argv;
   switch (command) {
+    case "join":
+      return join(io, args);
     case "enrol":
       return enrol(io, args);
     case "send":
@@ -174,7 +193,7 @@ export async function run(io: Io, version: string): Promise<ExitCode> {
     case "apply":
       return apply(io, args);
     case "issue-code":
-      return issueCode(io, args);
+      return issueCode(io, args, version);
     case "bind-role":
       return bindRole(io, args);
     case "unbind-role":

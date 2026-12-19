@@ -1,0 +1,587 @@
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer, Secret, topologyName } from "@politburo/core";
+import {
+  type Interception,
+  type LoopbackServer,
+  loopbackServer,
+  type SeenRequest,
+} from "@politburo/core/test-support/http-server";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { workspaceId } from "../configuration/configuration.ts";
+import { EXIT } from "../exit-code/exit-code.ts";
+import { HOOK_OUTPUT_MAX } from "../hook/hook.ts";
+import { standingInstructions } from "../hook/standing-instructions.ts";
+import { inviteText } from "../invite/invite.ts";
+import type { Io } from "../io/io.ts";
+import { run } from "../run/run.ts";
+
+// `politburo join` run in-process against the core over real HTTP on the
+// loopback, with the fake host behind it. Each test issues codes through the
+// world, makes invites of them as issue-code does, and runs the command with
+// an environment that names nothing of Politburo but the state folder, as a
+// session that has only a pasted prompt has.
+
+const ADA = { person: "ada-credential" } as const;
+const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+const CLI = "npx -y @politburo/cli@1.2.3";
+
+// Every byte the command wrote, across every test in this file; the invites
+// and codes given, the tokens kept, and every value of every table each test's
+// workspace held, for the search at the end.
+const written: string[] = [];
+const invites = new Set<string>();
+const tokens = new Set<string>();
+const stored: string[] = [];
+const kept: string[] = [];
+const printedIds = new Set<string>();
+
+let server: LoopbackServer;
+let root: string;
+let home: string;
+let interceptions: ((seen: SeenRequest, count: number) => Interception | undefined)[];
+
+beforeEach(async () => {
+  interceptions = [];
+  server = await loopbackServer({
+    intercept: (seen, count) => interceptions.map((intercept) => intercept(seen, count)).find(Boolean),
+  });
+  root = mkdtempSync(join(tmpdir(), "politburo-join-"));
+  home = join(root, "home");
+});
+afterEach(async () => {
+  for (const value of await server.world("acme").everyValue()) {
+    stored.push(value instanceof Uint8Array ? Buffer.from(value).toString("latin1") : String(value));
+  }
+  for (const file of filesIn(root)) {
+    const text = readFileSync(file, "utf8");
+    // A session's state holds its tokens, which is where they are kept; every other file is searched for them too.
+    if (!/[/\\][A-Za-z0-9][A-Za-z0-9_-]*\.json$/.test(file) || file.endsWith("joined.json")) kept.push(text);
+    else kept.push(text.replace(/"(sessionToken|text)":\s*"[^"]*"/g, ""));
+  }
+  await server.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+function filesIn(folder: string): readonly string[] {
+  return readdirSync(folder, { withFileTypes: true, recursive: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name));
+}
+
+let commands = 0;
+const commandId = (prefix: string): string => {
+  commands += 1;
+  return `${prefix}-${commands}`;
+};
+
+function resultOf(answer: { readonly status: number; readonly body: unknown }): unknown {
+  const body = answer.body;
+  if (answer.status !== 200 || typeof body !== "object" || body === null || !("result" in body)) {
+    throw new Error(`Expected a result, got ${answer.status} ${JSON.stringify(body)}`);
+  }
+  return body.result;
+}
+
+/** The workspace with the team applied, and a way to make an invite for a position, as issue-code makes it. */
+async function workspaceWithTopology() {
+  const world = server.world("acme");
+  world.host.identity.signIn(ADA.person, "ada");
+  const applied = await world.post(
+    "apply_topology",
+    { commandId: commandId("apply"), topology: "build", baseVersion: 0, document: TEAM },
+    ADA,
+  );
+  const positions = appliedTopologyAnswer.parse(resultOf(applied)).positions;
+  const positionOf = (key: string): string => {
+    const found = positions.find((position) => position.key === key);
+    if (found === undefined) throw new Error(`No position ${key}`);
+    printedIds.add(found.id);
+    return found.id;
+  };
+  const invite = async (
+    key: string,
+    named: { readonly topology?: string; readonly base?: string; readonly workspace?: string } = {},
+  ) => {
+    const answer = await world.post(
+      "issue_enrolment_code",
+      { commandId: commandId("issue"), topology: "build", position: positionOf(key) },
+      ADA,
+    );
+    const code = issuedEnrolmentCodeAnswer.parse(resultOf(answer)).code;
+    const workspace = workspaceId(named.workspace ?? "acme");
+    const topology = topologyName(named.topology ?? "build");
+    if (!workspace.ok || !topology.ok) throw new Error("A test's names are valid");
+    const text = inviteText({
+      server: { base: named.base ?? server.url, workspace: workspace.value },
+      topology: topology.value,
+      code: new Secret(code),
+    }).reveal();
+    invites.add(text);
+    return text;
+  };
+  return { world, positionOf, invite };
+}
+
+type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string; readonly stdinRead: boolean };
+
+/** Runs the CLI in-process with no server or workspace in its environment unless the test names one. */
+async function cli(
+  argv: readonly string[],
+  given: { readonly env?: Readonly<Record<string, string>>; readonly stdin?: string | Uint8Array } = {},
+): Promise<Ran> {
+  let stdout = "";
+  let stderr = "";
+  let stdinRead = false;
+  const io: Io = {
+    argv,
+    env: { POLITBURO_HOME: home, ...given.env },
+    stdinIsTerminal: false,
+    stdin: () => {
+      stdinRead = true;
+      const input = given.stdin ?? "";
+      return Promise.resolve(typeof input === "string" ? new TextEncoder().encode(input) : input);
+    },
+    stdout: (text) => {
+      stdout += text;
+      written.push(text);
+    },
+    stdoutIsTerminal: false,
+    stderr: (text) => {
+      stderr += text;
+      written.push(text);
+    },
+    print: (text) => {
+      io.stdout(text);
+      return Promise.resolve("written");
+    },
+    home: join(root, "user-home"),
+    sleep: () => Promise.resolve(),
+    now: () => 10_000,
+    interrupt: new AbortController().signal,
+    cli: CLI,
+    startDetached: () => {
+      throw new Error("Only a hook starts a process of its own");
+    },
+    newCommandId: () => commandId("cli"),
+  };
+  const exit = await run(io, "1.2.3");
+  return { exit, stdout, stderr, stdinRead };
+}
+
+/** The state kept for a position, its tokens noted for the search. */
+function stateOf(position: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.json`), "utf8"));
+  if (typeof value !== "object" || value === null) throw new Error("State is not an object");
+  const state = Object.fromEntries(Object.entries(value));
+  const { sessionToken, mailboxToken } = state;
+  if (typeof sessionToken === "string") tokens.add(sessionToken);
+  if (typeof mailboxToken === "object" && mailboxToken !== null && "text" in mailboxToken) {
+    if (typeof mailboxToken.text === "string") tokens.add(mailboxToken.text);
+  }
+  return state;
+}
+
+const charterOf = (position: string): string => {
+  const value: unknown = JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.charter.json`), "utf8"));
+  if (typeof value !== "object" || value === null || !("charters" in value) || !Array.isArray(value.charters)) {
+    throw new Error("No charters");
+  }
+  const [first]: unknown[] = value.charters;
+  if (typeof first !== "object" || first === null || !("text" in first) || typeof first.text !== "string") {
+    throw new Error("No charter text");
+  }
+  return first.text.endsWith("\n") ? first.text : `${first.text}\n`;
+};
+
+/** What join prints before the charter, for the lead's session. */
+const headOf = (position: string, opening: string): string =>
+  [
+    `Politburo: ${opening} workspace acme at ${new URL(server.url).origin}.`,
+    `It is position ${position} (payments/lead): role lead in team payments of topology build, generation 1.`,
+    `Now arm the listener: run \`${CLI} listen --once\` under the Monitor tool. Then check for mail waiting with \`${CLI} inbox\`.`,
+    "",
+    standingInstructions(CLI),
+  ].join("\n");
+
+const AGAIN = `After a compaction or a restart, run \`${CLI} join --again\` to print all of this again.\n`;
+
+describe("join", () => {
+  it("reports in with the invite's code, keeps the session and where it joined, and prints what the session needs in order", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const text = await invite("payments/lead");
+
+    const ran = await cli(["join", text]);
+
+    expect([ran.exit, ran.stderr, ran.stdinRead]).toEqual([EXIT.ok, "", false]);
+    const [call, ...more] = server.seen;
+    expect(more).toEqual([]);
+    expect(call?.path).toBe("/w/acme/v1/report_in");
+    expect(call?.headers.authorization).toBeUndefined();
+    expect(JSON.parse(call?.body ?? "")).toEqual({ commandId: "enrol", code: text.split(".").slice(2).join(".") });
+    expect(stateOf(lead)).toMatchObject({ server: server.url, workspace: "acme", topology: "build", generation: 1 });
+    expect(JSON.parse(readFileSync(join(home, "joined.json"), "utf8"))).toEqual({
+      format: 1,
+      server: server.url,
+      workspace: "acme",
+      topology: "build",
+    });
+    expect(statSync(join(home, "joined.json")).mode & 0o777).toBe(0o600);
+    expect(ran.stdout).toBe(
+      `${headOf(lead, "joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${AGAIN}`,
+    );
+    expect(ran.stdout).toContain("Role charter: lead in payments");
+  });
+
+  it("reads the invite from standard input with -, with the newline a paste or a pipe brings", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+
+    const ran = await cli(["join", "-"], { stdin: `${await invite("payments/lead")}\n` });
+
+    expect([ran.exit, ran.stderr, ran.stdinRead]).toEqual([EXIT.ok, "", true]);
+    expect(stateOf(lead).generation).toBe(1);
+  });
+
+  it("is a usage error, calling nothing and printing no part of it, for an invite that does not read", async () => {
+    const { invite } = await workspaceWithTopology();
+    const text = await invite("payments/lead");
+    const callsBefore = server.seen.length;
+    const cases: readonly (readonly [readonly string[], string | Uint8Array, string])[] = [
+      [["join", text.split(".").slice(0, 2).join(".")], "", "That is not an invite"],
+      [["join", text.slice(0, 20)], "", "That is not an invite"],
+      [["join", text.replace(/^pb1\./, "pb2.")], "", "of another version than this CLI reads (pb1)"],
+      [["join", "-"], text.slice(4), "That is not an invite"],
+      [["join", "-"], new Uint8Array([0xff, ...new TextEncoder().encode(text)]), "That is not an invite"],
+      [["join"], "", "Give the invite"],
+      [["join", text, text], "", "Give the invite"],
+      [["join", text, "--again"], "", "Give the invite"],
+      [["join", `--${text}`], "", "An unknown option"],
+      [["join", "--again=yes"], "", "An unknown option"],
+    ];
+    for (const [argv, stdin, message] of cases) {
+      const ran = await cli(argv, { stdin });
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+      expect(ran.stderr).toContain(message);
+    }
+    expect(server.seen.length).toBe(callsBefore);
+    expect(() => statSync(home)).toThrow();
+  });
+
+  it("is a usage error, calling nothing, for an invite to a server the CLI does not call", async () => {
+    const { invite } = await workspaceWithTopology();
+    // An invite written for plain HTTP off the loopback, which no owner's CLI writes.
+    const text = await invite("payments/lead", { base: "http://politburo.example.org" });
+
+    const ran = await cli(["join", text]);
+
+    expect([ran.exit, ran.stdout, server.seen.length]).toEqual([EXIT.usage, "", 0]);
+    expect(ran.stderr).toContain("names a server or workspace this CLI does not call");
+  });
+
+  it("refuses a POLITBURO_URL, POLITBURO_WORKSPACE or POLITBURO_TOPOLOGY that names another than the invite, calling nothing", async () => {
+    const { invite } = await workspaceWithTopology();
+    const text = await invite("payments/lead");
+    const cases: readonly (readonly [Readonly<Record<string, string>>, string])[] = [
+      [{ POLITBURO_URL: "https://politburo.example.org" }, "POLITBURO_URL names another server than the invite does."],
+      [{ POLITBURO_URL: "not a url" }, "POLITBURO_URL names another server than the invite does."],
+      [{ POLITBURO_WORKSPACE: "other" }, "POLITBURO_WORKSPACE names another workspace than the invite does."],
+      [{ POLITBURO_TOPOLOGY: "other" }, "POLITBURO_TOPOLOGY names another topology than the invite does."],
+    ];
+    for (const [env, message] of cases) {
+      const ran = await cli(["join", text], { env });
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+      expect(ran.stderr).toContain(message);
+    }
+    expect(server.seen).toEqual([]);
+  });
+
+  it("joins with POLITBURO_URL, POLITBURO_WORKSPACE and POLITBURO_TOPOLOGY set to what the invite names, or set empty", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const env = { POLITBURO_URL: `${server.url}/`, POLITBURO_WORKSPACE: "acme", POLITBURO_TOPOLOGY: "build" };
+
+    const same = await cli(["join", await invite("payments/lead")], { env });
+    const empty = await cli(["join", await invite("payments/worker")], {
+      env: { POLITBURO_URL: "", POLITBURO_WORKSPACE: "", POLITBURO_TOPOLOGY: "" },
+    });
+
+    expect([same.exit, same.stderr, empty.exit, empty.stderr]).toEqual([EXIT.ok, "", EXIT.ok, ""]);
+    expect(stateOf(positionOf("payments/lead")).generation).toBe(1);
+    expect(stateOf(positionOf("payments/worker")).generation).toBe(1);
+  });
+
+  it("ends with the fault code, keeping nothing, when the server's answer is for another topology than the invite's", async () => {
+    const { invite } = await workspaceWithTopology();
+    // The code is the build topology's; the invite says another.
+    const text = await invite("payments/lead", { topology: "other" });
+
+    const ran = await cli(["join", text]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    expect(ran.stderr).toContain("names another topology than the invite");
+    expect(() => statSync(home)).toThrow();
+  });
+
+  it("gives the same session back when run again with the same invite after every answer was lost", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const text = await invite("payments/lead");
+    interceptions.push(() => ({ kind: "lose" }));
+
+    const lost = await cli(["join", text]);
+
+    expect(lost.exit).toBe(EXIT.fault);
+    expect(() => statSync(join(home, "joined.json"))).toThrow();
+    interceptions.length = 0;
+
+    const again = await cli(["join", text]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(stateOf(lead).generation).toBe(1);
+    expect(again.stdout).toContain(`It is position ${lead} (payments/lead)`);
+  });
+
+  it("ends with the fault code when where it joined cannot be kept, and gives the same session back once it can", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const text = await invite("payments/lead");
+    // A folder where the file goes: the rename onto it fails.
+    mkdirSync(join(home, "joined.json", "inside"), { recursive: true });
+
+    const failed = await cli(["join", text]);
+
+    expect([failed.exit, failed.stdout]).toEqual([EXIT.fault, ""]);
+    expect(failed.stderr).toMatch(
+      /^politburo: the session reported in, but where it joined could not be kept in .*\((EISDIR|ENOTEMPTY|EEXIST)\)\. Make the folder writable and run join again with the same invite: it gives the same session back\.\n$/,
+    );
+    rmSync(join(home, "joined.json"), { recursive: true });
+
+    const again = await cli(["join", text]);
+
+    expect(again.exit).toBe(EXIT.ok);
+    expect(stateOf(lead).generation).toBe(1);
+  });
+
+  it("lets a session's commands find the session where it joined, with nothing in their environment", async () => {
+    const { world, positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    await cli(["join", await invite("payments/lead")]);
+    const sent = await world.post(
+      "send",
+      {
+        commandId: commandId("send"),
+        topology: "build",
+        to: { kind: "position", position: lead },
+        kind: "direct",
+        body: "Ship it.",
+      },
+      ADA,
+    );
+    expect(sent.status).toBe(200);
+
+    const inbox = await cli(["inbox"]);
+    const status = await cli(["status"]);
+
+    expect([inbox.exit, inbox.stderr]).toEqual([EXIT.ok, ""]);
+    expect(inbox.stdout.split(" ")).toHaveLength(3);
+    expect(server.seen.at(-1)?.path).toBe("/w/acme/v1/receive");
+    expect([status.exit, status.stderr]).toEqual([EXIT.ok, ""]);
+    expect(status.stdout).toContain(lead);
+  });
+
+  it("reads the environment over where it joined, and says so when what it names has no session here", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const calls = server.seen.length;
+
+    const otherWorkspace = await cli(["inbox"], { env: { POLITBURO_WORKSPACE: "other" } });
+    const otherServer = await cli(["inbox"], { env: { POLITBURO_URL: "https://politburo.example.org" } });
+    const callsRefused = server.seen.length;
+    const named = await cli(["inbox"], { env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme" } });
+
+    expect([otherWorkspace.exit, otherWorkspace.stdout]).toEqual([EXIT.usage, ""]);
+    expect(otherWorkspace.stderr).toBe(
+      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name.\n`,
+    );
+    expect([otherServer.exit, otherServer.stdout]).toEqual([EXIT.usage, ""]);
+    // The state kept for the workspace names its server, which says the same in the words it has always used.
+    expect(otherServer.stderr).toContain(`enrolled at ${server.url}, not https://politburo.example.org`);
+    expect(callsRefused).toBe(calls);
+    expect(named.exit).toBe(EXIT.ok);
+    expect(positionOf("payments/lead")).not.toBe("");
+  });
+
+  it("refuses, before any call, to join another server or workspace from a home whose joined session is still kept", async () => {
+    const { invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const joinedBefore = readFileSync(join(home, "joined.json"), "utf8");
+    // The same server behind a prefix is another server to the CLI, and the call still reaches the loopback.
+    const elsewhere = await invite("payments/worker", { base: `${server.url}/elsewhere` });
+    const callsBefore = server.seen.length;
+
+    const refused = await cli(["join", elsewhere]);
+
+    expect([refused.exit, refused.stdout]).toEqual([EXIT.usage, ""]);
+    expect(refused.stderr).toBe(
+      `politburo: A session that joined workspace acme at ${server.url} is kept here, and one home keeps where one session joined: joining another server or workspace here would send that session's commands to this one. Join from another state folder, with POLITBURO_HOME set for this session's every command, or stop using that session and remove its state first.\n`,
+    );
+    // Another workspace at the same server is refused the same way.
+    const otherWorkspace = await cli(["join", await invite("payments/worker", { workspace: "globex" })]);
+    expect([otherWorkspace.exit, otherWorkspace.stderr]).toEqual([EXIT.usage, refused.stderr]);
+    expect(server.seen.length).toBe(callsBefore);
+    expect(readFileSync(join(home, "joined.json"), "utf8")).toBe(joinedBefore);
+
+    // Once that session's state is gone, the home is free to join elsewhere: the call is made.
+    rmSync(join(home, "sessions"), { recursive: true });
+    const allowed = await cli(["join", elsewhere]);
+    expect(allowed.stderr).not.toContain("is kept here");
+    expect(server.seen.length).toBeGreaterThan(callsBefore);
+  });
+
+  it("says where this home joined when another server is named for its workspace and no state is kept", async () => {
+    const { invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    // The state is gone, as after a person removed it; where the home joined is still kept.
+    rmSync(join(home, "sessions"), { recursive: true });
+
+    const ran = await cli(["inbox"], { env: { POLITBURO_URL: "https://politburo.example.org" } });
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+    expect(ran.stderr).toBe(
+      `politburo: No session is kept here for workspace acme at https://politburo.example.org, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name.\n`,
+    );
+  });
+
+  it("is a usage error naming the file for where it joined kept unreadable, and join again puts it right", async () => {
+    const { invite } = await workspaceWithTopology();
+    const text = await invite("payments/lead");
+    await cli(["join", text]);
+    writeFileSync(join(home, "joined.json"), "{");
+
+    const broken = await cli(["inbox"]);
+    const again = await cli(["join", text]);
+    const fixed = await cli(["inbox"]);
+
+    expect([broken.exit, broken.stderr]).toEqual([
+      EXIT.usage,
+      `politburo: Where this session joined, kept in ${join(home, "joined.json")}, cannot be read: run politburo join again.\n`,
+    ]);
+    expect([again.exit, fixed.exit]).toEqual([EXIT.ok, EXIT.ok]);
+  });
+
+  it("prints it all again with --again, from what was kept, without a call", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const joined = await cli(["join", await invite("payments/lead")]);
+    const calls = server.seen.length;
+
+    const again = await cli(["join", "--again"]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(server.seen.length).toBe(calls);
+    expect(again.stdout).toBe(
+      joined.stdout.replace("Politburo: joined workspace", "Politburo: this session joined workspace"),
+    );
+    expect(again.stdout).toBe(
+      `${headOf(lead, "this session joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${AGAIN}`,
+    );
+  });
+
+  it("is a usage error with --again where no session has joined", async () => {
+    const ran = await cli(["join", "--again"]);
+
+    expect([ran.exit, ran.stdout, server.seen.length]).toEqual([EXIT.usage, "", 0]);
+    expect(ran.stderr).toContain("No server");
+  });
+
+  it("with --again prints the charter while the whole output is within the bound, and points to it one past", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    await cli(["join", await invite("payments/lead")]);
+    const file = join(home, "sessions", "acme", `${lead}.charter.json`);
+    const charters = JSON.parse(readFileSync(file, "utf8"));
+    const keepCharterOf = (length: number): string => {
+      const text = `${"x".repeat(length - 1)}\n`;
+      writeFileSync(file, JSON.stringify({ ...charters, charters: [{ ...charters.charters[0], text }] }));
+      return text;
+    };
+    const opening = headOf(lead, "this session joined");
+    const fixed = `${opening}Its role charter, as the control plane generated it:\n\n\n${AGAIN}`.length - 1;
+
+    const atBound = keepCharterOf(HOOK_OUTPUT_MAX - fixed);
+    const whole = await cli(["join", "--again"]);
+    keepCharterOf(HOOK_OUTPUT_MAX - fixed + 1);
+    const pastBound = await cli(["join", "--again"]);
+    rmSync(file);
+    const absent = await cli(["join", "--again"]);
+
+    expect(whole.stdout).toBe(`${opening}Its role charter, as the control plane generated it:\n\n${atBound}${AGAIN}`);
+    expect(whole.stdout).toHaveLength(HOOK_OUTPUT_MAX);
+    expect(pastBound.stdout).toBe(
+      `${opening}Its role charter is too long to print here: read it whole with \`${CLI} charter\`.\n${AGAIN}`,
+    );
+    expect(absent.stdout).toBe(
+      `${opening}The charter kept for this session cannot be printed (charter_absent): run join again with the invite it joined with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new invite.\n${AGAIN}`,
+    );
+  });
+
+  it("with --again says to stop, and arms nothing, once a heartbeat learned the session was replaced", async () => {
+    const { invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const later = home;
+    home = join(root, "later");
+    await cli(["join", await invite("payments/lead")]);
+    home = later;
+    expect((await cli(["heartbeat"])).exit).toBe(EXIT.stop);
+
+    const again = await cli(["join", "--again"]);
+
+    expect([again.exit, again.stdout]).toEqual([
+      EXIT.ok,
+      "Politburo: this session was replaced (session_replaced): a later session holds its position.\nStop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a new invite.\n",
+    ]);
+  });
+});
+
+// The search covers every byte every test above wrote, every file they kept
+// but where a session's tokens are meant to be, and every value of every
+// table. It first finds a position id, which is printed and stored, so a
+// search that finds nothing is not a search that could not find anything.
+afterAll(() => {
+  const output = written.join("");
+  const tables = stored.join("\n");
+  const files = kept.join("\n");
+  expect(printedIds.size).toBeGreaterThan(1);
+  for (const id of printedIds) {
+    expect(output).toContain(id);
+    expect(tables).toContain(id);
+  }
+  expect(invites.size).toBeGreaterThan(10);
+  expect(tokens.size).toBeGreaterThan(3);
+  for (const invite of invites) {
+    // The invite's secret part is its code: no run of 16 characters of it is printed or kept in a file.
+    const code = invite.split(".").slice(2).join(".");
+    for (const searched of [output, files]) {
+      expect(searched).not.toContain(invite);
+      for (let start = 0; start + 16 <= code.length; start += 1) {
+        expect(searched).not.toContain(code.slice(start, start + 16));
+      }
+    }
+    // The tables hold the code's id, which is not secret, and no run of its authentication code.
+    const mac = code.slice(code.lastIndexOf(".") + 1);
+    expect(mac.length).toBeGreaterThanOrEqual(32);
+    for (let start = 0; start + 16 <= mac.length; start += 1) {
+      expect(tables).not.toContain(mac.slice(start, start + 16));
+    }
+  }
+  for (const token of tokens) {
+    const mac = token.slice(token.lastIndexOf(".") + 1);
+    for (const searched of [output, tables, files]) {
+      for (let start = 0; start + 16 <= mac.length; start += 1) {
+        expect(searched).not.toContain(mac.slice(start, start + 16));
+      }
+    }
+  }
+});

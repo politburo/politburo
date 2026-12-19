@@ -158,6 +158,15 @@ export async function keepFile(given: {
     await mkdir(own, { recursive: true, mode: 0o700 });
     await chmod(own, 0o700);
   }
+  await replaceFile(file, text);
+}
+
+/**
+ * Writes a file in place of any there, atomically: a new file beside it,
+ * made with mode 600 and synced, is renamed over the old, so a reader finds
+ * the old file or the new and never part of one. Its folder must exist.
+ */
+export async function replaceFile(file: string, text: string): Promise<void> {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temporary, "wx", 0o600);

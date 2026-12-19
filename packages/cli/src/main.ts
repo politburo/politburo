@@ -8,7 +8,7 @@ import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { unreachable } from "@politburo/core";
 import { EXIT } from "./exit-code/exit-code.ts";
-import { shellWord } from "./hook/shell-word.ts";
+import { cliCommand } from "./hook/shell-word.ts";
 import { type ProxyLaunch, proxyLaunch, USE_ENV_PROXY } from "./proxy/proxy.ts";
 import { callsServer, endsOnSignal, run } from "./run/run.ts";
 
@@ -68,7 +68,7 @@ switch (launch.kind) {
         now: () => Date.now(),
         interrupt: interrupt.signal,
         newCommandId: () => randomUUID(),
-        cli: `node ${shellWord(MAIN)}`,
+        cli: cliCommand({ main: MAIN, version }),
         startDetached: (argv) => {
           // Its own process group, so it outlives this process and is not
           // ended with it; nothing it writes goes anywhere. The environment is

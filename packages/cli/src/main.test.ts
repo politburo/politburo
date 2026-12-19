@@ -162,12 +162,14 @@ describe("the entry point", () => {
 
     const applied = await politburo(["apply", file], env, { stdin: `${token}\n` });
     const lead = applied.stdout.split("\n")[1]?.split(" ")[0] ?? "";
-    const issued = await politburo(["issue-code", lead], env, { stdin: `${token}\n` });
+    // From a checkout the CLI has no published version, so the prompt's npx line is named.
+    const issued = await politburo(["issue-code", lead, "--cli-version", "1.2.3"], env, { stdin: `${token}\n` });
 
     expect([applied.exit, applied.stderr]).toEqual([EXIT.ok, ""]);
     expect(applied.stdout).toMatch(/^Applied topology build at version 1\.\n\S+ payments\/lead\n$/);
     expect(issued.exit).toBe(EXIT.ok);
-    expect(issued.stdout).toMatch(/^[A-Za-z0-9_-]+\.[0-9a-f]{64}\n$/);
+    expect(issued.stdout).toContain("npx -y @politburo/cli@1.2.3 join pb1.");
+    expect(issued.stdout).toMatch(/ pb1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[0-9a-f]{64}\b/);
     expect(issued.stderr).toMatch(/^The code for position \S+ expires at \S+\. It is used once\.\n$/);
     expect(`${applied.stdout}${applied.stderr}${issued.stdout}${issued.stderr}`).not.toContain(token);
   }, 30_000);
