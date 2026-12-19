@@ -9,3 +9,17 @@ export function shellWord(text: string): string {
   if (PLAIN.test(text)) return text;
   return `'${text.replaceAll("'", `'"'"'`)}'`;
 }
+
+// Where a package manager puts the published CLI, under its own name.
+const INSTALLED = "/node_modules/@politburo/cli/";
+
+/**
+ * How to run this CLI again, as a command a person or an agent can paste:
+ * the published package by its version through `npx` when this one was
+ * installed from it, else Node on this checkout's entry point.
+ */
+export function cliCommand(given: { readonly main: string; readonly version: string }): string {
+  return given.main.replaceAll("\\", "/").includes(INSTALLED)
+    ? `npx -y ${shellWord(`@politburo/cli@${given.version}`)}`
+    : `node ${shellWord(given.main)}`;
+}

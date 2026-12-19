@@ -50,13 +50,14 @@ read -rs POLITBURO_OWNER_TOKEN && export POLITBURO_OWNER_TOKEN
 export POLITBURO_TOPOLOGY=build
 
 politburo apply topology/build.yaml          # the version, then "<position id> <key>" per position
-politburo issue-code <position id> > code    # the code alone on standard output; its expiry on standard error
+politburo issue-code <position id> > prompt  # the prompt to paste, invite in it, on standard output; its expiry on standard error
+politburo issue-code <position id> --json    # the answer as JSON, with the code and the invite
 politburo bind-role --person <user id>       # --role owner is the default and the one role so far
 politburo unbind-role --person <user id>
 politburo positions --as-person              # every position: key, team, role, id, generation or unbound, present or not, last heard
 ```
 
-`apply` reads YAML or JSON and applies the topology the file names. Running it again with the same file is a retry, so a lost answer costs nothing; after a refusal whose cause you have put right, run it with `--fresh`. `issue-code` prints the enrolment code, the one secret the CLI prints, so it can go straight to the session that is to report in; each run issues a new code, or the same one again with the same `--command-id`. A code is used once and lasts an hour.
+`apply` reads YAML or JSON and applies the topology the file names. Running it again with the same file is a retry, so a lost answer costs nothing; after a refusal whose cause you have put right, run it with `--fresh`. `issue-code` prints the prompt to paste into the session that is to staff the position: its one command, `npx -y @politburo/cli@<version> join <invite>`, enrols that session in any repository. The invite in it holds the enrolment code, the one secret the CLI prints. Run from a checkout, which has no published version, give the version the prompt is to run with `--cli-version <version>`. Each run issues a new code, or the same one again with the same `--command-id`. A code is used once and lasts an hour.
 
 ### A person: their own mail
 

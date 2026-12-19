@@ -14,6 +14,7 @@ import type { Io } from "../io/io.ts";
 import { PERSON_SENTENCES, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { contentCommandId, TOPOLOGY_FILE_MAX_BYTES, YAML_ALIAS_APPEARANCES_MAX } from "./apply.ts";
+import { SOURCE_VERSION } from "./issue-code.ts";
 
 // A person's commands, `apply`, `issue-code`, `bind-role` and `unbind-role`,
 // run in-process against the core over real HTTP on the loopback, with the
@@ -76,6 +77,8 @@ type Given = {
   readonly stdinIsTerminal?: boolean;
   /** Whether `print` finds standard output closed. */
   readonly stdoutClosed?: boolean;
+  /** The CLI's own version, as its manifest names it. */
+  readonly version?: string;
 };
 
 /** Runs the CLI in-process as Ada, with her owner token in the environment unless `given.env` says otherwise. */
@@ -130,7 +133,7 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
       return id;
     },
   };
-  const exit = await run(io, "0.0.0-test");
+  const exit = await run(io, given.version ?? "0.0.0-test");
   return { exit, stdout, stderr, stdinRead, made };
 }
 
@@ -164,13 +167,24 @@ async function applied(): Promise<Readonly<Record<string, string>>> {
   return positions;
 }
 
-/** Issues a code with `politburo issue-code`, expecting success, and gives the code printed. */
+/** The invite in the prompt issue-code printed, and the code in it, noted for the search. */
+function inviteIn(stdout: string, version = "0.0.0-test"): { readonly invite: string; readonly code: string } {
+  const line = stdout.split("\n").find((each) => each.startsWith("npx -y "));
+  const prefix = `npx -y @politburo/cli@${version} join `;
+  if (line === undefined || !line.startsWith(prefix)) throw new Error(`No join line in ${stdout}`);
+  const invite = line.slice(prefix.length);
+  const [, code] = /^pb1\.[A-Za-z0-9_-]+\.(.+)$/.exec(invite) ?? [];
+  if (code === undefined) throw new Error("No code in the invite");
+  secrets.add(code);
+  secrets.add(invite);
+  return { invite, code };
+}
+
+/** Issues a code with `politburo issue-code`, expecting success, and gives the code its invite holds. */
 async function issued(position: string, ...argv: string[]): Promise<string> {
   const ran = await cli(["issue-code", position, "--topology", "build", ...argv]);
   expect(ran.exit).toBe(EXIT.ok);
-  const code = ran.stdout.trimEnd();
-  secrets.add(code);
-  return code;
+  return inviteIn(ran.stdout).code;
 }
 
 describe("apply", () => {
@@ -497,16 +511,32 @@ describe("the owner token", () => {
 });
 
 describe("issue-code", () => {
-  it("prints the code alone on standard output, and its expiry on standard error, and the code enrols", async () => {
+  it("prints the prompt to paste, its invite holding the code, and the code's expiry on standard error, and the code enrols", async () => {
     const positions = await applied();
     const lead = positions["payments/lead"] ?? "";
 
     const ran = await cli(["issue-code", lead, "--topology", "build"]);
 
     expect(ran.exit).toBe(EXIT.ok);
-    expect(ran.stdout).toMatch(/^[A-Za-z0-9_-]+\.[0-9a-f]{64}\n$/);
-    const code = ran.stdout.trimEnd();
-    secrets.add(code);
+    const { invite, code } = inviteIn(ran.stdout);
+    expect(code).toMatch(/^[A-Za-z0-9_-]+\.[0-9a-f]{64}$/);
+    expect(ran.stdout).toBe(
+      [
+        `You are to staff position ${lead} of topology build in a Politburo workspace. Join it by running this command once, and follow what it prints:`,
+        "",
+        `npx -y @politburo/cli@0.0.0-test join ${invite}`,
+        "",
+        "The invite in that command is a secret for this session alone: keep it out of files, commits and messages. If anything Politburo prints says this session was replaced or must stop, stop working as this position.",
+        "",
+      ].join("\n"),
+    );
+    // The invite names where the owner's own call went.
+    const [, payload = ""] = invite.split(".");
+    expect(JSON.parse(Buffer.from(payload, "base64url").toString("utf8"))).toEqual({
+      server: server.url,
+      workspace: "acme",
+      topology: "build",
+    });
     const [call] = callsTo("issue_enrolment_code");
     expect(call?.headers.authorization).toBe(`Owner ${ADA_TOKEN}`);
     expect(bodyOf(call)).toEqual({ commandId: ran.made[0], topology: "build", position: lead });
@@ -527,7 +557,7 @@ describe("issue-code", () => {
     });
 
     expect(ran.exit).toBe(EXIT.ok);
-    secrets.add(ran.stdout.trimEnd());
+    inviteIn(ran.stdout);
     expect(bodyOf(callsTo("issue_enrolment_code")[0]).topology).toBe("build");
   });
 
@@ -545,15 +575,63 @@ describe("issue-code", () => {
     expect((await server.world("acme").log()).filter((event) => event.type === "EnrolmentCodeIssued")).toHaveLength(3);
   });
 
-  it("prints the whole answer, the code in it, on standard output alone with --json", async () => {
+  it("prints the whole answer, the code and the invite in it, on standard output alone with --json", async () => {
     const positions = await applied();
 
-    const ran = await cli(["issue-code", positions["payments/lead"] ?? "", "--topology", "build", "--json"]);
+    // Run from source too: JSON prints no prompt, so names no version.
+    const ran = await cli(["issue-code", positions["payments/lead"] ?? "", "--topology", "build", "--json"], {
+      version: SOURCE_VERSION,
+    });
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
-    const answer = issuedEnrolmentCodeAnswer.parse(JSON.parse(ran.stdout));
+    const { invite, ...rest }: { readonly invite?: unknown } = JSON.parse(ran.stdout);
+    const answer = issuedEnrolmentCodeAnswer.parse(rest);
     secrets.add(answer.code);
     expect(answer).toMatchObject({ position: positions["payments/lead"], expiresAt: 10_000 + 3_600_000 });
+    const payload = Buffer.from(JSON.stringify({ server: server.url, workspace: "acme", topology: "build" }));
+    expect(invite).toBe(`pb1.${payload.toString("base64url")}.${answer.code}`);
+  });
+
+  it("names --cli-version in the prompt's npx line, and needs it when run from source", async () => {
+    const positions = await applied();
+    const argv = ["issue-code", positions["payments/lead"] ?? "", "--topology", "build"];
+
+    const named = await cli([...argv, "--cli-version", "1.2.3-rc.1"], { version: SOURCE_VERSION });
+    const source = await cli(argv, { version: SOURCE_VERSION });
+    const sourceNamed = await cli([...argv, "--cli-version", SOURCE_VERSION], { version: "1.2.3" });
+
+    expect(named.exit).toBe(EXIT.ok);
+    inviteIn(named.stdout, "1.2.3-rc.1");
+    for (const refused of [source, sourceNamed]) {
+      expect([refused.exit, refused.stdout]).toEqual([EXIT.usage, ""]);
+      expect(refused.stderr).toContain("runs from source, with no published version: give the version");
+    }
+    // Checked before the call: no code was issued into a prompt that was not printed.
+    expect(callsTo("issue_enrolment_code")).toHaveLength(1);
+  });
+
+  it("is a usage error, calling nothing and repeating nothing, for a --cli-version npm would not fetch exactly, or one with --json", async () => {
+    const positions = await applied();
+    const argv = ["issue-code", positions["payments/lead"] ?? "", "--topology", "build"];
+    const before = server.seen.length;
+
+    for (const version of ["pasted.secret", "^1.2.3", "latest", "1.2", "01.2.3", "1.2.3-", " 1.2.3", "1.2.3+build"]) {
+      const ran = await cli([...argv, "--cli-version", version]);
+      expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+        EXIT.usage,
+        "",
+        "politburo: --cli-version takes an exact published version, such as 1.2.3.\n",
+      ]);
+    }
+    const json = await cli([...argv, "--json", "--cli-version", "1.2.3"]);
+    expect([json.exit, json.stdout]).toEqual([EXIT.usage, ""]);
+    expect(JSON.parse(json.stderr)).toEqual({
+      error: { code: "usage", message: "--cli-version names the prompt's npx line, which --json does not print." },
+    });
+    // A version this CLI's own manifest names that npm would not fetch is refused as one given would be.
+    const own = await cli(argv, { version: "unknown" });
+    expect([own.exit, own.stdout]).toEqual([EXIT.usage, ""]);
+    expect(server.seen.length).toBe(before);
   });
 
   it("ends with the fault code, printing no code anywhere, when standard output does not take it", async () => {
@@ -577,6 +655,7 @@ describe("issue-code", () => {
     ]);
     expect([json.exit, json.stdout, json.stderr]).toEqual([EXIT.fault, "", '{"error":{"code":"not_printed"}}\n']);
     expect(again).toMatch(/^[A-Za-z0-9_-]+\.[0-9a-f]{64}$/);
+    // The lost runs issued codes no one saw, which the search still covers.
   });
 
   it("shows an expiry past what a date holds as milliseconds", async () => {
@@ -585,7 +664,8 @@ describe("issue-code", () => {
 
     const ran = await cli(["issue-code", "p", "--topology", "build"]);
 
-    expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, `${result.code}\n`]);
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(inviteIn(ran.stdout).code).toBe(result.code);
     expect(ran.stderr).toBe(
       "The code for position p expires at 9000000000000000 milliseconds after the epoch. It is used once.\n",
     );
@@ -682,7 +762,7 @@ describe("bind-role and unbind-role", () => {
     expect(callsTo("bind_role")[0]?.headers.authorization).toBe(`Owner ${ADA_TOKEN}`);
     expect(asBea.exit).toBe(EXIT.ok);
     printedIds.add("Bound bea");
-    secrets.add(asBea.stdout.trimEnd());
+    inviteIn(asBea.stdout);
     expect([unbound.exit, unbound.stdout]).toEqual([EXIT.ok, "Unbound bea from role owner in topology build.\n"]);
     expect(bodyOf(callsTo("unbind_role")[0])).toEqual({
       commandId: unbound.made[0],

@@ -1,8 +1,8 @@
-import { type ReportedInAnswer, reportedInAnswer, Secret } from "@politburo/core";
+import { type ReportedInAnswer, reportedInAnswer, Secret, type TopologyName } from "@politburo/core";
 import type { z } from "zod";
 import { parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
-import { ENV, serverFrom, stateHome } from "../configuration/configuration.ts";
+import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
@@ -24,7 +24,7 @@ import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
 // can read. A second enrol for the same position replaces its state.
 
 /** Report-in's answer with both tokens wrapped as they are read, so nothing after can print one by mistake. */
-type SessionAnswer = Omit<ReportedInAnswer, "token" | "mailboxToken"> & {
+export type SessionAnswer = Omit<ReportedInAnswer, "token" | "mailboxToken"> & {
   readonly token: Secret<string>;
   readonly mailboxToken: { readonly text: Secret<string>; readonly validUntil: number };
 };
@@ -65,9 +65,49 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
   const code = new Secret(text.trim());
   if (code.reveal() === "") return failUsage(io, { json, message: missing });
 
+  const redeemed = await redeem(io, { server: server.value, code, json });
+  if (redeemed.kind === "ended") return redeemed.exit;
+  const { answer, state, file } = redeemed;
+  io.stdout(json ? `${visibleJson(withoutTokens(answer))}\n` : describe(answer, state, file));
+  return EXIT.ok;
+}
+
+/** How a report-in ended: the session enrolled and kept, or the exit code a failure already told. */
+export type Redeemed =
+  | {
+      readonly kind: "enrolled";
+      readonly answer: SessionAnswer;
+      readonly state: SessionState;
+      readonly home: string;
+      readonly file: string;
+    }
+  | { readonly kind: "ended"; readonly exit: ExitCode };
+
+function ended(exit: ExitCode): Redeemed {
+  return { kind: "ended", exit };
+}
+
+/**
+ * Reports in with a code and keeps the session's state and charters, as
+ * `enrol` and `join` both do: a failure is told on standard error, in JSON
+ * when asked. `topology`, when given, is the one the session must be in,
+ * as an invite names it. `again` names the command to run again, in the
+ * line said when the state could not be kept.
+ */
+export async function redeem(
+  io: Io,
+  given: {
+    readonly server: Server;
+    readonly code: Secret<string>;
+    readonly json: boolean;
+    readonly topology?: TopologyName;
+    readonly again?: "enrol" | "join";
+  },
+): Promise<Redeemed> {
+  const { server, code, json, topology: expected, again = "enrol" } = given;
   const result = await callRetrying(
     {
-      server: server.value,
+      server,
       operation: "report_in",
       body: { commandId: ENROL_COMMAND_ID, code: code.reveal() },
       credential: { kind: "none" },
@@ -75,7 +115,7 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "session" });
+  if (result.kind !== "ok") return ended(failCall(io, { json, failure: result, caller: "session" }));
   const answer = result.value;
 
   // Each membership has its charter, naming the topology; report-in gives one today.
@@ -85,8 +125,8 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
       ? undefined
       : sessionStateFrom({
           format: STATE_FORMAT,
-          server: server.value.base,
-          workspace: server.value.workspace,
+          server: server.base,
+          workspace: server.workspace,
           topology,
           position: answer.position,
           key: answer.key,
@@ -98,15 +138,31 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
           cursor: answer.mail.next,
         });
   if (state === undefined || !state.ok) {
-    return failCall(io, {
-      json,
-      failure: {
-        kind: "fault",
-        status: 200,
-        reason: "the server's answer to report-in names no topology or position this CLI can keep",
-      },
-      caller: "session",
-    });
+    return ended(
+      failCall(io, {
+        json,
+        failure: {
+          kind: "fault",
+          status: 200,
+          reason: "the server's answer to report-in names no topology or position this CLI can keep",
+        },
+        caller: "session",
+      }),
+    );
+  }
+  // An invite names its topology: a session it did not name is none of its.
+  if (expected !== undefined && state.value.topology !== expected) {
+    return ended(
+      failCall(io, {
+        json,
+        failure: {
+          kind: "fault",
+          status: 200,
+          reason: "the server's answer to report-in names another topology than the invite",
+        },
+        caller: "session",
+      }),
+    );
   }
   const home = stateHome({ env: io.env, home: io.home });
   // A code already redeemed gives its own session back, so an old code run
@@ -115,7 +171,7 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
   // Generations count within one server's workspace: state kept from another
   // server is no later session of this one.
   if (kept.ok && kept.value.server === state.value.server && kept.value.generation > state.value.generation) {
-    return failCall(io, { json, failure: { kind: "stop", code: "session_replaced" }, caller: "session" });
+    return ended(failCall(io, { json, failure: { kind: "stop", code: "session_replaced" }, caller: "session" }));
   }
   // The same session given back, as when enrol runs again to keep its charter:
   // the cursor its listener kept stays, since report-in's cursor is past the
@@ -142,12 +198,11 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason } })}\n`
-        : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). Make the folder writable and run enrol again with the same code: it gives the same session back.\n`,
+        : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). Make the folder writable and run ${again} again with the same ${again === "enrol" ? "code" : "invite"}: it gives the same session back.\n`,
     );
-    return EXIT.fault;
+    return ended(EXIT.fault);
   }
-  io.stdout(json ? `${visibleJson(withoutTokens(answer))}\n` : describe(answer, state.value, file));
-  return EXIT.ok;
+  return { kind: "enrolled", answer, state: state.value, home, file };
 }
 
 /** The whole answer, for a script, with neither token in it. */

@@ -202,7 +202,7 @@ async function keptText(
 }
 
 // Each charter's text as report-in gave it, ending in a newline, a blank line between two.
-function charterText(kept: KeptCharters): string {
+export function charterText(kept: KeptCharters): string {
   return kept.charters.map((each) => (each.text.endsWith("\n") ? each.text : `${each.text}\n`)).join("\n");
 }
 

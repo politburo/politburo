@@ -2,7 +2,9 @@ import { ok, type Result, unreachable } from "@politburo/core";
 import type { Credential } from "../client/client.ts";
 import { ENV, type Server, serverFrom, stateHome, type UsageError, usage } from "../configuration/configuration.ts";
 import type { Io } from "../io/io.ts";
+import { type Joined, readJoined } from "../state/kept-join.ts";
 import { findState, type SessionState, type StateError } from "../state/state.ts";
+import { visibleLine } from "../visible/visible.ts";
 
 // What every command a session runs starts with: the server from the flags
 // or the environment, and the state `enrol` kept for one of its positions,
@@ -42,27 +44,68 @@ export async function openSession(
     readonly position?: string | undefined;
   },
 ): Promise<Result<Session, UsageError>> {
-  const server = serverFrom({ env: io.env, url: given.url, workspace: given.workspace });
-  if (!server.ok) return server;
-  const home = stateHome({ env: io.env, home: io.home });
+  const found = await sessionServer(io, given);
+  if (!found.ok) return found;
+  const { server, home, joined } = found.value;
   const named = given.position ?? io.env[ENV.position];
   const state = await findState({
     home,
-    workspace: server.value.workspace,
+    workspace: server.workspace,
     position: named === undefined || named === "" ? undefined : named,
   });
-  if (!state.ok) return usage(stateMessage(state.error, server.value));
-  if (state.value.server !== server.value.base) {
+  if (!state.ok) {
+    // The environment named another server or workspace than the one this home joined, which has no session here.
+    if (
+      state.error.code === "state_absent" &&
+      joined !== undefined &&
+      (joined.server !== server.base || joined.workspace !== server.workspace)
+    ) {
+      return usage(
+        `No session is kept here for workspace ${server.workspace} at ${server.base}, which ${ENV.url}, ${ENV.workspace} or a flag names; the session here joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}. Unset them to act as that session, or join or enrol for the one they name.`,
+      );
+    }
+    return usage(stateMessage(state.error, server));
+  }
+  if (state.value.server !== server.base) {
     return usage(
-      `This position's session enrolled at ${state.value.server}, not ${server.value.base}: point POLITBURO_URL or --url at the server it enrolled at, or enrol again.`,
+      `This position's session enrolled at ${state.value.server}, not ${server.base}: point POLITBURO_URL or --url at the server it enrolled at, or enrol again.`,
     );
   }
   return ok({
-    server: server.value,
+    server,
     home,
     state: state.value,
     credential: { kind: "bearer", token: state.value.sessionToken },
   });
+}
+
+/**
+ * The server a session's command calls, and the state folder: from the
+ * flags, else the environment, else where the last `join` here reported in,
+ * which is read only when the first two leave the URL or the workspace unset.
+ */
+export async function sessionServer(
+  io: Io,
+  given: { readonly url?: string | undefined; readonly workspace?: string | undefined },
+): Promise<Result<{ readonly server: Server; readonly home: string; readonly joined?: Joined }, UsageError>> {
+  const home = stateHome({ env: io.env, home: io.home });
+  const set = (flag: string | undefined, name: string): boolean =>
+    (flag !== undefined && flag !== "") || (io.env[name] !== undefined && io.env[name] !== "");
+  const needed = !set(given.url, ENV.url) || !set(given.workspace, ENV.workspace);
+  const joined = needed ? await readJoined(home) : undefined;
+  if (joined !== undefined && !joined.ok && joined.error.code === "joined_unreadable") {
+    return usage(`Where this session joined, kept in ${joined.error.file}, cannot be read: run politburo join again.`);
+  }
+  const server = serverFrom({
+    env: io.env,
+    url: given.url,
+    workspace: given.workspace,
+    kept: joined?.ok === true ? joined.value : undefined,
+  });
+  if (!server.ok) return server;
+  return ok(
+    joined?.ok === true ? { server: server.value, home, joined: joined.value } : { server: server.value, home },
+  );
 }
 
 /**

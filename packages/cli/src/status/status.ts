@@ -1,10 +1,10 @@
 import { unreachable } from "@politburo/core";
 import { parseOptions } from "../arguments/arguments.ts";
-import { ENV, serverFrom, stateHome } from "../configuration/configuration.ts";
+import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
-import { SESSION_OPTIONS, stateMessage } from "../mail/session.ts";
+import { SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
 import { findState } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 
@@ -23,10 +23,10 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const values = options.value;
-  const server = serverFrom({ env: io.env, url: values.url, workspace: values.workspace });
-  if (!server.ok) return failUsage(io, { json, message: server.error.message });
-  const { base, workspace } = server.value;
-  const home = stateHome({ env: io.env, home: io.home });
+  const opened = await sessionServer(io, values);
+  if (!opened.ok) return failUsage(io, { json, message: opened.error.message });
+  const { server, home } = opened.value;
+  const { base, workspace } = server;
   const named = values.position ?? io.env[ENV.position];
   const found = await findState({ home, workspace, position: named === undefined || named === "" ? undefined : named });
 
@@ -42,7 +42,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
       case "state_ambiguous":
       case "state_position_invalid":
       case "state_unreadable":
-        return failUsage(io, { json, message: stateMessage(found.error, server.value) });
+        return failUsage(io, { json, message: stateMessage(found.error, server) });
       default:
         return unreachable(found.error);
     }

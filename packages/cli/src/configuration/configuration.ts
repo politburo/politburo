@@ -33,7 +33,9 @@ export const workspaceId: IdConstructor<"WorkspaceId"> = idConstructor("Workspac
 export type Server = { readonly base: string; readonly workspace: WorkspaceId };
 
 /**
- * The server from the flags, else the environment. The base is an `https:`
+ * The server from the flags, else the environment, else `kept`: where a
+ * `join` reported in, for a session whose environment names nothing. Each of
+ * the URL and the workspace is taken from the first that gives it. The base is an `https:`
  * URL with no credentials, query or fragment, or an `http:` one whose host is
  * the loopback (see {@link isLoopback}); a trailing slash is dropped, and a
  * path is kept, so a server behind a prefix works.
@@ -42,8 +44,9 @@ export function serverFrom(given: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly url: string | undefined;
   readonly workspace: string | undefined;
+  readonly kept?: { readonly server: string; readonly workspace: string } | undefined;
 }): Result<Server, UsageError> {
-  const url = nonEmpty(given.url) ?? nonEmpty(given.env[ENV.url]);
+  const url = nonEmpty(given.url) ?? nonEmpty(given.env[ENV.url]) ?? given.kept?.server;
   if (url === undefined) return usage(`No server: set ${ENV.url} or pass --url.`);
   const base = URL.parse(url);
   if (base === null || (base.protocol !== "http:" && base.protocol !== "https:")) {
@@ -60,7 +63,7 @@ export function serverFrom(given: {
       "The server's URL must be https:, such as https://politburo.example.org; plain http: is for a server on the loopback (localhost, 127.0.0.0/8 or [::1]) only.",
     );
   }
-  const workspaceText = nonEmpty(given.workspace) ?? nonEmpty(given.env[ENV.workspace]);
+  const workspaceText = nonEmpty(given.workspace) ?? nonEmpty(given.env[ENV.workspace]) ?? given.kept?.workspace;
   if (workspaceText === undefined) return usage(`No workspace: set ${ENV.workspace} or pass --workspace.`);
   const workspace = workspaceId(workspaceText);
   if (!workspace.ok) {

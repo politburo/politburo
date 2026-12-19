@@ -41,7 +41,7 @@ afterEach(async () => {
 
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
 
-/** Everything every run wrote, but issue-code's standard output, which is the code. */
+/** Everything every run wrote, but issue-code's standard output, which holds the invite and its code. */
 const written: string[] = [];
 let ids = 0;
 
@@ -84,6 +84,18 @@ async function as(who: string, argv: readonly string[], env: Readonly<Record<str
   return { exit, stdout, stderr };
 }
 
+/** The invite in the prompt issue-code printed, and the code it holds. */
+function inviteIn(ran: Ran): { readonly invite: string; readonly code: string } {
+  expect(ran.exit).toBe(EXIT.ok);
+  const invite = /^npx -y @politburo\/cli@0\.0\.0-test join (\S+)$/m.exec(ran.stdout)?.[1] ?? "";
+  const code = /^pb1\.[A-Za-z0-9_-]+\.(.+)$/.exec(invite)?.[1] ?? "";
+  expect(code).not.toBe("");
+  return { invite, code };
+}
+
+/** What a session that joined from a paste has: no server or workspace in its environment. */
+const PASTED = { POLITBURO_URL: "", POLITBURO_WORKSPACE: "" } as const;
+
 it("runs the package's path: apply, two codes, two enrols, a send, listen's notice, read and acks", async () => {
   const owner = { POLITBURO_OWNER_TOKEN: OWNER_TOKEN, POLITBURO_TOPOLOGY: "build" };
   const topology = join(root, "build.yaml");
@@ -100,15 +112,15 @@ it("runs the package's path: apply, two codes, two enrols, a send, listen's noti
   const lead = idOf("payments/lead");
   const worker = idOf("payments/worker");
 
-  const leadCode = await as("owner", ["issue-code", lead], owner);
-  const workerCode = await as("owner", ["issue-code", worker], owner);
-  expect([leadCode.exit, workerCode.exit]).toEqual([EXIT.ok, EXIT.ok]);
-  const codes = [leadCode.stdout.trimEnd(), workerCode.stdout.trimEnd()];
+  const leadInvite = inviteIn(await as("owner", ["issue-code", lead], owner));
+  const workerInvite = inviteIn(await as("owner", ["issue-code", worker], owner));
+  const codes = [leadInvite.code, workerInvite.code, leadInvite.invite, workerInvite.invite];
 
-  const leadEnrolled = await as("lead", ["enrol"], { POLITBURO_ENROLMENT_CODE: codes[0] ?? "" });
-  const workerEnrolled = await as("worker", ["enrol"], { POLITBURO_ENROLMENT_CODE: codes[1] ?? "" });
-  expect([leadEnrolled.exit, workerEnrolled.exit]).toEqual([EXIT.ok, EXIT.ok]);
-  expect(workerEnrolled.stdout).toContain(`Enrolled as position ${worker} (payments/worker)`);
+  // The lead enrols with the code alone; the worker joins from the paste, with nothing of Politburo in its environment.
+  const leadEnrolled = await as("lead", ["enrol"], { POLITBURO_ENROLMENT_CODE: leadInvite.code });
+  const workerJoined = await as("worker", ["join", workerInvite.invite], PASTED);
+  expect([leadEnrolled.exit, workerJoined.exit, workerJoined.stderr]).toEqual([EXIT.ok, EXIT.ok, ""]);
+  expect(workerJoined.stdout).toContain(`It is position ${worker} (payments/worker)`);
 
   // The send goes once the worker's receive is held, so its notice is what ends the hold.
   const held = new Promise<void>((resolve) => {
@@ -116,7 +128,7 @@ it("runs the package's path: apply, two codes, two enrols, a send, listen's noti
   });
   const started = Date.now();
   const [heard, sent] = await Promise.all([
-    as("worker", ["listen", "--once"]),
+    as("worker", ["listen", "--once"], PASTED),
     held.then(() => as("lead", ["send", "--to", worker, "--body", "Ship the release notes."])),
   ]);
   expect([sent.exit, sent.stderr]).toEqual([EXIT.ok, ""]);
@@ -126,13 +138,13 @@ it("runs the package's path: apply, two codes, two enrols, a send, listen's noti
   const [delivery = "", noticed = ""] = heard.stdout.trimEnd().split(" ");
   expect(noticed).toBe(message);
 
-  const read = await as("worker", ["read", delivery]);
+  const read = await as("worker", ["read", delivery], PASTED);
   expect([read.exit, read.stdout]).toEqual([
     EXIT.ok,
     `kind: direct\nfrom: position ${lead} (generation 1)\n\nShip the release notes.`,
   ]);
-  const receipt = await as("worker", ["ack", delivery]);
-  const processed = await as("worker", ["ack", delivery, "--finished"]);
+  const receipt = await as("worker", ["ack", delivery], PASTED);
+  const processed = await as("worker", ["ack", delivery, "--finished"], PASTED);
   expect([receipt.exit, receipt.stdout]).toEqual([EXIT.ok, `Acked receipt of ${delivery}.\n`]);
   expect([processed.exit, processed.stdout]).toEqual([EXIT.ok, `Acked processing of ${delivery}: finished.\n`]);
 
@@ -162,9 +174,9 @@ it("runs a person's mail both ways with the CLI alone: the owner to a position, 
   const applied = await as("owner", ["apply", topology], owner);
   expect(applied.exit).toBe(EXIT.ok);
   const worker = applied.stdout.trimEnd().split("\n")[1]?.split(" ")[0] ?? "";
-  const code = await as("owner", ["issue-code", worker], owner);
-  const enrolled = await as("worker", ["enrol"], { POLITBURO_ENROLMENT_CODE: code.stdout.trimEnd() });
-  expect([code.exit, enrolled.exit]).toEqual([EXIT.ok, EXIT.ok]);
+  const code = inviteIn(await as("owner", ["issue-code", worker], owner)).code;
+  const enrolled = await as("worker", ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+  expect(enrolled.exit).toBe(EXIT.ok);
 
   // The owner directs the position, and the session lists, reads and acks it.
   const directed = await as("owner", ["send", "--as-person", "--to", worker, "--body", "Cut the release."], owner);
@@ -201,7 +213,7 @@ it("runs a person's mail both ways with the CLI alone: the owner to a position, 
 
   expectNoSecret({
     printed: [toWorker, toOwner],
-    secrets: [OWNER_TOKEN, code.stdout.trimEnd(), ...tokensIn("worker", worker)],
+    secrets: [OWNER_TOKEN, code, ...tokensIn("worker", worker)],
   });
 }, 20_000);
 
@@ -220,9 +232,9 @@ it("runs a lead's path with the CLI alone: it finds the worker's id with positio
       .split("\n")
       .find((line) => line.endsWith(" payments/lead"))
       ?.split(" ")[0] ?? "";
-  const code = await as("owner", ["issue-code", lead], owner);
-  const enrolled = await as("lead", ["enrol"], { POLITBURO_ENROLMENT_CODE: code.stdout.trimEnd() });
-  expect([code.exit, enrolled.exit]).toEqual([EXIT.ok, EXIT.ok]);
+  const code = inviteIn(await as("owner", ["issue-code", lead], owner)).code;
+  const enrolled = await as("lead", ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+  expect(enrolled.exit).toBe(EXIT.ok);
 
   const listed = await as("lead", ["positions"]);
   expect([listed.exit, listed.stderr]).toEqual([EXIT.ok, ""]);
@@ -237,8 +249,8 @@ it("runs a lead's path with the CLI alone: it finds the worker's id with positio
   expect([sent.exit, sent.stderr]).toEqual([EXIT.ok, ""]);
 
   // The worker the list named is the one the owner applied, and the directive is in its mailbox.
-  const workerCode = await as("owner", ["issue-code", worker], owner);
-  const workerEnrolled = await as("worker", ["enrol"], { POLITBURO_ENROLMENT_CODE: workerCode.stdout.trimEnd() });
+  const workerCode = inviteIn(await as("owner", ["issue-code", worker], owner)).code;
+  const workerEnrolled = await as("worker", ["enrol"], { POLITBURO_ENROLMENT_CODE: workerCode });
   expect(workerEnrolled.stdout).toContain(`Enrolled as position ${worker} (payments/worker)`);
   // Report-in handed over the mail that waited, so it is listed from the start.
   const inbox = await as("worker", ["inbox", "--all"]);
@@ -262,13 +274,7 @@ it("runs a lead's path with the CLI alone: it finds the worker's id with positio
 
   expectNoSecret({
     printed: [worker, delivery, toLead],
-    secrets: [
-      OWNER_TOKEN,
-      code.stdout.trimEnd(),
-      workerCode.stdout.trimEnd(),
-      ...tokensIn("lead", lead),
-      ...tokensIn("worker", worker),
-    ],
+    secrets: [OWNER_TOKEN, code, workerCode, ...tokensIn("lead", lead), ...tokensIn("worker", worker)],
   });
 }, 20_000);
 
