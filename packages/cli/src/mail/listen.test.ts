@@ -537,7 +537,7 @@ describe("listen", () => {
 
       expect([heard.exit, heard.stderr]).toEqual([
         EXIT.refused,
-        `politburo: refused: mailbox_token_invalid\n${REFUSAL_SENTENCES.mailbox_token_invalid}\n`,
+        `1970-01-01T00:00:10Z politburo: after 0 s, refused: mailbox_token_invalid\n${REFUSAL_SENTENCES.mailbox_token_invalid}\n`,
       ]);
       expect(callsTo("issue_mailbox_token")).toHaveLength(1);
       expect(callsTo("receive")).toHaveLength(2);
@@ -552,7 +552,7 @@ describe("listen", () => {
 
       expect([heard.exit, heard.stderr]).toEqual([
         EXIT.stop,
-        `politburo: this session must stop (session_replaced): ${REFUSAL_SENTENCES.session_replaced}\n`,
+        `1970-01-01T01:00:10Z politburo: after 0 s, this session must stop (session_replaced): ${REFUSAL_SENTENCES.session_replaced}\n`,
       ]);
       expect(callsTo("receive")).toEqual([]);
     });
@@ -567,7 +567,7 @@ describe("listen", () => {
 
       expect([heard.exit, heard.stderr]).toEqual([
         EXIT.stop,
-        `politburo: this session must stop (session_replaced): ${REFUSAL_SENTENCES.session_replaced}\n`,
+        `1970-01-01T00:00:10Z politburo: after 0 s, this session must stop (session_replaced): ${REFUSAL_SENTENCES.session_replaced}\n`,
       ]);
       expect(heard.stdout).toBe("");
     });
@@ -624,7 +624,7 @@ describe("listen", () => {
       expect(heard.waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, BACKOFF_MAX, BACKOFF_MAX]);
       expect(callsTo("receive")).toHaveLength(9);
       expect(heard.stderr.split("\n")[0]).toBe(
-        "politburo: the server answered at once with no mail, which a busy host does; asking again in 1 s.",
+        "1970-01-01T00:00:10Z politburo: after 0 s, the server answered at once with no mail, which a busy host does; asking again in 1 s.",
       );
     });
 
@@ -685,9 +685,17 @@ describe("listen", () => {
           .split("\n")
           .map((line) => JSON.parse(line)),
       ).toEqual([
-        { waiting: { code: "fault", status: 500, reason: "the server answered 500 fault", milliseconds: 1_000 } },
-        { waiting: { code: "network", reason: expect.any(String), milliseconds: 2_000 } },
-        { waiting: { code: "not_held", milliseconds: 1_000 } },
+        {
+          at: "1970-01-01T00:00:10Z",
+          ranSeconds: 0,
+          waiting: { code: "fault", status: 500, reason: "the server answered 500 fault", milliseconds: 1_000 },
+        },
+        {
+          at: "1970-01-01T00:00:10Z",
+          ranSeconds: 0,
+          waiting: { code: "network", reason: expect.any(String), milliseconds: 2_000 },
+        },
+        { at: "1970-01-01T00:00:10Z", ranSeconds: 0, waiting: { code: "not_held", milliseconds: 1_000 } },
       ]);
     });
 
@@ -716,7 +724,7 @@ describe("listen", () => {
       expect(heard.waits).toEqual([1_000, 2_000, 1_000]);
       expect(heard.stdout.trimEnd().split("\n")).toHaveLength(1);
       const unavailable =
-        "politburo: the server failed: the server answered 503 host_unavailable, which the server gives while it restarts; asking again shortly is expected to work;";
+        "1970-01-01T00:00:10Z politburo: after 0 s, the server failed: the server answered 503 host_unavailable, which the server gives while it restarts; asking again shortly is expected to work;";
       expect(heard.stderr.split("\n").slice(0, 2)).toEqual([
         `${unavailable} asking again in 1 s.`,
         `${unavailable} asking again in 2 s.`,
@@ -740,6 +748,110 @@ describe("listen", () => {
       expect(callsTo("issue_mailbox_token")).toHaveLength(2);
       expect(callsTo("receive")).toHaveLength(1);
       expect(lines(heard.stdout)).toHaveLength(1);
+    });
+  });
+
+  describe("a line about a failed call", () => {
+    /** Fails the first call to `operation`, as `failure` says, once it has run `ran` milliseconds by listen's clock. */
+    const failingAfter =
+      (operation: string, ran: number, failure: Interception) =>
+      (seen: SeenRequest): Interception | undefined => {
+        if (!seen.path.endsWith(`/${operation}`) || callsTo(operation).length !== 1) return undefined;
+        clock += ran;
+        return failure;
+      };
+    const fault: Interception = { kind: "answer", status: 500, body: JSON.stringify({ error: { code: "fault" } }) };
+
+    it("starts with the time it failed in UTC to the second, and says how long it ran in whole seconds", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      // Ends at 51.999 seconds past the epoch, after 41.999 seconds: both are cut, not rounded.
+      interceptions.push(failingAfter("receive", 41_999, fault));
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect([heard.exit, heard.waits]).toEqual([EXIT.ok, [1_000]]);
+      expect(heard.stderr).toBe(
+        "1970-01-01T00:00:51Z politburo: after 41 s, the server failed: the server answered 500 fault; asking again in 1 s.\n",
+      );
+    });
+
+    it("leaves the notice's line on standard output as it was", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      interceptions.push(failingAfter("receive", 41_999, fault));
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      const [notice] = lines(heard.stdout);
+      expect(heard.stdout).toBe(`${notice?.delivery} ${notice?.message} ${notice?.cursor}\n`);
+      expect(heard.stdout).toMatch(/^[\w-]+ [\w-]+ [0-9]+\n$/);
+    });
+
+    it("carries the time and the seconds first in its JSON object with --json", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      interceptions.push(failingAfter("receive", 41_999, { kind: "drop" }));
+
+      const heard = await worker.as(["listen", "--once", "--json"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      const line = JSON.parse(heard.stderr);
+      expect(line).toEqual({
+        at: "1970-01-01T00:00:51Z",
+        ranSeconds: 41,
+        waiting: { code: "network", reason: expect.any(String), milliseconds: 1_000 },
+      });
+      expect(Object.keys(line)[0]).toBe("at");
+    });
+
+    it("times a failure to renew the mailbox token from that call's own start", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      clock = stateIn(worker.file).mailboxToken.validUntil;
+      interceptions.push(failingAfter("issue_mailbox_token", 7_500, fault));
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(heard.stderr).toBe(
+        "1970-01-01T01:00:17Z politburo: after 7 s, the server failed: the server answered 500 fault; asking again in 1 s.\n",
+      );
+    });
+
+    it("of a refusal that ends listen carries them too, in its JSON object as well", async () => {
+      const { worker } = await team();
+      let receives = 0;
+      interceptions.push((seen) => {
+        if (!seen.path.endsWith("/receive")) return undefined;
+        receives += 1;
+        // The second, with the token just issued, ends listen after 3 seconds.
+        if (receives === 2) clock += 3_000;
+        return { kind: "answer", status: 401, body: JSON.stringify({ error: { code: "mailbox_token_invalid" } }) };
+      });
+
+      const heard = await worker.as(["listen", "--json"]);
+
+      expect(heard.exit).toBe(EXIT.refused);
+      expect(JSON.parse(heard.stderr)).toEqual({
+        at: "1970-01-01T00:00:13Z",
+        ranSeconds: 3,
+        error: { code: "mailbox_token_invalid" },
+      });
+    });
+
+    it("of a stop carries them in its JSON object", async () => {
+      const { worker, enrol } = await team();
+      await enrol("payments/worker", "worker-again");
+
+      const heard = await worker.as(["listen", "--json"]);
+
+      expect(heard.exit).toBe(EXIT.stop);
+      expect(JSON.parse(heard.stderr)).toEqual({
+        at: "1970-01-01T00:00:10Z",
+        ranSeconds: 0,
+        error: { code: "session_replaced", stop: true },
+      });
     });
   });
 });
