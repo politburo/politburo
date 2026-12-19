@@ -67,7 +67,9 @@ describe("the packed tarball", () => {
     // Static imports and the dynamic one `apply` makes of yaml.
     const imported = [...main.matchAll(/(?:\bfrom |\bimport\()"([^"]+)"/g)].map((match) => match[1] ?? "");
     expect(new Set(imported.filter((specifier) => !specifier.startsWith("node:")))).toEqual(new Set(["zod", "yaml"]));
-    expect(main).not.toContain("@politburo/");
+    // The text `@politburo/cli` is in the bundle on purpose, in the npx command
+    // the CLI prints for itself; what must not be there is an import of it.
+    expect(main).not.toMatch(/(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)["']@politburo\//);
     expect(main).not.toMatch(/from "[^"]+\.ts"/);
   });
 
@@ -119,7 +121,7 @@ describe("the first run from the tarball, with no registry for the CLI", () => {
     expect(await politburo(["--version"])).toBe(`politburo ${VERSION}\n`);
   });
 
-  it("enrols with a code against the loopback server, and status then finds the session", async () => {
+  it("enrols with a code against the loopback server, status then finds the session, and the hook names the published version", async () => {
     const world = server.world("acme");
     world.host.identity.signIn("ada-credential", "ada");
     const document = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
@@ -141,6 +143,11 @@ describe("the first run from the tarball, with no registry for the CLI", () => {
     const enrolled = await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code });
     expect(enrolled).toContain(`Enrolled as position ${position} (payments/lead)`);
     expect(await politburo(["status"], env)).toContain(position);
+    // Installed from the tarball, the CLI names itself by its published version
+    // in the commands it prints for an agent, as `join` and the hooks do.
+    expect(await politburo(["hook", "session-start"], env)).toContain(
+      `Now arm the listener: run \`npx -y @politburo/cli@${VERSION} listen --once\``,
+    );
   }, 30_000);
 });
 
