@@ -92,7 +92,7 @@ describe("reporting in with an issued code", () => {
 
     const bound = {
       type: "SessionBound",
-      v: 2,
+      v: 3,
       stream: { kind: "position", id: "position-1" },
       streamVersion: 2,
       sequence: 6,
@@ -100,7 +100,7 @@ describe("reporting in with an issued code", () => {
       occurredAt: 6_000,
       recordedAt: 6_000,
       commandId: "report",
-      payload: { generation: 1, enrolmentCode: "code-issue", charterVersion: 1 },
+      payload: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-issue" }, charterVersion: 1 },
     };
     expect((await world.log()).slice(5)).toEqual([bound]);
     expect(result.ok).toBe(true);
@@ -117,7 +117,7 @@ describe("reporting in with an issued code", () => {
       key: "payments/lead",
       team: "payments",
       role: "lead",
-      session: { generation: 1, enrolmentCode: "code-issue", charterVersion: 1 },
+      session: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-issue" }, charterVersion: 1 },
     });
   });
 
@@ -305,13 +305,13 @@ describe("a second report-in for the same position", () => {
     expect(result.ok && result.value.generation).toBe(2);
     const bindings = (await world.log()).filter((event) => event.type === "SessionBound");
     expect(bindings.map((event) => event.payload)).toEqual([
-      { generation: 1, enrolmentCode: "code-issue", charterVersion: 1 },
-      { generation: 2, enrolmentCode: "code-again", charterVersion: 1 },
+      { generation: 1, boundBy: { kind: "enrolment_code", id: "code-issue" }, charterVersion: 1 },
+      { generation: 2, boundBy: { kind: "enrolment_code", id: "code-again" }, charterVersion: 1 },
     ]);
     const { state } = (await world.loadPosition(made(positionId("position-1")))).model;
     expect(state.status === "bound" && state.session).toEqual({
       generation: 2,
-      enrolmentCode: "code-again",
+      boundBy: { kind: "enrolment_code", id: "code-again" },
       charterVersion: 1,
     });
   });

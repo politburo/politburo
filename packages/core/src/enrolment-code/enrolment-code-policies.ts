@@ -36,7 +36,10 @@ export const bindSession: Policy<EventBody<EnrolmentCodeEvent>> = {
         }
         const { position } = event.payload;
         const { model } = await models.load(Position, position);
-        return model.bind({ commandId: event.commandId, position, enrolmentCode: code.value }, context);
+        return model.bind(
+          { commandId: event.commandId, position, boundBy: { kind: "enrolment_code", id: code.value } },
+          context,
+        );
       }
       case "EnrolmentCodeIssued":
         return ok([]);

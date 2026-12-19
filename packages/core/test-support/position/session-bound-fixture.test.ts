@@ -13,11 +13,11 @@ import {
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { command, firstOwnerBound, made } from "../topology/topology-world.ts";
 
-// The stored SessionBound of each released version. Version 1 was written by
-// version 1 and is only reopened now, read through its upcaster. Version 2 is
-// what the code writes: by the policy that follows a code's redemption at
-// report-in, binding the first session of a position its topology's first
-// apply created.
+// The stored SessionBound of each released version. Versions 1 and 2 were
+// written by those versions and are only reopened now, read through their
+// upcasters. Version 3 is what the code writes: by the policy that follows a
+// code's redemption at report-in, binding the first session of a position its
+// topology's first apply created.
 
 const ISSUED_AT = 1_797_379_200_000;
 
@@ -81,27 +81,17 @@ describe("the stored SessionBound v1", () => {
 
     const { state } = (await world.loadPosition(made(positionId(fixture.stream.id)))).model;
 
-    expect(state).toEqual({ status: "bound", ...created.payload, session: { generation: 1, enrolmentCode: "code-1" } });
+    expect(state).toEqual({
+      status: "bound",
+      ...created.payload,
+      session: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" } },
+    });
     expect(state.status === "bound" && Object.hasOwn(state.session, "charterVersion")).toBe(false);
   });
 });
 
 describe("the stored SessionBound v2", () => {
-  // While v2 is the version the code writes. When v3 arrives, this test moves
-  // to the v3 fixture, and this one is only reopened.
-  it("is what the code writes now, field for field but for its place in the log", async () => {
-    const written = await writtenByThisVersion();
-
-    // Issuing the code now needs an owner of the position's topology, so the
-    // scenario that writes the event begins with the owner's binding, one
-    // more event than when the fixture was written. Its sequence is the
-    // scenario's, not the code's: one more, and every other field exact.
-    const fixture = eventFixture(written);
-    expect(written.sequence).toBe(fixture.sequence + 1);
-    expect({ ...fixture, sequence: written.sequence }).toEqual(written);
-  });
-
-  it("reopens after the creation it follows: both append to a fresh log unchanged and load as bound", async () => {
+  it("reopens after the creation it follows: both append to a fresh log unchanged", async () => {
     const created = readEventFixture("PositionCreated", 1);
     const fixture = readEventFixture("SessionBound", 2);
 
@@ -112,8 +102,50 @@ describe("the stored SessionBound v2", () => {
       { ...created, sequence: 1 },
       { ...fixture, sequence: 2 },
     ]);
+    expect(fixture.payload).toEqual({ generation: 1, enrolmentCode: "code-1", charterVersion: 1 });
+  });
+
+  it("loads as bound through its upcaster, bound by its code and keeping its charter version", async () => {
+    const created = readEventFixture("PositionCreated", 1);
+    const fixture = readEventFixture("SessionBound", 2);
+    await reopen(created, fixture);
+
+    const { state } = (await world.loadPosition(made(positionId(fixture.stream.id)))).model;
+
+    expect(state).toEqual({
+      status: "bound",
+      ...created.payload,
+      session: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" }, charterVersion: 1 },
+    });
+  });
+});
+
+describe("the stored SessionBound v3", () => {
+  // While v3 is the version the code writes. When v4 arrives, this test moves
+  // to the v4 fixture, and this one is only reopened.
+  it("is what the code writes now, field for field", async () => {
+    const written = await writtenByThisVersion();
+
+    expect(eventFixture(written)).toEqual(written);
+  });
+
+  it("reopens after the creation it follows: both append to a fresh log unchanged and load as bound", async () => {
+    const created = readEventFixture("PositionCreated", 1);
+    const fixture = readEventFixture("SessionBound", 3);
+
+    // Written after its topology's apply, its position's creation, the
+    // owner's binding, its code's issue and redemption it was the sixth;
+    // after the creation alone it is the second.
+    expect(await reopen(created, fixture)).toEqual([
+      { ...created, sequence: 1 },
+      { ...fixture, sequence: 2 },
+    ]);
     const { state } = (await world.loadPosition(made(positionId(fixture.stream.id)))).model;
     expect(state).toEqual({ status: "bound", ...created.payload, session: fixture.payload });
-    expect(fixture.payload).toEqual({ generation: 1, enrolmentCode: "code-1", charterVersion: 1 });
+    expect(fixture.payload).toEqual({
+      generation: 1,
+      boundBy: { kind: "enrolment_code", id: "code-1" },
+      charterVersion: 1,
+    });
   });
 });

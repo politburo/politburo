@@ -314,12 +314,16 @@ export function created(position: string, role: "lead" | "worker", topology = "b
 export function bound(position: string, generation: number): SessionBound {
   return {
     type: "SessionBound",
-    v: 2,
+    v: 3,
     stream: { kind: "position", id: position },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(600 + generation)),
     commandId: command(`report-${position}-${generation}`),
-    payload: { generation, enrolmentCode: made(enrolmentCodeId(`code-${position}-${generation}`)), charterVersion: 1 },
+    payload: {
+      generation,
+      boundBy: { kind: "enrolment_code", id: made(enrolmentCodeId(`code-${position}-${generation}`)) },
+      charterVersion: 1,
+    },
   };
 }
 
