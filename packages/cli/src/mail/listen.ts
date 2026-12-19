@@ -12,7 +12,7 @@ import { parseOptions } from "../arguments/arguments.ts";
 import { CALL_TIMEOUT_DEFAULT, type CallResult, call } from "../client/client.ts";
 import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
-import { type CallFailure, failCall, failUsage } from "../failure/failure.ts";
+import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
@@ -165,6 +165,7 @@ class Listener {
 
   async #renew(): Promise<Turn> {
     const { server, credential, home } = this.#session;
+    const started = this.#io.now();
     // The session token, not the mailbox token: only a session may be issued one.
     const result = await call({
       server,
@@ -174,7 +175,7 @@ class Listener {
       answer: issuedMailboxTokenAnswer,
       signal: this.#io.interrupt,
     });
-    if (result.kind !== "ok") return this.#failed(result);
+    if (result.kind !== "ok") return this.#failed(result, this.#timing(started));
     const mailboxToken = { text: new Secret(result.value.text), validUntil: result.value.validUntil };
     const kept = await keepMailboxToken({ home, state: this.#session.state, mailboxToken });
     if (kept.kind !== "kept") return this.#notKept(kept, "the new mailbox token");
@@ -198,7 +199,7 @@ class Listener {
       signal: this.#io.interrupt,
     });
     // Measured before anything is kept, which takes time of its own.
-    const took = this.#io.now() - started;
+    const timing = this.#timing(started);
     const fresh = this.#fresh;
     this.#fresh = false;
     if (result.kind !== "ok") {
@@ -206,7 +207,7 @@ class Listener {
         this.#refused = true;
         return AGAIN;
       }
-      return this.#failed(result);
+      return this.#failed(result, timing);
     }
     const { notices, next } = result.value;
     for (const notice of notices) {
@@ -220,14 +221,21 @@ class Listener {
       this.#failures = 0;
       return this.#once ? { kind: "end", exit: EXIT.ok } : AGAIN;
     }
-    if (took >= HELD_MIN) {
+    if (timing.ran >= HELD_MIN) {
       this.#failures = 0;
       return AGAIN;
     }
     return this.#backOff({
       code: "not_held",
       line: "the server answered at once with no mail, which a busy host does",
+      timing,
     });
+  }
+
+  // When a call that began at `started` ended, by this machine's clock, and how long it ran.
+  #timing(started: number): CallTiming {
+    const at = this.#io.now();
+    return { at, ran: at - started };
   }
 
   #print(notice: Notice): Promise<"written" | "closed"> {
@@ -258,16 +266,19 @@ class Listener {
   // A failure that ends listen, or one it waits out: a fault or a network
   // failure, after which asking again may find the server answering. One that
   // came from the interrupt ends it cleanly: the cursor was kept already.
-  async #failed(result: Exclude<CallResult<unknown>, { readonly kind: "ok" }>): Promise<Turn> {
+  async #failed(result: Exclude<CallResult<unknown>, { readonly kind: "ok" }>, timing: CallTiming): Promise<Turn> {
     if (this.#io.interrupt.aborted) return { kind: "end", exit: EXIT.ok };
     switch (result.kind) {
       case "refused":
       case "stop":
-        return { kind: "end", exit: failCall(this.#io, { json: this.#json, failure: result, caller: "session" }) };
+        return {
+          kind: "end",
+          exit: failCall(this.#io, { json: this.#json, failure: result, caller: "session", timing }),
+        };
       case "fault":
-        return this.#backOff({ code: "fault", line: `the server failed: ${result.reason}`, failure: result });
+        return this.#backOff({ code: "fault", line: `the server failed: ${result.reason}`, failure: result, timing });
       case "network":
-        return this.#backOff({ code: "network", line: result.reason, failure: result });
+        return this.#backOff({ code: "network", line: result.reason, failure: result, timing });
       default:
         return unreachable(result);
     }
@@ -277,6 +288,7 @@ class Listener {
     readonly code: "fault" | "network" | "not_held";
     readonly line: string;
     readonly failure?: CallFailure;
+    readonly timing: CallTiming;
   }): Promise<Turn> {
     this.#failures += 1;
     const milliseconds = backoff(this.#failures);
@@ -284,8 +296,8 @@ class Listener {
     const network = why.failure?.kind === "network" ? { reason: why.failure.reason } : {};
     this.#io.stderr(
       this.#json
-        ? `${JSON.stringify({ waiting: { code: why.code, ...failure, ...network, milliseconds } })}\n`
-        : `politburo: ${why.line}; asking again in ${milliseconds / 1_000} s.\n`,
+        ? `${JSON.stringify({ ...timingFields(why.timing), waiting: { code: why.code, ...failure, ...network, milliseconds } })}\n`
+        : `${lineStart(why.timing)}${why.line}; asking again in ${milliseconds / 1_000} s.\n`,
     );
     await this.#io.sleep(milliseconds);
     return AGAIN;

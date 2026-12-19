@@ -14,6 +14,41 @@ import { visibleJson } from "../visible/visible.ts";
 /** The ways a call ends other than with an answer. */
 export type CallFailure = Exclude<CallResult<unknown>, { readonly kind: "ok" }>;
 
+/**
+ * When a call that failed ended, by the command's clock, and how long it had
+ * run, both in milliseconds. A line about the call that is given them starts
+ * with that time, so it can be matched against a host's log, and says how long
+ * the call ran, so a drop after a fixed time shows.
+ */
+export type CallTiming = { readonly at: number; readonly ran: number };
+
+/**
+ * How a line on standard error starts: `politburo: `, or, about a call that
+ * failed, the time it ended in UTC to the second and then how long it had run
+ * in whole seconds, both cut, not rounded.
+ */
+export function lineStart(timing?: CallTiming): string {
+  if (timing === undefined) return "politburo: ";
+  return `${utcSecond(timing.at)} politburo: after ${wholeSeconds(timing.ran)} s, `;
+}
+
+/** The same as {@link lineStart} for a JSON object, whose keys come first in it: `at` and `ranSeconds`. */
+export function timingFields(
+  timing?: CallTiming,
+): { readonly at: string; readonly ranSeconds: number } | Record<string, never> {
+  if (timing === undefined) return {};
+  return { at: utcSecond(timing.at), ranSeconds: wholeSeconds(timing.ran) };
+}
+
+// ISO 8601 in UTC, to the second: what a host's log can be searched for.
+function utcSecond(at: number): string {
+  return `${new Date(at).toISOString().slice(0, 19)}Z`;
+}
+
+function wholeSeconds(milliseconds: number): number {
+  return Math.floor(milliseconds / 1_000);
+}
+
 /** Writes a usage error and gives its exit code. */
 export function failUsage(io: Io, given: { readonly json: boolean; readonly message: string }): ExitCode {
   const { json, message } = given;
@@ -45,9 +80,13 @@ export function failCall(
     readonly rerun?: Rerun;
     /** Who called, which no default chooses, so a command that forgets it does not compile. */
     readonly caller: Caller;
+    /** When the call ended and how long it ran, for a command that says so, as `listen` does. */
+    readonly timing?: CallTiming;
   },
 ): ExitCode {
   const { json, rerun = "safe", caller } = given;
+  const start = lineStart(given.timing);
+  const timed = timingFields(given.timing);
   const failure: CallFailure =
     given.failure.kind === "stop" && caller === "person"
       ? { kind: "refused", status: 401, code: given.failure.code, fields: {} }
@@ -59,24 +98,24 @@ export function failCall(
       const fields = Object.keys(failure.fields).length === 0 ? "" : ` ${visibleJson(failure.fields)}`;
       io.stderr(
         json
-          ? `${visibleJson({ error: { ...failure.fields, code: failure.code } })}\n`
-          : `politburo: refused: ${failure.code}${fields}\n${sentenceLine(failure.code, caller)}`,
+          ? `${visibleJson({ ...timed, error: { ...failure.fields, code: failure.code } })}\n`
+          : `${start}refused: ${failure.code}${fields}\n${sentenceLine(failure.code, caller)}`,
       );
       return EXIT.refused;
     }
     case "stop":
       io.stderr(
         json
-          ? `${JSON.stringify({ error: { code: failure.code, stop: true } })}\n`
-          : `politburo: this session must stop (${failure.code}): ${refusalSentence(failure.code) ?? "A later session holds its position."}\n`,
+          ? `${JSON.stringify({ ...timed, error: { code: failure.code, stop: true } })}\n`
+          : `${start}this session must stop (${failure.code}): ${refusalSentence(failure.code) ?? "A later session holds its position."}\n`,
       );
       return EXIT.stop;
     case "fault":
     case "network":
       io.stderr(
         json
-          ? `${JSON.stringify({ error: failure.kind === "fault" ? { code: "fault", status: failure.status, reason: failure.reason } : { code: "network", reason: failure.reason } })}\n`
-          : `politburo: ${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${RERUN[rerun]}\n`,
+          ? `${JSON.stringify({ ...timed, error: failure.kind === "fault" ? { code: "fault", status: failure.status, reason: failure.reason } : { code: "network", reason: failure.reason } })}\n`
+          : `${start}${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${RERUN[rerun]}\n`,
       );
       return EXIT.fault;
     default:
