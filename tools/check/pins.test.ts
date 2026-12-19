@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkActionPins, checkDependencyPins, checkReleaseAge } from "./pins.ts";
+import { checkActionPins, checkDependencyPins, checkReleaseAge, checkShrinkwrap } from "./pins.ts";
 
 let root: string;
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -114,5 +114,116 @@ describe("CI action pins", () => {
     expect(checkActionPins(root)).toEqual([
       { file: ".github/workflows/ci.yml", problem: expect.stringContaining("actions/checkout@main is not pinned") },
     ]);
+  });
+});
+
+describe("the CLI's shrinkwrap", () => {
+  const ZOD = "sha512-zodzodzod==";
+  const YAML = "sha512-yamlyamlyaml==";
+  const lockfile = (zodSnapshot = "{}"): string =>
+    [
+      "lockfileVersion: '9.0'",
+      "packages:",
+      "  yaml@2.9.1:",
+      `    resolution: {integrity: ${YAML}}`,
+      "    hasBin: true",
+      "  zod@4.6.7:",
+      `    resolution: {integrity: ${ZOD}}`,
+      "snapshots:",
+      "  yaml@2.9.1: {}",
+      `  zod@4.6.7: ${zodSnapshot}`,
+      "",
+    ].join("\n");
+  const entry = (name: string, version: string, integrity: string) => ({
+    version,
+    resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
+    integrity,
+  });
+  const shrinkwrap = (edit: (packages: Record<string, unknown>) => void = () => {}): string => {
+    const packages: Record<string, unknown> = {
+      "": { name: "@politburo/cli", version: "0.0.0", dependencies: { yaml: "2.9.1", zod: "4.6.7" } },
+      "node_modules/yaml": entry("yaml", "2.9.1", YAML),
+      "node_modules/zod": entry("zod", "4.6.7", ZOD),
+    };
+    edit(packages);
+    return JSON.stringify({ name: "@politburo/cli", lockfileVersion: 3, requires: true, packages });
+  };
+  const cli = manifest({ "@politburo/core": "workspace:*", yaml: "2.9.1", zod: "4.6.7" });
+  const FILE = "packages/cli/npm-shrinkwrap.json";
+
+  it("accepts a shrinkwrap of the CLI's own dependencies, each at its pin with the lockfile's integrity", () => {
+    given({ "packages/cli/package.json": cli, "pnpm-lock.yaml": lockfile(), [FILE]: shrinkwrap() });
+    expect(checkShrinkwrap(root)).toEqual([]);
+  });
+
+  it("refuses a CLI with no shrinkwrap", () => {
+    given({ "packages/cli/package.json": cli, "pnpm-lock.yaml": lockfile() });
+    expect(checkShrinkwrap(root)).toEqual([{ file: FILE, problem: "is missing" }]);
+  });
+
+  it("refuses a dependency the CLI declares and the shrinkwrap does not, or the other way round", () => {
+    given({
+      "packages/cli/package.json": manifest({ yaml: "2.9.1", zod: "4.6.7", extra: "1.0.0" }),
+      "pnpm-lock.yaml": lockfile(),
+      [FILE]: shrinkwrap((packages) => {
+        packages["node_modules/stray"] = entry("stray", "1.0.0", ZOD);
+      }),
+    });
+    expect(checkShrinkwrap(root)).toEqual([
+      {
+        file: FILE,
+        problem:
+          'its root dependencies are {"yaml":"2.9.1","zod":"4.6.7"}, not the CLI\'s {"yaml":"2.9.1","zod":"4.6.7","extra":"1.0.0"}',
+      },
+      { file: FILE, problem: "node_modules/extra is missing" },
+      { file: FILE, problem: "node_modules/stray is not a dependency of the CLI" },
+    ]);
+  });
+
+  it.each([
+    ["version", "4.6.6", 'node_modules/zod is at version "4.6.6", not the CLI\'s pin 4.6.7'],
+    [
+      "resolved",
+      "https://example.org/zod.tgz",
+      'node_modules/zod resolves to "https://example.org/zod.tgz", not https://registry.npmjs.org/zod/-/zod-4.6.7.tgz',
+    ],
+    ["integrity", YAML, `node_modules/zod has integrity "${YAML}", not the lockfile's ${ZOD}`],
+  ])("refuses an entry whose %s differs", (key, value, problem) => {
+    given({
+      "packages/cli/package.json": cli,
+      "pnpm-lock.yaml": lockfile(),
+      [FILE]: shrinkwrap((packages) => {
+        packages["node_modules/zod"] = { ...entry("zod", "4.6.7", ZOD), [key]: value };
+      }),
+    });
+    expect(checkShrinkwrap(root)).toEqual([{ file: FILE, problem }]);
+  });
+
+  it("refuses a dependency the lockfile does not hold at its pin", () => {
+    given({
+      "packages/cli/package.json": cli,
+      "pnpm-lock.yaml": lockfile().replaceAll("zod@4.6.7", "zod@4.6.6"),
+      [FILE]: shrinkwrap(),
+    });
+    expect(checkShrinkwrap(root)).toEqual([{ file: FILE, problem: "zod@4.6.7 is not in pnpm-lock.yaml" }]);
+  });
+
+  it("refuses a dependency with dependencies of its own, which the shrinkwrap would have to list", () => {
+    given({
+      "packages/cli/package.json": cli,
+      "pnpm-lock.yaml": lockfile("\n    dependencies:\n      tslib: 2.0.0"),
+      [FILE]: shrinkwrap(),
+    });
+    expect(checkShrinkwrap(root)).toEqual([
+      {
+        file: FILE,
+        problem: "zod@4.6.7 has dependencies of its own in pnpm-lock.yaml, which this check does not follow",
+      },
+    ]);
+  });
+
+  it("refuses a shrinkwrap that is not valid JSON", () => {
+    given({ "packages/cli/package.json": cli, "pnpm-lock.yaml": lockfile(), [FILE]: "{ not json" });
+    expect(checkShrinkwrap(root)).toEqual([{ file: FILE, problem: expect.stringContaining("is not valid JSON") }]);
   });
 });

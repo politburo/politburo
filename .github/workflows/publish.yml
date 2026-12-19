@@ -1,0 +1,64 @@
+name: publish
+
+# Publishes @politburo/cli to npm from a tag cli-v<version>, such as cli-v0.1.0,
+# through npm's trusted publishing: npm trusts this workflow, in this
+# repository and environment, through the OIDC token GitHub gives the job, so
+# no npm token exists anywhere. The package is published with provenance,
+# which links the tarball to the commit and this workflow. The npm side, the
+# package's trusted publisher, is set up by a maintainer and names this file
+# and the environment below.
+
+on:
+  push:
+    tags: ["cli-v*"]
+
+permissions:
+  contents: read
+
+# One release at a time, and a release in progress is never cut short.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      # The OIDC token npm exchanges for a short-lived publish credential, and signs the provenance with.
+      id-token: write
+    steps:
+      # v7.0.1. Actions are pinned by commit hash; the check command verifies it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # v6.1.1. Reads the pnpm version from packageManager in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      # v7.2.0. Reads the Node version from .nvmrc. No cache: a release builds from a clean install.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+      # Trusted publishing needs npm 11.5.1 or later; this one is pinned.
+      - run: npm install --global npm@11.21.3
+      - run: node packages/cli/tools/build/release-toolchain.ts
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - name: Build the package from the tag's version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node packages/cli/tools/build/build.ts --version "${TAG#cli-v}" --out "$RUNNER_TEMP/cli"
+      - name: Publish with provenance
+        working-directory: ${{ runner.temp }}/cli
+        run: npm publish --provenance --access public
+      # The first run from the registry: the version just published, as a session would run it.
+      - name: Run the published version
+        env:
+          TAG: ${{ github.ref_name }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            npx -y "@politburo/cli@${TAG#cli-v}" --version && exit 0
+            sleep 30
+          done
+          exit 1
