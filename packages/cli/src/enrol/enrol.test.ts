@@ -269,6 +269,56 @@ describe("enrol", () => {
     expect(ran.stdout.trimEnd().split("\n")).toHaveLength(1);
   });
 
+  it("escapes every control in the server's text, plain and with --json, the JSON parsing back to the server's text", async () => {
+    // A charter's names come from a topology file a person wrote: an escape,
+    // a C1 control that also begins a terminal sequence, and DEL, which
+    // JSON.stringify leaves as they are.
+    const hostile = "\u001b[31m\u009b2J\u007f";
+    const charter = {
+      topology: "build",
+      version: 1,
+      team: `payments${hostile}`,
+      role: `lead${hostile}`,
+      directedBy: [{ team: `ops${hostile}`, role: `chief${hostile}` }],
+      messagedOnlyBy: [],
+      mayDirect: [],
+      mayMessage: [],
+      mayReadThreadsOf: [],
+      directedByPeople: [`owner${hostile}`],
+      messagedOnlyByPeople: [],
+      mayDirectPeople: [],
+      mayMessagePeople: [],
+      text: `Role charter: lead${hostile} in payments${hostile}.\n\tWho may direct you: chief${hostile}.`,
+    };
+    const answer = {
+      position: "lead-1",
+      key: `payments/lead${hostile}`,
+      team: `payments${hostile}`,
+      role: `lead${hostile}`,
+      generation: 1,
+      charters: [charter],
+      token: "lead-1.1.0000",
+      mailboxToken: { text: "lead-1.1.10000.0000", validUntil: 1 },
+      mail: { notices: [], next: 0, more: false },
+    };
+    interceptions.push(() => ({ kind: "answer", status: 200, body: JSON.stringify({ result: answer }) }));
+
+    const plain = await enrolWith("nobody.0000");
+    rmSync(join(home, "sessions"), { recursive: true, force: true });
+    const json = await enrolWith("nobody.0000", "--json");
+
+    expect([plain.exit, json.exit]).toEqual([EXIT.ok, EXIT.ok]);
+    for (const control of ["\u001b", "\u009b", "\u007f"]) {
+      expect(plain.stdout).not.toContain(control);
+      expect(json.stdout).not.toContain(control);
+    }
+    // The charter's own layout survives: its newline and tab are not controls a terminal acts on.
+    expect(plain.stdout).toContain("\n\tWho may direct you: chief\\x1b[31m\\u009b2J\\x7f.");
+    expect(plain.stdout).toContain("role lead\\x1b[31m\\u009b2J\\x7f in team payments\\x1b[31m");
+    const { token: _token, mailboxToken: _mailboxToken, ...rest } = answer;
+    expect(JSON.parse(json.stdout)).toEqual({ ...rest, mailboxToken: { validUntil: 1 } });
+  });
+
   it("replaces the state when the same position enrols again, and leaves another position's and another workspace's alone", async () => {
     const acme = await workspaceWithTopology("acme");
     const other = await workspaceWithTopology("other");

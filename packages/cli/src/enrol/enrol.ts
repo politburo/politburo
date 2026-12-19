@@ -16,6 +16,7 @@ import {
   stateFile,
   writeState,
 } from "../state/state.ts";
+import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
 
 // `politburo enrol`: redeems an enrolment code at report-in and keeps what
 // the session needs for every later command, and its charters beside it. The code comes from the
@@ -145,7 +146,7 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
     );
     return EXIT.fault;
   }
-  io.stdout(json ? `${JSON.stringify(withoutTokens(answer))}\n` : describe(answer, state.value, file));
+  io.stdout(json ? `${visibleJson(withoutTokens(answer))}\n` : describe(answer, state.value, file));
   return EXIT.ok;
 }
 
@@ -155,7 +156,10 @@ function withoutTokens(answer: SessionAnswer): object {
   return { ...rest, mailboxToken: { validUntil: mailboxToken.validUntil } };
 }
 
-// Lines an agent reads at the start of a session: who it is, its charter, and the mail waiting.
+// Lines an agent reads at the start of a session: who it is, its charter, and
+// the mail waiting. The names come from a topology file a person wrote, so
+// every control in them is shown, as `charter --json` shows it; the charter
+// keeps its own newlines and tabs.
 function describe(answer: SessionAnswer, state: SessionState, file: string): string {
   const waiting = answer.mail.notices.length;
   const mail =
@@ -163,9 +167,11 @@ function describe(answer: SessionAnswer, state: SessionState, file: string): str
       ? "No mail is waiting."
       : `${waiting} ${waiting === 1 ? "delivery is" : "deliveries are"} waiting${answer.mail.more ? ", and more after them" : ""}.`;
   return [
-    `Enrolled as position ${answer.position} (${answer.key}): role ${answer.role} in team ${answer.team} of topology ${state.topology}, generation ${answer.generation}.`,
+    visibleLine(
+      `Enrolled as position ${answer.position} (${answer.key}): role ${answer.role} in team ${answer.team} of topology ${state.topology}, generation ${answer.generation}.`,
+    ),
     "",
-    ...answer.charters.map((charter) => charter.text),
+    ...answer.charters.map((charter) => visibleBody(charter.text)),
     "",
     mail,
     `State kept in ${file}.`,
