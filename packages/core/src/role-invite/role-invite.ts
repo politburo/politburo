@@ -93,6 +93,10 @@ const roleInviteEvents = z.discriminatedUnion("type", [
 /**
  * Each status carries only what exists in it: an invite never issued has no
  * role, and `taken` lists the positions its redemptions took, in order.
+ * A position can appear in it twice: redeeming takes a position with no
+ * binding now, and one released after an earlier redemption took it (issue
+ * #126) is free again, so the fold accepts a repeat rather than refuse a
+ * history the decision can make.
  */
 export type RoleInviteState =
   | { readonly status: "absent" }
@@ -336,9 +340,6 @@ export class RoleInvite {
         }
         if (!this.state.positions.includes(position)) {
           throw new Error(`RoleInviteRedeemed takes position ${position}, which the invite does not name, ${at}`);
-        }
-        if (this.state.taken.includes(position)) {
-          throw new Error(`RoleInviteRedeemed takes position ${position} a second time, ${at}`);
         }
         return new RoleInvite({ ...this.state, taken: [...this.state.taken, position] });
       }

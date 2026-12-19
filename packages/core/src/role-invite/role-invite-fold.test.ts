@@ -117,11 +117,17 @@ describe("the fold over an invite's events", () => {
     );
   });
 
-  it("throws for a redemption of a position the invite does not name, or of one taken already", () => {
+  it("throws for a redemption of a position the invite does not name", () => {
     const [first, second] = ids(2);
     if (first === undefined || second === undefined) throw new Error("Two positions");
     expect(() => RoleInvite.fromEvents(events([first], 1, [second]))).toThrow(/does not name/);
-    expect(() => RoleInvite.fromEvents(events([first, second], 2, [first, first]))).toThrow(/a second time/);
+  });
+
+  it("folds a position taken again, as one released and free again would be", () => {
+    const [first, second] = ids(2);
+    if (first === undefined || second === undefined) throw new Error("Two positions");
+    const invite = RoleInvite.fromEvents(events([first, second], 2, [first, first]));
+    expect(invite.state.status === "issued" && invite.state.taken).toEqual([first, first]);
   });
 
   it("throws for a redemption before any issue, and for a second issue", () => {
