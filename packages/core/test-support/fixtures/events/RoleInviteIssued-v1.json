@@ -1,0 +1,33 @@
+{
+  "type": "RoleInviteIssued",
+  "v": 1,
+  "stream": {
+    "kind": "role-invite",
+    "id": "invite-1"
+  },
+  "streamVersion": 1,
+  "sequence": 8,
+  "assertedBy": {
+    "kind": "person",
+    "id": "ada"
+  },
+  "occurredAt": 1797379200000,
+  "recordedAt": 1797379200000,
+  "commandId": "issue",
+  "payload": {
+    "topology": "build",
+    "team": "payments",
+    "role": "worker",
+    "uses": 2,
+    "expiresAt": 1797465600000,
+    "issuedBy": {
+      "kind": "person",
+      "id": "ada"
+    },
+    "positions": [
+      "position-3",
+      "position-4",
+      "position-5"
+    ]
+  }
+}
