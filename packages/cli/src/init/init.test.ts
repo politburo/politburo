@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -28,8 +29,11 @@ const VERSION = "1.4.2";
 let root: string;
 let repository: string;
 let home: string;
+// A known umask, since the modes tested are the ones open and chmod give under it.
+let umaskBefore: number;
 
 beforeEach(() => {
+  umaskBefore = process.umask(0o022);
   root = mkdtempSync(join(tmpdir(), "politburo-init-"));
   home = join(root, "user-home");
   repository = join(root, "repository");
@@ -37,6 +41,7 @@ beforeEach(() => {
   mkdirSync(join(repository, ".git"), { recursive: true });
 });
 afterEach(() => {
+  process.umask(umaskBefore);
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -143,6 +148,34 @@ describe("init", () => {
     expect(statSync(settingsFile()).mode & 0o777).toBe(0o644);
   });
 
+  it("keeps the mode of the settings it replaces, so settings kept private stay so", async () => {
+    mkdirSync(join(repository, ".claude"));
+    writeFileSync(settingsFile(), JSON.stringify({ env: { TOKEN: "private" } }), { mode: 0o600 });
+    chmodSync(settingsFile(), 0o600);
+
+    const ran = await cli(["init", "--write"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(statSync(settingsFile()).mode & 0o777).toBe(0o600);
+    expect(readdirSync(join(repository, ".claude"))).toEqual(["settings.json"]);
+  });
+
+  it("escapes DEL and C1 controls a settings file holds, in the preview and the file, which read back the same", async () => {
+    mkdirSync(join(repository, ".claude"));
+    const before = { env: { NOTE: "\u001b[2J \u009b2J \u007f" } };
+    writeFileSync(settingsFile(), JSON.stringify(before));
+
+    const previewed = await cli(["init"]);
+
+    expect(previewed.exit).toBe(EXIT.ok);
+    expect(previewed.stdout).not.toMatch(/\p{Cc}(?<!\n)/u);
+    expect(previewed.stdout).toContain("\\u009b2J \\u007f");
+    expect(JSON.parse(previewed.stdout)).toEqual({ ...before, hooks: kitHooks(VERSION) });
+
+    expect((await cli(["init", "--write"])).exit).toBe(EXIT.ok);
+    expect(readFileSync(settingsFile(), "utf8")).toBe(previewed.stdout);
+  });
+
   it("refuses a file that already has hooks for either event, never merging, and changes nothing", async () => {
     mkdirSync(join(repository, ".claude"));
     for (const [hooks, named] of [
@@ -159,7 +192,7 @@ describe("init", () => {
         expect(ran).toEqual({
           exit: EXIT.usage,
           stdout: "",
-          stderr: `politburo: ${settingsFile()} already has hooks for ${named}, and init never merges into them. Join them by hand with the hooks init prints, or remove them and run init again.\n`,
+          stderr: `politburo: ${settingsFile()} already has hooks for ${named}, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.\n`,
         });
         expect(readFileSync(settingsFile(), "utf8")).toBe(text);
       }

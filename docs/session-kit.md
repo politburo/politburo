@@ -72,7 +72,7 @@ A session that joined from a pasted invite runs in a repository with no checkout
 
 The state is kept per home folder, not per session. Every Claude Code session that runs in the repository under a home where a session joined runs the hooks as that joined session: each is told its charter at start and keeps it present. Run only the session that staffs the position in such a repository, or give the others a `POLITBURO_HOME` of their own.
 
-`init` adds the hooks to a settings file already there and keeps everything else in it, but refuses one that already has `SessionStart` or `PostToolUse` hooks: join the two by hand from what it prints. It writes nothing but that one file, never `settings.local.json`, nothing through a link, and nothing at the top of a home folder, where `.claude/settings.json` is a person's own settings.
+`init` adds the hooks to a settings file already there and keeps everything else in it, but refuses one that already has `SessionStart` or `PostToolUse` hooks. To join the two by hand, run `init` without `--write` in a new folder after `git init` there, which prints the hooks alone, and copy them across. It writes nothing but that one file, never `settings.local.json`, nothing through a link, and nothing at the top of a home folder, where `.claude/settings.json` is a person's own settings.
 
 ## What the kit relies on in Claude Code
 

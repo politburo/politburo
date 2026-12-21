@@ -9,7 +9,7 @@ import { shellWord } from "../hook/shell-word.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { exactVersion, SOURCE_VERSION } from "../person/issue-code.ts";
 import { isAbsent } from "../state/state.ts";
-import { visibleLine } from "../visible/visible.ts";
+import { visibleJson, visibleLine } from "../visible/visible.ts";
 
 // `politburo init`: the session kit's hooks for a repository's Claude Code
 // settings, so a session there that joined from a paste is told again who it
@@ -117,14 +117,26 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   // Every other setting is kept as it was, in its order, with the hooks after it.
   const settings =
     existing.kind === "absent" ? { hooks } : { ...existing.settings, hooks: { ...existing.hooks, ...hooks } };
-  const text = `${JSON.stringify(settings, null, 2)}\n`;
+  // Escaped as visibleJson does, so text a settings file already held cannot drive the terminal that reads the preview; it parses to the same settings.
+  const text = `${visibleJson(settings, 2)}\n`;
 
   if (options.value.write !== true) {
     io.stdout(text);
     io.stderr(`politburo: this is what init --write would write to ${where}. Nothing was written.\n`);
     return EXIT.ok;
   }
-  const written = await writeSettings({ folder, file, text, replacing: existing.kind === "found" });
+  const written = await writeSettings({
+    folder,
+    file,
+    text,
+    replacing: existing.kind === "found" ? { mode: existing.mode, bytes: existing.bytes } : undefined,
+  });
+  if (written === "changed") {
+    return failUsage(io, {
+      json: false,
+      message: `${where} changed while init ran. Nothing was written: run init --write again.`,
+    });
+  }
   if (written !== "written") {
     return failUsage(io, {
       json: false,
@@ -169,6 +181,8 @@ type Existing =
       readonly kind: "found";
       readonly settings: Readonly<Record<string, unknown>>;
       readonly hooks: Readonly<Record<string, unknown>>;
+      readonly mode: number;
+      readonly bytes: Uint8Array;
     }
   | { readonly kind: "refused"; readonly message: string };
 
@@ -193,7 +207,9 @@ async function readExisting(given: { readonly folder: string; readonly file: str
       message: `${where} is not a plain file (it is ${fileKind}): init writes only a file of the repository's own.`,
     };
   }
-  const text = utf8Text(new Uint8Array(await readFile(file)));
+  const bytes = new Uint8Array(await readFile(file));
+  const mode = (await lstat(file)).mode & 0o777;
+  const text = utf8Text(bytes);
   let value: unknown;
   try {
     value = text === undefined ? undefined : JSON.parse(text);
@@ -214,10 +230,10 @@ async function readExisting(given: { readonly folder: string; readonly file: str
   if (taken.length > 0) {
     return {
       kind: "refused",
-      message: `${where} already has hooks for ${taken.join(" and ")}, and init never merges into them. Join them by hand with the hooks init prints, or remove them and run init again.`,
+      message: `${where} already has hooks for ${taken.join(" and ")}, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.`,
     };
   }
-  return { kind: "found", settings: value, hooks };
+  return { kind: "found", settings: value, hooks, mode, bytes };
 }
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -242,28 +258,38 @@ async function kindOf(path: string): Promise<"absent" | "folder" | "file" | "a l
  * Writes the settings whole into a temporary file beside them, then moves it
  * into place, so neither a reader nor a failed write ever leaves half a file:
  * a new file by a hard link, which fails where a file was created in the
- * meantime rather than write over it, and a file read before by a rename.
+ * meantime rather than write over it, and a file read before by a rename,
+ * with that file's own mode, so settings kept private stay so. A file that no
+ * longer holds what was read is left as it is ("changed"): read again just
+ * before the rename, which narrows the window and is no lock.
  * The error's code is returned, never its message, which holds the path.
  */
 async function writeSettings(given: {
   readonly folder: string;
   readonly file: string;
   readonly text: string;
-  readonly replacing: boolean;
-}): Promise<"written" | string> {
+  readonly replacing: { readonly mode: number; readonly bytes: Uint8Array } | undefined;
+}): Promise<"written" | "changed" | string> {
   const { folder, file, text, replacing } = given;
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     await mkdir(folder, { recursive: true });
     try {
-      const handle = await open(temporary, "wx", 0o644);
+      // Created no wider than the file it replaces, and set to its mode before anything is written.
+      const handle = await open(temporary, "wx", replacing === undefined ? 0o644 : 0o600);
       try {
+        if (replacing !== undefined) await handle.chmod(replacing.mode);
         await handle.writeFile(text);
       } finally {
         await handle.close();
       }
-      if (replacing) await rename(temporary, file);
-      else await link(temporary, file);
+      if (replacing === undefined) {
+        await link(temporary, file);
+      } else {
+        const now = new Uint8Array(await readFile(file));
+        if (!sameBytes(now, replacing.bytes)) return "changed";
+        await rename(temporary, file);
+      }
     } finally {
       // Gone after a rename; the link's second name, or a failed write's leftover, otherwise.
       await rm(temporary, { force: true });
@@ -272,4 +298,8 @@ async function writeSettings(given: {
   } catch (error) {
     return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
   }
+}
+
+function sameBytes(one: Uint8Array, other: Uint8Array): boolean {
+  return one.length === other.length && one.every((byte, index) => byte === other[index]);
 }

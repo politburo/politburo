@@ -35,6 +35,9 @@ const LEFT_BY_JSON = /[\u007f-\u009f]/gu;
  * (U+009B begins a sequence as the escape does). The escapes are JSON's own,
  * so the text parses to the same value.
  */
-export function visibleJson(value: unknown): string {
-  return JSON.stringify(value).replace(LEFT_BY_JSON, (character) => `\\u00${character.charCodeAt(0).toString(16)}`);
+export function visibleJson(value: unknown, indent?: number): string {
+  return JSON.stringify(value, null, indent).replace(
+    LEFT_BY_JSON,
+    (character) => `\\u00${character.charCodeAt(0).toString(16)}`,
+  );
 }
