@@ -39,6 +39,7 @@ type CoreValue = keyof typeof core;
 const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   apply_topology: "applyTopology",
   issue_enrolment_code: "issueEnrolmentCode",
+  issue_role_invite: "issueRoleInvite",
   report_in: "reportIn",
   bind_role: "bindRole",
   unbind_role: "unbindRole",

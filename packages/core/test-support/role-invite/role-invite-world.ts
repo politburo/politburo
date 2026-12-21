@@ -12,8 +12,11 @@ import type {
 } from "../../src/role-invite/role-invite.ts";
 import type { IssuedRoleInvite, RedeemedRoleInvite } from "../../src/role-invite/role-invite-handlers.ts";
 import type { RoleInviteId } from "../../src/role-invite-id/role-invite-id.ts";
+import type { SqlValue } from "../../src/storage/storage.ts";
 import { instant } from "../../src/time/time.ts";
 import type { TopologyError } from "../../src/topology/topology.ts";
+import { KEY } from "../enrolment-code/enrolment-code-world.ts";
+import { FakeSecrets } from "../fake-secrets.ts";
 import { createHarness } from "../harness.ts";
 import { command, GIVEN_AT, made } from "../topology/topology-world.ts";
 
@@ -57,11 +60,19 @@ export interface RoleInviteWorld {
   loadPosition(id: PositionId): Promise<Loaded<Position>>;
   /** The whole log, in log order. */
   log(): Promise<readonly StoredEvent[]>;
+  /** Every value of every table, for a search for what must not be stored. */
+  everyValue(): Promise<readonly SqlValue[]>;
   dispose(): void;
 }
 
-export function roleInviteWorld(): RoleInviteWorld {
-  const harness = createHarness();
+/**
+ * A world whose host holds the secrets given, or the credential key alone
+ * when none are. A rest parameter, so an explicit `undefined` is not read as
+ * the key.
+ */
+export function roleInviteWorld(...given: readonly [] | readonly [ReadonlyMap<string, string>]): RoleInviteWorld {
+  const secrets = given.length === 0 ? new Map([["credential_key", KEY]]) : given[0];
+  const harness = createHarness({ secrets: new FakeSecrets(secrets) });
   const modules = async (): Promise<Loaded_> => ({
     core: await import("../../src/index.ts"),
     invites: await import("../../src/role-invite/role-invite-handlers.ts"),
@@ -126,6 +137,20 @@ export function roleInviteWorld(): RoleInviteWorld {
             if (page.length === 0) return all;
             all.push(...page);
           }
+        }),
+      ),
+    everyValue: () =>
+      call((_loaded, { storage }) =>
+        storage.transaction(async (tx) => {
+          const tables = await tx.query("SELECT name FROM sqlite_schema WHERE type = 'table'", []);
+          const values: SqlValue[] = [];
+          for (const { name } of tables) {
+            if (typeof name !== "string") throw new Error("A table without a name");
+            for (const row of await tx.query(`SELECT * FROM "${name.replaceAll('"', '""')}"`, [])) {
+              values.push(...Object.values(row));
+            }
+          }
+          return values;
         }),
       ),
     dispose: () => harness.dispose(),

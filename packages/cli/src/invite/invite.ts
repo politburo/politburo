@@ -3,9 +3,12 @@ import { z } from "zod";
 import { type Server, serverFrom, type UsageError, usage } from "../configuration/configuration.ts";
 
 // The invite: one string that carries the server, the workspace, the
-// topology and an enrolment code, so a session joins with one paste.
-// `pb1.<base64url of the server, workspace and topology>.<code>`, versioned
-// by its prefix. The whole of it is a secret, held in `Secret` from the
+// topology and a credential to report in with, an enrolment code for one
+// position or a role invite for any free position of a role, so a session
+// joins with one paste. `pb1.<base64url of the server, workspace and
+// topology>.<code>`, versioned by its prefix. It does not say which the
+// credential is: only the server can tell, by checking it, and the CLI
+// reports in with both alike. The whole of it is a secret, held in `Secret` from the
 // moment it is read, and nothing the CLI prints holds any part of it: an
 // error says what is wrong with an invite, never what it holds.
 

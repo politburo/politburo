@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { KEY } from "../../test-support/enrolment-code/enrolment-code-world.ts";
+import { FakeSecrets } from "../../test-support/fake-secrets.ts";
 import { counting, type RoleInviteWorld, roleInviteWorld } from "../../test-support/role-invite/role-invite-world.ts";
 import { command, firstOwnerBound, made } from "../../test-support/topology/topology-world.ts";
+import { CREDENTIAL_KEY_NAME, CredentialKey } from "../credential/credential.ts";
 import type { CommandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { positionId } from "../position-id/position-id.ts";
@@ -134,10 +137,69 @@ describe("issuing an invite", () => {
   });
 
   it("returns the invite's id and what it invites to", async () => {
-    expect(await world.issue(issue(), inviting(5_000))).toEqual({
-      ok: true,
-      value: { id: "invite-1", topology: "build", team: "payments", role: "worker", uses: 1, expiresAt: 5_000 + HOUR },
+    const result = await world.issue(issue(), inviting(5_000));
+
+    if (!result.ok) throw new Error(`Expected an invite, got ${result.error.code}`);
+    const { text: _text, ...rest } = result.value;
+    expect(rest).toEqual({
+      id: "invite-1",
+      topology: "build",
+      team: "payments",
+      role: "worker",
+      uses: 1,
+      expiresAt: 5_000 + HOUR,
     });
+  });
+
+  it("gives a text that checks as a role invite for its id under the host's key, and as no enrolment code", async () => {
+    const result = await world.issue(issue(), inviting(5_000));
+
+    if (!result.ok) throw new Error(`Expected an invite, got ${result.error.code}`);
+    const key = await CredentialKey.fetch(new FakeSecrets(new Map([[CREDENTIAL_KEY_NAME, KEY]])));
+    const text = result.value.text;
+    expect(await key.verify({ kind: "role_invite", text, subject: roleInviteId })).toEqual({
+      ok: true,
+      value: "invite-1",
+    });
+    expect((await key.verify({ kind: "enrolment_code", text, subject: roleInviteId })).ok).toBe(false);
+  });
+
+  it("gives the same text again on a retry, and issues nothing again", async () => {
+    const first = await world.issue(issue(), inviting(5_000));
+    const length = (await world.log()).length;
+    const again = await world.issue(issue(), counting(7_000, "other"));
+
+    if (!first.ok || !again.ok) throw new Error("Expected an invite both times");
+    expect(again.value.id).toBe("invite-1");
+    expect(again.value.text.reveal()).toBe(first.value.text.reveal());
+    expect(await world.log()).toHaveLength(length);
+  });
+
+  it("stores no invite text, and no part of its code, in any table", async () => {
+    const result = await world.issue(issue(), inviting(5_000));
+
+    if (!result.ok) throw new Error(`Expected an invite, got ${result.error.code}`);
+    const text = result.value.text.reveal();
+    const code = text.slice(text.indexOf(".") + 1);
+    const values = await world.everyValue();
+    // The search can find what it looks for: the id is stored, in the log.
+    expect(values.some((value) => typeof value === "string" && value.includes("invite-1"))).toBe(true);
+    for (const secret of [text, code, code.slice(0, 16), code.slice(-16)]) {
+      expect(values.filter((value) => typeof value === "string" && value.includes(secret))).toEqual([]);
+    }
+  });
+
+  it("stores nothing when the host holds no credential key", async () => {
+    const bare = roleInviteWorld(new Map());
+    try {
+      await bare.apply();
+      const length = (await bare.log()).length;
+
+      await expect(bare.issue(issue(), inviting(5_000))).rejects.toThrow();
+      expect(await bare.log()).toHaveLength(length);
+    } finally {
+      bare.dispose();
+    }
   });
 
   it("takes only the positions of the role in the team itself, not in a team below it", async () => {
@@ -282,7 +344,7 @@ describe("redeeming an invite", () => {
 
     const result = await redeem(command("redeem"));
 
-    expect(result).toEqual({ ok: true, value: { position: WORKERS[0], generation: 1 } });
+    expect(result).toEqual({ ok: true, value: { position: WORKERS[0], generation: 1, charterVersion: 1 } });
     expect((await world.log()).slice(before)).toEqual([
       {
         type: "RoleInviteRedeemed",
@@ -321,7 +383,10 @@ describe("redeeming an invite", () => {
     });
     await issued();
 
-    expect(await redeem(command("redeem"))).toEqual({ ok: true, value: { position: third, generation: 1 } });
+    expect(await redeem(command("redeem"))).toEqual({
+      ok: true,
+      value: { position: third, generation: 1, charterVersion: 1 },
+    });
   });
 
   it("is refused when every one of its positions is bound, and appends nothing", async () => {
@@ -337,8 +402,14 @@ describe("redeeming an invite", () => {
     await world.given(boundByCode(WORKERS[2] ?? ""));
     await issued({ uses: 3 });
 
-    expect(await redeem(command("redeem-1"))).toEqual({ ok: true, value: { position: WORKERS[0], generation: 1 } });
-    expect(await redeem(command("redeem-2"))).toEqual({ ok: true, value: { position: WORKERS[1], generation: 1 } });
+    expect(await redeem(command("redeem-1"))).toEqual({
+      ok: true,
+      value: { position: WORKERS[0], generation: 1, charterVersion: 1 },
+    });
+    expect(await redeem(command("redeem-2"))).toEqual({
+      ok: true,
+      value: { position: WORKERS[1], generation: 1, charterVersion: 1 },
+    });
     expect(await redeem(command("redeem-3"))).toEqual({ ok: false, error: { code: "role_invite_no_position" } });
   });
 
@@ -408,6 +479,52 @@ describe("when an invite is spent or its time is past", () => {
   it("is told it is expired, not that no position is left, when it is both", async () => {
     await world.given(...WORKERS.map(boundByCode));
     await issued();
+
+    expect(await redeem(command("redeem"), 5_000 + HOUR)).toEqual({
+      ok: false,
+      error: { code: "role_invite_expired" },
+    });
+  });
+});
+
+describe("an invite whose positions the topology no longer has", () => {
+  /** An invite issued, as a later re-apply could leave it, for `positions`. */
+  function issuedFor(positions: readonly string[]) {
+    return {
+      type: "RoleInviteIssued",
+      v: 1,
+      stream: { kind: "role-invite", id: "invite-1" },
+      assertedBy: { kind: "person", id: "ada" },
+      occurredAt: made(instant(5_000)),
+      commandId: command("issue"),
+      payload: {
+        topology: "build",
+        team: "payments",
+        role: "worker",
+        uses: 2,
+        expiresAt: 5_000 + HOUR,
+        issuedBy: { kind: "person", id: "ada" },
+        positions,
+      },
+    } as const;
+  }
+
+  it("is refused as outdated when one of its positions is gone, though another is free", async () => {
+    await world.given(issuedFor([...WORKERS, "position-9"]));
+
+    expect(await redeem(command("redeem"))).toEqual({ ok: false, error: { code: "role_invite_outdated" } });
+  });
+
+  it("is refused as outdated when every one of its positions is gone, and appends nothing", async () => {
+    await world.given(issuedFor(["position-8", "position-9"]));
+    const before = await world.log();
+
+    expect(await redeem(command("redeem"))).toEqual({ ok: false, error: { code: "role_invite_outdated" } });
+    expect(await world.log()).toEqual(before);
+  });
+
+  it("is told it is expired, not outdated, when it is both", async () => {
+    await world.given(issuedFor(["position-8", "position-9"]));
 
     expect(await redeem(command("redeem"), 5_000 + HOUR)).toEqual({
       ok: false,

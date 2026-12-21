@@ -8,7 +8,7 @@ import {
   redeemRefusal,
 } from "../enrolment-code/enrolment-code.ts";
 import { bindSession } from "../enrolment-code/enrolment-code-policies.ts";
-import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
+import { type EnrolmentCodeId, enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { RoleInTeam } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
@@ -21,6 +21,9 @@ import { Position } from "../position/position.ts";
 import { signSessionToken } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
+import type { RedeemRoleInviteError } from "../role-invite/role-invite.ts";
+import { redeemRoleInvite } from "../role-invite/role-invite-handlers.ts";
+import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import type { Secret } from "../secret/secret.ts";
 import { Topology } from "../topology/topology.ts";
 import type { PositionKey, RoleName, TeamPath } from "../topology-document/topology-names.ts";
@@ -34,6 +37,10 @@ import type { PositionKey, RoleName, TeamPath } from "../topology-document/topol
 // same way, from the call's time. Last, the position's outstanding mail is
 // handed over by the route `report_in`, each delivery by a command of its
 // own, after the report-in's command has committed.
+//
+// A session may present a role invite's text instead, which several sessions
+// share. Its redemption takes the first of the invite's positions with no
+// session bound, and the rest is as for a code.
 
 /** What report-in needs of the host: its storage, and the secrets that hold the credential key. */
 export type ReportInHost = Pick<Host, "storage" | "secrets">;
@@ -41,7 +48,35 @@ export type ReportInHost = Pick<Host, "storage" | "secrets">;
 /** Report in with an enrolment code's text, as the session was given it. */
 export type ReportIn = Command & { readonly code: Secret<string> };
 
-export type ReportInError = RedeemError;
+/** Report in with a role invite's text, as the session was given it. */
+export type ReportInWithRoleInvite = Command & { readonly invite: Secret<string> };
+
+export type ReportInError = RedeemError | RedeemRoleInviteError;
+
+/** The credential a report-in's text is, told by which kind it checks as under the host's key. */
+export type PresentedCredential =
+  | { readonly kind: "enrolment_code"; readonly id: EnrolmentCodeId }
+  | { readonly kind: "role_invite"; readonly id: RoleInviteId };
+
+/**
+ * Which credential `text` is: an enrolment code or a role invite, with its
+ * id, or nothing when it checks as neither. The two kinds are signed apart,
+ * so a text checks as one at most. Stores nothing.
+ *
+ * Throws when the host holds no usable credential key: see
+ * {@link CredentialKey.fetch}.
+ */
+export async function presentedCredential(
+  host: Pick<Host, "secrets">,
+  text: Secret<string>,
+): Promise<PresentedCredential | undefined> {
+  const credentialKey = await CredentialKey.fetch(host.secrets);
+  const code = await credentialKey.verify({ kind: "enrolment_code", text, subject: enrolmentCodeId });
+  if (code.ok) return { kind: "enrolment_code", id: code.value };
+  const invite = await credentialKey.verify({ kind: "role_invite", text, subject: roleInviteId });
+  if (invite.ok) return { kind: "role_invite", id: invite.value };
+  return undefined;
+}
 
 /** What a session that reported in learns: the position it now holds, its charter, and the token to act for it with. */
 export type ReportedIn = {
@@ -136,6 +171,64 @@ export async function reportIn(
   }
   const { position, generation, charterVersion, ...redeemed } = outcome(handled.value);
   if (redeemed.code !== code.value) throw presentedAnother(command, { stored: redeemed.code, presented: code.value });
+  return ok(await sessionFor(host, { credentialKey, binding: { position, generation, charterVersion }, context }));
+}
+
+/**
+ * Redeems the presented role invite, which binds a session to the first of
+ * the invite's positions with no session bound now, and returns what
+ * {@link reportIn} returns. A text whose authentication code fails under the
+ * host's key as a role invite is `role_invite_invalid` before anything is
+ * handled; the invite's own refusals are stored as the command's outcome.
+ *
+ * Several sessions present one invite, so the command id is what tells
+ * their report-ins apart: a retry of the same command id returns the same
+ * position and session token, and redeems nothing again, while another
+ * command id is another redemption. A caller that knows both the invite and
+ * another session's command id would be given that session's answer, so a
+ * client keeps its command id as it keeps its token, and makes it at random.
+ *
+ * Throws, storing nothing, when the host holds no usable credential key: see
+ * {@link CredentialKey.fetch}.
+ */
+export async function reportInWithRoleInvite(
+  host: ReportInHost,
+  call: { readonly command: ReportInWithRoleInvite; readonly context: CallContext },
+): Promise<Result<ReportedIn, ReportInError>> {
+  const { command, context } = call;
+  const credentialKey = await CredentialKey.fetch(host.secrets);
+  const invite = await credentialKey.verify({ kind: "role_invite", text: command.invite, subject: roleInviteId });
+  if (!invite.ok) return err({ code: "role_invite_invalid" });
+  const redeemed = await redeemRoleInvite(host, {
+    command: { commandId: command.commandId, invite: invite.value },
+    context,
+  });
+  if (!redeemed.ok) return redeemed;
+  return ok(await sessionFor(host, { credentialKey, binding: redeemed.value, context }));
+}
+
+/**
+ * What a session just bound learns: its position as it stands, its charter
+ * at the version the binding records, its tokens, computed from the binding
+ * and the call's time, and the position's outstanding mail, handed over.
+ */
+async function sessionFor(
+  host: ReportInHost,
+  {
+    credentialKey,
+    binding,
+    context,
+  }: {
+    readonly credentialKey: CredentialKey;
+    readonly binding: {
+      readonly position: PositionId;
+      readonly generation: number;
+      readonly charterVersion: number | undefined;
+    };
+    readonly context: CallContext;
+  },
+): Promise<ReportedIn> {
+  const { position, generation, charterVersion } = binding;
   const { state, topology } = await host.storage.transaction(async (tx) => {
     const { model } = await load(tx, Position, position);
     // This binding, or a later one: either way the position was created and is bound.
@@ -152,7 +245,7 @@ export async function reportIn(
     request: { topology: state.topology, caller: { kind: "position", position, generation } },
     context,
   });
-  return ok({
+  return {
     position,
     key: state.key,
     team: state.team,
@@ -162,7 +255,7 @@ export async function reportIn(
     token,
     mailboxToken,
     mail,
-  });
+  };
 }
 
 /**

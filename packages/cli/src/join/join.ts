@@ -57,7 +57,7 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     again: "join",
   });
   if (redeemed.kind === "ended") return redeemed.exit;
-  const { home, state } = redeemed;
+  const { state, home } = redeemed;
   try {
     await writeJoined(home, {
       format: JOINED_FORMAT,
@@ -71,9 +71,18 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     );
     return EXIT.fault;
   }
+  if (redeemed.earlier) io.stdout(`${EARLIER}\n\n`);
   io.stdout(await joinedText(io.cli, { server: invite.value.server, home, state, opening: "joined" }));
   return EXIT.ok;
 }
+
+// The home keeps one command id per invite, so a second session joining by
+// one invite to a role from the same home is given the first one's session,
+// and the CLI cannot tell it from the first session running join again.
+const EARLIER = [
+  "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
+  "That is what running join again is for. But if another session joined by this invite from this home, both are now one session: a session that is to take a position of its own sets POLITBURO_HOME to a new folder and joins from there.",
+].join("\n");
 
 type Parsed =
   | { readonly kind: "join"; readonly invite: string }

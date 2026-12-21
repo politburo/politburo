@@ -1,7 +1,22 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer, Secret, topologyName } from "@politburo/core";
+import {
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
+  Secret,
+  topologyName,
+} from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -15,6 +30,7 @@ import { HOOK_OUTPUT_MAX } from "../hook/hook.ts";
 import { standingInstructions } from "../hook/standing-instructions.ts";
 import { inviteText } from "../invite/invite.ts";
 import type { Io } from "../io/io.ts";
+import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 
 // `politburo join` run in-process against the core over real HTTP on the
@@ -85,12 +101,12 @@ function resultOf(answer: { readonly status: number; readonly body: unknown }): 
 }
 
 /** The workspace with the team applied, and a way to make an invite for a position, as issue-code makes it. */
-async function workspaceWithTopology() {
+async function workspaceWithTopology(document: unknown = TEAM) {
   const world = server.world("acme");
   world.host.identity.signIn(ADA.person, "ada");
   const applied = await world.post(
     "apply_topology",
-    { commandId: commandId("apply"), topology: "build", baseVersion: 0, document: TEAM },
+    { commandId: commandId("apply"), topology: "build", baseVersion: 0, document },
     ADA,
   );
   const positions = appliedTopologyAnswer.parse(resultOf(applied)).positions;
@@ -121,7 +137,26 @@ async function workspaceWithTopology() {
     invites.add(text);
     return text;
   };
-  return { world, positionOf, invite };
+  /** An invite to a role, as `issue-code --team --role --uses` makes it. */
+  const roleInvite = async (team: string, role: string, uses: number) => {
+    const answer = await world.post(
+      "issue_role_invite",
+      { commandId: commandId("invite"), topology: "build", team, role, uses },
+      ADA,
+    );
+    const code = issuedRoleInviteAnswer.parse(resultOf(answer)).code;
+    const workspace = workspaceId("acme");
+    const topology = topologyName("build");
+    if (!workspace.ok || !topology.ok) throw new Error("A test's names are valid");
+    const text = inviteText({
+      server: { base: server.url, workspace: workspace.value },
+      topology: topology.value,
+      code: new Secret(code),
+    }).reveal();
+    invites.add(text);
+    return text;
+  };
+  return { world, positionOf, invite, roleInvite };
 }
 
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string; readonly stdinRead: boolean };
@@ -222,7 +257,10 @@ describe("join", () => {
     expect(more).toEqual([]);
     expect(call?.path).toBe("/w/acme/v1/report_in");
     expect(call?.headers.authorization).toBeUndefined();
-    expect(JSON.parse(call?.body ?? "")).toEqual({ commandId: "enrol", code: text.split(".").slice(2).join(".") });
+    expect(JSON.parse(call?.body ?? "")).toEqual({
+      commandId: expect.stringMatching(/^cli-/),
+      code: text.split(".").slice(2).join("."),
+    });
     expect(stateOf(lead)).toMatchObject({ server: server.url, workspace: "acme", topology: "build", generation: 1 });
     expect(JSON.parse(readFileSync(join(home, "joined.json"), "utf8"))).toEqual({
       format: 1,
@@ -323,7 +361,8 @@ describe("join", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
     expect(ran.stderr).toContain("names another topology than the invite");
-    expect(() => statSync(home)).toThrow();
+    // The report-in's command id alone, kept for a re-run: no session, and nowhere joined.
+    expect(readdirSync(home)).toEqual(["report-in.json"]);
   });
 
   it("gives the same session back when run again with the same invite after every answer was lost", async () => {
@@ -639,6 +678,164 @@ describe("join", () => {
       EXIT.ok,
       "Politburo: this session was replaced (session_replaced): a later session holds its position.\nStop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a new invite.\n",
     ]);
+  });
+});
+
+describe("join with a role invite", () => {
+  const BUILDERS = {
+    topology: "build",
+    teams: { payments: { lead: { role: "lead" }, builders: { role: "worker", count: 2 } } },
+  };
+  const homeOf = (name: string): string => join(root, name);
+  const keyIn = (stdout: string): string | undefined => /\(payments\/(builders-[12])\)/.exec(stdout)?.[1];
+
+  it("takes a free position of the role under a command id of its own, and the same one when run again from the home", async () => {
+    const { roleInvite } = await workspaceWithTopology(BUILDERS);
+    const text = await roleInvite("payments", "worker", 2);
+
+    const ran = await cli(["join", text]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const [call, ...more] = server.seen;
+    expect(more).toEqual([]);
+    expect(call?.path).toBe("/w/acme/v1/report_in");
+    const body: unknown = JSON.parse(call?.body ?? "");
+    expect(body).toEqual({ commandId: expect.stringMatching(/^cli-/), code: text.split(".").slice(2).join(".") });
+    const took = keyIn(ran.stdout);
+    expect(took).toBeDefined();
+
+    // Run again from the same home, as after a restart: the same session, not a second position.
+    const again = await cli(["join", text]);
+
+    expect([again.exit, again.stderr, keyIn(again.stdout)]).toEqual([EXIT.ok, "", took]);
+    const [, againCall] = server.seen;
+    expect(JSON.parse(againCall?.body ?? "")).toEqual(body);
+    // The first join was new; the second says it gave the same session back, and how a second session takes its own.
+    expect(ran.stdout).not.toContain("joined with this invite before");
+    expect(again.stdout.split("\n").slice(0, 2)).toEqual([
+      "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
+      "That is what running join again is for. But if another session joined by this invite from this home, both are now one session: a session that is to take a position of its own sets POLITBURO_HOME to a new folder and joins from there.",
+    ]);
+    expect(again.stdout.split("\n").slice(3).join("\n")).toBe(ran.stdout);
+  });
+
+  it("keeps a command id for each invite joined from one home, so a second invite does not take the first's", async () => {
+    const { invite, roleInvite } = await workspaceWithTopology(BUILDERS);
+    const role = await roleInvite("payments", "worker", 2);
+    const lead = await invite("payments/lead");
+    interceptions.push(() => ({ kind: "lose" }));
+    expect((await cli(["join", role])).exit).toBe(EXIT.fault);
+    interceptions.length = 0;
+
+    expect((await cli(["join", lead])).exit).toBe(EXIT.ok);
+    const again = await cli(["join", role]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    const bodies = server.seen
+      .filter((seen) => seen.path === "/w/acme/v1/report_in")
+      .map((seen) => JSON.parse(seen.body).commandId);
+    // The lost call's tries, the code's join, then the invite's again under the lost call's id.
+    expect([bodies.at(-1) === bodies[0], bodies.at(-2) === bodies[0]]).toEqual([true, false]);
+    // The role took one position, as the lost call did: a join from another home takes the other.
+    home = homeOf("other");
+    const other = await cli(["join", role]);
+    expect(other.exit).toBe(EXIT.ok);
+    expect(keyIn(other.stdout)).not.toBe(keyIn(again.stdout));
+    // Another invite's join from the same home is not a join again.
+    expect(other.stdout).not.toContain("joined with this invite before");
+  });
+
+  it("gives two joins at once two positions of the role", async () => {
+    const { positionOf, roleInvite } = await workspaceWithTopology(BUILDERS);
+    const text = await roleInvite("payments", "worker", 2);
+
+    home = homeOf("first");
+    const first = cli(["join", text]);
+    home = homeOf("second");
+    const second = cli(["join", text]);
+    const both = await Promise.all([first, second]);
+
+    expect(both.map((ran) => [ran.exit, ran.stderr])).toEqual([
+      [EXIT.ok, ""],
+      [EXIT.ok, ""],
+    ]);
+    expect(new Set(both.map((ran) => keyIn(ran.stdout)))).toEqual(new Set(["builders-1", "builders-2"]));
+    home = homeOf("first");
+    expect(stateOf(positionOf(`payments/${keyIn(both[0]?.stdout ?? "")}`)).generation).toBe(1);
+    home = homeOf("second");
+    expect(stateOf(positionOf(`payments/${keyIn(both[1]?.stdout ?? "")}`)).generation).toBe(1);
+  });
+
+  it("refuses the second of two joins at once, saying none is free, when the role has one free position", async () => {
+    const { invite, roleInvite } = await workspaceWithTopology(BUILDERS);
+    const text = await roleInvite("payments", "worker", 2);
+    home = homeOf("staffed");
+    expect((await cli(["join", await invite("payments/builders-1")])).exit).toBe(EXIT.ok);
+
+    home = homeOf("first");
+    const first = cli(["join", text]);
+    home = homeOf("second");
+    const second = cli(["join", text]);
+    const both = await Promise.all([first, second]);
+
+    const took = both.filter((ran) => ran.exit === EXIT.ok);
+    const refused = both.filter((ran) => ran.exit !== EXIT.ok);
+    expect(took.map((ran) => keyIn(ran.stdout))).toEqual(["builders-2"]);
+    expect(refused.map((ran) => [ran.exit, ran.stdout, ran.stderr])).toEqual([
+      [EXIT.refused, "", `politburo: refused: role_invite_no_position\n${REFUSAL_SENTENCES.role_invite_no_position}\n`],
+    ]);
+    // A refusal is stored against the command id, so the refused home forgets it; the one that joined keeps its own.
+    const kept = ["first", "second"].map((name) => existsSync(join(homeOf(name), "report-in.json")));
+    expect(kept.filter(Boolean)).toHaveLength(1);
+    expect(kept.indexOf(true)).toBe(both.findIndex((ran) => ran.exit === EXIT.ok));
+  });
+
+  it("gives the same position back when run again with the same invite after every answer was lost", async () => {
+    const { roleInvite } = await workspaceWithTopology(BUILDERS);
+    const text = await roleInvite("payments", "worker", 2);
+    interceptions.push(() => ({ kind: "lose" }));
+
+    const lost = await cli(["join", text]);
+
+    expect(lost.exit).toBe(EXIT.fault);
+    expect(() => statSync(join(home, "report-in.json"))).not.toThrow();
+    interceptions.length = 0;
+
+    const again = await cli(["join", text]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    const [lostCall, againCall] = server.seen.filter((seen) => seen.path === "/w/acme/v1/report_in");
+    expect(JSON.parse(againCall?.body ?? "")).toEqual(JSON.parse(lostCall?.body ?? ""));
+    const took = keyIn(again.stdout);
+    expect(took).toBeDefined();
+
+    // A join from another home takes the other position: the first took one, not two.
+    home = homeOf("other");
+    const other = await cli(["join", text]);
+    expect(other.exit).toBe(EXIT.ok);
+    expect(keyIn(other.stdout)).not.toBe(took);
+  });
+
+  // Re-apply is not yet supported (package 13), so no route can take a position
+  // away from an issued invite: the core's role invite tests reach the refusal
+  // with given events. Here the server answers it, and join tells it.
+  it("is refused for an invite whose positions the topology no longer has, forgetting its command id", async () => {
+    const { roleInvite } = await workspaceWithTopology(BUILDERS);
+    const text = await roleInvite("payments", "worker", 2);
+    interceptions.push((seen) =>
+      seen.path === "/w/acme/v1/report_in"
+        ? { kind: "answer", status: 409, body: JSON.stringify({ error: { code: "role_invite_outdated" } }) }
+        : undefined,
+    );
+
+    const ran = await cli(["join", text]);
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.refused,
+      "",
+      `politburo: refused: role_invite_outdated\n${REFUSAL_SENTENCES.role_invite_outdated}\n`,
+    ]);
+    expect(() => statSync(join(home, "report-in.json"))).toThrow();
   });
 });
 

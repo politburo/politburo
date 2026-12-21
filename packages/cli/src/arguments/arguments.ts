@@ -54,6 +54,26 @@ export function parseOptionsAndOne<const O extends Options>(given: {
   return ok({ values: parsed.value.values, argument });
 }
 
+/**
+ * Reads a command's options and the one positional argument it may take,
+ * for a command whose options can stand in for it. More than one is a usage
+ * error that repeats none of them.
+ */
+export function parseOptionsAndMaybeOne<const O extends Options>(given: {
+  readonly args: readonly string[];
+  readonly options: O;
+  readonly what: string;
+}): Result<{ readonly values: Values<O>; readonly argument: string | undefined }, UsageError> {
+  const { args, options, what } = given;
+  const parsed = parse(args, options);
+  if (!parsed.ok) return parsed;
+  const [argument, ...more] = parsed.value.positionals;
+  if (more.length > 0) {
+    return usage(`This command takes at most one argument, ${what}, and a secret is never given as one.`);
+  }
+  return ok({ values: parsed.value.values, argument });
+}
+
 function parse<const O extends Options>(
   args: readonly string[],
   options: O,

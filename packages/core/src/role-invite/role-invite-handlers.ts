@@ -1,3 +1,4 @@
+import { CredentialKey } from "../credential/credential.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
@@ -8,6 +9,7 @@ import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
+import type { Secret } from "../secret/secret.ts";
 import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
 import type { RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
@@ -26,13 +28,19 @@ import {
 } from "./role-invite.ts";
 import { bindInvitedSession } from "./role-invite-policies.ts";
 
-// Issuing and redeeming are commands through `handle`. Neither needs a host
-// part beyond storage until the invite has a text, which is step 4's.
+// Issuing and redeeming are commands through `handle`. Issuing then computes
+// the invite's text from what the command stored, under the host's
+// credential key, as an enrolment code's is: the text is never part of the
+// stored outcome, so a retry computes it again. Redeeming is given an invite
+// whose text was checked already, by report-in.
 
-/** What issuing and redeeming an invite need of the host. */
-export type RoleInviteHost = Pick<Host, "storage">;
+/** What issuing an invite needs of the host: its storage, and the secrets that hold the credential key. */
+export type RoleInviteHost = Pick<Host, "storage" | "secrets">;
 
-/** An invite as issued: its id, which names its stream, and what it invites to. */
+/** What redeeming an invite needs of the host. */
+export type RoleInviteRedeemHost = Pick<Host, "storage">;
+
+/** An invite as issued: its id, which names its stream, what it invites to, and its text. */
 export type IssuedRoleInvite = {
   readonly id: RoleInviteId;
   readonly topology: TopologyName;
@@ -40,6 +48,8 @@ export type IssuedRoleInvite = {
   readonly role: RoleName;
   readonly uses: number;
   readonly expiresAt: Instant;
+  /** The invite's text: give it to the sessions that are to join, and nowhere else. */
+  readonly text: Secret<string>;
 };
 
 /**
@@ -75,12 +85,17 @@ const issueRoleInviteHandler: Handler<IssueRoleInviteAs, IssueRoleInviteRefusal>
  *
  * Every call takes a new id from the call context for the invite, and a
  * retry leaves it unused: the id returned is the stored stream's.
+ *
+ * Throws, storing nothing, when the host holds no usable credential key: see
+ * {@link CredentialKey.fetch}.
  */
 export async function issueRoleInvite(
   host: RoleInviteHost,
   call: { readonly command: IssueRoleInvite; readonly context: CallContext },
 ): Promise<Result<IssuedRoleInvite, RoleInviteIssueError>> {
   const { context } = call;
+  // Fetched first, so a host with no key never stores an invite nobody could be given.
+  const key = await CredentialKey.fetch(host.secrets);
   const invite = roleInviteId(context.newId());
   if (!invite.ok) throw new Error(`The call context gave a new id that does not parse: ${invite.error.code}`);
   const handled = await handle(host.storage, {
@@ -107,7 +122,8 @@ export async function issueRoleInvite(
   const id = roleInviteId(event.stream.id);
   if (!id.ok) throw new Error(`RoleInviteIssued is stored in a stream whose id does not parse: ${id.error.code}`);
   const { topology, team, role, uses, expiresAt } = event.payload;
-  return ok({ id: id.value, topology, team, role, uses, expiresAt });
+  const text = await key.sign("role_invite", id.value);
+  return ok({ id: id.value, topology, team, role, uses, expiresAt, text });
 }
 
 /** A retry under a command id whose stored outcome was judged for another issuer. */
@@ -143,8 +159,16 @@ const redeemRoleInviteHandler: Handler<RedeemRoleInvite, RedeemRoleInviteRefusal
   policies: [bindInvitedSession],
 };
 
-/** What a redemption gives: the position it took and the generation of the session bound to it. */
-export type RedeemedRoleInvite = { readonly position: PositionId; readonly generation: number };
+/**
+ * What a redemption gives: the position it took, the generation of the
+ * session bound to it, and the topology version its binding records, from
+ * which report-in builds the charter.
+ */
+export type RedeemedRoleInvite = {
+  readonly position: PositionId;
+  readonly generation: number;
+  readonly charterVersion: number;
+};
 
 /**
  * Redeems the invite and binds a session to the first of its positions with
@@ -161,7 +185,7 @@ export type RedeemedRoleInvite = { readonly position: PositionId; readonly gener
  * first presented.
  */
 export async function redeemRoleInvite(
-  host: RoleInviteHost,
+  host: RoleInviteRedeemHost,
   call: { readonly command: Command & { readonly invite: RoleInviteId }; readonly context: CallContext },
 ): Promise<Result<RedeemedRoleInvite, RedeemRoleInviteError>> {
   const { command, context } = call;
@@ -179,7 +203,8 @@ export async function redeemRoleInvite(
   }
   const redeemed = redemption(handled.value);
   if (redeemed.invite !== command.invite) throw redeemedForAnother(command, redeemed.invite);
-  return ok({ position: redeemed.position, generation: redeemed.generation });
+  const { position, generation, charterVersion } = redeemed;
+  return ok({ position, generation, charterVersion });
 }
 
 function invitedPositions(invite: RoleInvite): readonly PositionId[] {
@@ -205,6 +230,7 @@ function redemption(stored: readonly StoredEvent[]): {
   readonly invite: string;
   readonly position: PositionId;
   readonly generation: number;
+  readonly charterVersion: number;
 } {
   const [redeemedEvent, boundEvent, ...rest] = stored;
   if (redeemedEvent === undefined || boundEvent === undefined || rest.length > 0) {
@@ -218,5 +244,9 @@ function redemption(stored: readonly StoredEvent[]): {
   if (bound.type !== "SessionBound" || bound.stream.id !== redeemed.payload.position) {
     throw new Error("RedeemRoleInvite stored a binding of another position than the one its redemption took");
   }
-  return { invite: redeemed.stream.id, position: redeemed.payload.position, generation: bound.payload.generation };
+  // Every binding since charters were given records its version, and invites came after them.
+  const { generation, charterVersion } = bound.payload;
+  if (charterVersion === undefined)
+    throw new Error("RedeemRoleInvite stored a binding that records no charter version");
+  return { invite: redeemed.stream.id, position: redeemed.payload.position, generation, charterVersion };
 }

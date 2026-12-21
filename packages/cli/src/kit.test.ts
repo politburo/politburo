@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
@@ -396,13 +396,26 @@ describe("charter", () => {
 
   it("keeps nothing when the charters cannot be kept, and says so with the fault code", async () => {
     const { issue } = await workspace();
+    const home = join(root, "sessions-blocked");
+    mkdirSync(home);
+    writeFileSync(join(home, "sessions"), "a file where the sessions folder should be");
+
+    const ran = await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") } });
+
+    expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.fault, "", 1]);
+    expect(ran.stderr).toContain("its state could not be kept");
+  });
+
+  it("sends nothing when the report-in's command id cannot be kept, and says so with the fault code", async () => {
+    const { issue } = await workspace();
     const blocked = join(root, "blocked");
     writeFileSync(blocked, "a file where the state folder should be");
 
     const ran = await cli(blocked, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") } });
 
-    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
-    expect(ran.stderr).toContain("its state could not be kept");
+    expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.fault, "", 0]);
+    expect(ran.stderr).toContain("the report-in's command id could not be kept");
+    expect(ran.stderr).toContain("so nothing was sent");
   });
 });
 

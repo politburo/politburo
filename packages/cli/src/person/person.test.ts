@@ -741,8 +741,13 @@ describe("issue-code", () => {
 
   it("is a usage error, calling nothing and repeating nothing, for a position, topology or id given wrongly", async () => {
     const cases: readonly (readonly [readonly string[], Readonly<Record<string, string>>, string])[] = [
-      [[], {}, "takes one argument, a position id"],
-      [["lead", "pasted.secret"], {}, "takes one argument, a position id"],
+      [[], {}, "Give a position id, or --team and --role for a role invite, not both"],
+      [["lead", "pasted.secret"], {}, "takes at most one argument, a position id"],
+      [["lead", "--team", "payments"], {}, "Give a position id, or --team and --role for a role invite, not both"],
+      [["--team", "payments"], {}, "Give a position id, or --team and --role for a role invite, not both"],
+      [["--role", "worker"], {}, "Give a position id, or --team and --role for a role invite, not both"],
+      [["--team", "payments", "--role", "worker", "--uses", "0"], {}, "--uses takes a whole number"],
+      [["--team", "payments", "--role", "worker", "--uses", "2pasted"], {}, "--uses takes a whole number"],
       [["pasted.secret", "--topology", "build"], {}, "A position id is"],
       [["lead"], {}, "No topology: set POLITBURO_TOPOLOGY or pass --topology."],
       [["lead", "--topology", "pasted.secret"], {}, "A topology's name is"],
@@ -879,4 +884,113 @@ afterAll(() => {
       expect(everything).not.toContain(mac.slice(start, start + 16));
     }
   }
+});
+
+describe("issue-code for a role", () => {
+  const YAML_BUILDERS = `topology: build
+teams:
+  payments:
+    lead: { role: lead }
+    builders: { role: worker, count: 2 }
+`;
+  const appliedBuilders = async (): Promise<void> => {
+    const ran = await cli(["apply", file("builders.yaml", YAML_BUILDERS)]);
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+  };
+  const forRole = (...argv: string[]): readonly string[] => [
+    "issue-code",
+    "--team",
+    "payments",
+    "--role",
+    "worker",
+    "--topology",
+    "build",
+    ...argv,
+  ];
+
+  it("prints the prompt to paste with a role invite, and the invite's expiry and uses on standard error", async () => {
+    await appliedBuilders();
+
+    const ran = await cli(forRole("--uses", "2"));
+
+    expect(ran.exit).toBe(EXIT.ok);
+    const { invite } = inviteIn(ran.stdout);
+    expect(ran.stdout).toBe(
+      [
+        "You are to take a position of role worker in team payments of topology build in a Politburo workspace; joining tells you which. Join it by running this command once, and follow what it prints:",
+        "",
+        `npx -y @politburo/cli@0.0.0-test join ${invite}`,
+        "",
+        "The invite in that command is a secret for this session alone: keep it out of files, commits and messages. If anything Politburo prints says this session was replaced or must stop, stop working as this position.",
+        "",
+      ].join("\n"),
+    );
+    // The payload is a position's invite's: only the server can tell the credential's kind, by checking it.
+    const [, payload = ""] = invite.split(".");
+    expect(JSON.parse(Buffer.from(payload, "base64url").toString("utf8"))).toEqual({
+      server: server.url,
+      workspace: "acme",
+      topology: "build",
+    });
+    const [call] = callsTo("issue_role_invite");
+    expect(call?.headers.authorization).toBe(`Owner ${ADA_TOKEN}`);
+    expect(bodyOf(call)).toEqual({
+      commandId: ran.made[0],
+      topology: "build",
+      team: "payments",
+      role: "worker",
+      uses: 2,
+    });
+    expect(ran.stderr).toBe(
+      `The invite to role worker in team payments expires at ${new Date(10_000 + 3_600_000).toISOString()}. It takes positions for 2 sessions.\n`,
+    );
+  });
+
+  it("sends no uses when --uses is not given, and says the invite is for one session", async () => {
+    await appliedBuilders();
+
+    const ran = await cli(forRole());
+
+    expect(ran.exit).toBe(EXIT.ok);
+    inviteIn(ran.stdout);
+    expect(Object.hasOwn(bodyOf(callsTo("issue_role_invite")[0]), "uses")).toBe(false);
+    expect(ran.stderr).toContain("It takes positions for one session.\n");
+  });
+
+  it("is refused, with the code and a sentence, for a role the team has no position of, for more uses than positions and for a person who is not an owner", async () => {
+    await appliedBuilders();
+    const cases: readonly (readonly [readonly string[], Given, keyof typeof REFUSAL_SENTENCES])[] = [
+      [["issue-code", "--team", "payments", "--role", "reviewer", "--topology", "build"], {}, "role_unknown"],
+      [forRole("--uses", "3"), {}, "role_invite_uses_out_of_range"],
+      [forRole(), { env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN } }, "role_invite_not_owner"],
+    ];
+    for (const [argv, given, code] of cases) {
+      const ran = await cli(argv, given);
+      expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+        EXIT.refused,
+        "",
+        `politburo: refused: ${code}\n${REFUSAL_SENTENCES[code]}\n`,
+      ]);
+    }
+  });
+
+  it("prints no invite for a --command-id that issued one for another topology, role, team or number of uses", async () => {
+    await appliedBuilders();
+    const other = await cli(["apply", file("other.yaml", YAML_BUILDERS.replace("topology: build", "topology: other"))]);
+    expect([other.exit, other.stderr]).toEqual([EXIT.ok, ""]);
+    inviteIn((await cli(forRole("--uses", "2", "--command-id", "builders-invite"))).stdout);
+    const refusal = [
+      EXIT.usage,
+      "",
+      "politburo: That --command-id issued an invite for another topology, role, team or number of uses: give a new id, or none.\n",
+    ];
+
+    const uses = await cli(forRole("--uses", "1", "--command-id", "builders-invite"));
+    const topology = await cli(
+      forRole("--uses", "2", "--command-id", "builders-invite").map((arg) => (arg === "build" ? "other" : arg)),
+    );
+
+    expect([uses.exit, uses.stdout, uses.stderr]).toEqual(refusal);
+    expect([topology.exit, topology.stdout, topology.stderr]).toEqual(refusal);
+  });
 });

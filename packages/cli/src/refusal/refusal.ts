@@ -26,6 +26,7 @@ type PersonMailOperation = "send" | "receive" | "fetch" | "ack_receipt" | "ack_p
 type PersonOperation =
   | "apply_topology"
   | "issue_enrolment_code"
+  | "issue_role_invite"
   | "bind_role"
   | "unbind_role"
   | "list_positions"
@@ -63,7 +64,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "The server did not take the session token: check POLITBURO_URL and the workspace are the ones the session enrolled at, or enrol again.",
   session_replaced: "A later session has reported in for this position, so this one must stop working as it.",
   mailbox_token_invalid: "The mailbox token has expired or does not check: get a new one with the session token.",
-  enrolment_code_invalid: "The code is not one this workspace issued: check the server, the workspace and the code.",
+  enrolment_code_invalid:
+    "The code or invite is not one this workspace issued: check the server, the workspace and the invite, which must be copied whole.",
   enrolment_code_used: "A code is used once: ask an owner of the topology for a new one.",
   enrolment_code_expired: "The code has expired: ask an owner of the topology for a new one.",
   message_sender_unknown:
@@ -124,6 +126,21 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "A topology always keeps an owner, and this is its last: bind another owner first, then unbind this one.",
   position_list_not_owner:
     "Only an owner of the topology may list its positions: check --topology or POLITBURO_TOPOLOGY, and the owner token, or ask an owner to bind you with bind-role.",
+  role_invite_not_owner:
+    "Only an owner of the topology may issue its role invites: check --topology or POLITBURO_TOPOLOGY, or ask an owner to bind you with bind-role.",
+  role_unknown:
+    "The topology has no positions of that role in that team: check --team and --role against the positions apply printed, and --topology.",
+  role_invite_uses_out_of_range:
+    "An invite takes from one session up to as many as the role has positions in the team: give a smaller --uses.",
+  role_invite_lifetime_out_of_range:
+    "The server refused the invite's lifetime, which this CLI does not choose: report it as a bug.",
+  role_invite_invalid: "The invite is not one this workspace issued: ask an owner of the topology for a new one.",
+  role_invite_used: "Every session the invite was for has joined with it: ask an owner of the topology for a new one.",
+  role_invite_expired: "The invite has expired: ask an owner of the topology for a new one.",
+  role_invite_outdated:
+    "The topology no longer has every position the invite was for: ask an owner of the topology for a new invite.",
+  role_invite_no_position:
+    "Every position of the role in the team is taken, so none is free for this session: ask an owner of the topology.",
   position_list_session_unknown:
     "The server does not know this session's position in the topology its state names: enrol again, or ask an owner of the topology.",
 };

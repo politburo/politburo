@@ -7,6 +7,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { CHARTER_FORMAT, writeCharters } from "../state/kept-charter.ts";
+import { forgetReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
 import {
   errorCode,
   readState,
@@ -36,17 +37,6 @@ const sessionAnswer: z.ZodType<SessionAnswer, unknown> = reportedInAnswer.transf
     mailboxToken: { text: new Secret(mailboxToken.text), validUntil: mailboxToken.validUntil },
   }),
 );
-
-/**
- * The command id of every report-in the CLI sends. The server scopes a
- * report-in's command id to the code it presents, so one id for every code
- * is one command per code: running `enrol` again with the same code, after an
- * answer that never arrived or state that could not be kept, gets the same
- * session back rather than `enrolment_code_used`. A random id per invocation
- * would lose the code instead. Nothing derived from the code is sent as the
- * id, since the server stores a digest over it.
- */
-export const ENROL_COMMAND_ID = "enrol";
 
 export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, SERVER_OPTIONS);
@@ -80,6 +70,8 @@ export type Redeemed =
       readonly state: SessionState;
       readonly home: string;
       readonly file: string;
+      /** Whether this home had reported in with this credential before, so the answer is that report-in's session again. */
+      readonly earlier: boolean;
     }
   | { readonly kind: "ended"; readonly exit: ExitCode };
 
@@ -92,7 +84,9 @@ function ended(exit: ExitCode): Redeemed {
  * `enrol` and `join` both do: a failure is told on standard error, in JSON
  * when asked. `topology`, when given, is the one the session must be in,
  * as an invite names it. `again` names the command to run again, in the
- * line said when the state could not be kept.
+ * line said when the state could not be kept. The report-in goes under the
+ * command id kept for its credential in the home, forgotten only when the
+ * server refuses.
  */
 export async function redeem(
   io: Io,
@@ -105,16 +99,34 @@ export async function redeem(
   },
 ): Promise<Redeemed> {
   const { server, code, json, topology: expected, again = "enrol" } = given;
+  const home = stateHome({ env: io.env, home: io.home });
+  const sameAgain = `run ${again} again with the same ${again === "enrol" ? "code" : "invite"}`;
+  let command: ReportInCommand;
+  try {
+    command = await reportInCommandId(home, { server, code, made: io.newCommandId() });
+  } catch (error) {
+    const reason = errorCode(error);
+    io.stderr(
+      json
+        ? `${JSON.stringify({ error: { code: "state_not_kept", reason } })}\n`
+        : `politburo: the report-in's command id could not be kept in ${home} (${reason}), so nothing was sent. Make the folder writable and ${sameAgain}.\n`,
+    );
+    return ended(EXIT.fault);
+  }
   const result = await callRetrying(
     {
       server,
       operation: "report_in",
-      body: { commandId: ENROL_COMMAND_ID, code: code.reveal() },
+      body: { commandId: command.commandId, code: code.reveal() },
       credential: { kind: "none" },
       answer: sessionAnswer,
     },
     io.sleep,
   );
+  // A refusal is stored under the id, and would come back to every later
+  // report-in with this credential from this home; any other ending keeps
+  // it, so a re-run, even after a success, gets the same session back.
+  if (result.kind === "refused") await forgetReportIn(home, { server, code });
   if (result.kind !== "ok") return ended(failCall(io, { json, failure: result, caller: "session" }));
   const answer = result.value;
 
@@ -164,7 +176,6 @@ export async function redeem(
       }),
     );
   }
-  const home = stateHome({ env: io.env, home: io.home });
   // A code already redeemed gives its own session back, so an old code run
   // again would put a replaced session's tokens over the current one's.
   const kept = await readState(stateFile(home, state.value));
@@ -198,11 +209,11 @@ export async function redeem(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason } })}\n`
-        : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). Make the folder writable and run ${again} again with the same ${again === "enrol" ? "code" : "invite"}: it gives the same session back.\n`,
+        : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). Make the folder writable and ${sameAgain}: it gives the same session back.\n`,
     );
     return ended(EXIT.fault);
   }
-  return { kind: "enrolled", answer, state: state.value, home, file };
+  return { kind: "enrolled", answer, state: state.value, home, file, earlier: command.earlier };
 }
 
 /** The whole answer, for a script, with neither token in it. */
