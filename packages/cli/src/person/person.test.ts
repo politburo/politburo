@@ -925,13 +925,12 @@ teams:
         "",
       ].join("\n"),
     );
-    // The invite names its kind, so join knows to report in under a command id of its own.
+    // The payload is a position's invite's: only the server can tell the credential's kind, by checking it.
     const [, payload = ""] = invite.split(".");
     expect(JSON.parse(Buffer.from(payload, "base64url").toString("utf8"))).toEqual({
       server: server.url,
       workspace: "acme",
       topology: "build",
-      credential: "role_invite",
     });
     const [call] = callsTo("issue_role_invite");
     expect(call?.headers.authorization).toBe(`Owner ${ADA_TOKEN}`);
@@ -975,16 +974,23 @@ teams:
     }
   });
 
-  it("prints no invite for a --command-id that issued one for another role, team or number of uses", async () => {
+  it("prints no invite for a --command-id that issued one for another topology, role, team or number of uses", async () => {
     await appliedBuilders();
+    const other = await cli(["apply", file("other.yaml", YAML_BUILDERS.replace("topology: build", "topology: other"))]);
+    expect([other.exit, other.stderr]).toEqual([EXIT.ok, ""]);
     inviteIn((await cli(forRole("--uses", "2", "--command-id", "builders-invite"))).stdout);
-
-    const ran = await cli(forRole("--uses", "1", "--command-id", "builders-invite"));
-
-    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+    const refusal = [
       EXIT.usage,
       "",
-      "politburo: That --command-id issued an invite for another role, team or number of uses: give a new id, or none.\n",
-    ]);
+      "politburo: That --command-id issued an invite for another topology, role, team or number of uses: give a new id, or none.\n",
+    ];
+
+    const uses = await cli(forRole("--uses", "1", "--command-id", "builders-invite"));
+    const topology = await cli(
+      forRole("--uses", "2", "--command-id", "builders-invite").map((arg) => (arg === "build" ? "other" : arg)),
+    );
+
+    expect([uses.exit, uses.stdout, uses.stderr]).toEqual(refusal);
+    expect([topology.exit, topology.stdout, topology.stderr]).toEqual(refusal);
   });
 });

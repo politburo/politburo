@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -123,7 +123,6 @@ async function workspaceWithTopology(document: unknown = TEAM) {
     const text = inviteText({
       server: { base: named.base ?? server.url, workspace: workspace.value },
       topology: topology.value,
-      kind: "enrolment_code",
       code: new Secret(code),
     }).reveal();
     invites.add(text);
@@ -143,7 +142,6 @@ async function workspaceWithTopology(document: unknown = TEAM) {
     const text = inviteText({
       server: { base: server.url, workspace: workspace.value },
       topology: topology.value,
-      kind: "role_invite",
       code: new Secret(code),
     }).reveal();
     invites.add(text);
@@ -250,7 +248,10 @@ describe("join", () => {
     expect(more).toEqual([]);
     expect(call?.path).toBe("/w/acme/v1/report_in");
     expect(call?.headers.authorization).toBeUndefined();
-    expect(JSON.parse(call?.body ?? "")).toEqual({ commandId: "enrol", code: text.split(".").slice(2).join(".") });
+    expect(JSON.parse(call?.body ?? "")).toEqual({
+      commandId: expect.stringMatching(/^cli-/),
+      code: text.split(".").slice(2).join("."),
+    });
     expect(stateOf(lead)).toMatchObject({ server: server.url, workspace: "acme", topology: "build", generation: 1 });
     expect(JSON.parse(readFileSync(join(home, "joined.json"), "utf8"))).toEqual({
       format: 1,
@@ -351,7 +352,8 @@ describe("join", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
     expect(ran.stderr).toContain("names another topology than the invite");
-    expect(() => statSync(home)).toThrow();
+    // The report-in's command id alone, kept for a re-run: no session, and nowhere joined.
+    expect(readdirSync(home)).toEqual(["report-in.json"]);
   });
 
   it("gives the same session back when run again with the same invite after every answer was lost", async () => {
@@ -678,7 +680,7 @@ describe("join with a role invite", () => {
   const homeOf = (name: string): string => join(root, name);
   const keyIn = (stdout: string): string | undefined => /\(payments\/(builders-[12])\)/.exec(stdout)?.[1];
 
-  it("takes a free position of the role under a command id of its own, kept until the join is kept", async () => {
+  it("takes a free position of the role under a command id of its own, and the same one when run again from the home", async () => {
     const { roleInvite } = await workspaceWithTopology(BUILDERS);
     const text = await roleInvite("payments", "worker", 2);
 
@@ -690,8 +692,39 @@ describe("join with a role invite", () => {
     expect(call?.path).toBe("/w/acme/v1/report_in");
     const body: unknown = JSON.parse(call?.body ?? "");
     expect(body).toEqual({ commandId: expect.stringMatching(/^cli-/), code: text.split(".").slice(2).join(".") });
-    expect(keyIn(ran.stdout)).toBeDefined();
-    expect(() => statSync(join(home, "join-command.json"))).toThrow();
+    const took = keyIn(ran.stdout);
+    expect(took).toBeDefined();
+
+    // Run again from the same home, as after a restart: the same session, not a second position.
+    const again = await cli(["join", text]);
+
+    expect([again.exit, again.stderr, keyIn(again.stdout)]).toEqual([EXIT.ok, "", took]);
+    const [, againCall] = server.seen;
+    expect(JSON.parse(againCall?.body ?? "")).toEqual(body);
+  });
+
+  it("keeps a command id for each invite joined from one home, so a second invite does not take the first's", async () => {
+    const { invite, roleInvite } = await workspaceWithTopology(BUILDERS);
+    const role = await roleInvite("payments", "worker", 2);
+    const lead = await invite("payments/lead");
+    interceptions.push(() => ({ kind: "lose" }));
+    expect((await cli(["join", role])).exit).toBe(EXIT.fault);
+    interceptions.length = 0;
+
+    expect((await cli(["join", lead])).exit).toBe(EXIT.ok);
+    const again = await cli(["join", role]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    const bodies = server.seen
+      .filter((seen) => seen.path === "/w/acme/v1/report_in")
+      .map((seen) => JSON.parse(seen.body).commandId);
+    // The lost call's tries, the code's join, then the invite's again under the lost call's id.
+    expect([bodies.at(-1) === bodies[0], bodies.at(-2) === bodies[0]]).toEqual([true, false]);
+    // The role took one position, as the lost call did: a join from another home takes the other.
+    home = homeOf("other");
+    const other = await cli(["join", role]);
+    expect(other.exit).toBe(EXIT.ok);
+    expect(keyIn(other.stdout)).not.toBe(keyIn(again.stdout));
   });
 
   it("gives two joins at once two positions of the role", async () => {
@@ -733,10 +766,10 @@ describe("join with a role invite", () => {
     expect(refused.map((ran) => [ran.exit, ran.stdout, ran.stderr])).toEqual([
       [EXIT.refused, "", `politburo: refused: role_invite_no_position\n${REFUSAL_SENTENCES.role_invite_no_position}\n`],
     ]);
-    // A refusal is stored against the command id, so the id is not kept for the next join to replay.
-    for (const name of ["first", "second"]) {
-      expect(() => statSync(join(homeOf(name), "join-command.json"))).toThrow();
-    }
+    // A refusal is stored against the command id, so the refused home forgets it; the one that joined keeps its own.
+    const kept = ["first", "second"].map((name) => existsSync(join(homeOf(name), "report-in.json")));
+    expect(kept.filter(Boolean)).toHaveLength(1);
+    expect(kept.indexOf(true)).toBe(both.findIndex((ran) => ran.exit === EXIT.ok));
   });
 
   it("gives the same position back when run again with the same invite after every answer was lost", async () => {
@@ -747,7 +780,7 @@ describe("join with a role invite", () => {
     const lost = await cli(["join", text]);
 
     expect(lost.exit).toBe(EXIT.fault);
-    expect(() => statSync(join(home, "join-command.json"))).not.toThrow();
+    expect(() => statSync(join(home, "report-in.json"))).not.toThrow();
     interceptions.length = 0;
 
     const again = await cli(["join", text]);
@@ -757,7 +790,6 @@ describe("join with a role invite", () => {
     expect(JSON.parse(againCall?.body ?? "")).toEqual(JSON.parse(lostCall?.body ?? ""));
     const took = keyIn(again.stdout);
     expect(took).toBeDefined();
-    expect(() => statSync(join(home, "join-command.json"))).toThrow();
 
     // A join from another home takes the other position: the first took one, not two.
     home = homeOf("other");
@@ -785,7 +817,7 @@ describe("join with a role invite", () => {
       "",
       `politburo: refused: role_invite_outdated\n${REFUSAL_SENTENCES.role_invite_outdated}\n`,
     ]);
-    expect(() => statSync(join(home, "join-command.json"))).toThrow();
+    expect(() => statSync(join(home, "report-in.json"))).toThrow();
   });
 });
 

@@ -221,7 +221,7 @@ async function issueForPosition(
     kind: "issued",
     what: "code",
     answer: { ...code, code: code.code.reveal() },
-    invite: inviteText({ server, topology, kind: "enrolment_code", code: code.code }),
+    invite: inviteText({ server, topology, code: code.code }),
     staffing: `You are to staff position ${given.position} of topology ${topology} in a Politburo workspace.`,
     expiry: `The code for position ${given.position} expires at ${when(code.expiresAt)}. It is used once.\n`,
   };
@@ -255,8 +255,13 @@ async function issueForRole(
   );
   if (result.kind !== "ok") return { kind: "ended", exit: failCall(io, { json, failure: result, caller: "person" }) };
   const invite = result.value;
-  // As for a code: an id reused for another role, team or count gives back the first one's invite.
+  // As for a code: an id reused for another topology, role, team or count
+  // gives back the first one's invite. The id is scoped to the person, not
+  // the topology, so an invite to another topology would be wrapped in one
+  // that names this one, and a session joining by it would take a position
+  // it could not keep.
   if (
+    invite.topology !== topology ||
     invite.team !== given.team ||
     invite.role !== given.role ||
     (given.uses !== undefined && invite.uses !== given.uses)
@@ -265,7 +270,7 @@ async function issueForRole(
       kind: "ended",
       exit: failUsage(io, {
         json,
-        message: "That --command-id issued an invite for another role, team or number of uses: give a new id, or none.",
+        message: "That --command-id issued an invite for another topology, role, team or number of uses: give a new id, or none.",
       }),
     };
   }
@@ -274,7 +279,7 @@ async function issueForRole(
     kind: "issued",
     what: "invite",
     answer: { ...invite, code: invite.code.reveal() },
-    invite: inviteText({ server, topology, kind: "role_invite", code: invite.code }),
+    invite: inviteText({ server, topology, code: invite.code }),
     staffing: `You are to take a position of role ${invite.role} in team ${invite.team} of topology ${topology} in a Politburo workspace; joining tells you which.`,
     expiry: `The invite to role ${invite.role} in team ${invite.team} expires at ${when(invite.expiresAt)}. It takes positions for ${sessions}.\n`,
   };

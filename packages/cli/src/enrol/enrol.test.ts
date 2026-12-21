@@ -139,7 +139,8 @@ async function cli(
       throw new Error("Only a hook starts a process of its own");
     },
     newCommandId: () => {
-      throw new Error("enrol sends the fixed command id");
+      madeIds += 1;
+      return `cli-${madeIds}`;
     },
   };
   const exit = await run(io, "0.0.0-test");
@@ -159,6 +160,9 @@ function stateOf(workspace: string, position: string): Record<string, unknown> {
   printedIds.add(position);
   return state;
 }
+
+// The command ids enrol made for its report-ins, counted across the file so no two runs share one by chance.
+let madeIds = 0;
 
 const enrolWith = (code: string, ...argv: string[]) =>
   cli(["enrol", ...argv], { env: { POLITBURO_ENROLMENT_CODE: code } });
@@ -207,7 +211,20 @@ describe("enrol", () => {
     expect(call?.path).toBe("/w/acme/v1/report_in");
     expect(call?.headers.authorization).toBeUndefined();
     expect(call?.headers["content-type"]).toBe("application/json");
-    expect(JSON.parse(call?.body ?? "")).toEqual({ commandId: "enrol", code });
+    // Under the id made for this code and kept in the home, keyed by the code's id, which is not secret.
+    const kept = JSON.parse(readFileSync(join(home, "report-in.json"), "utf8"));
+    expect(kept).toEqual({
+      format: 1,
+      commands: [
+        {
+          server: server.url,
+          workspace: "acme",
+          credential: code.slice(0, code.lastIndexOf(".")),
+          commandId: expect.stringMatching(/^cli-/),
+        },
+      ],
+    });
+    expect(JSON.parse(call?.body ?? "")).toEqual({ commandId: kept.commands[0].commandId, code });
   });
 
   it("takes the code from standard input when the environment has none", async () => {
@@ -551,7 +568,8 @@ describe("enrol's endings", () => {
       expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
       expect(ran.stderr).toContain("names no topology or position this CLI can keep");
     }
-    expect(readdirSync(home)).toEqual([]);
+    // The report-in's command id alone, kept for a re-run: no session.
+    expect(readdirSync(home)).toEqual(["report-in.json"]);
   });
 
   it("gives the same session back when run again with the same code after every answer was lost", async () => {

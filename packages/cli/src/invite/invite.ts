@@ -5,35 +5,24 @@ import { type Server, serverFrom, type UsageError, usage } from "../configuratio
 // The invite: one string that carries the server, the workspace, the
 // topology and a credential to report in with, an enrolment code for one
 // position or a role invite for any free position of a role, so a session
-// joins with one paste. `pb1.<base64url of the server, workspace, topology
-// and, for a role invite, its kind>.<code>`, versioned by its prefix. An
-// invite to a position names no kind, as every invite before role invites
-// did. The kind is the issuer's word, which the server does not take: it
-// tells the server only by checking the code. It decides which command id
-// join sends, and a wrong one costs only a retry's position. The whole of it is a secret, held in `Secret` from the
+// joins with one paste. `pb1.<base64url of the server, workspace and
+// topology>.<code>`, versioned by its prefix. It does not say which the
+// credential is: only the server can tell, by checking it, and the CLI
+// reports in with both alike. The whole of it is a secret, held in `Secret` from the
 // moment it is read, and nothing the CLI prints holds any part of it: an
 // error says what is wrong with an invite, never what it holds.
 
 /** The prefix of an invite this CLI reads and writes. */
 export const INVITE_VERSION = "pb1";
 
-/** Which credential an invite carries: a code for one position, or a role invite for any free one of a role. */
-export type InviteKind = "enrolment_code" | "role_invite";
-
 /** What an invite carries: where to report in, and the code to report in with. */
 export type Invite = {
   readonly server: Server;
   readonly topology: TopologyName;
-  readonly kind: InviteKind;
   readonly code: Secret<string>;
 };
 
-const payload = z.strictObject({
-  server: z.string(),
-  workspace: z.string(),
-  topology: z.string(),
-  credential: z.literal("role_invite").exactOptional(),
-});
+const payload = z.strictObject({ server: z.string(), workspace: z.string(), topology: z.string() });
 
 /** The invite's text for a server, a topology and a code, as `issue-code` prints it. */
 export function inviteText(invite: Invite): Secret<string> {
@@ -41,7 +30,6 @@ export function inviteText(invite: Invite): Secret<string> {
     server: invite.server.base,
     workspace: invite.server.workspace,
     topology: invite.topology,
-    ...(invite.kind === "role_invite" ? { credential: "role_invite" } : {}),
   } satisfies z.infer<typeof payload>);
   return new Secret(`${INVITE_VERSION}.${Buffer.from(named, "utf8").toString("base64url")}.${invite.code.reveal()}`);
 }
@@ -90,8 +78,7 @@ export function parseInvite(given: Secret<string>): Result<Invite, UsageError> {
   if (!topology.ok) {
     return usage("That invite names a topology that is not a topology's name: ask its owner for a new invite.");
   }
-  const kind: InviteKind = named.credential === undefined ? "enrolment_code" : named.credential;
-  const invite = { server: server.value, topology: topology.value, kind, code };
+  const invite = { server: server.value, topology: topology.value, code };
   // Base64 that decodes leniently, JSON with other spacing or key order, a
   // server as the configuration would not write it: the same invite in another text.
   return inviteText(invite).reveal() === text ? ok(invite) : usage(NOT_AN_INVITE);
