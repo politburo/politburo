@@ -4,6 +4,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { heartbeat } from "../heartbeat/heartbeat.ts";
 import { hook } from "../hook/hook.ts";
+import { init } from "../init/init.ts";
 import type { Io } from "../io/io.ts";
 import { join } from "../join/join.ts";
 import { ack } from "../mail/ack.ts";
@@ -77,9 +78,21 @@ Commands:
             instructions and the listener to arm, or how to report in;
             tool-use starts a heartbeat at most once a minute, detached,
             and tells the agent once when one learned the session was
-            replaced. Both do nothing when POLITBURO_URL is unset, and end
-            with 0 whatever goes wrong, but tool-use telling of a stop,
-            with 2, as Claude Code reads a hook's exit.
+            replaced. Both do nothing when POLITBURO_URL is unset and
+            no session joined here, and end with 0 whatever goes wrong,
+            but tool-use telling of a stop, with 2, as Claude Code reads
+            a hook's exit.
+  init      Print the settings that run the session kit's hooks in this
+            repository's sessions, through the published CLI with npx,
+            and with --write write them to .claude/settings.json at the
+            repository's top, to review and commit. Each hook starts
+            nothing unless the state folder holds sessions. A file with
+            hooks for SessionStart or PostToolUse is refused, never merged
+            into; its other settings are kept.
+              --write              Write the file instead of printing it.
+              --cli-version <v>    The CLI version the hooks run.
+                                   Default: this CLI's own, which run
+                                   from source is none: then give it.
 
 A person's commands, with the owner token from POLITBURO_OWNER_TOKEN or
 standard input:
@@ -213,6 +226,8 @@ export async function run(io: Io, version: string): Promise<ExitCode> {
       return positions(io, args);
     case "hook":
       return hook(io, args);
+    case "init":
+      return init(io, args, version);
     case "version":
     case "--version":
       io.stdout(`politburo ${version}\n`);

@@ -130,6 +130,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
       written.push(text);
     },
     home: join(root, "user-home"),
+    cwd: join(root, "user-home"),
     sleep: (milliseconds) => {
       waits.push(milliseconds);
       given.onSleep?.(waits);

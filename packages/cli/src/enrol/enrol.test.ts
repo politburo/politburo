@@ -124,6 +124,7 @@ async function cli(
       written.push(text);
     },
     home: join(home, "user-home"),
+    cwd: join(home, "user-home"),
     sleep: (milliseconds) => {
       waits.push(milliseconds);
       return Promise.resolve();

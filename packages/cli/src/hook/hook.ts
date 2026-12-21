@@ -6,6 +6,7 @@ import { failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
 import { keepHeartbeatStarted, readHeartbeatStarted, readStop } from "../state/kept-heartbeat.ts";
+import { readJoined } from "../state/kept-join.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 import { listenerCommand, standingInstructions } from "./standing-instructions.ts";
@@ -20,7 +21,8 @@ import { listenerCommand, standingInstructions } from "./standing-instructions.t
 // exit 2, which Claude Code shows to the agent after the tool has run. They
 // print nothing secret, and nothing from the server but the charter: the
 // server, workspace and topology come from the environment, never from the
-// repository, and with no server configured they do nothing at all.
+// repository, or from where a `join` kept that the session joined, and with
+// neither they do nothing at all.
 
 /** At most one heartbeat is started in this long, in milliseconds. */
 export const HEARTBEAT_INTERVAL = 60_000;
@@ -84,12 +86,29 @@ type Found =
   | { readonly kind: "kept"; readonly server: Server; readonly home: string; readonly state: SessionState };
 
 async function findSession(io: Io, args: readonly string[]): Promise<Found> {
-  // No server configured: this checkout is not taking part, and the hook is silent.
+  const home = stateHome({ env: io.env, home: io.home });
   const url = io.env[ENV.url];
-  if (url === undefined || url === "") return { kind: "unconfigured" };
+  const urlSet = url !== undefined && url !== "";
+  // A session that joined from a paste has no server in its environment, only
+  // where it joined, kept in its home; with neither, this checkout is not
+  // taking part, and the hook is silent.
+  const joined = await readJoined(home);
+  if (!urlSet && !joined.ok && joined.error.code === "joined_absent") return { kind: "unconfigured" };
   const options = parseOptions(args, NONE);
   if (!options.ok) return { kind: "line", line: options.error.message };
-  const server = serverFrom({ env: io.env, url: undefined, workspace: undefined });
+  const workspaceSet = io.env[ENV.workspace] !== undefined && io.env[ENV.workspace] !== "";
+  if ((!urlSet || !workspaceSet) && !joined.ok && joined.error.code === "joined_unreadable") {
+    return {
+      kind: "line",
+      line: `Where this session joined, kept in ${joined.error.file}, cannot be read: run join again with the invite it joined with, or ask an owner of the topology for a new one.`,
+    };
+  }
+  const server = serverFrom({
+    env: io.env,
+    url: undefined,
+    workspace: undefined,
+    kept: joined.ok ? joined.value : undefined,
+  });
   if (!server.ok) {
     return {
       kind: "line",
@@ -97,7 +116,6 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
       line: `${server.error.message.replace(/ or pass --[a-z]+/, "")} The control plane is not configured right for this session: tell the person who started it.`,
     };
   }
-  const home = stateHome({ env: io.env, home: io.home });
   const named = io.env[ENV.position];
   const found = await findState({
     home,

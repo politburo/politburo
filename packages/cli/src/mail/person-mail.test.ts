@@ -109,6 +109,7 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
       written.push(text);
     },
     home: join(root, "user-home"),
+    cwd: join(root, "user-home"),
     sleep: () => Promise.resolve(),
     now: () => 10_000,
     interrupt: new AbortController().signal,

@@ -68,6 +68,7 @@ async function as(who: string, argv: readonly string[], env: Readonly<Record<str
       written.push(text);
     },
     home: join(root, "user-home"),
+    cwd: join(root, "user-home"),
     sleep: () => Promise.resolve(),
     now: () => 10_000,
     interrupt: new AbortController().signal,

@@ -1,0 +1,359 @@
+import { execFile } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { EXIT } from "../exit-code/exit-code.ts";
+import type { Io } from "../io/io.ts";
+import { run } from "../run/run.ts";
+import { hookCommands, kitHooks, SESSION_START_TIMEOUT, TOOL_USE_TIMEOUT } from "./init.ts";
+
+// `init` in-process, in a repository of a temporary folder, and the command
+// lines it writes run through a real shell with a fake `npx` on the PATH, so
+// no test reaches npm or starts the published CLI.
+
+const VERSION = "1.4.2";
+
+let root: string;
+let repository: string;
+let home: string;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "politburo-init-"));
+  home = join(root, "user-home");
+  repository = join(root, "repository");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(join(repository, ".git"), { recursive: true });
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
+
+/** Runs the CLI in-process in the folder given, as the version given. */
+async function cli(argv: readonly string[], given: { readonly cwd?: string; readonly version?: string } = {}) {
+  let stdout = "";
+  let stderr = "";
+  const io: Io = {
+    argv,
+    env: {},
+    stdinIsTerminal: false,
+    stdin: () => Promise.reject(new Error("init never reads standard input")),
+    stdout: (text) => {
+      stdout += text;
+    },
+    print: (text) => {
+      io.stdout(text);
+      return Promise.resolve("written");
+    },
+    stdoutIsTerminal: false,
+    stderr: (text) => {
+      stderr += text;
+    },
+    home,
+    cwd: given.cwd ?? repository,
+    sleep: () => Promise.resolve(),
+    now: () => 0,
+    interrupt: new AbortController().signal,
+    cli: "node /checkout/packages/cli/src/main.ts",
+    startDetached: () => {
+      throw new Error("init starts nothing");
+    },
+    newCommandId: () => {
+      throw new Error("init calls no server");
+    },
+  };
+  const exit = await run(io, given.version ?? VERSION);
+  return { exit, stdout, stderr } satisfies Ran;
+}
+
+const settingsFile = (): string => join(repository, ".claude", "settings.json");
+const kitText = (version = VERSION): string => `${JSON.stringify({ hooks: kitHooks(version) }, null, 2)}\n`;
+
+describe("init", () => {
+  it("prints the settings it would write, and writes nothing, without --write", async () => {
+    const ran = await cli(["init"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      stdout: kitText(),
+      stderr: `politburo: this is what init --write would write to ${settingsFile()}. Nothing was written.\n`,
+    });
+    expect(existsSync(join(repository, ".claude"))).toBe(false);
+  });
+
+  it("writes the same settings with --write, from a folder inside the repository", async () => {
+    const inside = join(repository, "packages", "app");
+    mkdirSync(inside, { recursive: true });
+
+    const ran = await cli(["init", "--write"], { cwd: inside });
+
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session in the repository runs them.\n`,
+      stderr: "",
+    });
+    expect(readFileSync(settingsFile(), "utf8")).toBe(kitText());
+    expect(existsSync(join(repository, ".claude", "settings.local.json"))).toBe(false);
+  });
+
+  it("writes hooks that run the pinned CLI through npx, with their timeouts, for every tool", () => {
+    expect(kitHooks(VERSION)).toEqual({
+      SessionStart: [{ hooks: [{ type: "command", command: hookCommands(VERSION).sessionStart, timeout: 120 }] }],
+      PostToolUse: [
+        { matcher: "*", hooks: [{ type: "command", command: hookCommands(VERSION).toolUse, timeout: 30 }] },
+      ],
+    });
+    expect([SESSION_START_TIMEOUT, TOOL_USE_TIMEOUT]).toEqual([120, 30]);
+    expect(hookCommands(VERSION).sessionStart).toContain("exec npx -y @politburo/cli@1.4.2 hook session-start");
+    expect(hookCommands(VERSION).toolUse).toContain("exec npx -y @politburo/cli@1.4.2 hook tool-use");
+  });
+
+  it("adds the hooks to settings already there, keeping every other setting and other events' hooks", async () => {
+    mkdirSync(join(repository, ".claude"));
+    const before = {
+      permissions: { allow: ["Bash(ls)"] },
+      hooks: { Stop: [{ hooks: [{ type: "command", command: "true" }] }] },
+      env: { A: "1" },
+    };
+    writeFileSync(settingsFile(), JSON.stringify(before));
+    writeFileSync(join(repository, ".claude", "settings.local.json"), "local, not read");
+
+    const ran = await cli(["init", "--write"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    const after = z.record(z.string(), z.unknown()).parse(JSON.parse(readFileSync(settingsFile(), "utf8")));
+    expect(after).toEqual({ ...before, hooks: { ...before.hooks, ...kitHooks(VERSION) } });
+    expect(Object.keys(after)).toEqual(["permissions", "hooks", "env"]);
+    expect(readFileSync(join(repository, ".claude", "settings.local.json"), "utf8")).toBe("local, not read");
+    expect(statSync(settingsFile()).mode & 0o777).toBe(0o644);
+  });
+
+  it("refuses a file that already has hooks for either event, never merging, and changes nothing", async () => {
+    mkdirSync(join(repository, ".claude"));
+    for (const [hooks, named] of [
+      [{ SessionStart: [] }, "SessionStart"],
+      [{ PostToolUse: [] }, "PostToolUse"],
+      [{ SessionStart: [], PostToolUse: [] }, "SessionStart and PostToolUse"],
+    ] as const) {
+      const text = JSON.stringify({ hooks });
+      writeFileSync(settingsFile(), text);
+
+      for (const args of [["init"], ["init", "--write"]]) {
+        const ran = await cli(args);
+
+        expect(ran).toEqual({
+          exit: EXIT.usage,
+          stdout: "",
+          stderr: `politburo: ${settingsFile()} already has hooks for ${named}, and init never merges into them. Join them by hand with the hooks init prints, or remove them and run init again.\n`,
+        });
+        expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+      }
+    }
+  });
+
+  it("refuses settings that are not a JSON object, or hooks that are not one", async () => {
+    mkdirSync(join(repository, ".claude"));
+    for (const [text, message] of [
+      ["{ not json", "does not read as a JSON object of settings"],
+      ["[]", "does not read as a JSON object of settings"],
+      ["null", "does not read as a JSON object of settings"],
+      [Buffer.from([0x7b, 0xff, 0x7d]), "does not read as a JSON object of settings"],
+      [JSON.stringify({ hooks: [] }), "has hooks that are not an object"],
+    ] as const) {
+      writeFileSync(settingsFile(), text);
+
+      const ran = await cli(["init", "--write"]);
+
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+      expect(ran.stderr).toContain(message);
+      expect(readFileSync(settingsFile())).toEqual(Buffer.from(text));
+    }
+  });
+
+  it("refuses a settings folder or file that is a link, writing nothing through it", async () => {
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, join(repository, ".claude"));
+
+    const folderLink = await cli(["init", "--write"]);
+
+    expect([folderLink.exit, folderLink.stdout]).toEqual([EXIT.usage, ""]);
+    expect(folderLink.stderr).toContain("is not a plain folder (it is a link)");
+    expect(existsSync(join(elsewhere, "settings.json"))).toBe(false);
+
+    rmSync(join(repository, ".claude"));
+    mkdirSync(join(repository, ".claude"));
+    writeFileSync(join(elsewhere, "settings.json"), "{}");
+    symlinkSync(join(elsewhere, "settings.json"), settingsFile());
+
+    const fileLink = await cli(["init", "--write"]);
+
+    expect([fileLink.exit, fileLink.stdout]).toEqual([EXIT.usage, ""]);
+    expect(fileLink.stderr).toContain("is not a plain file (it is a link)");
+    expect(readFileSync(join(elsewhere, "settings.json"), "utf8")).toBe("{}");
+  });
+
+  it("refuses a settings path that is a file where the folder goes, or a folder where the file goes", async () => {
+    writeFileSync(join(repository, ".claude"), "");
+    expect((await cli(["init", "--write"])).stderr).toContain("is not a plain folder (it is file)");
+
+    rmSync(join(repository, ".claude"));
+    mkdirSync(settingsFile(), { recursive: true });
+    expect((await cli(["init", "--write"])).stderr).toContain("is not a plain file (it is folder)");
+  });
+
+  it("refuses outside a repository, and in a repository at the top of the home folder", async () => {
+    const outside = join(root, "outside");
+    mkdirSync(outside);
+    const noRepository = await cli(["init", "--write"], { cwd: outside });
+
+    mkdirSync(join(home, ".git"));
+    mkdirSync(join(home, "project"));
+    const atHome = await cli(["init", "--write"], { cwd: join(home, "project") });
+
+    expect(noRepository).toEqual({
+      exit: EXIT.usage,
+      stdout: "",
+      stderr: "politburo: No repository here: run init inside the repository whose sessions are to run the hooks.\n",
+    });
+    expect([atHome.exit, atHome.stdout]).toEqual([EXIT.usage, ""]);
+    expect(atHome.stderr).toContain("is the home folder");
+    expect(existsSync(join(home, ".claude"))).toBe(false);
+  });
+
+  it("takes a .git file, as a worktree or a submodule has, as the repository's top", async () => {
+    const worktree = join(root, "worktree");
+    mkdirSync(worktree);
+    writeFileSync(join(worktree, ".git"), "gitdir: elsewhere\n");
+
+    const ran = await cli(["init", "--write"], { cwd: worktree });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(readFileSync(join(worktree, ".claude", "settings.json"), "utf8")).toBe(kitText());
+  });
+
+  it("uses --cli-version over its own, and asks for one when it runs from source", async () => {
+    const named = await cli(["init", "--cli-version", "2.0.0-rc.1"]);
+    const source = await cli(["init"], { version: "0.0.0" });
+    const sourceNamed = await cli(["init", "--cli-version", "0.3.1"], { version: "0.0.0" });
+
+    expect(named.stdout).toBe(kitText("2.0.0-rc.1"));
+    expect(source).toEqual({
+      exit: EXIT.usage,
+      stdout: "",
+      stderr:
+        "politburo: This CLI runs from source, with no published version: give the version the hooks are to run with --cli-version <version>.\n",
+    });
+    expect(sourceNamed.stdout).toBe(kitText("0.3.1"));
+  });
+
+  it("refuses a version that is not exact, without repeating it", async () => {
+    for (const given of ["^1.2.3", "latest", "1.2", "1.2.3; rm -rf ~", "pasted-secret-0123456789abcdef"]) {
+      const ran = await cli(["init", "--cli-version", given]);
+
+      expect(ran).toEqual({
+        exit: EXIT.usage,
+        stdout: "",
+        stderr: "politburo: --cli-version takes an exact published version, such as 1.2.3.\n",
+      });
+    }
+  });
+
+  it("is a usage error for an argument it does not take, without repeating it", async () => {
+    const ran = await cli(["init", "pasted.secret"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+    expect(ran.stderr).not.toContain("pasted");
+  });
+});
+
+/** Runs a hook's command line through a shell, with a fake `npx` that records its arguments, in an environment of the test's own. */
+function shell(
+  command: string,
+  env: Readonly<Record<string, string>>,
+): Promise<{ readonly exit: number; readonly stdout: string; readonly stderr: string }> {
+  return new Promise((resolve) => {
+    execFile("/bin/sh", ["-c", command], { env }, (error, stdout, stderr) => {
+      resolve({ exit: error === null ? 0 : typeof error.code === "number" ? error.code : -1, stdout, stderr });
+    });
+  });
+}
+
+describe("the hooks' command lines", () => {
+  let bin: string;
+  let record: string;
+
+  beforeEach(() => {
+    bin = join(root, "bin");
+    record = join(root, "npx-ran");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "npx"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${record}'\necho npx started\n`, {
+      mode: 0o755,
+    });
+  });
+
+  const both = (): readonly string[] => [hookCommands(VERSION).sessionStart, hookCommands(VERSION).toolUse];
+
+  it("start nothing, print nothing and end with 0 with no sessions kept, wherever the state folder is", async () => {
+    const elsewhere = join(root, "state");
+    mkdirSync(elsewhere);
+    mkdirSync(join(home, ".politburo"));
+    for (const env of [
+      { PATH: bin, HOME: home },
+      { PATH: bin, HOME: home, POLITBURO_HOME: "" },
+      { PATH: bin, HOME: home, POLITBURO_HOME: elsewhere },
+    ]) {
+      for (const command of both()) {
+        expect(await shell(command, env)).toEqual({ exit: 0, stdout: "", stderr: "" });
+      }
+    }
+    expect(existsSync(record)).toBe(false);
+  });
+
+  it("start the pinned CLI through npx with sessions kept, in the home folder or POLITBURO_HOME", async () => {
+    const elsewhere = join(root, "state");
+    mkdirSync(join(elsewhere, "sessions"), { recursive: true });
+    mkdirSync(join(home, ".politburo", "sessions"), { recursive: true });
+    for (const env of [
+      { PATH: bin, HOME: home },
+      { PATH: bin, HOME: home, POLITBURO_HOME: "" },
+      { PATH: bin, HOME: root, POLITBURO_HOME: elsewhere },
+    ]) {
+      for (const [command, hook] of [
+        [hookCommands(VERSION).sessionStart, "session-start"],
+        [hookCommands(VERSION).toolUse, "tool-use"],
+      ] as const) {
+        rmSync(record, { force: true });
+
+        expect(await shell(command, env)).toEqual({ exit: 0, stdout: "npx started\n", stderr: "" });
+        expect(readFileSync(record, "utf8")).toBe(`-y\n@politburo/cli@${VERSION}\nhook\n${hook}\n`);
+      }
+    }
+  });
+
+  it("with sessions kept and no npx, session-start says it cannot run and tool-use says nothing, both with 0", async () => {
+    mkdirSync(join(home, ".politburo", "sessions"), { recursive: true });
+    const empty = join(root, "empty-bin");
+    mkdirSync(empty);
+    const env = { PATH: empty, HOME: home };
+
+    expect(await shell(hookCommands(VERSION).sessionStart, env)).toEqual({
+      exit: 0,
+      stdout: "politburo: the session kit cannot run: it needs Node, with npx, on the PATH.\n",
+      stderr: "",
+    });
+    expect(await shell(hookCommands(VERSION).toolUse, env)).toEqual({ exit: 0, stdout: "", stderr: "" });
+  });
+});

@@ -24,6 +24,8 @@ export type Io = {
   readonly stderr: (text: string) => void;
   /** The user's home folder, under which the state folder sits unless `POLITBURO_HOME` moves it. */
   readonly home: string;
+  /** The folder the command was started in, from which `init` finds the repository it writes into. */
+  readonly cwd: string;
   /**
    * Waits between attempts of one call, and between `listen`'s receives after
    * a failure; it ends early on an interrupt. A test passes one that does not
