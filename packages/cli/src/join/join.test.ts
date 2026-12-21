@@ -192,6 +192,7 @@ async function cli(
       return Promise.resolve("written");
     },
     home: join(root, "user-home"),
+    cwd: join(root, "user-home"),
     sleep: () => Promise.resolve(),
     now: () => 10_000,
     interrupt: new AbortController().signal,

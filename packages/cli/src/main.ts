@@ -60,6 +60,7 @@ switch (launch.kind) {
         stdoutIsTerminal: process.stdout.isTTY === true,
         stderr: (written) => process.stderr.write(written),
         home: homedir(),
+        cwd: process.cwd(),
         // An interrupt ends a wait early, and the command looks at the interrupt next.
         sleep: (milliseconds) =>
           setTimeout(milliseconds, undefined, { signal: interrupt.signal }).catch((error: unknown) => {

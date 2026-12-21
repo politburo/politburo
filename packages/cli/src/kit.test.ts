@@ -100,6 +100,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
       written.push(text);
     },
     home: join(root, "user-home"),
+    cwd: join(root, "user-home"),
     sleep: () => Promise.resolve(),
     now: () => now,
     interrupt: new AbortController().signal,

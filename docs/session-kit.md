@@ -66,6 +66,14 @@ Report in to the control plane and follow the role charter it returns. Your enro
 
 The session-start hook has already told the agent how to report in; the agent runs `enrol` with the code in that command's environment, then runs the session-start hook again, which prints the charter, the standing instructions and the listener to arm. A code lasts an hour and is used once, so a session started later needs a new one.
 
+## The kit in another repository
+
+A session that joined from a pasted invite runs in a repository with no checkout of Politburo, so the hooks above are not there. `npx -y @politburo/cli@<version> init`, run inside that repository, prints the `.claude/settings.json` that gives it the same two hooks, and `init --write` writes it, for a person to review and commit. Its hooks run the published CLI at that exact version through `npx`, with timeouts of 120 and 30 seconds, room for the first fetch, and `--prefer-offline`, so later runs take it from npm's cache. When `npx` itself fails, as without a network, the hook ends with 0, and session-start says so in one line. Each starts with a shell test that the state folder (`$POLITBURO_HOME`, else `~/.politburo`) holds sessions, so where no session has joined under that home, no Node starts at all. They find the server and workspace where `join` kept them, so nothing need be set in the environment.
+
+The state is kept per home folder, not per session. Every Claude Code session that runs in the repository under a home where a session joined runs the hooks as that joined session: each is told its charter at start and keeps it present. Run only the session that staffs the position in such a repository, or give the others a `POLITBURO_HOME` of their own.
+
+`init` adds the hooks to a settings file already there and keeps everything else in it, but refuses one that already has `SessionStart` or `PostToolUse` hooks. To join the two by hand, run `init` without `--write` in a new folder after `git init` there, which prints the hooks alone, and copy them across. It writes nothing but that one file, never `settings.local.json`, nothing through a link, and nothing at the top of a home folder, where `.claude/settings.json` is a person's own settings.
+
 ## What the kit relies on in Claude Code
 
 From the Claude Code hooks documentation, read 17 Dec 2026:

@@ -8,6 +8,7 @@ import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { run } from "../run/run.ts";
+import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import { HEARTBEAT_INTERVAL, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
 import { listenerCommand, STANDING_INSTRUCTIONS_LINES_MAX, standingInstructions } from "./standing-instructions.ts";
 
@@ -101,6 +102,7 @@ async function cli(
       written.push(text);
     },
     home: join(root, "user-home"),
+    cwd: join(root, "user-home"),
     sleep: () => Promise.resolve(),
     now: () => now,
     interrupt: new AbortController().signal,
@@ -216,6 +218,58 @@ describe("with no server configured", () => {
     ];
 
     for (const each of ran) expect(each).toEqual({ exit: EXIT.ok, stdout: "", stderr: "", calls: 0, started: [] });
+  });
+});
+
+describe("in a session that joined from a paste, with nothing in its environment", () => {
+  const unset = { POLITBURO_URL: undefined, POLITBURO_WORKSPACE: undefined, POLITBURO_TOPOLOGY: undefined } as const;
+
+  it("session-start prints what it prints with the server set, and tool-use starts a heartbeat, from where it joined", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, charter } = await enrol("payments/lead", home);
+    await writeJoined(home, { format: JOINED_FORMAT, server: server.url, workspace: "acme", topology: "build" });
+
+    const start = await sessionStart(home, unset);
+    const tool = await toolUse(home, unset);
+
+    expect(start).toEqual({ exit: EXIT.ok, stdout: enrolledText(charter), stderr: "", calls: 0, started: [] });
+    expect(tool).toEqual({
+      exit: EXIT.ok,
+      stdout: "",
+      stderr: "",
+      calls: 0,
+      started: [["heartbeat", "--position", position]],
+    });
+  });
+
+  it("with where it joined unreadable, both hooks end with 0 and one line saying so", async () => {
+    const home = join(root, "lead");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, "joined.json"), "{ not json");
+
+    for (const ran of [await sessionStart(home, unset), await toolUse(home, unset)]) {
+      expect([ran.exit, ran.stderr, ran.calls, ran.started]).toEqual([EXIT.ok, "", 0, []]);
+      expect(ran.stdout).toBe(
+        `politburo: Where this session joined, kept in ${join(home, "joined.json")}, cannot be read: run join again with the invite it joined with, or ask an owner of the topology for a new one.\n`,
+      );
+    }
+  });
+
+  it("reads the environment's server over where it joined", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { charter } = await enrol("payments/lead", home);
+    writeFileSync(join(home, "joined.json"), "{ not json");
+
+    // With the server and workspace both set, the file is not needed, so its fault is no matter.
+    expect(await sessionStart(home)).toEqual({
+      exit: EXIT.ok,
+      stdout: enrolledText(charter),
+      stderr: "",
+      calls: 0,
+      started: [],
+    });
   });
 });
 

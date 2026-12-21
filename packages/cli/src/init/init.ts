@@ -1,0 +1,324 @@
+import { randomUUID } from "node:crypto";
+import { link, lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
+import { dirname, join, parse } from "node:path";
+import { parseOptions } from "../arguments/arguments.ts";
+import { ENV } from "../configuration/configuration.ts";
+import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import { failUsage } from "../failure/failure.ts";
+import { shellWord } from "../hook/shell-word.ts";
+import { type Io, utf8Text } from "../io/io.ts";
+import { exactVersion, SOURCE_VERSION } from "../person/issue-code.ts";
+import { isAbsent } from "../state/state.ts";
+import { visibleJson, visibleLine } from "../visible/visible.ts";
+
+// `politburo init`: the session kit's hooks for a repository's Claude Code
+// settings, so a session there that joined from a paste is told again who it
+// is after every start, resume and compaction, and keeps present after every
+// tool call. It prints the settings file it would write, and writes
+// `.claude/settings.json` at the repository's top only with `--write`, for a
+// person to review and commit. It never merges into hooks already there: a
+// file with hooks for either event is refused, and the person joins the two
+// by hand from what it prints. It writes nothing else: not a person's own
+// settings in their home folder, not the local settings file beside it, and
+// nothing through a link that could lead outside the repository.
+
+const OPTIONS = { write: { type: "boolean" }, "cli-version": { type: "string" } } as const;
+
+/** The seconds Claude Code gives the session-start hook, room for `npx` to fetch the CLI the first time. */
+export const SESSION_START_TIMEOUT = 120;
+
+/** The seconds Claude Code gives the tool-use hook, which starts a heartbeat and returns at once once the CLI is fetched. */
+export const TOOL_USE_TIMEOUT = 30;
+
+/** The folder, under the repository's top, that Claude Code reads a project's settings from. */
+const SETTINGS_FOLDER = ".claude";
+
+/** The settings file shared through the repository, the one `init` writes. */
+const SETTINGS_FILE = "settings.json";
+
+/**
+ * The shell test every hook starts with: the state folder holds sessions, or
+ * the hook ends with 0 before anything starts. A session that joined from a
+ * paste has no `POLITBURO_URL` set, so the test is on the folder, which is
+ * `POLITBURO_HOME` when set and not empty, else `.politburo` in the home
+ * folder, as the CLI reads it.
+ */
+const KEPT_TEST = `[ -d "$\{${ENV.home}:-$HOME/.politburo}/sessions" ] || exit 0`;
+
+/**
+ * The command lines of the two hooks, which run the published CLI at `version`
+ * through `npx`. The version is exact, so `--prefer-offline` takes it from npm's
+ * cache once fetched, with no call to the registry after every tool. The CLI's
+ * own endings, 0 and 2, are passed on; any other is npx or npm failing (no
+ * network, say), and the hook ends with 0, as the kit's hooks do, so npm's
+ * exit is never read as a stop. Session-start says so in one line.
+ */
+export function hookCommands(version: string): { readonly sessionStart: string; readonly toolUse: string } {
+  const cli = `npx --prefer-offline -y ${shellWord(`@politburo/cli@${version}`)}`;
+  const passOn = 'case "$s" in 0|2) exit "$s";; esac';
+  return {
+    sessionStart: [
+      KEPT_TEST,
+      `command -v npx >/dev/null 2>&1 || { echo "politburo: the session kit cannot run: it needs Node, with npx, on the PATH."; exit 0; }`,
+      `${cli} hook session-start`,
+      "s=$?",
+      passOn,
+      'echo "politburo: the session kit could not start the CLI through npx (exit $s)."',
+      "exit 0",
+    ].join("; "),
+    toolUse: [
+      KEPT_TEST,
+      "command -v npx >/dev/null 2>&1 || exit 0",
+      `${cli} hook tool-use`,
+      "s=$?",
+      passOn,
+      "exit 0",
+    ].join("; "),
+  };
+}
+
+/** One hook as Claude Code's settings spell it: a command line run through a shell, with its timeout in seconds. */
+export type HookEntry = { readonly type: "command"; readonly command: string; readonly timeout: number };
+
+/** The two events' hooks `init` writes. */
+export type KitHooks = {
+  readonly SessionStart: readonly [{ readonly hooks: readonly [HookEntry] }];
+  readonly PostToolUse: readonly [{ readonly matcher: "*"; readonly hooks: readonly [HookEntry] }];
+};
+
+/** The hooks `init` writes, as Claude Code's settings spell them. */
+export function kitHooks(version: string): KitHooks {
+  const commands = hookCommands(version);
+  return {
+    SessionStart: [{ hooks: [{ type: "command", command: commands.sessionStart, timeout: SESSION_START_TIMEOUT }] }],
+    PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: commands.toolUse, timeout: TOOL_USE_TIMEOUT }] }],
+  };
+}
+
+export async function init(io: Io, args: readonly string[], version: string): Promise<ExitCode> {
+  const options = parseOptions(args, OPTIONS);
+  if (!options.ok) return failUsage(io, { json: false, message: options.error.message });
+  const named = options.value["cli-version"] ?? version;
+  if (named === SOURCE_VERSION) {
+    return failUsage(io, {
+      json: false,
+      message:
+        "This CLI runs from source, with no published version: give the version the hooks are to run with --cli-version <version>.",
+    });
+  }
+  // The version given is not repeated: it may be a secret pasted in the wrong place.
+  if (!exactVersion(named)) {
+    return failUsage(io, { json: false, message: "--cli-version takes an exact published version, such as 1.2.3." });
+  }
+
+  const top = await repositoryTop(io.cwd);
+  if (top === undefined) {
+    return failUsage(io, {
+      json: false,
+      message: "No repository here: run init inside the repository whose sessions are to run the hooks.",
+    });
+  }
+  // A repository at the top of the home folder would have init write the person's own settings.
+  // Compared as real paths: a home reached through a link, or named with a trailing separator, is still the home.
+  if ((await realOrAsGiven(top)) === (await realOrAsGiven(io.home))) {
+    return failUsage(io, {
+      json: false,
+      message: `The repository here is the home folder, whose ${SETTINGS_FOLDER}/${SETTINGS_FILE} holds the person's own settings for every project: init writes only a project's. Run it in a repository of its own.`,
+    });
+  }
+  const folder = join(top, SETTINGS_FOLDER);
+  const file = join(folder, SETTINGS_FILE);
+  const where = visibleLine(file);
+
+  const existing = await readExisting({ folder, file });
+  if (existing.kind === "refused") return failUsage(io, { json: false, message: existing.message });
+  const hooks = kitHooks(named);
+  // Every other setting is kept as it was, in its order, with the hooks after it.
+  const settings =
+    existing.kind === "absent" ? { hooks } : { ...existing.settings, hooks: { ...existing.hooks, ...hooks } };
+  // Escaped as visibleJson does, so text a settings file already held cannot drive the terminal that reads the preview; it parses to the same settings.
+  const text = `${visibleJson(settings, 2)}\n`;
+
+  if (options.value.write !== true) {
+    io.stdout(text);
+    io.stderr(`politburo: this is what init --write would write to ${where}. Nothing was written.\n`);
+    return EXIT.ok;
+  }
+  const written = await writeSettings({
+    folder,
+    file,
+    text,
+    replacing: existing.kind === "found" ? { mode: existing.mode, bytes: existing.bytes } : undefined,
+  });
+  if (written === "changed") {
+    return failUsage(io, {
+      json: false,
+      message: `${where} changed while init ran. Nothing was written: run init --write again.`,
+    });
+  }
+  if (written !== "written") {
+    return failUsage(io, {
+      json: false,
+      message: `${where} could not be written (${written}). Nothing was changed: put it right and run init --write again.`,
+    });
+  }
+  io.stdout(
+    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}. Review it, and commit it so every session in the repository runs them.\n`,
+  );
+  return EXIT.ok;
+}
+
+/** The path with every link resolved, or as given when it cannot be resolved, such as a home folder that does not exist. */
+async function realOrAsGiven(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if (isAbsent(error)) return path;
+    throw error;
+  }
+}
+
+/** The top of the repository the folder is in: the nearest folder, from it upwards, that holds `.git`. */
+async function repositoryTop(start: string): Promise<string | undefined> {
+  let folder = start;
+  for (;;) {
+    try {
+      // A folder in a checkout, or a file in a worktree or a submodule: either marks the top.
+      await lstat(join(folder, ".git"));
+      return folder;
+    } catch (error) {
+      if (!isAbsent(error)) throw error;
+    }
+    if (folder === parse(folder).root) return undefined;
+    folder = dirname(folder);
+  }
+}
+
+type Existing =
+  | { readonly kind: "absent" }
+  | {
+      readonly kind: "found";
+      readonly settings: Readonly<Record<string, unknown>>;
+      readonly hooks: Readonly<Record<string, unknown>>;
+      readonly mode: number;
+      readonly bytes: Uint8Array;
+    }
+  | { readonly kind: "refused"; readonly message: string };
+
+/** The settings already there, if any, and whether `init` may add the hooks to them. */
+async function readExisting(given: { readonly folder: string; readonly file: string }): Promise<Existing> {
+  const { folder, file } = given;
+  const where = visibleLine(file);
+  // A link could lead anywhere, the person's own settings included: init writes only through plain folders and files.
+  const folderKind = await kindOf(folder);
+  if (folderKind === "absent") return { kind: "absent" };
+  if (folderKind !== "folder") {
+    return {
+      kind: "refused",
+      message: `${visibleLine(folder)} is not a plain folder (it is ${folderKind}): init writes only into a folder of the repository's own.`,
+    };
+  }
+  const fileKind = await kindOf(file);
+  if (fileKind === "absent") return { kind: "absent" };
+  if (fileKind !== "file") {
+    return {
+      kind: "refused",
+      message: `${where} is not a plain file (it is ${fileKind}): init writes only a file of the repository's own.`,
+    };
+  }
+  const bytes = new Uint8Array(await readFile(file));
+  const mode = (await lstat(file)).mode & 0o777;
+  const text = utf8Text(bytes);
+  let value: unknown;
+  try {
+    value = text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    value = undefined;
+  }
+  if (!isObject(value)) {
+    return {
+      kind: "refused",
+      message: `${where} does not read as a JSON object of settings: put it right, or add the hooks init prints to it by hand.`,
+    };
+  }
+  const hooks = Object.hasOwn(value, "hooks") ? value.hooks : {};
+  if (!isObject(hooks)) {
+    return { kind: "refused", message: `${where} has hooks that are not an object: put them right first.` };
+  }
+  const taken = ["SessionStart", "PostToolUse"].filter((event) => Object.hasOwn(hooks, event));
+  if (taken.length > 0) {
+    return {
+      kind: "refused",
+      message: `${where} already has hooks for ${taken.join(" and ")}, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.`,
+    };
+  }
+  return { kind: "found", settings: value, hooks, mode, bytes };
+}
+
+function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** What is at a path, without following a link. */
+async function kindOf(path: string): Promise<"absent" | "folder" | "file" | "a link" | "something else"> {
+  try {
+    const found = await lstat(path);
+    if (found.isSymbolicLink()) return "a link";
+    if (found.isDirectory()) return "folder";
+    if (found.isFile()) return "file";
+    return "something else";
+  } catch (error) {
+    if (isAbsent(error)) return "absent";
+    throw error;
+  }
+}
+
+/**
+ * Writes the settings whole into a temporary file beside them, then moves it
+ * into place, so neither a reader nor a failed write ever leaves half a file:
+ * a new file by a hard link, which fails where a file was created in the
+ * meantime rather than write over it, and a file read before by a rename,
+ * with that file's own mode, so settings kept private stay so. A file that no
+ * longer holds what was read is left as it is ("changed"): read again just
+ * before the rename, which narrows the window and is no lock.
+ * The error's code is returned, never its message, which holds the path.
+ */
+async function writeSettings(given: {
+  readonly folder: string;
+  readonly file: string;
+  readonly text: string;
+  readonly replacing: { readonly mode: number; readonly bytes: Uint8Array } | undefined;
+}): Promise<"written" | "changed" | string> {
+  const { folder, file, text, replacing } = given;
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await mkdir(folder, { recursive: true });
+    try {
+      // Created no wider than the file it replaces, and set to its mode before anything is written.
+      const handle = await open(temporary, "wx", replacing === undefined ? 0o644 : 0o600);
+      try {
+        if (replacing !== undefined) await handle.chmod(replacing.mode);
+        await handle.writeFile(text);
+      } finally {
+        await handle.close();
+      }
+      if (replacing === undefined) {
+        await link(temporary, file);
+      } else {
+        const now = new Uint8Array(await readFile(file));
+        if (!sameBytes(now, replacing.bytes)) return "changed";
+        await rename(temporary, file);
+      }
+    } finally {
+      // Gone after a rename; the link's second name, or a failed write's leftover, otherwise.
+      await rm(temporary, { force: true });
+    }
+    return "written";
+  } catch (error) {
+    return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
+  }
+}
+
+function sameBytes(one: Uint8Array, other: Uint8Array): boolean {
+  return one.length === other.length && one.every((byte, index) => byte === other[index]);
+}

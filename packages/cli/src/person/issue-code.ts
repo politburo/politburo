@@ -58,7 +58,7 @@ const EXACT_VERSION =
 const VERSION_MAX_LENGTH = 256;
 
 /** Whether npm would read the text as one exact version: within its length, and each number a safe integer, as `semver` requires. */
-function exactVersion(text: string): boolean {
+export function exactVersion(text: string): boolean {
   if (text.length > VERSION_MAX_LENGTH) return false;
   const matched = EXACT_VERSION.exec(text);
   if (matched === null) return false;
