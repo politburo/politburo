@@ -691,10 +691,12 @@ describe("role invites", () => {
     const first = reportedInAnswer.parse(resultOf(await reportIn(text, "join-a")));
     const second = reportedInAnswer.parse(resultOf(await reportIn(text, "join-b")));
 
-    expect([first, second].map(({ position, key, role, generation }) => ({ position, key, role, generation }))).toEqual([
-      { position: WORKER_1, key: "payments/worker-1", role: "worker", generation: 1 },
-      { position: WORKER_2, key: "payments/worker-2", role: "worker", generation: 1 },
-    ]);
+    expect([first, second].map(({ position, key, role, generation }) => ({ position, key, role, generation }))).toEqual(
+      [
+        { position: WORKER_1, key: "payments/worker-1", role: "worker", generation: 1 },
+        { position: WORKER_2, key: "payments/worker-2", role: "worker", generation: 1 },
+      ],
+    );
     expect(first.charters.map(({ version, team, role }) => ({ version, team, role }))).toEqual([
       { version: 1, team: "payments", role: "worker" },
     ]);
