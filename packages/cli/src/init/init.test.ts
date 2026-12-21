@@ -123,8 +123,10 @@ describe("init", () => {
       ],
     });
     expect([SESSION_START_TIMEOUT, TOOL_USE_TIMEOUT]).toEqual([120, 30]);
-    expect(hookCommands(VERSION).sessionStart).toContain("exec npx -y @politburo/cli@1.4.2 hook session-start");
-    expect(hookCommands(VERSION).toolUse).toContain("exec npx -y @politburo/cli@1.4.2 hook tool-use");
+    expect(hookCommands(VERSION).sessionStart).toContain(
+      "npx --prefer-offline -y @politburo/cli@1.4.2 hook session-start",
+    );
+    expect(hookCommands(VERSION).toolUse).toContain("npx --prefer-offline -y @politburo/cli@1.4.2 hook tool-use");
   });
 
   it("adds the hooks to settings already there, keeping every other setting and other events' hooks", async () => {
@@ -350,10 +352,15 @@ describe("the hooks' command lines", () => {
     bin = join(root, "bin");
     record = join(root, "npx-ran");
     mkdirSync(bin);
-    writeFileSync(join(bin, "npx"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${record}'\necho npx started\n`, {
+    fakeNpx(0);
+  });
+
+  /** Puts a fake `npx` on the test's PATH that records its arguments, prints a line and ends with `exit`. */
+  const fakeNpx = (exit: number): void => {
+    writeFileSync(join(bin, "npx"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${record}'\necho npx started\nexit ${exit}\n`, {
       mode: 0o755,
     });
-  });
+  };
 
   const both = (): readonly string[] => [hookCommands(VERSION).sessionStart, hookCommands(VERSION).toolUse];
 
@@ -389,7 +396,7 @@ describe("the hooks' command lines", () => {
         rmSync(record, { force: true });
 
         expect(await shell(command, env)).toEqual({ exit: 0, stdout: "npx started\n", stderr: "" });
-        expect(readFileSync(record, "utf8")).toBe(`-y\n@politburo/cli@${VERSION}\nhook\n${hook}\n`);
+        expect(readFileSync(record, "utf8")).toBe(`--prefer-offline\n-y\n@politburo/cli@${VERSION}\nhook\n${hook}\n`);
       }
     }
   });
@@ -406,5 +413,25 @@ describe("the hooks' command lines", () => {
       stderr: "",
     });
     expect(await shell(hookCommands(VERSION).toolUse, env)).toEqual({ exit: 0, stdout: "", stderr: "" });
+  });
+
+  it("pass on the CLI's 0 and 2, and end any other ending of npx with 0, session-start saying so", async () => {
+    mkdirSync(join(home, ".politburo", "sessions"), { recursive: true });
+    const env = { PATH: bin, HOME: home };
+    for (const exit of [0, 2]) {
+      fakeNpx(exit);
+      for (const command of both()) {
+        expect(await shell(command, env)).toEqual({ exit, stdout: "npx started\n", stderr: "" });
+      }
+    }
+    for (const exit of [1, 3, 127]) {
+      fakeNpx(exit);
+      expect(await shell(hookCommands(VERSION).sessionStart, env)).toEqual({
+        exit: 0,
+        stdout: `npx started\npolitburo: the session kit could not start the CLI through npx (exit ${exit}).\n`,
+        stderr: "",
+      });
+      expect(await shell(hookCommands(VERSION).toolUse, env)).toEqual({ exit: 0, stdout: "npx started\n", stderr: "" });
+    }
   });
 });

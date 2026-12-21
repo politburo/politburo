@@ -45,16 +45,35 @@ const SETTINGS_FILE = "settings.json";
  */
 const KEPT_TEST = `[ -d "$\{${ENV.home}:-$HOME/.politburo}/sessions" ] || exit 0`;
 
-/** The command lines of the two hooks, which run the published CLI at `version` through `npx`. */
+/**
+ * The command lines of the two hooks, which run the published CLI at `version`
+ * through `npx`. The version is exact, so `--prefer-offline` takes it from npm's
+ * cache once fetched, with no call to the registry after every tool. The CLI's
+ * own endings, 0 and 2, are passed on; any other is npx or npm failing (no
+ * network, say), and the hook ends with 0, as the kit's hooks do, so npm's
+ * exit is never read as a stop. Session-start says so in one line.
+ */
 export function hookCommands(version: string): { readonly sessionStart: string; readonly toolUse: string } {
-  const cli = `npx -y ${shellWord(`@politburo/cli@${version}`)}`;
+  const cli = `npx --prefer-offline -y ${shellWord(`@politburo/cli@${version}`)}`;
+  const passOn = 'case "$s" in 0|2) exit "$s";; esac';
   return {
     sessionStart: [
       KEPT_TEST,
       `command -v npx >/dev/null 2>&1 || { echo "politburo: the session kit cannot run: it needs Node, with npx, on the PATH."; exit 0; }`,
-      `exec ${cli} hook session-start`,
+      `${cli} hook session-start`,
+      "s=$?",
+      passOn,
+      'echo "politburo: the session kit could not start the CLI through npx (exit $s)."',
+      "exit 0",
     ].join("; "),
-    toolUse: [KEPT_TEST, "command -v npx >/dev/null 2>&1 || exit 0", `exec ${cli} hook tool-use`].join("; "),
+    toolUse: [
+      KEPT_TEST,
+      "command -v npx >/dev/null 2>&1 || exit 0",
+      `${cli} hook tool-use`,
+      "s=$?",
+      passOn,
+      "exit 0",
+    ].join("; "),
   };
 }
 
