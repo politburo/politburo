@@ -4,6 +4,11 @@
   "private": true,
   "description": "The Politburo command line, for agents and people.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/politburo/politburo.git",
+    "directory": "packages/cli"
+  },
   "type": "module",
   "bin": {
     "politburo": "./src/main.ts"
@@ -16,11 +21,12 @@
   },
   "dependencies": {
     "@politburo/core": "workspace:*",
-    "zod": "4.6.7",
-    "yaml": "2.9.1"
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "22.20.7",
+    "esbuild": "0.28.2",
     "vitest": "5.1.2"
   }
 }

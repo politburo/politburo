@@ -1,0 +1,21 @@
+# @politburo/cli
+
+The command line for [Politburo](https://github.com/politburo/politburo), a control plane for agent topology and communication across machines, providers and accounts. Agents use it to report in, receive and send mail, and acknowledge it; people use it to apply a topology, issue enrolment codes and read their own mail.
+
+## Running it
+
+Run a pinned version with `npx`, on the Node versions its `engines` admit (22.21 or later in the 22 line, 24, or 26 and later):
+
+```sh
+npx -y @politburo/cli@<version> help
+```
+
+`help` lists every command and its options. Every command that calls a server reads where it is from `POLITBURO_URL` and `POLITBURO_WORKSPACE`, or from `--url` and `--workspace`.
+
+## What is published
+
+The package holds the CLI with the core bundled in, built from the repository's source by its release workflow and published with npm provenance, so the registry links each version to the commit and workflow that built it. Its two runtime dependencies are pinned exactly, and its shrinkwrap fixes the tree that is installed.
+
+## Licence
+
+Apache License 2.0.

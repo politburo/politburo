@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pinnedEnola } from "./enola.ts";
-import { checkActionPins, checkDependencyPins, checkReleaseAge, type PinProblem } from "./pins.ts";
+import { checkActionPins, checkDependencyPins, checkReleaseAge, checkShrinkwrap, type PinProblem } from "./pins.ts";
 
 const root = join(import.meta.dirname, "..", "..");
 type Outcome = { readonly step: string; readonly passed: boolean };
@@ -56,6 +56,7 @@ function manifests(): readonly string[] {
 guarded("dependency pins", () => report("dependency pins", checkDependencyPins(root, manifests())));
 guarded("minimum release age", () => report("minimum release age", checkReleaseAge(root)));
 guarded("CI action pins", () => report("CI action pins", checkActionPins(root)));
+guarded("CLI shrinkwrap", () => report("CLI shrinkwrap", checkShrinkwrap(root)));
 
 guarded("enola pin", () => {
   const enola = pinnedEnola(root);
