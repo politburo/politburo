@@ -7,7 +7,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { CHARTER_FORMAT, writeCharters } from "../state/kept-charter.ts";
-import { forgetReportIn, reportInCommandId } from "../state/kept-report-in.ts";
+import { forgetReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
 import {
   errorCode,
   readState,
@@ -70,6 +70,8 @@ export type Redeemed =
       readonly state: SessionState;
       readonly home: string;
       readonly file: string;
+      /** Whether this home had reported in with this credential before, so the answer is that report-in's session again. */
+      readonly earlier: boolean;
     }
   | { readonly kind: "ended"; readonly exit: ExitCode };
 
@@ -99,9 +101,9 @@ export async function redeem(
   const { server, code, json, topology: expected, again = "enrol" } = given;
   const home = stateHome({ env: io.env, home: io.home });
   const sameAgain = `run ${again} again with the same ${again === "enrol" ? "code" : "invite"}`;
-  let commandId: string;
+  let command: ReportInCommand;
   try {
-    commandId = await reportInCommandId(home, { server, code, made: io.newCommandId() });
+    command = await reportInCommandId(home, { server, code, made: io.newCommandId() });
   } catch (error) {
     const reason = errorCode(error);
     io.stderr(
@@ -115,7 +117,7 @@ export async function redeem(
     {
       server,
       operation: "report_in",
-      body: { commandId, code: code.reveal() },
+      body: { commandId: command.commandId, code: code.reveal() },
       credential: { kind: "none" },
       answer: sessionAnswer,
     },
@@ -211,7 +213,7 @@ export async function redeem(
     );
     return ended(EXIT.fault);
   }
-  return { kind: "enrolled", answer, state: state.value, home, file };
+  return { kind: "enrolled", answer, state: state.value, home, file, earlier: command.earlier };
 }
 
 /** The whole answer, for a script, with neither token in it. */

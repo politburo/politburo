@@ -47,18 +47,24 @@ export function reportInFile(home: string): string {
   return join(home, "report-in.json");
 }
 
+/** A report-in's command id, and whether this home had kept it from an earlier report-in with the same credential. */
+export type ReportInCommand = { readonly commandId: string; readonly earlier: boolean };
+
 /**
  * The command id of a report-in from this home with this credential: the one kept, or `made` kept in its place. Throws when the file
  * cannot be read or written, since a report-in sent under an id that is not
  * kept would take a second session on a re-run.
  */
-export async function reportInCommandId(home: string, given: ReportInFor & { readonly made: string }): Promise<string> {
+export async function reportInCommandId(
+  home: string,
+  given: ReportInFor & { readonly made: string },
+): Promise<ReportInCommand> {
   const kept = await readKept(home);
   const key = keyOf(given);
   const found = kept.find((entry) => sameKey(entry, key));
-  if (found !== undefined) return found.commandId;
+  if (found !== undefined) return { commandId: found.commandId, earlier: true };
   await writeKept(home, [...kept, { ...key, commandId: given.made }]);
-  return given.made;
+  return { commandId: given.made, earlier: false };
 }
 
 /** Forgets the report-in with this credential, which the server refused: the next is a new command. */

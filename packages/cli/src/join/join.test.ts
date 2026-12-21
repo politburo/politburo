@@ -710,6 +710,13 @@ describe("join with a role invite", () => {
     expect([again.exit, again.stderr, keyIn(again.stdout)]).toEqual([EXIT.ok, "", took]);
     const [, againCall] = server.seen;
     expect(JSON.parse(againCall?.body ?? "")).toEqual(body);
+    // The first join was new; the second says it gave the same session back, and how a second session takes its own.
+    expect(ran.stdout).not.toContain("joined with this invite before");
+    expect(again.stdout.split("\n").slice(0, 2)).toEqual([
+      "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
+      "That is what running join again is for. But if another session joined by this invite from this home, both are now one session: a session that is to take a position of its own sets POLITBURO_HOME to a new folder and joins from there.",
+    ]);
+    expect(again.stdout.split("\n").slice(3).join("\n")).toBe(ran.stdout);
   });
 
   it("keeps a command id for each invite joined from one home, so a second invite does not take the first's", async () => {
@@ -734,6 +741,8 @@ describe("join with a role invite", () => {
     const other = await cli(["join", role]);
     expect(other.exit).toBe(EXIT.ok);
     expect(keyIn(other.stdout)).not.toBe(keyIn(again.stdout));
+    // Another invite's join from the same home is not a join again.
+    expect(other.stdout).not.toContain("joined with this invite before");
   });
 
   it("gives two joins at once two positions of the role", async () => {
