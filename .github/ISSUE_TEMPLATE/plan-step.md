@@ -13,9 +13,9 @@ labels: []
 
 ## Done when
 
-<!-- Each condition is one a test or a recorded run can show. The first stays: a step closes with the design and the plan brought up to date in the same pull request. -->
+<!-- Each condition is one a test or a recorded run can show. The first stays: a step closes with the design, the plan and, when it changes what a reader can use, the README's Status brought up to date in the same pull request. -->
 
-- [ ] The design and the plan are up to date with this step, in the same pull request: every decision it takes is a dated row in the design's Decisions table, the design sections it touches say what the code now does, and the plan's package table, graph and open questions show what it finished, changed or answered
+- [ ] The design and the plan are up to date with this step, in the same pull request: every decision it takes is a dated row in the design's Decisions table, the design sections it touches say what the code now does, and the plan's package table, graph and open questions show what it finished, changed or answered; and when the step changes what a reader can use, the README's Status section says what works today, what is in progress and what comes next, each linked to its plan package or issue
 - [ ] 
 
 ## Out of scope
