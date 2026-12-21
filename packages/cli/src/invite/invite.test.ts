@@ -1,18 +1,23 @@
 import { Secret, topologyName } from "@politburo/core";
 import { describe, expect, it } from "vitest";
 import { workspaceId } from "../configuration/configuration.ts";
-import { INVITE_VERSION, type Invite, inviteText, parseInvite } from "./invite.ts";
+import { INVITE_VERSION, type Invite, type InviteKind, inviteText, parseInvite } from "./invite.ts";
 
 // The invite's text and its reading: one text for each invite, and every
 // refusal a usage error that holds no part of what it was given.
 
 const CODE = "code-1.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-function invite(server = "https://politburo.example.org", workspace = "acme", topology = "build"): Invite {
+function invite(
+  server = "https://politburo.example.org",
+  workspace = "acme",
+  topology = "build",
+  kind: InviteKind = "enrolment_code",
+): Invite {
   const id = workspaceId(workspace);
   const name = topologyName(topology);
   if (!id.ok || !name.ok) throw new Error("A test's names are valid");
-  return { server: { base: server, workspace: id.value }, topology: name.value, code: new Secret(CODE) };
+  return { server: { base: server, workspace: id.value }, topology: name.value, kind, code: new Secret(CODE) };
 }
 
 const encoded = (value: unknown): string => Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
@@ -39,6 +44,26 @@ describe("the invite", () => {
     const read = parseInvite(new Secret(text));
     expect(read.ok && { ...read.value, code: read.value.code.reveal() }).toEqual({ ...invite(), code: CODE });
     expect(read.ok && read.value.code).toBeInstanceOf(Secret);
+  });
+
+  it("names a role invite's kind in its payload, and an enrolment code's not at all, and reads each back", () => {
+    const role = invite("https://politburo.example.org", "acme", "build", "role_invite");
+    const text = inviteText(role).reveal();
+
+    expect(text).toBe(
+      `pb1.${encoded({ server: "https://politburo.example.org", workspace: "acme", topology: "build", credential: "role_invite" })}.${CODE}`,
+    );
+    const read = parseInvite(new Secret(text));
+    expect(read.ok && read.value.kind).toBe("role_invite");
+    const code = parseInvite(inviteText(invite()));
+    expect(code.ok && code.value.kind).toBe("enrolment_code");
+  });
+
+  it("is refused for a kind it does not know, or a kind named for an enrolment code", () => {
+    const named = { server: "https://politburo.example.org", workspace: "acme", topology: "build" };
+    for (const credential of ["enrolment_code", "role", null, 1]) {
+      expect(refused(`pb1.${encoded({ ...named, credential })}.${CODE}`)).toContain("That is not an invite");
+    }
   });
 
   it("reads with the whitespace a paste brings around it, and a server behind a path", () => {

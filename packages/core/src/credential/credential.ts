@@ -20,7 +20,7 @@ export const CREDENTIAL_KEY_MIN_BYTES = 32;
  * credential of one kind is never accepted as another. Each kind reads its
  * subject in its own way, so the kind is not in the text.
  */
-export type CredentialKind = "enrolment_code" | "session_token" | "mailbox_token";
+export type CredentialKind = "enrolment_code" | "role_invite" | "session_token" | "mailbox_token";
 
 /** One error for every way a presented credential can be wrong, so a caller learns nothing about which. */
 export type CredentialInvalid = { readonly code: "credential_invalid" };

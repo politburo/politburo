@@ -138,12 +138,16 @@ export {
   heartbeatRequest,
   type IssuedEnrolmentCodeAnswer,
   type IssuedMailboxTokenAnswer,
+  type IssuedRoleInviteAnswer,
   type IssueEnrolmentCodeRequest,
   type IssueMailboxTokenRequest,
+  type IssueRoleInviteRequest,
   issuedEnrolmentCodeAnswer,
   issuedMailboxTokenAnswer,
+  issuedRoleInviteAnswer,
   issueEnrolmentCodeRequest,
   issueMailboxTokenRequest,
+  issueRoleInviteRequest,
   type ListedPositionAnswer,
   type ListedPositionsAnswer,
   type ListPositionsRequest,
@@ -337,6 +341,12 @@ export {
   type UnbindRole,
 } from "./role-bindings/role-bindings.ts";
 export { bindRole, unbindRole } from "./role-bindings/role-bindings-handlers.ts";
+export type { RedeemRoleInviteError, RoleInviteIssueError } from "./role-invite/role-invite.ts";
+export {
+  type IssuedRoleInvite,
+  issueRoleInvite,
+  type RoleInviteHost,
+} from "./role-invite/role-invite-handlers.ts";
 export type { RoleInviteId } from "./role-invite-id/role-invite-id.ts";
 export {
   type Runner,

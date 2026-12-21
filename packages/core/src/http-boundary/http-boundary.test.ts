@@ -11,6 +11,7 @@ import {
   appliedTopologyAnswer,
   ENROLMENT_CODE_TEXT_MAX,
   issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
   reportedInAnswer,
 } from "../http-operations/http-operations.ts";
 import { REQUEST_BODY_MAX_BYTES, REQUEST_DEPTH_MAX } from "../http-route/http-route.ts";
@@ -549,6 +550,15 @@ describe("refusals", () => {
       | "enrolment_code_invalid"
       | "enrolment_code_used"
       | "enrolment_code_expired"
+      | "role_invite_not_owner"
+      | "role_unknown"
+      | "role_invite_uses_out_of_range"
+      | "role_invite_lifetime_out_of_range"
+      | "role_invite_invalid"
+      | "role_invite_used"
+      | "role_invite_expired"
+      | "role_invite_outdated"
+      | "role_invite_no_position"
       | "role_binding_not_owner"
       | "role_binding_person_invalid"
       | "role_binding_already_bound"
@@ -636,5 +646,150 @@ describe("command ids", () => {
     await apply();
 
     expect(await world.outcomeIds()).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)]);
+  });
+});
+
+describe("role invites", () => {
+  // The apply gives ids in key order: payments/lead, then payments/worker-1 and -2.
+  const TEAM = {
+    topology: "build",
+    teams: { payments: { lead: { role: "lead" }, worker: { role: "worker", count: 2 } } },
+  };
+  const [WORKER_1, WORKER_2] = ["id-2", "id-3"];
+
+  function inviteTo(options: { readonly person?: string } = ADA, body: object = {}) {
+    return world.post(
+      "issue_role_invite",
+      { commandId: "invite", topology: "build", team: "payments", role: "worker", uses: 2, ...body },
+      { ...options, now: 20_000 },
+    );
+  }
+
+  async function inviteText(body: object = {}): Promise<string> {
+    return issuedRoleInviteAnswer.parse(resultOf(await inviteTo(ADA, body))).code;
+  }
+
+  beforeEach(async () => {
+    resultOf(await apply(ADA, { document: TEAM }));
+  });
+
+  it("issues an invite to a role in a team, its text in the answer", async () => {
+    expect(issuedRoleInviteAnswer.parse(resultOf(await inviteTo()))).toEqual({
+      id: "id-4",
+      topology: "build",
+      team: "payments",
+      role: "worker",
+      uses: 2,
+      expiresAt: 20_000 + 3_600_000,
+      code: expect.stringMatching(/^id-4\.[0-9a-f]{64}$/),
+    });
+  });
+
+  it("gives two sessions that report in with one invite two positions, each with its charter", async () => {
+    const text = await inviteText();
+
+    const first = reportedInAnswer.parse(resultOf(await reportIn(text, "join-a")));
+    const second = reportedInAnswer.parse(resultOf(await reportIn(text, "join-b")));
+
+    expect([first, second].map(({ position, key, role, generation }) => ({ position, key, role, generation }))).toEqual([
+      { position: WORKER_1, key: "payments/worker-1", role: "worker", generation: 1 },
+      { position: WORKER_2, key: "payments/worker-2", role: "worker", generation: 1 },
+    ]);
+    expect(first.charters.map(({ version, team, role }) => ({ version, team, role }))).toEqual([
+      { version: 1, team: "payments", role: "worker" },
+    ]);
+  });
+
+  it("gives a retry under the same command id the position and token it gave first, and redeems nothing again", async () => {
+    const text = await inviteText();
+    const first = reportedInAnswer.parse(resultOf(await reportIn(text, "join-a")));
+    const length = (await world.log()).length;
+
+    const retry = reportedInAnswer.parse(resultOf(await reportIn(text, "join-a", 40_000)));
+
+    expect([retry.position, retry.generation, retry.token]).toEqual([first.position, first.generation, first.token]);
+    expect(await world.log()).toHaveLength(length);
+  });
+
+  it("refuses a session once the invite's uses are taken", async () => {
+    const text = await inviteText({ uses: 1 });
+    resultOf(await reportIn(text, "join-a"));
+
+    expect(refusal(await reportIn(text, "join-b"))).toEqual({ status: 409, error: { code: "role_invite_used" } });
+  });
+
+  it("refuses a session when none of the invite's positions is free", async () => {
+    const text = await inviteText();
+    // The second worker is held by a session that reported in with a code of its own.
+    const code = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await world.post(
+          "issue_enrolment_code",
+          { commandId: "code", topology: "build", position: WORKER_2 },
+          { ...ADA, now: 20_000 },
+        ),
+      ),
+    ).code;
+    resultOf(await reportIn(code, "enrol"));
+    resultOf(await reportIn(text, "join-a"));
+
+    expect(refusal(await reportIn(text, "join-b"))).toEqual({
+      status: 409,
+      error: { code: "role_invite_no_position" },
+    });
+  });
+
+  it("refuses an invite whose time is past", async () => {
+    const text = await inviteText();
+
+    expect(refusal(await reportIn(text, "join-a", 20_000 + 3_600_000))).toEqual({
+      status: 401,
+      error: { code: "role_invite_expired" },
+    });
+  });
+
+  it("refuses an invite whose text was changed as it refuses a code, storing nothing", async () => {
+    const text = await inviteText();
+    const outcomes = await world.outcomeIds();
+    const last = text.at(-1) === "0" ? "1" : "0";
+
+    expect(refusal(await reportIn(`${text.slice(0, -1)}${last}`, "join-a"))).toEqual({
+      status: 401,
+      error: { code: "enrolment_code_invalid" },
+    });
+    expect(await world.outcomeIds()).toEqual(outcomes);
+  });
+
+  it("answers the issuing refusals", async () => {
+    expect(refusal(await inviteTo(BEA))).toEqual({ status: 403, error: { code: "role_invite_not_owner" } });
+    expect(refusal(await inviteTo(ADA, { commandId: "lead", role: "owner" }))).toEqual({
+      status: 404,
+      error: { code: "role_unknown" },
+    });
+    expect(refusal(await inviteTo(ADA, { commandId: "three", uses: 3 }))).toEqual({
+      status: 422,
+      error: { code: "role_invite_uses_out_of_range" },
+    });
+    expect(refusal(await inviteTo(ADA, { commandId: "long", lifetime: 8 * 24 * 3_600_000 }))).toEqual({
+      status: 422,
+      error: { code: "role_invite_lifetime_out_of_range" },
+    });
+    expect(refusal(await inviteTo(ADA, { commandId: "path", team: "payments//web" }))).toEqual({
+      status: 400,
+      error: { code: "request_invalid", path: ["team"] },
+    });
+  });
+
+  it("stores no part of the invite's text in any table", async () => {
+    const text = await inviteText();
+    resultOf(await reportIn(text, "join-a"));
+
+    const values = await world.everyValue();
+    // The search can find what it looks for: the invite's id is stored, in the log.
+    expect(values.some((value) => typeof value === "string" && value.includes("id-4"))).toBe(true);
+    const mac = text.slice(text.lastIndexOf(".") + 1);
+    for (const part of [text, mac, mac.slice(0, 16), mac.slice(-16)]) {
+      expect(values.filter((value) => typeof value === "string" && value.includes(part))).toEqual([]);
+    }
   });
 });

@@ -116,6 +116,7 @@ async function workspaceWithTopology() {
     const text = inviteText({
       server: { base: named.base ?? server.url, workspace: workspace.value },
       topology: topology.value,
+      kind: "enrolment_code",
       code: new Secret(code),
     }).reveal();
     invites.add(text);

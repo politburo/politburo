@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { claimedSubject } from "../credential/credential.ts";
 import {
   type HandOverError,
   PROCESSING_OUTCOMES,
@@ -10,7 +9,6 @@ import {
 import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
 import type { EnrolmentCodeError, IssuedEnrolmentCode } from "../enrolment-code/enrolment-code.ts";
 import { issueEnrolmentCode } from "../enrolment-code/enrolment-code-handlers.ts";
-import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import { handle } from "../handler/handler.ts";
 import {
@@ -54,7 +52,13 @@ import {
   type PositionList,
   type PositionListError,
 } from "../position-list/list-positions.ts";
-import { type ReportedIn, type ReportInError, reportIn } from "../report-in/report-in.ts";
+import {
+  presentedCredential,
+  type ReportedIn,
+  type ReportInError,
+  reportIn,
+  reportInWithRoleInvite,
+} from "../report-in/report-in.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import {
   type PersonRole,
@@ -63,11 +67,20 @@ import {
   storedPersonRole,
 } from "../role-bindings/role-bindings.ts";
 import { bindRole, unbindRole } from "../role-bindings/role-bindings-handlers.ts";
+import type { RoleInviteIssueError } from "../role-invite/role-invite.ts";
+import { type IssuedRoleInvite, issueRoleInvite } from "../role-invite/role-invite-handlers.ts";
 import { Secret } from "../secret/secret.ts";
 import { type Duration, duration, type Instant } from "../time/time.ts";
 import { Topology, type TopologyError } from "../topology/topology.ts";
 import { applyTopology } from "../topology/topology-handlers.ts";
-import { type TopologyName, topologyName } from "../topology-document/topology-names.ts";
+import {
+  parseTeamPath,
+  type RoleName,
+  roleName,
+  type TeamPath,
+  type TopologyName,
+  topologyName,
+} from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // The operations the HTTP boundary serves, one row each: the route's name,
@@ -209,6 +222,94 @@ const issueEnrolmentCodeRoute: Route<CallerRefusal | EnrolmentCodeError> = route
   }),
 });
 
+// --- issue_role_invite ------------------------------------------------------
+
+/**
+ * Issue an invite to a role in a team of a topology, for `uses` sessions (1
+ * when absent). The caller is an owner of the topology.
+ */
+export type IssueRoleInviteRequest = {
+  readonly commandId: CommandId;
+  readonly topology: TopologyName;
+  readonly team: TeamPath;
+  readonly role: RoleName;
+  readonly uses?: number;
+  /** In milliseconds; an hour when absent. */
+  readonly lifetime?: Duration;
+};
+
+export const issueRoleInviteRequest: z.ZodType<IssueRoleInviteRequest> = z.strictObject({
+  commandId: givenCommandId,
+  topology: idOf(topologyName),
+  team: z.string().transform((input, context) => {
+    const made = parseTeamPath(input);
+    if (made.ok) return made.value;
+    context.issues.push({ code: "custom", input, message: made.error.code });
+    return z.NEVER;
+  }),
+  role: idOf(roleName),
+  uses: z.int().exactOptional(),
+  lifetime: z
+    .int()
+    .min(0)
+    .transform((input, context) => {
+      const made = duration(input);
+      if (made.ok) return made.value;
+      context.issues.push({ code: "custom", input, message: made.error.code });
+      return z.NEVER;
+    })
+    .exactOptional(),
+});
+
+/** An issued invite, with its text in `code`: give it to the sessions that are to join, and nowhere else. */
+export type IssuedRoleInviteAnswer = {
+  readonly id: string;
+  readonly topology: string;
+  readonly team: string;
+  readonly role: string;
+  readonly uses: number;
+  readonly expiresAt: number;
+  readonly code: string;
+};
+
+export const issuedRoleInviteAnswer: z.ZodType<IssuedRoleInviteAnswer> = z.strictObject({
+  id: z.string(),
+  topology: z.string(),
+  team: z.string(),
+  role: z.string(),
+  uses: z.int(),
+  expiresAt: z.int(),
+  code: z.string(),
+});
+
+const issueRoleInviteRoute: Route<CallerRefusal | RoleInviteIssueError> = route({
+  caller: PERSON,
+  input: issueRoleInviteRequest,
+  run: async (host, { operation, caller, input, context }) => {
+    const { commandId: given, uses, lifetime, ...named } = input;
+    const stored = await storedCommandId({ operation, owner: ownerOf(caller), given });
+    return issueRoleInvite(host, {
+      command: {
+        commandId: stored,
+        ...named,
+        issuedBy: caller,
+        ...(uses === undefined ? {} : { uses }),
+        ...(lifetime === undefined ? {} : { lifetime }),
+      },
+      context,
+    });
+  },
+  answer: (issued: IssuedRoleInvite) => ({
+    id: issued.id,
+    topology: issued.topology,
+    team: issued.team,
+    role: issued.role,
+    uses: issued.uses,
+    expiresAt: issued.expiresAt,
+    code: issued.text.reveal(),
+  }),
+});
+
 // --- report_in --------------------------------------------------------------
 
 /**
@@ -308,15 +409,21 @@ const reportInRoute: Route<ReportInError> = route({
   caller: CREDENTIAL_IN_BODY,
   input: reportInRequest,
   run: async (host, { operation, input, context }): Promise<Result<ReportedIn, ReportInError>> => {
-    // The command belongs to the code it presents, named by its id, which is
-    // not secret and is the same on a retry. The text is not checked here;
-    // report-in checks it before anything is stored. A text with no id to
-    // name cannot be a code, and is refused as report-in would refuse it.
-    const id = enrolmentCodeId(claimedSubject(input.code) ?? "");
-    if (!id.ok) return err({ code: "enrolment_code_invalid" });
-    const owner = { kind: "enrolment_code", id: id.value } as const;
+    // The text is an enrolment code or a role invite, told by which kind it
+    // checks as. A text that checks as neither stores nothing, and is
+    // refused as a code, as it was before invites came.
+    const presented = await presentedCredential(host, input.code);
+    if (presented === undefined) return err({ code: "enrolment_code_invalid" });
+    // The command belongs to the credential it presents, named by its id,
+    // which is not secret and is the same on a retry. A code is redeemed
+    // once, so its id alone scopes the command; an invite is redeemed by
+    // several sessions, each under the command id its client gives.
+    const owner = { kind: presented.kind, id: presented.id };
     const stored = await storedCommandId({ operation, owner, given: input.commandId });
-    const reported = await reportIn(host, { command: { commandId: stored, code: input.code }, context });
+    const reported =
+      presented.kind === "enrolment_code"
+        ? await reportIn(host, { command: { commandId: stored, code: input.code }, context })
+        : await reportInWithRoleInvite(host, { command: { commandId: stored, invite: input.code }, context });
     // A contact of the session it bound, the first of its generation, which
     // starts that generation's record. A retry records it again, at its own
     // time; for a binding a later one replaced, it writes nothing.
@@ -864,6 +971,7 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
 export type Operations = {
   readonly apply_topology: Route<CallerRefusal | TopologyError>;
   readonly issue_enrolment_code: Route<CallerRefusal | EnrolmentCodeError>;
+  readonly issue_role_invite: Route<CallerRefusal | RoleInviteIssueError>;
   readonly report_in: Route<ReportInError>;
   readonly bind_role: Route<CallerRefusal | RoleBindingsError>;
   readonly unbind_role: Route<CallerRefusal | RoleBindingsError>;
@@ -882,6 +990,7 @@ export type OperationName = keyof Operations;
 export const OPERATIONS: Operations = {
   apply_topology: applyTopologyRoute,
   issue_enrolment_code: issueEnrolmentCodeRoute,
+  issue_role_invite: issueRoleInviteRoute,
   report_in: reportInRoute,
   bind_role: bindRoleRoute,
   unbind_role: unbindRoleRoute,

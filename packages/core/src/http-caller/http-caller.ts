@@ -197,7 +197,9 @@ async function personOf(request: Request, host: Host): Promise<Result<PersonCall
 
 /**
  * Whom a command id belongs to: the caller who sent it, or, for report-in,
- * which has no caller, the enrolment code it presents. A position is named
+ * which has no caller, the enrolment code or role invite it presents, with
+ * the client's id: a role invite is redeemed by several sessions, each under
+ * an id of its own. A position is named
  * without its generation, so a session that replaced another can still
  * retry the command the other sent; a session is a position with its
  * generation, for a command that belongs to one session alone, as an ack does.
@@ -206,7 +208,8 @@ export type CommandOwner =
   | { readonly kind: "person"; readonly id: string }
   | { readonly kind: "position"; readonly id: string }
   | { readonly kind: "session"; readonly id: string }
-  | { readonly kind: "enrolment_code"; readonly id: string };
+  | { readonly kind: "enrolment_code"; readonly id: string }
+  | { readonly kind: "role_invite"; readonly id: string };
 
 /** The owner of a command a person or a session sends: the person, or the position without its generation. */
 export function ownerOf(caller: PersonCaller | SessionCaller): CommandOwner {
