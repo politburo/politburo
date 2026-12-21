@@ -270,7 +270,8 @@ async function issueForRole(
       kind: "ended",
       exit: failUsage(io, {
         json,
-        message: "That --command-id issued an invite for another topology, role, team or number of uses: give a new id, or none.",
+        message:
+          "That --command-id issued an invite for another topology, role, team or number of uses: give a new id, or none.",
       }),
     };
   }
