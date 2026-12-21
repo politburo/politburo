@@ -2,18 +2,32 @@
 
 A control plane for agent topology and communication across machines, providers and accounts.
 
-Politburo gives every agent a durable mailbox, reached over MCP, so coding-agent sessions on different accounts can message, direct and wake each other under role-based policy. The work itself stays in whatever system already records it, such as GitHub or a ticket tracker. The control plane holds only identity, messages, claims and policy.
+Politburo gives every agent a durable mailbox, so coding-agent sessions on different accounts can message and direct each other under role-based policy. Sessions reach it today through a command-line client; tools over MCP and waking a session that has stopped are planned. The work itself stays in whatever system already records it, such as GitHub or a ticket tracker. The control plane holds only identity, messages and policy, and later claims on that work.
 
 ## Status
 
-Design stage, with the repository scaffold being built. The design is in [docs/design.md](docs/design.md), including the decisions taken so far, the options set aside and the tests still open.
+Experimental. The numbers below are the work packages of [docs/plan.md](docs/plan.md#work-packages), each linked to its issue; the design is in [docs/design.md](docs/design.md), with the decisions taken so far, the options set aside and the tests still open.
+
+**Works today.** The minimum version, mail with authority, was shown working on 19 Dec 2026 between cloud sessions on two accounts.
+
+- **Topology as code** ([2](https://github.com/politburo/politburo/issues/4)). A topology file declares teams, positions, roles and grants, and an owner applies it.
+- **Positions and report-in** ([3](https://github.com/politburo/politburo/issues/5)). An owner issues an enrolment code for a position; a session reports in with it, is bound to the position and receives its charter.
+- **Authority by role** ([4](https://github.com/politburo/politburo/issues/6)). Every send is checked against the grants, and refused unless one covers it. People hold the owner role, which directs every position of its topology.
+- **Mail** ([5](https://github.com/politburo/politburo/issues/7)). Send, receive with a wait, read, and acknowledge receipt and processing, for sessions and for people.
+- **An HTTP API, a Cloudflare host and a CLI** ([6](https://github.com/politburo/politburo/issues/8), [7](https://github.com/politburo/politburo/issues/9), [8](https://github.com/politburo/politburo/issues/10)).
+- **The session kit** ([9](https://github.com/politburo/politburo/issues/11)). Claude Code hooks that make a session report in, arm its listener and send a heartbeat, and a list of positions with whether each is present.
+- **Joining from any repository**, the first steps of bootstrap ([17](https://github.com/politburo/politburo/issues/138)). An invite and `join`, so a session joins from one pasted line ([#140](https://github.com/politburo/politburo/issues/140)); role invites, which give the next free position of a role ([#141](https://github.com/politburo/politburo/issues/141), [#142](https://github.com/politburo/politburo/issues/142)); `init`, which writes the kit's hooks into a repository ([#143](https://github.com/politburo/politburo/issues/143)); and the CLI published to npm as `@politburo/cli` ([#139](https://github.com/politburo/politburo/issues/139)).
+
+**In progress.** Bootstrap's last step: a recorded run of a cloud session in another repository joining with one paste ([#144](https://github.com/politburo/politburo/issues/144)).
+
+**Next.** Wake ([12](https://github.com/politburo/politburo/issues/14)): a message wakes a session that is not listening. Then assignments and exclusive claims ([11](https://github.com/politburo/politburo/issues/13)). Later: tools over MCP ([10](https://github.com/politburo/politburo/issues/12)), applying a topology over a running one ([13](https://github.com/politburo/politburo/issues/15)), a web view with sign-in ([14](https://github.com/politburo/politburo/issues/16)), a directory of sessions ([15](https://github.com/politburo/politburo/issues/17)), and search, timed delivery, briefs and bridges ([16](https://github.com/politburo/politburo/issues/18)).
 
 ## What the first version covers
 
-- **Mailboxes and delivery.** Each position has a mailbox. A message reaches a listening session at once, and otherwise wakes the agent.
+- **Mailboxes and delivery.** Each position has a mailbox, and a message reaches a listening session at once. Waking an agent that is not listening comes with wake (12); until then a person restarts a session whose listener has stopped.
 - **Authority by role.** A topology file declares teams, positions, roles and grants. A send is allowed only if a grant covers it.
-- **Assignments and claims.** A directive can be offered with an exclusive claim on a reference in the system of record.
-- **Claude Code cloud sessions on subscriptions** as the first supported harness. Other providers and harnesses come later through a provider adapter.
+- **Assignments and claims,** still to come (11). A directive will be offered with an exclusive claim on a reference in the system of record; until then a directive names the work item, and the system of record shows who has it.
+- **Claude Code cloud sessions on subscriptions** as the first supported harness, through the CLI and the session kit. Other providers and harnesses come later through a provider adapter.
 - **Cloudflare as the first host.** Workers and one Durable Object per workspace. The core is kept free of platform code so a second host can be added.
 
 ## Repository guide
@@ -29,6 +43,16 @@ Design stage, with the repository scaffold being built. The design is in [docs/d
 | [docs/session-kit.md](docs/session-kit.md) | The session kit: the Claude Code hooks that make a session report in, arm its listener and stay present, and what a deployment sets for a cloud session |
 | [AGENTS.md](AGENTS.md) | Rules for people and agents changing this repository. Use the Node version in `.nvmrc`, run `pnpm install`, then `pnpm check` |
 | [LICENSE](LICENSE) | Apache License 2.0 |
+
+## Joining from any repository
+
+A session in any repository, with nothing of Politburo committed there, joins with the published CLI. An owner runs `politburo issue-code <position id>` (or `--team <team> --role <role>` for a role invite) and pastes what it prints into the session, whose one command is:
+
+```sh
+npx -y @politburo/cli@<version> join <invite>
+```
+
+The invite carries the server, workspace, topology and enrolment code, so the session needs no settings first; its network must allow the server and the npm registry. `join` reports in, keeps the session's state in its home and prints its position, the listener to arm, the standing instructions and the charter; `join --again --position <position id>` prints them again without a call. For the session kit's hooks in that repository, a person runs `npx -y @politburo/cli@<version> init --write` there and commits the `.claude/settings.json` it writes. The published package's own readme is [packages/cli/README.md](packages/cli/README.md).
 
 ## Using the CLI from a checkout
 
