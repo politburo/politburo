@@ -200,12 +200,14 @@ const headOf = (position: string, opening: string): string =>
   [
     `Politburo: ${opening} workspace acme at ${new URL(server.url).origin}.`,
     `It is position ${position} (payments/lead): role lead in team payments of topology build, generation 1.`,
-    `Now arm the listener: run \`${CLI} listen --once\` under the Monitor tool. Then check for mail waiting with \`${CLI} inbox\`.`,
+    `Now arm the listener: run \`${CLI} listen --once --position ${position}\` under the Monitor tool. Then check for mail waiting with \`${CLI} inbox --position ${position}\`.`,
     "",
-    standingInstructions(CLI),
+    standingInstructions(CLI, position),
   ].join("\n");
 
-const AGAIN = `After a compaction or a restart, run \`${CLI} join --again\` to print all of this again.\n`;
+/** The last line join prints, naming the position. */
+const againOf = (position: string): string =>
+  `After a compaction or a restart, run \`${CLI} join --again --position ${position}\` to print all of this again.\n`;
 
 describe("join", () => {
   it("reports in with the invite's code, keeps the session and where it joined, and prints what the session needs in order", async () => {
@@ -230,7 +232,7 @@ describe("join", () => {
     });
     expect(statSync(join(home, "joined.json")).mode & 0o777).toBe(0o600);
     expect(ran.stdout).toBe(
-      `${headOf(lead, "joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${AGAIN}`,
+      `${headOf(lead, "joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${againOf(lead)}`,
     );
     expect(ran.stdout).toContain("Role charter: lead in payments");
   });
@@ -391,6 +393,62 @@ describe("join", () => {
     expect(status.stdout).toContain(lead);
   });
 
+  it("prints commands that name its position, so two positions joined into one home each act as their own session", async () => {
+    const { world, positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const worker = positionOf("payments/worker");
+    const joined = [
+      { position: lead, other: worker, ran: await cli(["join", await invite("payments/lead")]) },
+      { position: worker, other: lead, ran: await cli(["join", await invite("payments/worker")]) },
+    ];
+    for (const position of [lead, worker]) {
+      const sent = await world.post(
+        "send",
+        {
+          commandId: commandId("send"),
+          topology: "build",
+          to: { kind: "position", position },
+          kind: "direct",
+          body: `For ${position}.`,
+        },
+        ADA,
+      );
+      expect(sent.status).toBe(200);
+    }
+
+    for (const { position, other, ran } of joined) {
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+      const printed = [...ran.stdout.matchAll(/`([^`]*)`/g)]
+        .map(([, command]) => command ?? "")
+        .filter((command) => command.startsWith(`${CLI} `));
+      const commands = [...new Set(printed)].map((command) => command.slice(CLI.length + 1));
+      // Every command printed is run below; one added to what join prints must be added here too.
+      expect(commands).toEqual([
+        `listen --once --position ${position}`,
+        `inbox --position ${position}`,
+        `read <delivery> --position ${position}`,
+        `ack <delivery> --position ${position}`,
+        `ack <delivery> --finished --position ${position}`,
+        `positions --position ${position}`,
+        `send --to <id> --position ${position}`,
+        `join --again --position ${position}`,
+      ]);
+      let delivery = "";
+      const outputs = new Map<string, string>();
+      for (const command of commands) {
+        // A worker may only message the lead, which the instructions say to send as an inform.
+        const kind = command.startsWith("send ") && position === worker ? ["--kind", "inform"] : [];
+        const argv = [...command.replace("<delivery>", delivery).replace("<id>", other).split(" "), ...kind];
+        const each = await cli(argv, { stdin: `From ${position}.` });
+        expect([command, each.exit, each.stderr]).toEqual([command, EXIT.ok, ""]);
+        if (command.startsWith("listen ")) delivery = each.stdout.split(" ")[0] ?? "";
+        outputs.set(command.split(" ")[0] ?? "", each.stdout);
+      }
+      expect(outputs.get("read")).toContain(`For ${position}.`);
+      expect(outputs.get("join")).toContain(`It is position ${position} (`);
+    }
+  });
+
   it("reads the environment over where it joined, and says so when what it names has no session here", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     await cli(["join", await invite("payments/lead")]);
@@ -512,7 +570,7 @@ describe("join", () => {
       joined.stdout.replace("Politburo: joined workspace", "Politburo: this session joined workspace"),
     );
     expect(again.stdout).toBe(
-      `${headOf(lead, "this session joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${AGAIN}`,
+      `${headOf(lead, "this session joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${againOf(lead)}`,
     );
   });
 
@@ -521,6 +579,16 @@ describe("join", () => {
 
     expect([ran.exit, ran.stdout, server.seen.length]).toEqual([EXIT.usage, "", 0]);
     expect(ran.stderr).toContain("No server");
+  });
+
+  it("is a usage error, calling nothing, for --position with an invite, which names its own position", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const text = await invite("payments/lead");
+
+    const ran = await cli(["join", text, "--position", positionOf("payments/worker")]);
+
+    expect([ran.exit, ran.stdout, server.seen.length]).toEqual([EXIT.usage, "", 0]);
+    expect(ran.stderr).toContain("--position to name the position whose session to print");
   });
 
   it("with --again prints the charter while the whole output is within the bound, and points to it one past", async () => {
@@ -535,7 +603,7 @@ describe("join", () => {
       return text;
     };
     const opening = headOf(lead, "this session joined");
-    const fixed = `${opening}Its role charter, as the control plane generated it:\n\n\n${AGAIN}`.length - 1;
+    const fixed = `${opening}Its role charter, as the control plane generated it:\n\n\n${againOf(lead)}`.length - 1;
 
     const atBound = keepCharterOf(HOOK_OUTPUT_MAX - fixed);
     const whole = await cli(["join", "--again"]);
@@ -544,13 +612,15 @@ describe("join", () => {
     rmSync(file);
     const absent = await cli(["join", "--again"]);
 
-    expect(whole.stdout).toBe(`${opening}Its role charter, as the control plane generated it:\n\n${atBound}${AGAIN}`);
+    expect(whole.stdout).toBe(
+      `${opening}Its role charter, as the control plane generated it:\n\n${atBound}${againOf(lead)}`,
+    );
     expect(whole.stdout).toHaveLength(HOOK_OUTPUT_MAX);
     expect(pastBound.stdout).toBe(
-      `${opening}Its role charter is too long to print here: read it whole with \`${CLI} charter\`.\n${AGAIN}`,
+      `${opening}Its role charter is too long to print here: read it whole with \`${CLI} charter --position ${lead}\`.\n${againOf(lead)}`,
     );
     expect(absent.stdout).toBe(
-      `${opening}The charter kept for this session cannot be printed (charter_absent): run join again with the invite it joined with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new invite.\n${AGAIN}`,
+      `${opening}The charter kept for this session cannot be printed (charter_absent): run join again with the invite it joined with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new invite.\n${againOf(lead)}`,
     );
   });
 

@@ -5,7 +5,7 @@ import { redeem } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { charterText, HOOK_OUTPUT_MAX } from "../hook/hook.ts";
-import { listenerCommand, standingInstructions } from "../hook/standing-instructions.ts";
+import { listenerCommand, sessionCommand, standingInstructions } from "../hook/standing-instructions.ts";
 import { type Invite, parseInvite } from "../invite/invite.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { openSession } from "../mail/session.ts";
@@ -24,16 +24,21 @@ import { visibleLine } from "../visible/visible.ts";
 // without the kit's hooks is told nothing on its own after a compaction or a
 // restart. `join --again` is that reprint, from what was kept, without a
 // call. Nothing it prints holds the invite or any part of it, nor a token.
+// Every command it prints names the session's position, since several
+// sessions of one workspace can be kept in one home, and a command that names
+// none would then not know which to act as.
 
-const OPTIONS = { again: { type: "boolean" } } as const satisfies NonNullable<ParseArgsConfig["options"]>;
+const OPTIONS = { again: { type: "boolean" }, position: { type: "string" } } as const satisfies NonNullable<
+  ParseArgsConfig["options"]
+>;
 
 const GIVE_ONE =
-  "Give the invite: politburo join <invite>, or politburo join - to read it from standard input. With --again, give none.";
+  "Give the invite: politburo join <invite>, or politburo join - to read it from standard input. With --again, give none, and --position to name the position whose session to print.";
 
 export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
   const parsed = parseJoin(args);
   if (parsed.kind === "usage") return failUsage(io, { json: false, message: parsed.message });
-  if (parsed.kind === "again") return printAgain(io);
+  if (parsed.kind === "again") return printAgain(io, parsed.position);
 
   // The argument, or standard input for `-`: a person who runs join by hand can keep it out of the shell's history.
   const text = parsed.invite === "-" ? (utf8Text(await io.stdin()) ?? "") : parsed.invite;
@@ -72,13 +77,15 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
 
 type Parsed =
   | { readonly kind: "join"; readonly invite: string }
-  | { readonly kind: "again" }
+  | { readonly kind: "again"; readonly position?: string }
   | { readonly kind: "usage"; readonly message: string };
 
-// The invite is the one positional argument, or `--again` alone. A usage
-// error repeats nothing given, which may be the invite pasted in a wrong place.
+// The invite is the one positional argument, or `--again` alone, with the
+// position whose session to print if it is named. An invite names its own
+// position, so `--position` goes with `--again` only. A usage error repeats
+// nothing given, which may be the invite pasted in a wrong place.
 function parseJoin(args: readonly string[]): Parsed {
-  let values: { readonly again?: boolean };
+  let values: { readonly again?: boolean; readonly position?: string };
   let positionals: readonly string[];
   try {
     ({ values, positionals } = parseArgs({ args: [...args], options: OPTIONS, strict: true, allowPositionals: true }));
@@ -86,7 +93,11 @@ function parseJoin(args: readonly string[]): Parsed {
     return { kind: "usage", message: `An unknown option, or one with a value it does not take. ${GIVE_ONE}` };
   }
   const [invite, ...more] = positionals;
-  if (values.again === true) return invite === undefined ? { kind: "again" } : { kind: "usage", message: GIVE_ONE };
+  if (values.again === true) {
+    if (invite !== undefined) return { kind: "usage", message: GIVE_ONE };
+    return values.position === undefined ? { kind: "again" } : { kind: "again", position: values.position };
+  }
+  if (values.position !== undefined) return { kind: "usage", message: GIVE_ONE };
   return invite === undefined || more.length > 0 ? { kind: "usage", message: GIVE_ONE } : { kind: "join", invite };
 }
 
@@ -120,8 +131,8 @@ function differs(name: string, what: string): string {
 }
 
 /** `join --again`: what join printed, from the state kept, for after a compaction or a restart. */
-async function printAgain(io: Io): Promise<ExitCode> {
-  const session = await openSession(io, {});
+async function printAgain(io: Io, position: string | undefined): Promise<ExitCode> {
+  const session = await openSession(io, { position });
   if (!session.ok) return failUsage(io, { json: false, message: session.error.message });
   const { server, home, state } = session.value;
   io.stdout(await joinedText(io.cli, { server, home, state, opening: "again" }));
@@ -144,7 +155,8 @@ async function joinedText(
 ): Promise<string> {
   const { server, home, state, opening } = given;
   const origin = new URL(server.base).origin;
-  const again = `After a compaction or a restart, run \`${cli} join --again\` to print all of this again.\n`;
+  const command = (text: string): string => sessionCommand(cli, text, state.position);
+  const again = `After a compaction or a restart, run \`${command("join --again")}\` to print all of this again.\n`;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
     return [
@@ -162,9 +174,9 @@ async function joinedText(
     visibleLine(
       `It is position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}.`,
     ),
-    `Now arm the listener: run \`${listenerCommand(cli)}\` under the Monitor tool. Then check for mail waiting with \`${cli} inbox\`.`,
+    `Now arm the listener: run \`${listenerCommand(cli, state.position)}\` under the Monitor tool. Then check for mail waiting with \`${command("inbox")}\`.`,
     "",
-    standingInstructions(cli),
+    standingInstructions(cli, state.position),
   ].join("\n");
   const charters = await readCharters(home, state);
   if (!charters.ok) {
@@ -174,7 +186,7 @@ async function joinedText(
   // Past the bound an agent's tool may show only part of it, which would cut the charter short.
   return whole.length <= HOOK_OUTPUT_MAX
     ? whole
-    : `${before}Its role charter is too long to print here: read it whole with \`${cli} charter\`.\n${again}`;
+    : `${before}Its role charter is too long to print here: read it whole with \`${command("charter")}\`.\n${again}`;
 }
 
 // One home keeps where one session joined, and a command with nothing set
@@ -182,7 +194,7 @@ async function joinedText(
 // workspace from the same home would redirect the first one's commands to
 // its own state, so it is refused before the code is spent, while the first
 // session's state is kept. Several sessions joined to one workspace are
-// already told apart: the commands ask which position is meant.
+// already told apart: each command join prints names its position.
 async function joinedElsewhere(io: Io, server: Server): Promise<string | undefined> {
   const home = stateHome({ env: io.env, home: io.home });
   const joined = await readJoined(home);
