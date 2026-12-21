@@ -92,7 +92,8 @@ function ended(exit: ExitCode): Redeemed {
  * `enrol` and `join` both do: a failure is told on standard error, in JSON
  * when asked. `topology`, when given, is the one the session must be in,
  * as an invite names it. `again` names the command to run again, in the
- * line said when the state could not be kept.
+ * line said when the state could not be kept. `commandId` is the report-in's,
+ * {@link ENROL_COMMAND_ID} unless a role invite's join gives its own.
  */
 export async function redeem(
   io: Io,
@@ -102,14 +103,15 @@ export async function redeem(
     readonly json: boolean;
     readonly topology?: TopologyName;
     readonly again?: "enrol" | "join";
+    readonly commandId?: string;
   },
 ): Promise<Redeemed> {
-  const { server, code, json, topology: expected, again = "enrol" } = given;
+  const { server, code, json, topology: expected, again = "enrol", commandId = ENROL_COMMAND_ID } = given;
   const result = await callRetrying(
     {
       server,
       operation: "report_in",
-      body: { commandId: ENROL_COMMAND_ID, code: code.reveal() },
+      body: { commandId, code: code.reveal() },
       credential: { kind: "none" },
       answer: sessionAnswer,
     },

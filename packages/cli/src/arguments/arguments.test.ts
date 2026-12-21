@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseOptions, parseOptionsAndOne, SERVER_OPTIONS } from "./arguments.ts";
+import { parseOptions, parseOptionsAndMaybeOne, parseOptionsAndOne, SERVER_OPTIONS } from "./arguments.ts";
 
 describe("a command's options", () => {
   it("reads the options by their types", () => {
@@ -77,6 +77,25 @@ describe("a command that takes one argument", () => {
     });
     const two = parseOptionsAndOne({ args: ["d-1", "pasted-secret"], options: SERVER_OPTIONS, what: "a delivery id" });
     expect(two).toEqual({ ok: false, error: { code: "usage", message } });
+  });
+
+  it("reads none or one argument where the options can stand in for it, and refuses two without repeating either", () => {
+    const what = "a position id";
+    expect(parseOptionsAndMaybeOne({ args: ["--json"], options: SERVER_OPTIONS, what })).toEqual({
+      ok: true,
+      value: { values: { json: true }, argument: undefined },
+    });
+    expect(parseOptionsAndMaybeOne({ args: ["p-1"], options: SERVER_OPTIONS, what })).toEqual({
+      ok: true,
+      value: { values: {}, argument: "p-1" },
+    });
+    expect(parseOptionsAndMaybeOne({ args: ["p-1", "pasted-secret"], options: SERVER_OPTIONS, what })).toEqual({
+      ok: false,
+      error: {
+        code: "usage",
+        message: "This command takes at most one argument, a position id, and a secret is never given as one.",
+      },
+    });
   });
 
   it("refuses an unknown option as a command with no argument does", () => {

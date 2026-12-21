@@ -12,6 +12,7 @@ import { openSession } from "../mail/session.ts";
 import { readCharters } from "../state/kept-charter.ts";
 import { readStop } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
+import { forgetJoinCommand, joinCommandId } from "../state/kept-join-command.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 
@@ -49,15 +50,34 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
   const occupied = await joinedElsewhere(io, invite.value.server);
   if (occupied !== undefined) return failUsage(io, { json: false, message: occupied });
 
+  // A code is one command, under enrol's id; a role invite is one command per session, under an id of the session's own.
+  const home = stateHome({ env: io.env, home: io.home });
+  let commandId: string | undefined;
+  if (invite.value.kind === "role_invite") {
+    try {
+      commandId = await joinCommandId(home, io.newCommandId());
+    } catch (error) {
+      io.stderr(
+        `politburo: the join's command id could not be kept in ${home} (${errorCode(error)}), so nothing was sent. Make the folder writable and run join again.\n`,
+      );
+      return EXIT.fault;
+    }
+  }
   const redeemed = await redeem(io, {
     server: invite.value.server,
     code: invite.value.code,
     json: false,
     topology: invite.value.topology,
     again: "join",
+    ...(commandId === undefined ? {} : { commandId }),
   });
+  // A refusal is stored under the id, and would be given back to every later
+  // join from this home; a fault or a lost answer keeps it, for a re-run.
+  if (commandId !== undefined && redeemed.kind === "ended" && redeemed.exit !== EXIT.fault) {
+    await forgetJoinCommand(home);
+  }
   if (redeemed.kind === "ended") return redeemed.exit;
-  const { home, state } = redeemed;
+  const { state } = redeemed;
   try {
     await writeJoined(home, {
       format: JOINED_FORMAT,
@@ -71,6 +91,7 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     );
     return EXIT.fault;
   }
+  if (commandId !== undefined) await forgetJoinCommand(home);
   io.stdout(await joinedText(io.cli, { server: invite.value.server, home, state, opening: "joined" }));
   return EXIT.ok;
 }

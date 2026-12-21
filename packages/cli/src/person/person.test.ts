@@ -741,8 +741,13 @@ describe("issue-code", () => {
 
   it("is a usage error, calling nothing and repeating nothing, for a position, topology or id given wrongly", async () => {
     const cases: readonly (readonly [readonly string[], Readonly<Record<string, string>>, string])[] = [
-      [[], {}, "takes one argument, a position id"],
-      [["lead", "pasted.secret"], {}, "takes one argument, a position id"],
+      [[], {}, "Give a position id, or --team and --role for a role invite, not both"],
+      [["lead", "pasted.secret"], {}, "takes at most one argument, a position id"],
+      [["lead", "--team", "payments"], {}, "Give a position id, or --team and --role for a role invite, not both"],
+      [["--team", "payments"], {}, "Give a position id, or --team and --role for a role invite, not both"],
+      [["--role", "worker"], {}, "Give a position id, or --team and --role for a role invite, not both"],
+      [["--team", "payments", "--role", "worker", "--uses", "0"], {}, "--uses takes a whole number"],
+      [["--team", "payments", "--role", "worker", "--uses", "2pasted"], {}, "--uses takes a whole number"],
       [["pasted.secret", "--topology", "build"], {}, "A position id is"],
       [["lead"], {}, "No topology: set POLITBURO_TOPOLOGY or pass --topology."],
       [["lead", "--topology", "pasted.secret"], {}, "A topology's name is"],

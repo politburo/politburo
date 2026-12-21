@@ -1,7 +1,16 @@
-import { type IssuedEnrolmentCodeAnswer, issuedEnrolmentCodeAnswer, positionId, Secret } from "@politburo/core";
+import {
+  type IssuedEnrolmentCodeAnswer,
+  type IssuedRoleInviteAnswer,
+  issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
+  positionId,
+  Secret,
+  type TopologyName,
+} from "@politburo/core";
 import type { z } from "zod";
-import { parseOptionsAndOne } from "../arguments/arguments.ts";
+import { parseOptionsAndMaybeOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
+import type { Server } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { shellWord } from "../hook/shell-word.ts";
@@ -17,7 +26,10 @@ import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
 // server, the workspace, the topology and the code. With `--json` it prints
 // the answer with the code and the invite instead, for a script. The code
 // and the invite are the one secret the CLI prints, since handing it over is
-// the command's purpose; the code's expiry goes to standard error.
+// the command's purpose; the code's expiry goes to standard error. With
+// `--team` and `--role` in place of the position it issues a role invite
+// instead, which up to `--uses` sessions join with, each taking a free
+// position of the role in the team, and prints the same kind of prompt.
 
 const OPTIONS = {
   url: { type: "string" },
@@ -26,7 +38,13 @@ const OPTIONS = {
   topology: { type: "string" },
   "command-id": { type: "string" },
   "cli-version": { type: "string" },
+  team: { type: "string" },
+  role: { type: "string" },
+  uses: { type: "string" },
 } as const;
+
+// A count of uses as a person types it: a whole number from 1, in plain digits.
+const USES = /^[1-9][0-9]{0,8}$/;
 
 /** The version a source checkout's manifest names, which no published CLI has. */
 export const SOURCE_VERSION = "0.0.0";
@@ -54,6 +72,45 @@ const issued: z.ZodType<Issued, unknown> = issuedEnrolmentCodeAnswer.transform(
   ({ code, ...rest }): Issued => ({ ...rest, code: new Secret(code) }),
 );
 
+/** A role invite's answer, its code wrapped in the same way. */
+type IssuedInvite = Omit<IssuedRoleInviteAnswer, "code"> & { readonly code: Secret<string> };
+
+const issuedInvite: z.ZodType<IssuedInvite, unknown> = issuedRoleInviteAnswer.transform(
+  ({ code, ...rest }): IssuedInvite => ({ ...rest, code: new Secret(code) }),
+);
+
+/** What issue-code issues: a code for one position, or a role invite for a role in a team. */
+type Target =
+  | { readonly kind: "position"; readonly position: string }
+  | { readonly kind: "role"; readonly team: string; readonly role: string; readonly uses: number | undefined };
+
+const ONE_TARGET =
+  "Give a position id, or --team and --role for a role invite, not both: issue-code <position>, or issue-code --team <team> --role <role> [--uses <n>].";
+
+/** The target the arguments name, or the usage error that says what to give; nothing given is repeated. */
+function targetFrom(given: {
+  readonly argument: string | undefined;
+  readonly team: string | undefined;
+  readonly role: string | undefined;
+  readonly uses: string | undefined;
+}): { readonly ok: true; readonly value: Target } | { readonly ok: false; readonly message: string } {
+  const { argument, team, role, uses } = given;
+  const forRole = team !== undefined || role !== undefined || uses !== undefined;
+  if (argument !== undefined) {
+    if (forRole) return { ok: false, message: ONE_TARGET };
+    // The argument is not repeated: it may be a secret pasted in the wrong place.
+    return positionId(argument).ok
+      ? { ok: true, value: { kind: "position", position: argument } }
+      : { ok: false, message: "A position id is 1 to 64 ASCII letters, digits, '_' and '-'." };
+  }
+  if (team === undefined || role === undefined) return { ok: false, message: ONE_TARGET };
+  if (uses !== undefined && !USES.test(uses)) {
+    return { ok: false, message: "--uses takes a whole number of sessions, from 1, such as 3." };
+  }
+  // The team and the role are the server's to judge, which refuses what is not one by its path.
+  return { ok: true, value: { kind: "role", team, role, uses: uses === undefined ? undefined : Number(uses) } };
+}
+
 /**
  * Issues a code. The command id is a new one for each run unless
  * `--command-id` names one: a run whose answer was lost issued a code no one
@@ -64,16 +121,13 @@ const issued: z.ZodType<Issued, unknown> = issuedEnrolmentCodeAnswer.transform(
  * server gives back for a retry.
  */
 export async function issueCode(io: Io, args: readonly string[], version: string): Promise<ExitCode> {
-  const options = parseOptionsAndOne({ args, options: OPTIONS, what: "a position id" });
+  const options = parseOptionsAndMaybeOne({ args, options: OPTIONS, what: "a position id" });
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const { values, argument } = options.value;
 
-  const position = positionId(argument);
-  // The argument is not repeated: it may be a secret pasted in the wrong place.
-  if (!position.ok) {
-    return failUsage(io, { json, message: "A position id is 1 to 64 ASCII letters, digits, '_' and '-'." });
-  }
+  const target = targetFrom({ argument, team: values.team, role: values.role, uses: values.uses });
+  if (!target.ok) return failUsage(io, { json, message: target.message });
   const topology = topologyFrom(io, values.topology);
   if (!topology.ok) return failUsage(io, { json, message: topology.error.message });
   const given = givenCommandId(values["command-id"]);
@@ -84,44 +138,146 @@ export async function issueCode(io: Io, args: readonly string[], version: string
   const owner = await openOwner(io, values);
   if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
 
-  const result = await callRetrying(
-    {
-      server: owner.value.server,
-      operation: "issue_enrolment_code",
-      body: { commandId: given.value ?? io.newCommandId(), topology: topology.value, position: position.value },
-      credential: owner.value.credential,
-      answer: issued,
-    },
-    io.sleep,
-  );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
-  const code = result.value;
-  // A command id names one command: reused for another position, the server
-  // gives back the first one's code, which must not go to this position's session.
-  if (code.position !== position.value) {
-    return failUsage(io, {
-      json,
-      message: "That --command-id issued a code for another position: give a new id, or none.",
-    });
-  }
-  const invite = inviteText({ server: owner.value.server, topology: topology.value, code: code.code });
+  const commandId = given.value ?? io.newCommandId();
+  const call = { io, json, server: owner.value.server, credential: owner.value.credential, topology: topology.value };
+  const handed =
+    target.value.kind === "position"
+      ? await issueForPosition(call, { commandId, position: target.value.position })
+      : await issueForRole(call, { commandId, ...target.value });
+  if (handed.kind === "ended") return handed.exit;
+
   const line =
     named.kind === "json"
-      ? `${visibleJson({ ...code, code: code.code.reveal(), invite: invite.reveal() })}\n`
-      : prompt({ position: position.value, topology: topology.value, version: named.version, invite: invite.reveal() });
+      ? `${visibleJson({ ...handed.answer, invite: handed.invite.reveal() })}\n`
+      : prompt({
+          staffing: handed.staffing,
+          topology: topology.value,
+          version: named.version,
+          invite: handed.invite.reveal(),
+        });
   // The code is the command's whole point: if it never left the process, say so.
   if ((await io.print(line)) === "closed") {
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "not_printed" } })}\n`
-        : `politburo: the code was issued but could not be written to standard output. Run issue-code again for a new code${given.value === undefined ? "" : ", or with the same --command-id for this one"}.\n`,
+        : `politburo: the ${handed.what} was issued but could not be written to standard output. Run issue-code again for a new ${handed.what}${given.value === undefined ? "" : ", or with the same --command-id for this one"}.\n`,
     );
     return EXIT.fault;
   }
-  if (!json) {
-    io.stderr(`The code for position ${position.value} expires at ${when(code.expiresAt)}. It is used once.\n`);
-  }
+  if (!json) io.stderr(handed.expiry);
   return EXIT.ok;
+}
+
+/** What a call to issue needs, whichever it issues. */
+type Call = {
+  readonly io: Io;
+  readonly json: boolean;
+  readonly server: Server;
+  readonly credential: Parameters<typeof callRetrying>[0]["credential"];
+  readonly topology: TopologyName;
+};
+
+/** An issued code or invite, ready to print: the answer as JSON prints it, the invite, and the lines about it. */
+type Handed =
+  | {
+      readonly kind: "issued";
+      readonly what: "code" | "invite";
+      readonly answer: Readonly<Record<string, unknown>>;
+      readonly invite: Secret<string>;
+      readonly staffing: string;
+      readonly expiry: string;
+    }
+  | { readonly kind: "ended"; readonly exit: ExitCode };
+
+async function issueForPosition(
+  call: Call,
+  given: { readonly commandId: string; readonly position: string },
+): Promise<Handed> {
+  const { io, json, server, credential, topology } = call;
+  const result = await callRetrying(
+    {
+      server,
+      operation: "issue_enrolment_code",
+      body: { commandId: given.commandId, topology, position: given.position },
+      credential,
+      answer: issued,
+    },
+    io.sleep,
+  );
+  if (result.kind !== "ok") return { kind: "ended", exit: failCall(io, { json, failure: result, caller: "person" }) };
+  const code = result.value;
+  // A command id names one command: reused for another position, the server
+  // gives back the first one's code, which must not go to this position's session.
+  if (code.position !== given.position) {
+    return {
+      kind: "ended",
+      exit: failUsage(io, {
+        json,
+        message: "That --command-id issued a code for another position: give a new id, or none.",
+      }),
+    };
+  }
+  return {
+    kind: "issued",
+    what: "code",
+    answer: { ...code, code: code.code.reveal() },
+    invite: inviteText({ server, topology, kind: "enrolment_code", code: code.code }),
+    staffing: `You are to staff position ${given.position} of topology ${topology} in a Politburo workspace.`,
+    expiry: `The code for position ${given.position} expires at ${when(code.expiresAt)}. It is used once.\n`,
+  };
+}
+
+async function issueForRole(
+  call: Call,
+  given: {
+    readonly commandId: string;
+    readonly team: string;
+    readonly role: string;
+    readonly uses: number | undefined;
+  },
+): Promise<Handed> {
+  const { io, json, server, credential, topology } = call;
+  const result = await callRetrying(
+    {
+      server,
+      operation: "issue_role_invite",
+      body: {
+        commandId: given.commandId,
+        topology,
+        team: given.team,
+        role: given.role,
+        ...(given.uses === undefined ? {} : { uses: given.uses }),
+      },
+      credential,
+      answer: issuedInvite,
+    },
+    io.sleep,
+  );
+  if (result.kind !== "ok") return { kind: "ended", exit: failCall(io, { json, failure: result, caller: "person" }) };
+  const invite = result.value;
+  // As for a code: an id reused for another role, team or count gives back the first one's invite.
+  if (
+    invite.team !== given.team ||
+    invite.role !== given.role ||
+    (given.uses !== undefined && invite.uses !== given.uses)
+  ) {
+    return {
+      kind: "ended",
+      exit: failUsage(io, {
+        json,
+        message: "That --command-id issued an invite for another role, team or number of uses: give a new id, or none.",
+      }),
+    };
+  }
+  const sessions = invite.uses === 1 ? "one session" : `${invite.uses} sessions`;
+  return {
+    kind: "issued",
+    what: "invite",
+    answer: { ...invite, code: invite.code.reveal() },
+    invite: inviteText({ server, topology, kind: "role_invite", code: invite.code }),
+    staffing: `You are to take a position of role ${invite.role} in team ${invite.team} of topology ${topology} in a Politburo workspace; joining tells you which.`,
+    expiry: `The invite to role ${invite.role} in team ${invite.team} expires at ${when(invite.expiresAt)}. It takes positions for ${sessions}.\n`,
+  };
 }
 
 type PromptVersion =
@@ -159,15 +315,15 @@ function promptVersion(given: {
   return { kind: "text", version: named };
 }
 
-/** The prompt to paste into the session that is to staff the position, the invite in its one command. */
+/** The prompt to paste into the session that is to staff a position, the invite in its one command. */
 function prompt(given: {
-  readonly position: string;
+  readonly staffing: string;
   readonly topology: string;
   readonly version: string;
   readonly invite: string;
 }): string {
   return [
-    `You are to staff position ${given.position} of topology ${given.topology} in a Politburo workspace. Join it by running this command once, and follow what it prints:`,
+    `${given.staffing} Join it by running this command once, and follow what it prints:`,
     "",
     `npx -y ${shellWord(`@politburo/cli@${given.version}`)} join ${shellWord(given.invite)}`,
     "",

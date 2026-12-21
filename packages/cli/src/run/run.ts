@@ -104,6 +104,11 @@ standard input:
               --command-id <id>    Run again with the same id, it prints
                                    the same code and invite. Default: a new id, and
                                    a new code, each run.
+  issue-code --team <team> --role <role> [--uses <n>]
+            Issue a role invite instead: one invite that each of up to n
+            sessions joins with, each taking a free position of the role
+            in the team (default 1, at most the role's positions there).
+            Takes the options above but a position.
   bind-role, unbind-role
             Bind a person to a role in a topology, or unbind them.
               --person <id>        Their workspace user id.
