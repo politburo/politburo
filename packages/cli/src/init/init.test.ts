@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -105,7 +106,8 @@ describe("init", () => {
       stderr: "",
     });
     expect(readFileSync(settingsFile(), "utf8")).toBe(kitText());
-    expect(existsSync(join(repository, ".claude", "settings.local.json"))).toBe(false);
+    expect(readdirSync(join(repository, ".claude"))).toEqual(["settings.json"]);
+    expect(statSync(settingsFile()).mode & 0o777).toBe(0o644);
   });
 
   it("writes hooks that run the pinned CLI through npx, with their timeouts, for every tool", () => {
@@ -137,6 +139,7 @@ describe("init", () => {
     expect(after).toEqual({ ...before, hooks: { ...before.hooks, ...kitHooks(VERSION) } });
     expect(Object.keys(after)).toEqual(["permissions", "hooks", "env"]);
     expect(readFileSync(join(repository, ".claude", "settings.local.json"), "utf8")).toBe("local, not read");
+    expect(readdirSync(join(repository, ".claude")).sort()).toEqual(["settings.json", "settings.local.json"]);
     expect(statSync(settingsFile()).mode & 0o777).toBe(0o644);
   });
 
@@ -231,6 +234,21 @@ describe("init", () => {
     expect([atHome.exit, atHome.stdout]).toEqual([EXIT.usage, ""]);
     expect(atHome.stderr).toContain("is the home folder");
     expect(existsSync(join(home, ".claude"))).toBe(false);
+  });
+
+  it("refuses the home folder's top when the home is named through a link or with a trailing separator", async () => {
+    const realHome = join(root, "real-home");
+    mkdirSync(join(realHome, ".git"), { recursive: true });
+    symlinkSync(realHome, join(root, "linked-home"));
+
+    for (const named of [join(root, "linked-home"), `${realHome}/`]) {
+      home = named;
+      const ran = await cli(["init", "--write"], { cwd: realHome });
+
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+      expect(ran.stderr).toContain("is the home folder");
+    }
+    expect(existsSync(join(realHome, ".claude"))).toBe(false);
   });
 
   it("takes a .git file, as a worktree or a submodule has, as the repository's top", async () => {

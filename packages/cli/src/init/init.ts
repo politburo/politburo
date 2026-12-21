@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, parse } from "node:path";
 import { parseOptions } from "../arguments/arguments.ts";
 import { ENV } from "../configuration/configuration.ts";
@@ -100,7 +100,8 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     });
   }
   // A repository at the top of the home folder would have init write the person's own settings.
-  if (top === io.home) {
+  // Compared as real paths: a home reached through a link, or named with a trailing separator, is still the home.
+  if ((await realOrAsGiven(top)) === (await realOrAsGiven(io.home))) {
     return failUsage(io, {
       json: false,
       message: `The repository here is the home folder, whose ${SETTINGS_FOLDER}/${SETTINGS_FILE} holds the person's own settings for every project: init writes only a project's. Run it in a repository of its own.`,
@@ -134,6 +135,16 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}. Review it, and commit it so every session in the repository runs them.\n`,
   );
   return EXIT.ok;
+}
+
+/** The path with every link resolved, or as given when it cannot be resolved, such as a home folder that does not exist. */
+async function realOrAsGiven(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if (isAbsent(error)) return path;
+    throw error;
+  }
 }
 
 /** The top of the repository the folder is in: the nearest folder, from it upwards, that holds `.git`. */
@@ -228,9 +239,11 @@ async function kindOf(path: string): Promise<"absent" | "folder" | "file" | "a l
 }
 
 /**
- * Writes the settings: a new file only where none is, and a file read before
- * replaced whole by a rename, so a reader never sees half of one. The error's
- * code is returned, never its message, which holds the path.
+ * Writes the settings whole into a temporary file beside them, then moves it
+ * into place, so neither a reader nor a failed write ever leaves half a file:
+ * a new file by a hard link, which fails where a file was created in the
+ * meantime rather than write over it, and a file read before by a rename.
+ * The error's code is returned, never its message, which holds the path.
  */
 async function writeSettings(given: {
   readonly folder: string;
@@ -239,19 +252,9 @@ async function writeSettings(given: {
   readonly replacing: boolean;
 }): Promise<"written" | string> {
   const { folder, file, text, replacing } = given;
+  const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     await mkdir(folder, { recursive: true });
-    if (!replacing) {
-      // Created in the meantime by something else: not written over.
-      const handle = await open(file, "wx", 0o644);
-      try {
-        await handle.writeFile(text);
-      } finally {
-        await handle.close();
-      }
-      return "written";
-    }
-    const temporary = `${file}.${randomUUID()}.tmp`;
     try {
       const handle = await open(temporary, "wx", 0o644);
       try {
@@ -259,10 +262,11 @@ async function writeSettings(given: {
       } finally {
         await handle.close();
       }
-      await rename(temporary, file);
-    } catch (error) {
+      if (replacing) await rename(temporary, file);
+      else await link(temporary, file);
+    } finally {
+      // Gone after a rename; the link's second name, or a failed write's leftover, otherwise.
       await rm(temporary, { force: true });
-      throw error;
     }
     return "written";
   } catch (error) {
