@@ -5,21 +5,20 @@ How Politburo is built, step by step, by a maintainer, a lead session and builde
 ## Who does what
 
 - **The maintainer** is a person. They approve what only a person may: credentials, a registry's settings, a deploy to production, a change to the harness configuration (`.claude/settings.json`), and any change to a decision already recorded in the design.
-- **The lead** is a session. It takes the design decisions inside a package, splits packages into steps, labels issues `ready`, directs builders, merges, deploys and keeps the documents current. It escalates to the maintainer only what is difficult or theirs alone.
+- **The lead** is a session. It takes the design decisions inside a package, splits packages into steps, directs builders, merges, deploys and keeps the documents current. It applies the `ready` label only where the maintainer has delegated that to it, as AGENTS.md allows. It escalates to the maintainer only what is difficult or theirs alone.
 - **Builders** are sessions that each take one issue from `ready` to a converged pull request.
 
 When the team works through Politburo itself, the lead directs a team lead position by mail, and that position briefs and supervises the builders. The lead keeps its own effort for decisions, reported departures, merges and deploys, and leaves briefing, review loops and waiting on checks to the team.
 
 ## One step
 
-1. **Split and decide.** The lead writes the step as a sub-issue from the plan-step template, settles its open design questions with a date, and labels it `ready`. A question that would change a recorded decision goes to the maintainer before anything is written.
+1. **Split and decide.** The lead writes the step as a sub-issue from the plan-step template, and settles its open design questions with a date. The issue is then labelled `ready`, by the maintainer or by the lead where that is delegated. A question that would change a recorded decision goes to the maintainer before anything is written.
 2. **Direct.** One directive per issue, naming the issue, what merged before it and what the lead has settled. The directive asks for an acknowledgement, and the work is not taken as started until one arrives.
 3. **Build.** The builder follows AGENTS.md: tests first, `pnpm check` read in full, the review rules under "Code review", a draft pull request made ready when the local review is clean. It reports the pull request and head commit, both checks' state, unresolved threads, every decision beyond the issue and every finding it declined.
-4. **Verify before merging.** The lead checks for itself, on the head commit the builder named: the `check` run succeeded, the review finished on that commit (or the pull request says the review was local and why), and no thread is unresolved. It reads the reported departures and decides on them. It does not read a diff that passed check and review.
+4. **Verify before merging.** The lead checks for itself, on the head commit the builder named: the `check` run succeeded, the review finished on that commit (or the pull request says the review was local and why), and no thread is unresolved. It confirms the pull request brings the design, the plan and the README's Status up to date, as the step-closing rule in AGENTS.md asks, and sends it back if one lags: that rule is met in the same pull request, never after. It reads the reported departures and decides on them. Beyond that it does not read a diff that passed check and review.
 5. **Merge.** Squash, pinned to the head commit that was verified (`gh pr merge --squash --match-head-commit <sha>`), then delete the branch.
 6. **After the merge.**
    - Tell the team by mail what merged and at which commit, and ask for an acknowledgement. A session knows only what reaches its mailbox.
-   - Confirm the pull request brought the design, the plan and the README's Status up to date, as the step-closing rule in AGENTS.md asks. If one lags, send it back or open a documentation issue.
    - Update any progress view kept outside the repository to say the same as the README and the plan.
    - If the host or the CLI's wire behaviour changed, deploy: staging, its smoke run, then production once the maintainer has approved it, and its smoke run. Tell the team a deploy happened, since calls in flight are reset some minutes later.
 
