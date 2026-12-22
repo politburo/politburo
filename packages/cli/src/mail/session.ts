@@ -120,7 +120,7 @@ export function stateMessage(error: StateError, server: Server): string {
     case "state_absent":
       return `No session has enrolled here in workspace ${server.workspace}: run politburo enrol first.`;
     case "state_ambiguous":
-      return `Several positions have enrolled here in workspace ${server.workspace} (${error.positions.join(", ")}): name one with ${ENV.position} or --position.`;
+      return `Several positions have enrolled here in workspace ${server.workspace} (${error.positions.join(", ")}), and none is named, so the CLI cannot tell which is this session's. Tell the person who started this session.`;
     case "state_position_invalid":
       return "The position named is not a position id.";
     case "state_unreadable":

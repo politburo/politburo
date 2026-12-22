@@ -16,7 +16,13 @@ import {
 import { readJoined } from "../state/kept-join.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
-import { listenerCommand, reportInMailLine, sessionCommand, standingInstructions } from "./standing-instructions.ts";
+import {
+  listenerCommand,
+  reportInMailLine,
+  sessionCommand,
+  sharedHomeLine,
+  standingInstructions,
+} from "./standing-instructions.ts";
 
 // `politburo hook session-start` and `politburo hook tool-use`: the session
 // kit's two hooks, which a project's Claude Code settings run at every
@@ -93,7 +99,13 @@ type Found =
   | { readonly kind: "unconfigured" }
   | { readonly kind: "line"; readonly line: string }
   | { readonly kind: "none"; readonly server: Server; readonly unreadable?: string }
-  | { readonly kind: "kept"; readonly server: Server; readonly home: string; readonly state: SessionState };
+  | {
+      readonly kind: "kept";
+      readonly server: Server;
+      readonly home: string;
+      readonly state: SessionState;
+      readonly named: boolean;
+    };
 
 async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   const home = stateHome({ env: io.env, home: io.home });
@@ -145,7 +157,8 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
       case "state_ambiguous":
         return {
           kind: "line",
-          line: `Several positions have enrolled here in workspace ${server.value.workspace} (${found.error.positions.join(", ")}): the session's environment must name one in ${ENV.position}. Tell the person who started this session.`,
+          // Sessions that share one environment cannot each set a variable, so the line says only what is true.
+          line: `Several positions are kept in this home in workspace ${server.value.workspace} (${found.error.positions.join(", ")}), and none is named, so the hooks cannot tell which is this session's and act as no position: carry on with this session's work, and tell the person who started it.`,
         };
       case "state_position_invalid":
         return {
@@ -158,7 +171,8 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   }
   // Kept for another server: no session for this one, and its token is never sent here.
   if (found.value.server !== server.value.base) return { kind: "none", server: server.value };
-  return { kind: "kept", server: server.value, home, state: found.value };
+  // With no position named, the one the home holds is every sharing session's.
+  return { kind: "kept", server: server.value, home, state: found.value, named: named !== undefined && named !== "" };
 }
 
 /**
@@ -200,9 +214,9 @@ function reportInText(cli: string, server: Server, unreadable: string | undefine
 
 async function keptText(
   cli: string,
-  found: { readonly server: Server; readonly home: string; readonly state: SessionState },
+  found: { readonly server: Server; readonly home: string; readonly state: SessionState; readonly named: boolean },
 ): Promise<string> {
-  const { server, home, state } = found;
+  const { server, home, state, named } = found;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
     return [
@@ -215,6 +229,7 @@ async function keptText(
   // What the agent must see whatever the charter's length comes first.
   const before = [
     `Politburo: this session is enrolled in workspace ${server.workspace} at ${visibleLine(server.base)}.`,
+    ...(named ? [] : [sharedHomeLine(state.position)]),
     `Now arm the listener: run \`${listenerCommand(cli)}\` under the Monitor tool.`,
     "",
     // After the standing instructions, in the order join prints the same state.

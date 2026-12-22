@@ -10,6 +10,7 @@ import {
   listenerCommand,
   reportInMailLine,
   sessionCommand,
+  sharedHomeLine,
   standingInstructions,
 } from "../hook/standing-instructions.ts";
 import { type Invite, parseInvite } from "../invite/invite.ts";
@@ -57,6 +58,11 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
   if (disagreeing !== undefined) return failUsage(io, { json: false, message: disagreeing });
   const occupied = await joinedElsewhere(io, invite.value.server);
   if (occupied !== undefined) return failUsage(io, { json: false, message: occupied });
+  const held = await findState({
+    home: stateHome({ env: io.env, home: io.home }),
+    workspace: invite.value.server.workspace,
+    position: undefined,
+  });
 
   const redeemed = await redeem(io, {
     server: invite.value.server,
@@ -80,7 +86,14 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     );
     return EXIT.fault;
   }
-  if (redeemed.earlier) io.stdout(`${EARLIER}\n\n`);
+  if (redeemed.earlier) io.stdout(`${EARLIER}\n`);
+  // Said once, as join writes into a home that already held this session (its
+  // server and position) and still holds it alone; a home of several
+  // positions, or a session that names its own, is not shared this way
+  // (22 Dec 2026, #163).
+  const shared = held.ok && held.value.server === state.server && held.value.position === state.position && !named(io);
+  if (shared) io.stdout(`Politburo: ${sharedHomeLine(state.position)}\n`);
+  if (redeemed.earlier || shared) io.stdout("\n");
   io.stdout(
     await joinedText(io.cli, {
       server: invite.value.server,
@@ -97,8 +110,13 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
 // and the CLI cannot tell it from the first session running join again.
 const EARLIER = [
   "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
-  "That is what running join again is for. But if another session joined by this invite from this home, both are now one session: a session that is to take a position of its own sets POLITBURO_HOME to a new folder and joins from there.",
+  "That is what running join again is for. But if another session joined by this invite from this home, both are now one session.",
 ].join("\n");
+
+function named(io: Io): boolean {
+  const position = io.env[ENV.position];
+  return position !== undefined && position !== "";
+}
 
 type Parsed =
   | { readonly kind: "join"; readonly invite: string }
@@ -247,5 +265,5 @@ async function joinedElsewhere(io: Io, server: Server): Promise<string | undefin
   if (joined.value.server === server.base && joined.value.workspace === server.workspace) return undefined;
   const kept = await findState({ home, workspace: joined.value.workspace, position: undefined });
   if (!kept.ok && kept.error.code === "state_absent") return undefined;
-  return `A session that joined workspace ${joined.value.workspace} at ${joined.value.server} is kept here, and one home keeps where one session joined: joining another server or workspace here would send that session's commands to this one. Join from another state folder, with ${ENV.home} set for this session's every command, or stop using that session and remove its state first.`;
+  return `A session that joined workspace ${joined.value.workspace} at ${joined.value.server} is kept here, and one home keeps where one session joined: joining another server or workspace here would send that session's commands to this one. Join from a session with a state folder of its own, or stop using that session and remove its state first.`;
 }

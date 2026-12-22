@@ -21,6 +21,16 @@ export function listenerCommand(cli: string, position?: string): string {
 }
 
 /**
+ * What is true of a home that holds one session: every session sharing the
+ * home runs as it, and nothing in the home tells them apart. Sessions on a
+ * person's machine often share one environment, so no variable is offered as
+ * the remedy; telling the person is (22 Dec 2026, #163).
+ */
+export function sharedHomeLine(position: string): string {
+  return `This home's position, ${position}, is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person.`;
+}
+
+/**
  * The line that tells a session, from its state alone, of the mail report-in
  * handed over: enrol or join listed it. A new session's cursor is kept past
  * it, so the listener and `inbox` never print it; the same session given back

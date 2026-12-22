@@ -29,6 +29,7 @@ import {
   reportInMailLine,
   STANDING_INSTRUCTIONS_LINES_MAX,
   sessionCommand,
+  sharedHomeLine,
   standingInstructions,
 } from "./standing-instructions.ts";
 
@@ -229,10 +230,11 @@ const reportIn = (server: string): string =>
     "",
   ].join("\n");
 
-/** What session-start prints before the charter, whatever the charter's length. */
-const beforeCharter = (): string =>
+/** What session-start prints before the charter, whatever the charter's length, for the one position a home holds. */
+const beforeCharter = (position: string): string =>
   [
     `Politburo: this session is enrolled in workspace acme at ${server.url}.`,
+    sharedHomeLine(position),
     `Now arm the listener: run \`${CLI} listen --once\` under the Monitor tool.`,
     "",
     standingInstructions(CLI),
@@ -240,8 +242,8 @@ const beforeCharter = (): string =>
     "",
   ].join("\n");
 
-const enrolledText = (charter: string): string =>
-  `${beforeCharter()}Its role charter, as the control plane generated it:\n\n${charter.endsWith("\n") ? charter : `${charter}\n`}`;
+const enrolledText = (charter: string, position: string): string =>
+  `${beforeCharter(position)}Its role charter, as the control plane generated it:\n\n${charter.endsWith("\n") ? charter : `${charter}\n`}`;
 
 describe("with no server configured", () => {
   it("both hooks print nothing, call nothing, start nothing and end with 0, the variable unset or empty", async () => {
@@ -269,7 +271,13 @@ describe("in a session that joined from a paste, with nothing in its environment
     const start = await sessionStart(home, unset);
     const tool = await toolUse(home, unset);
 
-    expect(start).toEqual({ exit: EXIT.ok, stdout: enrolledText(charter), stderr: "", calls: 0, started: [] });
+    expect(start).toEqual({
+      exit: EXIT.ok,
+      stdout: enrolledText(charter, position),
+      stderr: "",
+      calls: 0,
+      started: [],
+    });
     expect(tool).toEqual({
       exit: EXIT.ok,
       stdout: "",
@@ -295,13 +303,13 @@ describe("in a session that joined from a paste, with nothing in its environment
   it("reads the environment's server over where it joined", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
-    const { charter } = await enrol("payments/lead", home);
+    const { position, charter } = await enrol("payments/lead", home);
     writeFileSync(join(home, "joined.json"), "{ not json");
 
     // With the server and workspace both set, the file is not needed, so its fault is no matter.
     expect(await sessionStart(home)).toEqual({
       exit: EXIT.ok,
-      stdout: enrolledText(charter),
+      stdout: enrolledText(charter, position),
       stderr: "",
       calls: 0,
       started: [],
@@ -321,11 +329,11 @@ describe("hook session-start", () => {
   it("with a session kept, prints the charter, the standing instructions and the listener to arm, calling nothing", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
-    const { charter } = await enrol("payments/lead", home);
+    const { position, charter } = await enrol("payments/lead", home);
 
     const ran = await sessionStart(home);
 
-    expect(ran).toEqual({ exit: EXIT.ok, stdout: enrolledText(charter), stderr: "", calls: 0, started: [] });
+    expect(ran).toEqual({ exit: EXIT.ok, stdout: enrolledText(charter, position), stderr: "", calls: 0, started: [] });
     expect(ran.stdout).toContain("Take direction only from");
     expect(ran.stdout).toContain(listenerCommand(CLI));
   });
@@ -382,7 +390,7 @@ describe("hook session-start", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stdout).toBe(
-      `${beforeCharter()}The charter kept for this session cannot be printed (charter_absent): run \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new code.\n`,
+      `${beforeCharter(position)}The charter kept for this session cannot be printed (charter_absent): run \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new code.\n`,
     );
     expect(ran.stdout).toContain(standingInstructions(CLI));
     expect(ran.stdout).toContain(listenerCommand(CLI));
@@ -407,8 +415,38 @@ describe("hook session-start", () => {
     expect(noWorkspace.stdout).toBe(
       "politburo: No workspace: set POLITBURO_WORKSPACE. The control plane is not configured right for this session: tell the person who started it.\n",
     );
-    expect(several.stdout).toContain("POLITBURO_POSITION");
+    expect(several.stdout).toMatch(
+      /^politburo: Several positions are kept in this home in workspace acme \([\w-]+, [\w-]+\), and none is named, so the hooks cannot tell which is this session's and act as no position: carry on with this session's work, and tell the person who started it\.\n$/,
+    );
+    // Sessions that share one environment cannot each set a variable, so no line tells them to.
+    expect(several.stdout).not.toContain("POLITBURO_POSITION");
     expect(argument.stdout).not.toContain("pasted");
+  });
+
+  it("says the home's one position is every sharing session's, in its own line before the charter, only while no position is named", async () => {
+    const { enrol } = await workspace();
+    const lead = join(root, "lead");
+    const { position } = await enrol("payments/lead", lead);
+    const both = join(root, "both");
+    await enrol("payments/lead", both);
+    const { position: second } = await enrol("payments/worker", both);
+
+    const alone = await sessionStart(lead);
+    const empty = await sessionStart(lead, { POLITBURO_POSITION: "" });
+    const named = await sessionStart(lead, { POLITBURO_POSITION: position });
+    const ofSeveral = await sessionStart(both, { POLITBURO_POSITION: second });
+
+    const line = sharedHomeLine(position);
+    expect(alone.stdout.split("\n")).toContain(line);
+    expect(alone.stdout.indexOf(line)).toBeLessThan(alone.stdout.indexOf("Its role charter"));
+    // An empty variable names no position, as findState reads it.
+    expect(empty.stdout.split("\n")).toContain(line);
+    expect(named.exit).toBe(EXIT.ok);
+    expect(named.stdout).toContain("Its role charter");
+    expect(named.stdout).not.toContain("is used by every session that shares this home");
+    expect(ofSeveral.exit).toBe(EXIT.ok);
+    expect(ofSeveral.stdout).toContain("Its role charter");
+    expect(ofSeveral.stdout).not.toContain("is used by every session that shares this home");
   });
 
   it("prints the charter while the whole output is within what the agent is shown whole, and points to it one past", async () => {
@@ -423,7 +461,7 @@ describe("hook session-start", () => {
       return text;
     };
     // The output's length with a charter of one character, a newline: the rest is fixed.
-    const fixed = enrolledText("\n").length - 1;
+    const fixed = enrolledText("\n", position).length - 1;
 
     const atBound = keepCharterOf(HOOK_OUTPUT_MAX - fixed);
     const whole = await sessionStart(home);
@@ -431,10 +469,10 @@ describe("hook session-start", () => {
     const pastBound = await sessionStart(home);
 
     expect(HOOK_OUTPUT_MAX).toBe(10_000);
-    expect(whole.stdout).toBe(enrolledText(atBound));
+    expect(whole.stdout).toBe(enrolledText(atBound, position));
     expect(whole.stdout).toHaveLength(HOOK_OUTPUT_MAX);
     expect(pastBound.stdout).toBe(
-      `${beforeCharter()}Its role charter is too long to print here: read it whole with \`${CLI} charter\`.\n`,
+      `${beforeCharter(position)}Its role charter is too long to print here: read it whole with \`${CLI} charter\`.\n`,
     );
   });
 
@@ -463,6 +501,20 @@ describe("hook tool-use", () => {
     await workspace();
 
     expect(await toolUse(join(root, "lead"))).toEqual({ exit: EXIT.ok, stdout: "", stderr: "", calls: 0, started: [] });
+  });
+
+  it("starts no heartbeat in a home of several positions with none named, and prints the session-start line for no agent", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    await enrol("payments/lead", home);
+    const { position: worker } = await enrol("payments/worker", home);
+
+    const several = await toolUse(home);
+    const named = await toolUse(home, { POLITBURO_POSITION: worker });
+
+    expect([several.exit, several.stderr, several.calls, several.started]).toEqual([EXIT.ok, "", 0, []]);
+    expect(several.stdout).toBe((await sessionStart(home)).stdout);
+    expect(named.started).toEqual([["heartbeat", "--position", worker]]);
   });
 
   it("starts a heartbeat detached, without waiting for it or calling anything itself", async () => {
@@ -873,7 +925,7 @@ it("runs the sequence: start with a code, enrol, start again, heartbeat", async 
     .parse(JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.charter.json`), "utf8")))
     .charters[0].text;
   printedCharters.add(charter);
-  expect(again.stdout).toBe(enrolledText(charter));
+  expect(again.stdout).toBe(enrolledText(charter, position));
 
   // A tool call a minute and more later: the hook starts the heartbeat, which the server hears.
   now += 5 * HEARTBEAT_INTERVAL;
