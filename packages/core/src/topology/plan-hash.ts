@@ -9,8 +9,10 @@ import type { NormalisedTopology } from "../topology-document/topology-document.
 // within seconds; the two documents are what an apply decides from, so a hash
 // over them goes stale exactly when the apply would decide otherwise. The
 // version alone does not name the applied document: two workspaces can each
-// hold a version 1 of one topology with different documents, and a plan made
-// in one must not guard an apply in the other. Not a secret: an owner reads
+// hold a version 1 of one topology, and when their documents differ a plan
+// made in one must not guard an apply in the other. Where both hold the same
+// document at the same version they share the hash, and the plan guards an
+// apply in either, whose diff is the same. Not a secret: an owner reads
 // it from a plan, which is where a client gets it.
 
 /** A plan's hash: a SHA-256, as 64 lowercase hex digits. */

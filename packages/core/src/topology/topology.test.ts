@@ -1070,6 +1070,18 @@ describe("an apply that names a plan's hash", () => {
     expect(result.ok).toBe(true);
   });
 
+  it("goes through on a first apply that names the hash of no applied document", async () => {
+    const result = await world.when(apply({ planHash: await hashOf(0, undefined, DOCUMENT) }), at(5_000));
+
+    expect(result.ok).toBe(true);
+  });
+
+  it("is stale on a first apply that names a hash made over an applied document", async () => {
+    const result = await world.when(apply({ planHash: await hashOf(0, DOCUMENT, DOCUMENT) }), noNewIds(5_000));
+
+    expect(result).toEqual(err({ code: "topology_plan_stale", current: await hashOf(0, undefined, DOCUMENT) }));
+  });
+
   it("is still a conflict on a stale base, whatever the hash, since the base guards every apply", async () => {
     await world.when(apply(), at(5_000));
 
