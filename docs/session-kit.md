@@ -34,7 +34,7 @@ A hook never fails or blocks a session. With no server configured (`POLITBURO_UR
 
 - No dependencies installed (no `node_modules` in the checkout) or no `node` on the `PATH`: the session-start hook says to install them and run it again; the tool-use hook says nothing.
 - The workspace missing, or a server URL the CLI refuses: one line, and to tell the person who started the session.
-- Several positions kept in one home and none named: one line saying the session's environment must name one in `POLITBURO_POSITION`.
+- Several positions kept in one home and none named: one line saying so, that the hooks cannot tell which is this session's and act as none, and to tell the person who started it. It names no variable to set, since sessions that share one environment cannot each set one.
 - State that cannot be read: one line, then how to report in again.
 - The time could not be kept, or the heartbeat's process could not start: one line from the tool-use hook, which Claude Code does not show to the agent; no heartbeat is sent.
 

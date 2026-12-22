@@ -387,7 +387,11 @@ describe("hook session-start", () => {
     expect(noWorkspace.stdout).toBe(
       "politburo: No workspace: set POLITBURO_WORKSPACE. The control plane is not configured right for this session: tell the person who started it.\n",
     );
-    expect(several.stdout).toContain("POLITBURO_POSITION");
+    expect(several.stdout).toMatch(
+      /^politburo: Several positions are kept in this home in workspace acme \([\w-]+, [\w-]+\), and none is named, so the hooks cannot tell which is this session's and act as none\. Tell the person who started this session\.\n$/,
+    );
+    // Sessions that share one environment cannot each set a variable, so no line tells them to.
+    expect(several.stdout).not.toContain("POLITBURO_POSITION");
     expect(argument.stdout).not.toContain("pasted");
   });
 
