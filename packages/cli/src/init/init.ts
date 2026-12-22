@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, parse } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -19,11 +20,18 @@ import { visibleJson, visibleLine } from "../visible/visible.ts";
 // `.claude/settings.json` at the repository's top only with `--write`, for a
 // person to review and commit. It never merges into hooks already there: a
 // file with hooks for either event is refused, and the person joins the two
-// by hand from what it prints. It writes nothing else: not a person's own
+// by hand from what it prints. The one exception is hooks exactly as an
+// `init` wrote them, for any version: with `--replace` it puts the given
+// version's lines in their place and keeps every other setting, so moving
+// the pinned version takes one command. It writes nothing else: not a person's own
 // settings in their home folder, not the local settings file beside it, and
 // nothing through a link that could lead outside the repository.
 
-const OPTIONS = { write: { type: "boolean" }, "cli-version": { type: "string" } } as const;
+const OPTIONS = {
+  write: { type: "boolean" },
+  replace: { type: "boolean" },
+  "cli-version": { type: "string" },
+} as const;
 
 /** The options the command parses, which its help is made from. */
 export const INIT_OPTIONS: Options = OPTIONS;
@@ -60,8 +68,7 @@ const KEPT_TEST = `[ -d "$\{${ENV.home}:-$HOME/.politburo}/sessions" ] || exit 0
  * starts no `npx`.
  */
 export function hookCommands(version: string): { readonly sessionStart: string; readonly toolUse: string } {
-  const cli = `npx --prefer-offline -y ${shellWord(`@politburo/cli@${version}`)}`;
-  const passOn = 'case "$s" in 0|2) exit "$s";; esac';
+  const { cli, passOn } = commandParts(version);
   return {
     sessionStart: [
       KEPT_TEST,
@@ -84,6 +91,90 @@ export function hookCommands(version: string): { readonly sessionStart: string; 
   };
 }
 
+function commandParts(version: string): { readonly cli: string; readonly passOn: string } {
+  return {
+    cli: `npx --prefer-offline -y ${shellWord(`@politburo/cli@${version}`)}`,
+    passOn: 'case "$s" in 0|2) exit "$s";; esac',
+  };
+}
+
+/**
+ * The heartbeat's shell test as CLI 0.2.0 wrote it, before a kept binding
+ * claim or marker started the CLI inside the window (#163). A released line
+ * is never rebuilt from a constant that may change: this is its own text.
+ */
+const HEARTBEAT_SKIP_TEST_OF_0_2_0 = [
+  `d="$\{POLITBURO_HOME:-$HOME/.politburo}/sessions"`,
+  'if [ -n "$POLITBURO_POSITION" ]; then set -- "$d"/*/"$POLITBURO_POSITION".json; else set -- "$d"/*/*.json; fi',
+  "n=0",
+  "k=",
+  `for f in "$@"; do case "$\{f##*/}" in *.*.json) ;; *) if [ -f "$f" ]; then n=$((n+1)); k="$\{f%.json}"; fi ;; esac; done`,
+  'if [ "$n" = 1 ] && [ ! -e "$k.stop.json" ] && [ -f "$k.heartbeat.window" ] && [ ! "$k.json" -nt "$k.heartbeat.window" ] && read a b < "$k.heartbeat.window" && t=$(date +%s) && [ "$a" -le "$t" ] 2>/dev/null && [ "$t" -lt "$b" ] 2>/dev/null; then exit 0; fi',
+].join("; ");
+
+/**
+ * The parts every released set of lines shares, as 0.1.0 and 0.2.0 wrote
+ * them: the kept test and the endings passed on. Their own text, so a change
+ * to the current lines' parts leaves them as they were.
+ */
+const RELEASED_KEPT_TEST = `[ -d "$\{POLITBURO_HOME:-$HOME/.politburo}/sessions" ] || exit 0`;
+const RELEASED_PASS_ON = 'case "$s" in 0|2) exit "$s";; esac';
+
+/** The CLI's command in a released line; `ownVersion` reads only an exact version, which needs no quoting. */
+function releasedCli(version: string): string {
+  return `npx --prefer-offline -y @politburo/cli@${version}`;
+}
+
+/**
+ * The command lines `init` in CLI 0.2.0 wrote: before the hooks read the
+ * harness's input (`--hook-input`, #163), and with 0.2.0's heartbeat test.
+ * Kept so that `--replace` knows them as its own; the tests hold them to the
+ * lines 0.2.0 itself wrote.
+ */
+function hookCommandsOf020(version: string): { readonly sessionStart: string; readonly toolUse: string } {
+  const cli = releasedCli(version);
+  return {
+    sessionStart: [
+      RELEASED_KEPT_TEST,
+      `command -v npx >/dev/null 2>&1 || { echo "politburo: the session kit cannot run: it needs Node, with npx, on the PATH."; exit 0; }`,
+      `${cli} hook session-start`,
+      "s=$?",
+      RELEASED_PASS_ON,
+      'echo "politburo: the session kit could not start the CLI through npx (exit $s)."',
+      "exit 0",
+    ].join("; "),
+    toolUse: [
+      RELEASED_KEPT_TEST,
+      HEARTBEAT_SKIP_TEST_OF_0_2_0,
+      "command -v npx >/dev/null 2>&1 || exit 0",
+      `${cli} hook tool-use`,
+      "s=$?",
+      RELEASED_PASS_ON,
+      "exit 0",
+    ].join("; "),
+  };
+}
+
+/**
+ * The command lines `init` in CLI 0.1.0 wrote: 0.2.0's, but with no
+ * heartbeat's shell test in the tool-use hook, which came in 0.2.0. Kept so
+ * that `--replace` knows them as its own; the tests hold them to the lines
+ * 0.1.0 itself wrote.
+ */
+function hookCommandsOf010(version: string): { readonly sessionStart: string; readonly toolUse: string } {
+  return {
+    sessionStart: hookCommandsOf020(version).sessionStart,
+    toolUse: [
+      RELEASED_KEPT_TEST,
+      "command -v npx >/dev/null 2>&1 || exit 0",
+      `${releasedCli(version)} hook tool-use`,
+      "s=$?",
+      RELEASED_PASS_ON,
+      "exit 0",
+    ].join("; "),
+  };
+}
+
 /** One hook as Claude Code's settings spell it: a command line run through a shell, with its timeout in seconds. */
 export type HookEntry = { readonly type: "command"; readonly command: string; readonly timeout: number };
 
@@ -95,11 +186,60 @@ export type KitHooks = {
 
 /** The hooks `init` writes, as Claude Code's settings spell them. */
 export function kitHooks(version: string): KitHooks {
-  const commands = hookCommands(version);
+  return hooksOf(hookCommands(version));
+}
+
+function hooksOf(commands: { readonly sessionStart: string; readonly toolUse: string }): KitHooks {
   return {
     SessionStart: [{ hooks: [{ type: "command", command: commands.sessionStart, timeout: SESSION_START_TIMEOUT }] }],
     PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: commands.toolUse, timeout: TOOL_USE_TIMEOUT }] }],
   };
+}
+
+/** The two events, in the order `init` writes them. */
+const KIT_EVENTS = ["SessionStart", "PostToolUse"] as const;
+type KitEvent = (typeof KIT_EVENTS)[number];
+
+/**
+ * Every set of hooks an `init` has written, the current one first, each with
+ * the timeouts it wrote. Before a change to `hookCommands`, or to anything it
+ * or `kitHooks` uses, that a release has written, freeze the released lines
+ * here as a function of their own text, as `hookCommandsOf020` is, and give
+ * the tests the release's bytes as a fixture; otherwise `--replace` stops
+ * knowing them. A failing fixture means a released set stopped being known:
+ * never edit the fixture to match.
+ */
+const WRITTEN_LINES: readonly ((version: string) => KitHooks)[] = [
+  kitHooks,
+  (version) => releasedHooksOf(hookCommandsOf020(version)),
+  (version) => releasedHooksOf(hookCommandsOf010(version)),
+];
+
+/** The hooks around a released set of lines, with the timeouts 0.1.0 and 0.2.0 wrote. */
+function releasedHooksOf(commands: { readonly sessionStart: string; readonly toolUse: string }): KitHooks {
+  return {
+    SessionStart: [{ hooks: [{ type: "command", command: commands.sessionStart, timeout: 120 }] }],
+    PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: commands.toolUse, timeout: 30 }] }],
+  };
+}
+
+/**
+ * The version an event's hooks run, when they are exactly what an `init`
+ * wrote for it: the version is read from the command line, and the whole of
+ * the event's value, every entry, matcher and timeout, must then equal what one
+ * of the `init`s that have been published writes for that version. Equal as
+ * JSON values, so a file whose keys a person reordered or reindented is still
+ * known; one with a changed character, an extra entry or another key is not.
+ */
+function ownVersion(event: KitEvent, value: unknown): string | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const [entry] = value;
+  const hooks = isObject(entry) && Array.isArray(entry.hooks) ? entry.hooks : [];
+  const [hook] = hooks;
+  const command = isObject(hook) && typeof hook.command === "string" ? hook.command : "";
+  const version = /; npx --prefer-offline -y @politburo\/cli@(\S+) hook /.exec(command)?.[1];
+  if (version === undefined || !exactVersion(version)) return undefined;
+  return WRITTEN_LINES.some((hooks) => isDeepStrictEqual(value, hooks(version)[event])) ? version : undefined;
 }
 
 export async function init(io: Io, args: readonly string[], version: string): Promise<ExitCode> {
@@ -137,18 +277,42 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   const file = join(folder, SETTINGS_FILE);
   const where = visibleLine(file);
 
-  const existing = await readExisting({ folder, file });
+  const existing = await readExisting({
+    folder,
+    file,
+    mode: options.value.replace === true ? "replace" : "add",
+    named,
+  });
   if (existing.kind === "refused") return failUsage(io, { json: false, message: existing.message });
   const hooks = kitHooks(named);
   // Every other setting is kept as it was, in its order, with the hooks after it.
   const settings =
     existing.kind === "absent" ? { hooks } : { ...existing.settings, hooks: { ...existing.hooks, ...hooks } };
+  // A preview of hooks already in place prints the settings as they stand, as any preview prints what it would write; --write reports on standard output, as every write does.
+  if (existing.kind === "current") {
+    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}. Nothing was written.\n`;
+    if (options.value.write === true) {
+      io.stdout(current);
+    } else {
+      io.stdout(`${visibleJson(settings, 2)}\n`);
+      io.stderr(current);
+    }
+    return EXIT.ok;
+  }
   // Escaped as visibleJson does, so text a settings file already held cannot drive the terminal that reads the preview; it parses to the same settings.
   const text = `${visibleJson(settings, 2)}\n`;
 
+  const moved = existing.kind === "found" && existing.replaced.length > 0 ? existing.replaced : undefined;
+  // Each version read from the file is an exact version, so it holds nothing a terminal would act on.
+  const from =
+    moved === undefined
+      ? ""
+      : `, in place of the hooks it wrote to run @politburo/cli@${moved.join(" and @politburo/cli@")}`;
   if (options.value.write !== true) {
     io.stdout(text);
-    io.stderr(`politburo: this is what init --write would write to ${where}. Nothing was written.\n`);
+    io.stderr(
+      `politburo: this is what init --write${options.value.replace === true ? " --replace" : ""} would write to ${where}${from}. Nothing was written.\n`,
+    );
     return EXIT.ok;
   }
   const written = await writeSettings({
@@ -157,20 +321,22 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     text,
     replacing: existing.kind === "found" ? { mode: existing.mode, bytes: existing.bytes } : undefined,
   });
+  // The command to run again is the one that ran: without --replace it would be refused over the file's own hooks.
+  const again = `init --write${options.value.replace === true ? " --replace" : ""} --cli-version ${named}`;
   if (written === "changed") {
     return failUsage(io, {
       json: false,
-      message: `${where} changed while init ran. Nothing was written: run init --write again.`,
+      message: `${where} changed while init ran. Nothing was written: run ${again} again.`,
     });
   }
   if (written !== "written") {
     return failUsage(io, {
       json: false,
-      message: `${where} could not be written (${written}). Nothing was changed: put it right and run init --write again.`,
+      message: `${where} could not be written (${written}). Nothing was changed: put it right and run ${again} again.`,
     });
   }
   io.stdout(
-    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}. Review it, and commit it so every session in the repository runs them.\n`,
+    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}. Review it, and commit it so every session in the repository runs them.\n`,
   );
   return EXIT.ok;
 }
@@ -209,12 +375,25 @@ type Existing =
       readonly hooks: Readonly<Record<string, unknown>>;
       readonly mode: number;
       readonly bytes: Uint8Array;
+      /** The versions the hooks it replaces ran, each once, in the order of the events. */
+      readonly replaced: readonly string[];
+    }
+  | {
+      readonly kind: "current";
+      readonly settings: Readonly<Record<string, unknown>>;
+      readonly hooks: Readonly<Record<string, unknown>>;
     }
   | { readonly kind: "refused"; readonly message: string };
 
 /** The settings already there, if any, and whether `init` may add the hooks to them. */
-async function readExisting(given: { readonly folder: string; readonly file: string }): Promise<Existing> {
-  const { folder, file } = given;
+async function readExisting(given: {
+  readonly folder: string;
+  readonly file: string;
+  /** Whether hooks exactly as an `init` wrote them may be replaced, or only a file without the kit's events is taken. */
+  readonly mode: "add" | "replace";
+  readonly named: string;
+}): Promise<Existing> {
+  const { folder, file, mode: taking, named } = given;
   const where = visibleLine(file);
   // A link could lead anywhere, the person's own settings included: init writes only through plain folders and files.
   const folderKind = await kindOf(folder);
@@ -252,14 +431,39 @@ async function readExisting(given: { readonly folder: string; readonly file: str
   if (!isObject(hooks)) {
     return { kind: "refused", message: `${where} has hooks that are not an object: put them right first.` };
   }
-  const taken = ["SessionStart", "PostToolUse"].filter((event) => Object.hasOwn(hooks, event));
-  if (taken.length > 0) {
+  const taken = KIT_EVENTS.filter((event) => Object.hasOwn(hooks, event));
+  const own = taken.map((event) => ({ event, version: ownVersion(event, hooks[event]) }));
+  const others = own.filter(({ version }) => version === undefined).map(({ event }) => event);
+  const versions = [...new Set(own.flatMap(({ version }) => (version === undefined ? [] : [version])))];
+  if (others.length > 0) {
+    // Without --replace every event taken is named, so removing what the refusal names is enough to go on.
+    const what =
+      taking === "replace"
+        ? `hooks for ${others.join(" and ")} that are not exactly the ones init writes, so init --replace leaves them alone and writes nothing`
+        : `hooks for ${taken.join(" and ")}, and init never merges into them`;
     return {
       kind: "refused",
-      message: `${where} already has hooks for ${taken.join(" and ")}, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.`,
+      message: `${where} already has ${what}. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.`,
     };
   }
-  return { kind: "found", settings: value, hooks, mode, bytes };
+  // Every event already holds what this init would write: there is nothing to replace, with --replace or without.
+  if (KIT_EVENTS.every((event) => isDeepStrictEqual(hooks[event], kitHooks(named)[event])))
+    return { kind: "current", settings: value, hooks };
+  if (taken.length > 0 && taking === "add") {
+    return {
+      kind: "refused",
+      message: `${where} already has the hooks init writes, to run @politburo/cli@${versions.join(" and @politburo/cli@")}. Run init --replace --cli-version ${named} to see the hooks for @politburo/cli@${named} it would put in their place, keeping every other setting, then the same with --write to write them.`,
+    };
+  }
+  // An event that already holds what this init writes is kept, not replaced, so its version is not one moved from.
+  const replaced = [
+    ...new Set(
+      own.flatMap(({ event, version }) =>
+        version === undefined || isDeepStrictEqual(hooks[event], kitHooks(named)[event]) ? [] : [version],
+      ),
+    ),
+  ];
+  return { kind: "found", settings: value, hooks, mode, bytes, replaced };
 }
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {

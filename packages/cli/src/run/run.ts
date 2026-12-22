@@ -152,8 +152,11 @@ const SESSION_SECTIONS: readonly Section[] = [
             repository's top, to review and commit. Each hook starts
             nothing unless the state folder holds sessions. A file with
             hooks for SessionStart or PostToolUse is refused, never merged
-            into; its other settings are kept.
+            into; with --replace, hooks exactly as an init wrote them are
+            replaced. Its other settings are kept.
               --write              Write the file instead of printing it.
+              --replace            Put this version's hooks in place of
+                                   the ones an init wrote.
               --cli-version <v>    The CLI version the hooks run.
                                    Default: this CLI's own, which run
                                    from source is none: then give it.

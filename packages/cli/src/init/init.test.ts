@@ -345,6 +345,230 @@ function shell(
   });
 }
 
+// The settings files `init --write` in the published CLIs 0.1.0 and 0.2.0 wrote
+// into an empty repository, copied byte for byte, so `--replace` is held to
+// what each release wrote and not to what this code thinks it wrote.
+const WRITTEN_BY_0_1_0 = `{\n  "hooks": {\n    "SessionStart": [\n      {\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || { echo \\"politburo: the session kit cannot run: it needs Node, with npx, on the PATH.\\"; exit 0; }; npx --prefer-offline -y @politburo/cli@0.1.0 hook session-start; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; echo \\"politburo: the session kit could not start the CLI through npx (exit $s).\\"; exit 0",\n            "timeout": 120\n          }\n        ]\n      }\n    ],\n    "PostToolUse": [\n      {\n        "matcher": "*",\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@0.1.0 hook tool-use; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; exit 0",\n            "timeout": 30\n          }\n        ]\n      }\n    ]\n  }\n}\n`;
+const WRITTEN_BY_0_2_0 = `{\n  "hooks": {\n    "SessionStart": [\n      {\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || { echo \\"politburo: the session kit cannot run: it needs Node, with npx, on the PATH.\\"; exit 0; }; npx --prefer-offline -y @politburo/cli@0.2.0 hook session-start; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; echo \\"politburo: the session kit could not start the CLI through npx (exit $s).\\"; exit 0",\n            "timeout": 120\n          }\n        ]\n      }\n    ],\n    "PostToolUse": [\n      {\n        "matcher": "*",\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; d=\\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\"; if [ -n \\"$POLITBURO_POSITION\\" ]; then set -- \\"$d\\"/*/\\"$POLITBURO_POSITION\\".json; else set -- \\"$d\\"/*/*.json; fi; n=0; k=; for f in \\"$@\\"; do case \\"$\{f##*/}\\" in *.*.json) ;; *) if [ -f \\"$f\\" ]; then n=$((n+1)); k=\\"$\{f%.json}\\"; fi ;; esac; done; if [ \\"$n\\" = 1 ] && [ ! -e \\"$k.stop.json\\" ] && [ -f \\"$k.heartbeat.window\\" ] && [ ! \\"$k.json\\" -nt \\"$k.heartbeat.window\\" ] && read a b < \\"$k.heartbeat.window\\" && t=$(date +%s) && [ \\"$a\\" -le \\"$t\\" ] 2>/dev/null && [ \\"$t\\" -lt \\"$b\\" ] 2>/dev/null; then exit 0; fi; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@0.2.0 hook tool-use; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; exit 0",\n            "timeout": 30\n          }\n        ]\n      }\n    ]\n  }\n}\n`;
+
+const hooksIn = (text: string): Record<string, unknown> =>
+  z.object({ hooks: z.record(z.string(), z.unknown()) }).parse(JSON.parse(text)).hooks;
+
+describe("init --replace", () => {
+  const replaced = (versions: string): string => `in place of the hooks it wrote to run @politburo/cli@${versions}`;
+
+  for (const [published, text] of [
+    ["0.1.0", WRITTEN_BY_0_1_0],
+    ["0.2.0", WRITTEN_BY_0_2_0],
+  ] as const) {
+    it(`puts the hooks for the version given in place of the hooks ${published} wrote, keeping everything else`, async () => {
+      mkdirSync(join(repository, ".claude"));
+      const before = {
+        permissions: { allow: ["Bash(ls)"] },
+        hooks: { Stop: [{ hooks: [{ type: "command", command: "true" }] }], ...hooksIn(text) },
+        env: { A: "1" },
+      };
+      writeFileSync(settingsFile(), JSON.stringify(before));
+
+      const ran = await cli(["init", "--write", "--replace"]);
+
+      expect(ran).toEqual({
+        exit: EXIT.ok,
+        stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}, ${replaced(published)}. Review it, and commit it so every session in the repository runs them.\n`,
+        stderr: "",
+      });
+      const after = z.record(z.string(), z.unknown()).parse(JSON.parse(readFileSync(settingsFile(), "utf8")));
+      expect(after).toEqual({ ...before, hooks: { Stop: before.hooks.Stop, ...kitHooks(VERSION) } });
+      expect(Object.keys(after)).toEqual(["permissions", "hooks", "env"]);
+    });
+  }
+
+  it("knows its own hooks with their keys reordered and reindented, and says in the preview what it would replace", async () => {
+    mkdirSync(join(repository, ".claude"));
+    const [entry] = z
+      .array(z.object({ matcher: z.string(), hooks: z.array(z.unknown()) }))
+      .parse(hooksIn(WRITTEN_BY_0_2_0).PostToolUse);
+    if (entry === undefined) throw new Error("0.2.0 wrote no PostToolUse entry");
+    const reordered = {
+      hooks: {
+        PostToolUse: [{ hooks: entry.hooks, matcher: entry.matcher }],
+        SessionStart: hooksIn(WRITTEN_BY_0_2_0).SessionStart,
+      },
+    };
+    const text = JSON.stringify(reordered, null, 4);
+    writeFileSync(settingsFile(), text);
+
+    const ran = await cli(["init", "--replace"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      // The file's order of events is kept, so PostToolUse stays first.
+      stdout: `${JSON.stringify({ hooks: { PostToolUse: kitHooks(VERSION).PostToolUse, SessionStart: kitHooks(VERSION).SessionStart } }, null, 2)}\n`,
+      stderr: `politburo: this is what init --write --replace would write to ${settingsFile()}, ${replaced("0.2.0")}. Nothing was written.\n`,
+    });
+    expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+  });
+
+  it("names each version it replaces once, when the two events ran different ones", async () => {
+    mkdirSync(join(repository, ".claude"));
+    const hooks = {
+      SessionStart: hooksIn(WRITTEN_BY_0_1_0).SessionStart,
+      PostToolUse: hooksIn(WRITTEN_BY_0_2_0).PostToolUse,
+    };
+    writeFileSync(settingsFile(), JSON.stringify({ hooks }));
+
+    const ran = await cli(["init", "--write", "--replace"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(replaced("0.1.0 and @politburo/cli@0.2.0"));
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(kitHooks(VERSION));
+  });
+
+  it("without --replace, refuses init's own hooks, names the option, and changes nothing", async () => {
+    mkdirSync(join(repository, ".claude"));
+    writeFileSync(settingsFile(), WRITTEN_BY_0_1_0);
+
+    for (const args of [["init"], ["init", "--write"]]) {
+      const ran = await cli(args);
+
+      expect(ran).toEqual({
+        exit: EXIT.usage,
+        stdout: "",
+        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@0.1.0. Run init --replace --cli-version ${VERSION} to see the hooks for @politburo/cli@${VERSION} it would put in their place, keeping every other setting, then the same with --write to write them.\n`,
+      });
+      expect(readFileSync(settingsFile(), "utf8")).toBe(WRITTEN_BY_0_1_0);
+    }
+  });
+
+  it("leaves alone, and names, an event whose hooks are not exactly init's own, and writes nothing", async () => {
+    const own = hooksIn(WRITTEN_BY_0_2_0);
+    const toolUse = JSON.stringify(own.PostToolUse);
+    const edited: readonly (readonly [string, unknown])[] = [
+      // One character of the command changed.
+      ["a command edited", JSON.parse(toolUse.replace('exit 0"', 'exit 1"'))],
+      // Another timeout.
+      ["a timeout changed", JSON.parse(toolUse.replace('"timeout":30', '"timeout":31'))],
+      // Another matcher.
+      ["a matcher changed", JSON.parse(toolUse.replace('"matcher":"*"', '"matcher":"Bash"'))],
+      // A person's own hook beside init's.
+      [
+        "an entry added",
+        [...z.array(z.unknown()).parse(own.PostToolUse), { hooks: [{ type: "command", command: "true" }] }],
+      ],
+      // A key init never writes.
+      ["a key added", JSON.parse(toolUse.replace('"matcher":"*"', '"matcher":"*","note":"mine"'))],
+      // The lines of a version that is not exact.
+      ["a version that is not exact", JSON.parse(toolUse.replaceAll("@politburo/cli@0.2.0", "@politburo/cli@latest"))],
+    ];
+    mkdirSync(join(repository, ".claude"));
+    for (const [what, postToolUse] of edited) {
+      const text = JSON.stringify({ hooks: { SessionStart: own.SessionStart, PostToolUse: postToolUse } });
+      writeFileSync(settingsFile(), text);
+
+      const ran = await cli(["init", "--write", "--replace"]);
+
+      expect({ what, ran }).toEqual({
+        what,
+        ran: {
+          exit: EXIT.usage,
+          stdout: "",
+          stderr: `politburo: ${settingsFile()} already has hooks for PostToolUse that are not exactly the ones init writes, so init --replace leaves them alone and writes nothing. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.\n`,
+        },
+      });
+      expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+    }
+  });
+
+  it("without --replace, names both events when one holds init's own hooks and the other a person's", async () => {
+    mkdirSync(join(repository, ".claude"));
+    const own = hooksIn(WRITTEN_BY_0_2_0);
+    const text = JSON.stringify({
+      hooks: { SessionStart: own.SessionStart, PostToolUse: [{ hooks: [{ type: "command", command: "true" }] }] },
+    });
+    writeFileSync(settingsFile(), text);
+
+    const ran = await cli(["init", "--write"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.usage,
+      stdout: "",
+      stderr: `politburo: ${settingsFile()} already has hooks for SessionStart and PostToolUse, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.\n`,
+    });
+    expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+  });
+
+  it("does not take one event's hooks for the other's", async () => {
+    mkdirSync(join(repository, ".claude"));
+    const own = hooksIn(WRITTEN_BY_0_2_0);
+    const text = JSON.stringify({ hooks: { SessionStart: own.PostToolUse, PostToolUse: own.SessionStart } });
+    writeFileSync(settingsFile(), text);
+
+    const ran = await cli(["init", "--write", "--replace"]);
+
+    expect(ran.exit).toBe(EXIT.usage);
+    expect(ran.stderr).toContain("already has hooks for SessionStart and PostToolUse that are not exactly");
+    expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+  });
+
+  it("says the hooks are already in place, and writes nothing, when the file holds what it would write", async () => {
+    mkdirSync(join(repository, ".claude"));
+    expect((await cli(["init", "--write"])).exit).toBe(EXIT.ok);
+    const text = readFileSync(settingsFile(), "utf8");
+
+    const current = `politburo: ${settingsFile()} already has the hooks init writes to run @politburo/cli@${VERSION}. Nothing was written.\n`;
+
+    // A preview prints the settings as they stand, as every preview prints what it would write; --write reports on standard output.
+    for (const [args, stdout, stderr] of [
+      [["init"], text, current],
+      [["init", "--replace"], text, current],
+      [["init", "--write"], current, ""],
+      [["init", "--replace", "--write"], current, ""],
+    ] as const) {
+      const ran = await cli([...args]);
+
+      expect({ args, ran }).toEqual({ args, ran: { exit: EXIT.ok, stdout, stderr } });
+      expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+    }
+  });
+
+  it("replaces the hooks today's init wrote with another version's", async () => {
+    expect((await cli(["init", "--write"])).exit).toBe(EXIT.ok);
+
+    const ran = await cli(["init", "--write", "--replace", "--cli-version", "9.9.9"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(replaced(VERSION));
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(kitHooks("9.9.9"));
+  });
+
+  it("is not in place while one event lacks what it would write, and --replace then writes it", async () => {
+    mkdirSync(join(repository, ".claude"));
+    writeFileSync(settingsFile(), JSON.stringify({ hooks: { SessionStart: kitHooks(VERSION).SessionStart } }));
+
+    expect((await cli(["init", "--write"])).exit).toBe(EXIT.usage);
+    // The event already in place is kept, not replaced, so neither line names a version moved from.
+    expect((await cli(["init", "--replace"])).stderr).toBe(
+      `politburo: this is what init --write --replace would write to ${settingsFile()}. Nothing was written.\n`,
+    );
+    const ran = await cli(["init", "--write", "--replace"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session in the repository runs them.\n`,
+      stderr: "",
+    });
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(kitHooks(VERSION));
+  });
+
+  it("writes the hooks as plain init does when the file has none", async () => {
+    const ran = await cli(["init", "--write", "--replace"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).not.toContain("in place of");
+    expect(readFileSync(settingsFile(), "utf8")).toBe(kitText());
+  });
+});
+
 describe("the hooks' command lines", () => {
   let bin: string;
   let record: string;
