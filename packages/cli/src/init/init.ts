@@ -281,7 +281,8 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   const realTop = await realOrAsGiven(top);
   const realHome = await realOrAsGiven(io.home);
   // Without --here, a folder below the top runs none of the hooks written at the top: every ending that reports on
-  // the hooks there, previewed, written, already in place or to be replaced, names the command that serves this folder.
+  // the hooks there, previewed, written, already in place, to be replaced or a person's own, names the command that serves
+  // this folder: putting a person's own right would change hooks the whole team shares, for a session that never runs them.
   const below = !here && (await realOrAsGiven(io.cwd)) !== realTop;
   if (realTop === realHome) {
     // A home that is a repository, as for dotfiles, still has folders of its own below it that --here can serve.
@@ -332,11 +333,11 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     moved === undefined
       ? ""
       : `, in place of the hooks it wrote to run @politburo/cli@${moved.join(" and @politburo/cli@")}`;
+  // The whole command, version and all: a preview made with --cli-version, or from a checkout, is followed by the same.
+  const again = `init --write${flags} --cli-version ${named}`;
   if (options.value.write !== true) {
     io.stdout(text);
-    io.stderr(
-      `politburo: this is what init --write${flags} would write to ${where}${from}. Nothing was written.${belowTop}\n`,
-    );
+    io.stderr(`politburo: this is what ${again} would write to ${where}${from}. Nothing was written.${belowTop}\n`);
     return EXIT.ok;
   }
   const written = await writeSettings({
@@ -346,7 +347,6 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     replacing: existing.kind === "found" ? { mode: existing.mode, bytes: existing.bytes } : undefined,
   });
   // The command to run again is the one that ran: without --replace it would be refused over the file's own hooks.
-  const again = `init --write${flags} --cli-version ${named}`;
   if (written === "changed") {
     return failUsage(io, {
       json: false,
@@ -474,7 +474,9 @@ async function readExisting(given: {
         : `hooks for ${taken.join(" and ")}, and init never merges into them`;
     return {
       kind: "refused",
-      message: `${where} already has ${what}. To join them by hand, see the hooks init would write by running it in a new folder${place === "here" ? " with --here" : " after git init there"}; or remove them and run init again.`,
+      // Below the top the --here command is the other way, not a second step: it leaves the top's hooks alone.
+      // --replace stays in the command when it was given, as the other event may still hold init's own hooks of another version.
+      message: `${where} already has ${what}. To join them by hand, see the hooks init would write by running init${place === "here" ? " --here" : ""} --cli-version ${named} in a new folder${place === "here" ? "" : " after git init there"}; or remove them and run init${taking === "replace" ? " --replace" : ""}${place === "here" ? " --here" : ""} --cli-version ${named} again.${belowTop === "" ? "" : ` A session that runs in this folder, below the repository's top, runs none of them: to serve it alone, leave those hooks as they are and run init --write --here --cli-version ${named} in this folder instead.`}`,
     };
   }
   // Every event already holds what this init would write: there is nothing to replace, with --replace or without.

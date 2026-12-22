@@ -630,7 +630,7 @@ describe("join", () => {
 
     expect([otherWorkspace.exit, otherWorkspace.stdout]).toEqual([EXIT.usage, ""]);
     expect(otherWorkspace.stderr).toBe(
-      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name.\n`,
+      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name from a state folder of its own.\n`,
     );
     expect([otherServer.exit, otherServer.stdout]).toEqual([EXIT.usage, ""]);
     // The state kept for the workspace names its server; the CLI cannot tell this session joined, so it names both ways.
@@ -692,7 +692,7 @@ describe("join", () => {
     expect(server.seen.length).toBeGreaterThan(callsBefore);
   });
 
-  it("says where this home joined when another server is named for its workspace and no state is kept", async () => {
+  it("says where this home joined when another server is named for its workspace and no state is kept, without telling it to unset them", async () => {
     const { invite } = await workspaceWithTopology();
     await cli(["join", await invite("payments/lead")]);
     // The state is gone, as after a person removed it; where the home joined is still kept.
@@ -702,7 +702,29 @@ describe("join", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
     expect(ran.stderr).toBe(
-      `politburo: No session is kept here for workspace acme at https://politburo.example.org, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name.\n`,
+      `politburo: No session is kept here for workspace acme at https://politburo.example.org, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; this home joined workspace acme at ${server.url}, and no session of it is kept here now. Join with an invite or enrol with a code for the one they name, or unset them and join that workspace again with its invite.\n`,
+    );
+    // Unsetting them, which the line for a kept session says, would find no session.
+    const unset = await cli(["inbox"]);
+    expect(unset.exit).toBe(EXIT.usage);
+    expect(unset.stderr).toContain("No session has reported in here");
+  });
+
+  it("does not tell a home to act as the session it joined when the session kept for that workspace is another server's", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    // As after the joined state went and an enrol for the same workspace at another server: the join record is unchanged.
+    const state = join(home, "sessions", "acme", `${positionOf("payments/lead")}.json`);
+    const kept = readFileSync(state, "utf8");
+    const moved = kept.replace(JSON.stringify(server.url), JSON.stringify("https://politburo.example.org"));
+    expect(moved).not.toBe(kept);
+    writeFileSync(state, moved);
+
+    const ran = await cli(["inbox"], { env: { POLITBURO_WORKSPACE: "other" } });
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+    expect(ran.stderr).toBe(
+      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; this home joined workspace acme at ${server.url}, and no session of it is kept here now. Join with an invite or enrol with a code for the one they name, or unset them and join that workspace again with its invite.\n`,
     );
   });
 
@@ -713,13 +735,15 @@ describe("join", () => {
 
     const both = await cli(["inbox"], { env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "other" } });
     const flags = await cli(["inbox", "--url", server.url, "--workspace", "other"]);
+    const status = await cli(["status"], { env: { POLITBURO_WORKSPACE: "other" } });
+    const advice = `No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name from a state folder of its own.`;
 
     for (const ran of [both, flags]) {
       expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
-      expect(ran.stderr).toBe(
-        `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name.\n`,
-      );
+      expect(ran.stderr).toBe(`politburo: ${advice}\n`);
     }
+    // status says the same, not to join here, which join would refuse (#226).
+    expect([status.exit, status.stdout, status.stderr]).toEqual([1, `${advice}\n`, ""]);
     expect(server.seen.length).toBe(calls);
   });
 

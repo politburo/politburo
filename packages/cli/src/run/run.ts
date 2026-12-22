@@ -122,9 +122,9 @@ const SESSION_SECTIONS: readonly Section[] = [
     text: `  positions List the positions of the session's topology it may send to,
             and its own, one line each: key, team, role, id,
             generation or unbound, present or not present, when last
-            heard from (kept to the minute, so a session heard from a
-            moment ago may show a minute), and may direct, may message
-            (send to it with the kind inform) or this session.
+            heard from (which may be up to a minute behind), and
+            may direct, may message (send to it with the kind inform)
+            or this session.
 `,
   },
   {
