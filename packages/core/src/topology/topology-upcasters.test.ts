@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import { grantSet } from "../grant-set/grant-set.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
-import { upcastTopologyAppliedV1 } from "./topology-upcasters.ts";
+import { upcastTopologyAppliedV1, upcastTopologyAppliedV2 } from "./topology-upcasters.ts";
 
 // A version 1 apply read as version 2: a first apply, the only kind version 1
-// recorded, so every key of its map is added and none is kept.
+// recorded, so every key of its map is added and none is kept. A version 2
+// apply read as version 3: no apply that wrote it could take a key away, so
+// it retired none.
 
 function made<T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false }): T {
   if (!result.ok) throw new Error("The given value does not parse");
@@ -39,5 +41,30 @@ describe("upcasting TopologyApplied version 1", () => {
 
     expect(old.positions).toEqual([]);
     expect(upcastTopologyAppliedV1(old)).toEqual({ ...old, added: [], kept: [] });
+  });
+});
+
+describe("upcasting TopologyApplied version 2", () => {
+  it("retires nothing, leaving the rest as it was", () => {
+    const first = v1({ payments: { lead: { role: "lead" }, workers: { role: "worker", count: 2 } } });
+    const [lead, ...workers] = first.positions;
+    if (lead === undefined) throw new Error("The document has no positions");
+    const old = { ...first, version: 2, added: workers.map(({ key }) => key), kept: [lead.key] };
+
+    const upcast = upcastTopologyAppliedV2(old);
+
+    expect(upcast).toEqual({ ...old, retired: [] });
+    expect(Object.keys(upcast).sort()).toEqual([...Object.keys(old), "retired"].sort());
+  });
+
+  it("reads a version 1 apply, upcast to version 2, as a first apply that retired nothing", () => {
+    const old = v1({ payments: { lead: { role: "lead" } } });
+
+    expect(upcastTopologyAppliedV2(upcastTopologyAppliedV1(old))).toEqual({
+      ...old,
+      added: ["payments/lead"],
+      kept: [],
+      retired: [],
+    });
   });
 });

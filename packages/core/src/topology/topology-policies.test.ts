@@ -34,7 +34,7 @@ function appliedWith(order: readonly number[], version = 1): StoredEvent<Topolog
   });
   return {
     type: "TopologyApplied",
-    v: 2,
+    v: 3,
     stream: { kind: "topology", id: "build" },
     streamVersion: 1,
     sequence: 1,
@@ -49,6 +49,7 @@ function appliedWith(order: readonly number[], version = 1): StoredEvent<Topolog
       positions,
       added: positions.map(({ key }) => key),
       kept: [],
+      retired: [],
       appliedBy: { kind: "person", id: "ada" },
     },
   };

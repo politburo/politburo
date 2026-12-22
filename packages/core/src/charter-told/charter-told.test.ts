@@ -68,6 +68,7 @@ function appliedAt(version: number, teams: Teams, before: Teams): TopologyApplie
       positions: keys.map((key) => ({ key, id: made(positionId(IDS[key] ?? key.replace("/", "-"))) })),
       added: keys.filter((key) => !earlier.has(key)),
       kept: keys.filter((key) => earlier.has(key)),
+      retired: [],
     },
   };
 }

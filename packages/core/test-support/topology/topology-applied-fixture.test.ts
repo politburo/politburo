@@ -4,9 +4,11 @@ import { topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "./topology-world.ts";
 
-// The stored TopologyApplied of each released version. Version 1 was written
-// by that version and is only reopened now, read through its upcaster as a
-// first apply that added every key. Version 2 is what the code writes. The
+// The stored TopologyApplied of each released version. Versions 1 and 2 were
+// written by those versions and are only reopened now: version 1 is read
+// through its upcasters as a first apply that added every key and retired
+// none, and version 2 through its own as an apply that retired none. Version 3
+// is what the code writes. The
 // document gives every shape the payload can hold: a team with a parent and
 // one without, a numbered position, a declared role beside the built-in ones,
 // and grants with and without recipient roles.
@@ -73,19 +75,45 @@ describe("the stored TopologyApplied v1", () => {
     expect(Object.keys(fixture.payload)).toEqual(["version", "document", "grants", "positions", "appliedBy"]);
   });
 
-  it("loads through its upcaster as a first apply: every key added, in the map's order, and none kept", async () => {
+  it("loads through its upcasters as a first apply: every key added, in the map's order, none kept and none retired", async () => {
     const fixture = readEventFixture("TopologyApplied", 1);
     await reopen(fixture);
 
     const { state } = (await world.load(BUILD)).model;
-    expect(state).toEqual({ status: "applied", ...fixture.payload, added: KEYS, kept: [], earlier: [] });
+    expect(state).toEqual({ status: "applied", ...fixture.payload, added: KEYS, kept: [], retired: [], earlier: [] });
     expect(state.status === "applied" && state.positions).toEqual(POSITIONS);
   });
 });
 
 describe("the stored TopologyApplied v2", () => {
-  // While v2 is the version the code writes. When v3 arrives, this test moves
-  // to the v3 fixture, and this one is only reopened.
+  it("reopens: it appends to a fresh log unchanged", async () => {
+    const fixture = readEventFixture("TopologyApplied", 2);
+
+    expect(await reopen(fixture)).toEqual([fixture]);
+    expect(Object.keys(fixture.payload)).toEqual([
+      "version",
+      "document",
+      "grants",
+      "positions",
+      "added",
+      "kept",
+      "appliedBy",
+    ]);
+  });
+
+  it("loads through its upcaster as an apply that retired nothing, its split as it recorded it", async () => {
+    const fixture = readEventFixture("TopologyApplied", 2);
+    await reopen(fixture);
+
+    const { state } = (await world.load(BUILD)).model;
+    expect(state).toEqual({ status: "applied", ...fixture.payload, retired: [], earlier: [] });
+    expect(state.status === "applied" && [state.positions, state.added, state.kept]).toEqual([POSITIONS, KEYS, []]);
+  });
+});
+
+describe("the stored TopologyApplied v3", () => {
+  // While v3 is the version the code writes. When v4 arrives, this test moves
+  // to the v4 fixture, and this one is only reopened.
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
@@ -93,11 +121,16 @@ describe("the stored TopologyApplied v2", () => {
   });
 
   it("reopens: it appends to a fresh log unchanged and loads into the state it records", async () => {
-    const fixture = readEventFixture("TopologyApplied", 2);
+    const fixture = readEventFixture("TopologyApplied", 3);
 
     expect(await reopen(fixture)).toEqual([fixture]);
     const { state } = (await world.load(BUILD)).model;
     expect(state).toEqual({ status: "applied", ...fixture.payload, earlier: [] });
-    expect(state.status === "applied" && [state.positions, state.added, state.kept]).toEqual([POSITIONS, KEYS, []]);
+    expect(state.status === "applied" && [state.positions, state.added, state.kept, state.retired]).toEqual([
+      POSITIONS,
+      KEYS,
+      [],
+      [],
+    ]);
   });
 });

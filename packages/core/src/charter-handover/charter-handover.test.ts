@@ -71,6 +71,7 @@ function appliedAgain(): TopologyApplied {
       ],
       added: [made(parsePositionKey("payments/worker"))],
       kept: [made(parsePositionKey("payments/lead"))],
+      retired: [],
     },
   };
 }
