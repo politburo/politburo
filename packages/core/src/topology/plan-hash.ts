@@ -3,12 +3,17 @@ import type { Brand } from "../brand/brand.ts";
 import type { NormalisedTopology } from "../topology-document/topology-document.ts";
 
 // The hash a plan gives and an apply may name: over the version the apply
-// replaces and the normalised document, never over the consequences a plan
-// reads. Sessions bound and mail outstanding change with every message, so a
-// hash over them would make a plan stale within seconds; the base version and
-// the document are what an apply decides from, so a hash over them goes stale
-// exactly when the apply would decide otherwise. Not a secret: anyone who
-// holds the document and the version can make it.
+// replaces, the document applied at that version and the new document, never
+// over the consequences a plan reads. Sessions bound and mail outstanding
+// change with every message, so a hash over them would make a plan stale
+// within seconds; the two documents are what an apply decides from, so a hash
+// over them goes stale exactly when the apply would decide otherwise. The
+// version alone does not name the applied document: two workspaces can each
+// hold a version 1 of one topology, and when their documents differ a plan
+// made in one must not guard an apply in the other. Where both hold the same
+// document at the same version they share the hash, and the plan guards an
+// apply in either, whose diff is the same. Not a secret: an owner reads
+// it from a plan, which is where a client gets it.
 
 /** A plan's hash: a SHA-256, as 64 lowercase hex digits. */
 export type PlanHash = Brand<string, "PlanHash">;
@@ -19,13 +24,22 @@ export const storedPlanHash: z.ZodType<PlanHash> = z
   .regex(/^[0-9a-f]{64}$/)
   .transform((text) => text as PlanHash);
 
+/** What a plan's hash covers: the version replaced, its document and the new one. */
+export type PlanHashed = {
+  readonly baseVersion: number;
+  /** The document applied at `baseVersion`; absent for a topology never applied. */
+  readonly applied?: NormalisedTopology;
+  readonly document: NormalisedTopology;
+};
+
 /**
- * The hash of applying `document` over `baseVersion`. The document is
- * normalised, so it is built in one order and its JSON text is one text for
- * one topology, whatever order or spelling the file had.
+ * The hash of applying `document` over `baseVersion`, whose document is
+ * `applied`. Both documents are normalised, so each is built in one order and
+ * its JSON text is one text for one topology, whatever order or spelling the
+ * file had.
  */
-export async function planHash(baseVersion: number, document: NormalisedTopology): Promise<PlanHash> {
-  const text = JSON.stringify({ baseVersion, document });
+export async function planHash({ baseVersion, applied, document }: PlanHashed): Promise<PlanHash> {
+  const text = JSON.stringify({ baseVersion, ...(applied === undefined ? {} : { applied }), document });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   // Two lowercase hex digits for each of the digest's 32 bytes: the form the parser checks.
   // The brand comes from the parser, so a digest's text meets the rule a request's does.

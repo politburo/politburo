@@ -161,9 +161,9 @@ export type TopologyError =
    */
   | { readonly code: "topology_reapply_not_supported"; readonly detail?: ReapplyDetail }
   /**
-   * The apply names a plan's hash, and the base version and the document
-   * hash to another, which this carries: the plan was made for another file
-   * or base (see {@link planHash}).
+   * The apply names a plan's hash, and the base version, the document applied
+   * at it and the new document hash to another, which this carries: the plan
+   * was made for another file, base or workspace (see {@link planHash}).
    */
   | { readonly code: "topology_plan_stale"; readonly current: PlanHash }
   /** The document names another topology than the one being applied. */

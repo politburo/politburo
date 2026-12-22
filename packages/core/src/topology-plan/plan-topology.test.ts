@@ -21,8 +21,8 @@ import { POSITION_LIST_PAGE_MAX } from "../position-list/position-list.ts";
 // Given a topology ada applied, and so owns, with sessions bound and mail
 // outstanding, when a person plans applying a document over it through the
 // HTTP boundary, then every change the document makes, what it would reach,
-// and a hash over the base version and the document, or a refusal that says
-// nothing of the topology; and nothing is stored.
+// and a hash over the base version, its document and the new one, or a
+// refusal that says nothing of the topology; and nothing is stored.
 
 let world: HttpWorld;
 beforeEach(() => {
@@ -371,7 +371,7 @@ describe("the plan's marks", () => {
 });
 
 describe("the plan's hash", () => {
-  it("is the same over mail and bindings that changed, since it covers only the base and the document", async () => {
+  it("is the same over mail and bindings that changed, since it covers only the base and the two documents", async () => {
     const answer = await applied();
     const first = (await planned(GROWN)).hash;
     const lead = await reportIn(idOf(answer, "payments/lead"), "lead");
@@ -447,6 +447,46 @@ describe("refusals", () => {
     await applied();
 
     expect(refusal(await plan(ADA, { commandId: "plan" })).status).toBe(400);
+  });
+});
+
+describe("the plan's hash in two workspaces", () => {
+  /** TEAM with one worker, a version 1 of another workspace. */
+  const SMALL = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+  let other: HttpWorld;
+  beforeEach(() => {
+    other = httpWorld();
+    other.host.identity.signIn("ada-credential", "ada");
+  });
+  afterEach(() => other.dispose());
+
+  async function planIn(target: HttpWorld, document: object): Promise<TopologyPlanAnswer> {
+    return topologyPlanAnswer.parse(resultOf(await target.post("plan_topology", { topology: "build", document }, ADA)));
+  }
+
+  it("differs for one file planned over two different version 1 documents, and the first is stale in the second", async () => {
+    await applied();
+    resultOf(
+      await other.post(
+        "apply_topology",
+        { commandId: "apply-0", topology: "build", baseVersion: 0, document: SMALL },
+        ADA,
+      ),
+    );
+
+    const here = await planIn(world, GROWN);
+    const there = await planIn(other, GROWN);
+    const refused = refusal(
+      await other.post(
+        "apply_topology",
+        { commandId: "guarded", topology: "build", baseVersion: 1, document: GROWN, planHash: here.hash },
+        ADA,
+      ),
+    );
+
+    expect([here.baseVersion, there.baseVersion]).toEqual([1, 1]);
+    expect(here.hash).not.toBe(there.hash);
+    expect(refused).toEqual({ status: 409, body: { error: { code: "topology_plan_stale", current: there.hash } } });
   });
 });
 
