@@ -271,7 +271,7 @@ describe("heartbeat", () => {
     const argument = await cli(join(root, "nobody"), ["heartbeat", "pasted.secret"]);
 
     expect([none.exit, none.stdout, none.calls]).toEqual([EXIT.usage, "", 0]);
-    expect(none.stderr).toContain("run politburo enrol first");
+    expect(none.stderr).toContain("run politburo join with an invite, or politburo enrol with a code, first");
     expect([argument.exit, argument.calls]).toEqual([EXIT.usage, 0]);
     expect(argument.stderr).not.toContain("pasted");
   });
@@ -318,7 +318,7 @@ describe("charter", () => {
     expect(json.calls).toBe(0);
   });
 
-  it("is a usage error that says to enrol, when none is kept, it does not read, or it is another session's", async () => {
+  it("is a usage error that says to join or enrol again, when none is kept, it does not read, or it is another session's", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const kept = readFileSync(lead.charterFile, "utf8");
@@ -335,7 +335,6 @@ describe("charter", () => {
 
     for (const ran of [absent, unreadable, other, otherPosition, nobody]) {
       expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.usage, "", 0]);
-      expect(ran.stderr).toContain("enrol");
     }
     expect(absent.stderr).toContain("No charter is kept for this session");
     expect(unreadable.stderr).toContain("cannot be read");
@@ -344,7 +343,14 @@ describe("charter", () => {
     // In a home that holds several positions, the command as printed must name this one to run.
     for (const ran of [absent, unreadable, other, otherPosition]) {
       expect(ran.stderr).toContain(`fetch-charter --position ${lead.position}\``);
+      // The state keeps no record of how the session reported in, so the fallback names both ways.
+      expect(ran.stderr).toContain(
+        "join <the invite>` again with the invite this session joined with, or `POLITBURO_ENROLMENT_CODE=<the code> politburo enrol` again with the code it enrolled with, whichever way it reported in,",
+      );
     }
+    expect(nobody.stderr).toBe(
+      "politburo: No session has reported in here in workspace acme: run politburo join with an invite, or politburo enrol with a code, first.\n",
+    );
     // The state alone is still a session: its other commands run.
     expect((await lead.as(["status"])).exit).toBe(EXIT.ok);
   });
@@ -1108,7 +1114,7 @@ describe("positions, as a session", () => {
       "politburo: --topology is for --as-person: a session acts in the topology it enrolled in.\n",
     );
     expect([none.exit, none.stdout]).toEqual([EXIT.usage, ""]);
-    expect(none.stderr).toContain("run politburo enrol first");
+    expect(none.stderr).toContain("run politburo join with an invite, or politburo enrol with a code, first");
     expect(server.seen.length).toBe(before);
   });
 });

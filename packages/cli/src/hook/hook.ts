@@ -494,7 +494,7 @@ async function keptText(
   if (stop !== undefined) {
     return [
       `Politburo: this session was replaced (${visibleLine(stop.code)}): a later session holds its position.`,
-      "Stop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a new enrolment code.",
+      "Stop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.",
       "",
     ].join("\n");
   }

@@ -1,4 +1,5 @@
 import { ENV } from "../configuration/configuration.ts";
+import { reportInAgain } from "../refusal/refusal.ts";
 // The standing instructions: what every enrolled session is told at every
 // start, resume and compaction, beside its charter. They are the CLI's own
 // words, kept in this one file, so every project that uses the kit tells its
@@ -18,10 +19,16 @@ export function sessionCommand(cli: string, command: string, position?: string):
 
 /**
  * What a session whose kept charter cannot be printed is told to run: a
- * fetch, or enrol again with its own code, which gives the same session back.
+ * fetch, or report in again the way it did, which gives the same session
+ * back. The state does not record which way that was, so both are named
+ * (22 Dec 2026, #230).
  */
 export function charterAgain(cli: string, position: string): string {
-  return `run \`${sessionCommand(cli, "fetch-charter", position)}\`, which asks the server for it and keeps it, or \`${ENV.enrolmentCode}=<the code> ${cli} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter.`;
+  const again = reportInAgain({
+    join: `\`${cli} join <the invite>\``,
+    enrol: `\`${ENV.enrolmentCode}=<the code> ${cli} enrol\``,
+  });
+  return `run \`${sessionCommand(cli, "fetch-charter", position)}\`, which asks the server for it and keeps it, or ${again}, which gives the same session back and keeps its charter.`;
 }
 
 /** The command the agent arms under a monitor, armed again each time it exits. */

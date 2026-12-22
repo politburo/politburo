@@ -48,7 +48,7 @@ function textOf(kept: KeptCharters): string {
 function notKept(code: "charter_absent" | "charter_unreadable" | "charter_other_session", advice: string): string {
   switch (code) {
     case "charter_absent":
-      return `No charter is kept for this session, which enrolled before the CLI kept one: ${advice}`;
+      return `No charter is kept for this session, which reported in before the CLI kept one or lost the one kept: ${advice}`;
     case "charter_unreadable":
       return `The charter kept for this session cannot be read: ${advice}`;
     case "charter_other_session":

@@ -741,6 +741,23 @@ describe("inbox", () => {
     expect(JSON.parse(ran.stderr)).toEqual({ error: { code: "state_not_kept", reason: "state_absent" } });
     expect(() => readFileSync(worker.file)).toThrow();
   });
+
+  // The state keeps no record of how the session reported in, so the advice names both ways.
+  it("says, when the cursor cannot be kept, to advance again or to run its join or enrol again", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/receive")) rmSync(worker.file);
+      return undefined;
+    });
+
+    const ran = await worker.as(["inbox", "--advance"]);
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toBe(
+      "politburo: the notices were listed, but the cursor could not be kept (state_absent). Run inbox --advance again, or run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+    );
+  });
 });
 
 describe("read", () => {
@@ -1005,11 +1022,28 @@ describe("a session's commands", () => {
     ["ack", "d-1"],
   ];
 
-  it.each(COMMANDS)("%s with no state says to enrol first", async (...argv) => {
+  it.each(COMMANDS)("%s with no state says to join or enrol first", async (...argv) => {
     const ran = await cli(join(root, "nobody"), argv);
 
     expect([ran.exit, ran.stdout, server.seen.length]).toEqual([EXIT.usage, "", 0]);
-    expect(ran.stderr).toBe("politburo: No session has enrolled here in workspace acme: run politburo enrol first.\n");
+    expect(ran.stderr).toBe(
+      "politburo: No session has reported in here in workspace acme: run politburo join with an invite, or politburo enrol with a code, first.\n",
+    );
+  });
+
+  // The state keeps no record of how the session reported in, so the advice names both ways.
+  it.each(COMMANDS)("%s with state that does not read says to run its join or enrol again", async (...argv) => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    writeFileSync(worker.file, "not json");
+    const before = server.seen.length;
+
+    const ran = await worker.as(argv);
+
+    expect([ran.exit, ran.stdout, server.seen.length]).toEqual([EXIT.usage, "", before]);
+    expect(ran.stderr).toBe(
+      `politburo: The session's state in ${worker.file} cannot be read: run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n`,
+    );
   });
 
   it.each(COMMANDS)("%s with several positions enrolled asks which, and acts as the one named", async (...argv) => {
@@ -1048,22 +1082,25 @@ describe("a session's commands", () => {
     expect(named.exit === EXIT.usage || flagged.exit === EXIT.usage).toBe(false);
   });
 
-  it.each(COMMANDS)("%s refuses to send the token to another server than the one it enrolled at", async (...argv) => {
-    const { enrol } = await workspace();
-    const worker = await enrol("payments/worker");
-    const other = await loopbackServer();
-    try {
-      const ran = await worker.as(argv, { env: { POLITBURO_URL: other.url } });
+  it.each(COMMANDS)(
+    "%s refuses to send the token to another server than the one it reported in at",
+    async (...argv) => {
+      const { enrol } = await workspace();
+      const worker = await enrol("payments/worker");
+      const other = await loopbackServer();
+      try {
+        const ran = await worker.as(argv, { env: { POLITBURO_URL: other.url } });
 
-      expect(ran.exit).toBe(EXIT.usage);
-      expect(ran.stderr).toBe(
-        `politburo: This position's session enrolled at ${server.url}, not ${other.url}: point POLITBURO_URL or --url at the server it enrolled at, or enrol again.\n`,
-      );
-      expect(other.seen).toEqual([]);
-    } finally {
-      await other.close();
-    }
-  });
+        expect(ran.exit).toBe(EXIT.usage);
+        expect(ran.stderr).toBe(
+          `politburo: This position's session reported in at ${server.url}, not ${other.url}: point POLITBURO_URL or --url at the server it reported in at, or run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n`,
+        );
+        expect(other.seen).toEqual([]);
+      } finally {
+        await other.close();
+      }
+    },
+  );
 
   it.each(COMMANDS)("%s ends with the stop code once a later session holds the position", async (...argv) => {
     const { enrol } = await workspace();

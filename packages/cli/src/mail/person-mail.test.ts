@@ -625,11 +625,13 @@ describe("a person's mail commands", () => {
     );
   });
 
-  it.each(COMMANDS)("%s with an owner token in the environment and no state says to enrol", async (...argv) => {
+  it.each(COMMANDS)("%s with an owner token in the environment and no state says to join or enrol", async (...argv) => {
     const ran = await cli(argv, { env: ADA });
 
     expect([ran.exit, server.seen.length]).toEqual([EXIT.usage, 0]);
-    expect(ran.stderr).toBe("politburo: No session has enrolled here in workspace acme: run politburo enrol first.\n");
+    expect(ran.stderr).toBe(
+      "politburo: No session has reported in here in workspace acme: run politburo join with an invite, or politburo enrol with a code, first.\n",
+    );
   });
 
   it.each(COMMANDS)("%s is refused as caller_unidentified for a token no one signed in", async (...argv) => {

@@ -448,7 +448,7 @@ describe("hook session-start", () => {
     );
   });
 
-  it("with no charter kept, says to fetch it or enrol again for it, and still gives the standing instructions and the listener", async () => {
+  it("with no charter kept, says to fetch it or join or enrol again for it, and still gives the standing instructions and the listener", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position } = await enrol("payments/lead", home);
@@ -458,7 +458,7 @@ describe("hook session-start", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stdout).toBe(
-      `${beforeCharter(position)}The charter kept for this session cannot be printed (charter_absent): run \`${CLI} fetch-charter --position ${position}\`, which asks the server for it and keeps it, or \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter.\n`,
+      `${beforeCharter(position)}The charter kept for this session cannot be printed (charter_absent): run \`${CLI} fetch-charter --position ${position}\`, which asks the server for it and keeps it, or run \`${CLI} join <the invite>\` again with the invite this session joined with, or \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code it enrolled with, whichever way it reported in, which gives the same session back and keeps its charter.\n`,
     );
     expect(ran.stdout).toContain(standingInstructions(CLI, position));
     expect(ran.stdout).toContain(listenerCommand(CLI, position));
@@ -558,7 +558,7 @@ describe("hook session-start", () => {
     expect(ran).toEqual({
       exit: EXIT.ok,
       stdout:
-        "Politburo: this session was replaced (session_replaced): a later session holds its position.\nStop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a new enrolment code.\n",
+        "Politburo: this session was replaced (session_replaced): a later session holds its position.\nStop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.\n",
       stderr: "",
       calls: 0,
       started: [],

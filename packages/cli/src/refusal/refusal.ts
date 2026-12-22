@@ -46,6 +46,20 @@ type RefusalOf<Name extends OperationName> = {
 /** Every code the CLI's commands can be answered with, the boundary's own before any route included. */
 export type RefusalCode = RefusalOf<SessionOperation | PersonOperation>["code"] | BoundaryRefusal["code"];
 
+/**
+ * How a session reports in again, given the command that joins and the one
+ * that enrols. The state kept says neither how the session reported in nor
+ * with what, and a refusal has no state at hand, so the advice names both: a
+ * session that joined with an invite has no code to enrol with (22 Dec 2026,
+ * #230).
+ */
+export function reportInAgain(commands: { readonly join: string; readonly enrol: string }): string {
+  return `run ${commands.join} again with the invite this session joined with, or ${commands.enrol} again with the code it enrolled with, whichever way it reported in`;
+}
+
+/** `reportInAgain` for a sentence the agent or a person reads, naming the CLI as `politburo`. */
+export const REPORT_IN_AGAIN: string = reportInAgain({ join: "politburo join", enrol: "politburo enrol" });
+
 /** One sentence for each code, without its code, ending with a full stop. */
 export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   route_unknown:
@@ -58,20 +72,17 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   request_body_not_json: "The server did not read the call as JSON, which this CLI always sends: report it as a bug.",
   request_invalid:
     "The server did not take a value in the call, at the path shown: check the ids and options given, or update the CLI to the server's version.",
-  caller_unidentified:
-    "The server did not know who is calling: a session enrols again to get a session token, and a person checks the owner token given in POLITBURO_OWNER_TOKEN or on standard input.",
+  caller_unidentified: `The server did not know who is calling: to get a session token, a session must ${REPORT_IN_AGAIN}; a person checks the owner token given in POLITBURO_OWNER_TOKEN or on standard input.`,
   caller_not_allowed:
     "The server does not take this kind of caller on this route: check that it runs the version of Politburo this CLI was made for, or report it as a bug.",
-  session_token_invalid:
-    "The server did not take the session token: check POLITBURO_URL and the workspace are the ones the session enrolled at, or enrol again.",
+  session_token_invalid: `The server did not take the session token: check POLITBURO_URL and the workspace are the ones the session reported in at, or ${REPORT_IN_AGAIN}.`,
   session_replaced: "A later session has reported in for this position, so this one must stop working as it.",
   mailbox_token_invalid: "The mailbox token has expired or does not check: get a new one with the session token.",
   enrolment_code_invalid:
     "The code or invite is not one this workspace issued: check the server, the workspace and the invite, which must be copied whole.",
   enrolment_code_used: "A code is used once: ask an owner of the topology for a new one.",
   enrolment_code_expired: "The code has expired: ask an owner of the topology for a new one.",
-  message_sender_unknown:
-    "The server does not know this session's position in its topology: enrol again, or ask an owner of the topology.",
+  message_sender_unknown: `The server does not know this session's position in its topology: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
   message_sender_not_current:
     "A later session has reported in for this position, so this one must stop working as it; the message was not sent.",
   charter_session_not_current:
@@ -88,8 +99,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   message_body_invalid: "The body is not well-formed text: send text that is UTF-8 throughout.",
   message_reference_invalid:
     "The reference is not a URI the server takes: give an ASCII URI with a scheme, such as https://example.org/pulls/7, of at most 2,048 characters.",
-  mailbox_unknown:
-    "The server does not know this session's mailbox in its topology: enrol again, or ask an owner of the topology.",
+  mailbox_unknown: `The server does not know this session's mailbox in its topology: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
   mailbox_session_not_current:
     "A later session has reported in for this position, so this one must stop working as it.",
   receive_cursor_invalid: "The cursor is not one the server takes: run inbox with --all to read from the start.",
@@ -149,8 +159,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "The topology no longer has every position the invite was for: ask an owner of the topology for a new invite.",
   role_invite_no_position:
     "Every position of the role in the team is taken, so none is free for this session: ask an owner of the topology.",
-  position_list_session_unknown:
-    "The server does not know this session's position in the topology its state names: enrol again, or ask an owner of the topology.",
+  position_list_session_unknown: `The server does not know this session's position in the topology its state names: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
 };
 
 /** Who a command acts as: a session with its token, or a person with the owner token. */

@@ -630,11 +630,36 @@ describe("join", () => {
       `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name.\n`,
     );
     expect([otherServer.exit, otherServer.stdout]).toEqual([EXIT.usage, ""]);
-    // The state kept for the workspace names its server, which says the same in the words it has always used.
-    expect(otherServer.stderr).toContain(`enrolled at ${server.url}, not https://politburo.example.org`);
+    // The state kept for the workspace names its server; the CLI cannot tell this session joined, so it names both ways.
+    expect(otherServer.stderr).toBe(
+      `politburo: This position's session reported in at ${server.url}, not https://politburo.example.org: point POLITBURO_URL or --url at the server it reported in at, or run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n`,
+    );
     expect(callsRefused).toBe(calls);
     expect(named.exit).toBe(EXIT.ok);
     expect(positionOf("payments/lead")).not.toBe("");
+  });
+
+  // The state keeps no record of how the session reported in, so a joined session is told both ways, as an enrolled one is.
+  it("tells a joined session whose charter or state cannot be used to run its join again, or the enrol it would have run", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+    const again =
+      "run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in";
+    rmSync(join(home, "sessions", "acme", `${lead}.charter.json`));
+
+    const charter = await cli(["charter"]);
+    const state = join(home, "sessions", "acme", `${lead}.json`);
+    writeFileSync(state, "not json");
+    const inbox = await cli(["inbox"]);
+
+    expect([charter.exit, charter.stdout]).toEqual([EXIT.usage, ""]);
+    // The charter's advice names each command as the CLI is run, the fetch first.
+    expect(charter.stderr).toBe(
+      `politburo: No charter is kept for this session, which reported in before the CLI kept one or lost the one kept: run \`${CLI} fetch-charter --position ${lead}\`, which asks the server for it and keeps it, or run \`${CLI} join <the invite>\` again with the invite this session joined with, or \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code it enrolled with, whichever way it reported in, which gives the same session back and keeps its charter.\n`,
+    );
+    expect([inbox.exit, inbox.stdout]).toEqual([EXIT.usage, ""]);
+    expect(inbox.stderr).toBe(`politburo: The session's state in ${state} cannot be read: ${again}.\n`);
   });
 
   it("refuses, before any call, to join another server or workspace from a home whose joined session is still kept", async () => {
