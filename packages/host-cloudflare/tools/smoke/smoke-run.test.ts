@@ -39,7 +39,9 @@ type Change =
   /** Answers the request itself, 500 `fault`, without passing it to the Worker. */
   | { readonly kind: "fault"; readonly index: number }
   /** Passes the request to the Worker and changes the answer's JSON body, keeping its status. */
-  | { readonly kind: "rewrite"; readonly index: number; readonly body: (body: Body) => unknown };
+  | { readonly kind: "rewrite"; readonly index: number; readonly body: (body: Body) => unknown }
+  /** Passes a receive to the Worker with no wait, so it is answered at once, empty, whatever wait it asked. */
+  | { readonly kind: "unheld"; readonly index: number };
 
 /**
  * The run's clock in every test: the real one, except that step 6 reads the
@@ -56,9 +58,14 @@ function setClock(roundTrip: number): SetClock {
   let offset = 0;
   let held: number | undefined;
   let measured = false;
+  // The time the clock last gave the run: for the measured receive, the run's own start of it.
+  let last = 0;
   const real = (): number => performance.now() + offset;
   return {
-    now: () => held ?? real(),
+    now: () => {
+      last = held ?? real();
+      return last;
+    },
     fetch: (inner) => async (url, init) => {
       if (held !== undefined) {
         offset += held - real();
@@ -69,7 +76,7 @@ function setClock(roundTrip: number): SetClock {
       const sent: unknown = JSON.parse(String(init.body));
       const wait = typeof sent === "object" && sent !== null ? Reflect.get(sent, "wait") : undefined;
       if (typeof wait !== "number") throw new Error("The run's first receive does not ask to wait");
-      const started = real();
+      const started = last;
       const response = await inner(url, init);
       // A receive answered before its wait is left as it came, for the run's own check of the hold.
       if (real() - started >= wait) held = started + wait + roundTrip;
@@ -87,7 +94,8 @@ function through(answers: string[], change: Change | undefined): SmokeFetch {
     if (change?.kind === "fault" && change.index === index) {
       return Response.json({ error: { code: "fault" } }, { status: 500 });
     }
-    const response = await exports.default.fetch(new Request(url, init));
+    const sent = change?.kind === "unheld" && change.index === index ? unheld(init) : init;
+    const response = await exports.default.fetch(new Request(url, sent));
     const text = await response.text();
     answers.push(text);
     if (change?.kind === "rewrite" && change.index === index) {
@@ -95,6 +103,12 @@ function through(answers: string[], change: Change | undefined): SmokeFetch {
     }
     return new Response(text, { status: response.status, headers: response.headers });
   };
+}
+
+function unheld(init: RequestInit): RequestInit {
+  const body: unknown = JSON.parse(String(init.body));
+  if (typeof body !== "object" || body === null) throw new Error("A receive's body is an object");
+  return { ...init, body: JSON.stringify({ ...body, wait: 0 }) };
 }
 
 /** Every string under a key named `code`, `token` or `text` in the answers: the codes and tokens the Worker gave. */
@@ -244,6 +258,20 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
     expect(outcome).toBe("failed");
     expect(out).toContain(
       `Failed at step 6, "A receive with no mail is held for the wait it asked, then answered empty": the round trip, ${QUICK_PAUSE_MS / 2 + 1} ms, is more than half the run's pause of ${QUICK_PAUSE_MS} ms.`,
+    );
+  }, 30_000);
+
+  it("fails at step 6 when the receive is answered before its wait, whatever round trip the clock sets", async () => {
+    const { outcome, out } = await smoke("smoke-unheld", {
+      pauseMs: QUICK_PAUSE_MS,
+      change: { kind: "unheld", index: 5 },
+    });
+
+    expect(outcome).toBe("failed");
+    expect(out).toMatch(
+      new RegExp(
+        `Failed at step 6, "A receive with no mail is held for the wait it asked, then answered empty": answered after \\d+ ms, before the ${2 * QUICK_PAUSE_MS} ms it asked to wait\\.`,
+      ),
     );
   }, 30_000);
 
