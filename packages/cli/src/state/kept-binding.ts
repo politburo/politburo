@@ -311,10 +311,13 @@ export async function keepBindingClaim(given: {
  * It throws when this call's claim matched and the marker or the binding
  * could not be written, which is this session's own failure to be bound; as
  * a `BindingBug` for a bug met while binding; and as itself for a bug met
- * taking a claim away, which the hook tells to a person alone. Taking a claim
- * away runs in every session's hook, so its failure is returned as
- * `untidyClaim`, with its code, for the hook to tell without stopping, and a
- * failure to take an earlier generation's binding away as `untidyBindings`.
+ * taking a claim or an earlier generation's binding away, which the hook tells
+ * to a person alone; such a bug ends the clean-up there, so a step after it
+ * does not run. Once bound, the earlier generations' bindings are taken away
+ * first and the claim second, each a step of its own. Taking a claim away
+ * runs in every session's hook, so its failure is returned as `untidyClaim`,
+ * with its code, for the hook to tell without stopping, and a failure to take
+ * an earlier generation's binding away as `untidyBindings`.
  */
 export async function bindIfClaimed(given: {
   readonly home: string;
@@ -346,9 +349,9 @@ export async function bindIfClaimed(given: {
   // The claim is kept, so the same join or enrol run again keeps it as told.
   if (untold !== undefined) return { kind: "bound", untold };
   const taken = (read: KeptBindingClaim | undefined): boolean => read?.claim === claim.claim;
-  // Two steps, so an earlier binding that cannot be taken away still lets the claim go, and each is told apart.
-  // The bindings go first: a claim this call matched sits in the folder the binding was just written to,
-  // so its removal fails only where the binding's write would have, and the step that fails is the bindings'.
+  // Two steps, so a failure in one still lets the other run, and each is told apart. The bindings go first
+  // because a test can make that step fail (a folder where a binding was) and show the claim still goes,
+  // which fails if the steps are merged; the claim's removal cannot be made to fail in a test without a seam.
   const untidyBindings = await tidyStep(() => removeEarlierBindings(home, session));
   const untidyClaim = await tidyStep(() => removeIfStill(file, claimSchema, taken));
   return {
