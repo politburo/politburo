@@ -24,11 +24,12 @@ export function listenerCommand(cli: string, position?: string): string {
  * The line that tells a session, from its state alone, of the mail report-in
  * handed over: enrol or join listed it, past the cursor kept, so the
  * listener and `inbox` never print it. `inbox --all` lists it again, among
- * every delivery from the start, handled or not, and shows no state; a
- * receipt ack this session already made is refused, which tells it apart.
+ * every delivery from the start, handled or not, and shows no state. An ack
+ * is no way to find out: a refused receipt ack says receipt was acked, not
+ * that the work was done, and one that is accepted acks a delivery unread.
  */
 export function reportInMailLine(command: (text: string) => string): string {
-  return `Mail waiting when this session reported in was listed by enrol or join, not by the listener. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too: \`${command("ack <delivery>")}\` refuses one this session already acked. Read and ack any other as the standing instructions say.`;
+  return `Mail waiting when this session reported in was listed by enrol or join, not by the listener. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too, and shows no state: take up only those this session has not yet acked as finished, declined or blocked, and read and ack them as the standing instructions say.`;
 }
 
 /** The standing instructions, their commands naming `position` when one is given. */
