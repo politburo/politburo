@@ -1,7 +1,12 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer, roleBindingAnswer } from "@politburo/core";
+import {
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  roleBindingAnswer,
+  topologyPlanAnswer,
+} from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -16,7 +21,7 @@ import { run } from "../run/run.ts";
 import { contentCommandId, TOPOLOGY_FILE_MAX_BYTES, YAML_ALIAS_APPEARANCES_MAX } from "./apply.ts";
 import { SOURCE_VERSION } from "./issue-code.ts";
 
-// A person's commands, `apply`, `issue-code`, `bind-role` and `unbind-role`,
+// A person's commands, `apply`, `plan`, `issue-code`, `bind-role` and `unbind-role`,
 // run in-process against the core over real HTTP on the loopback, with the
 // fake host behind it. The CLI sends the owner token as `Authorization:
 // Owner <token>`, as a deployed host takes it; the loopback server passes it
@@ -416,6 +421,139 @@ describe("apply", () => {
     ];
     for (const [argv, message] of cases) {
       const ran = await cli(["apply", ...argv]);
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+      expect(ran.stderr).toContain(message);
+      expect(ran.stderr).not.toContain("pasted");
+    }
+    expect(server.seen).toEqual([]);
+  });
+});
+
+describe("plan", () => {
+  const GROWN = `${YAML_TEAM}    reviewer: { role: worker }\n`;
+
+  /** The hash on the last line plan printed. */
+  function hashIn(stdout: string): string {
+    const [, hash] = /\nPlan hash: ([0-9a-f]{64})\n$/.exec(stdout) ?? [];
+    if (hash === undefined) throw new Error(`No hash in ${stdout}`);
+    return hash;
+  }
+
+  it("prints each change, each position of the applied version and the hash, sending no command id and storing nothing", async () => {
+    await applied();
+    const before = await server.world("acme").log();
+
+    const ran = await cli(["plan", file("grown.yaml", GROWN)]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(
+      [
+        "Plan for topology build over version 1.",
+        "Changes:",
+        "  payments/reviewer added",
+        "Positions of that version:",
+        "  payments/lead kept, no session bound, 0 deliveries outstanding",
+        "  payments/worker kept, no session bound, 0 deliveries outstanding",
+        "Sessions left on an older charter: none.",
+        `Plan hash: ${hashIn(ran.stdout)}`,
+        "",
+      ].join("\n"),
+    );
+    const [call] = callsTo("plan_topology");
+    expect(call?.headers.authorization).toBe(`Owner ${ADA_TOKEN}`);
+    expect(bodyOf(call)).toEqual({
+      topology: "build",
+      document: { ...TEAM, teams: { payments: { ...TEAM.teams.payments, reviewer: { role: "worker" } } } },
+    });
+    expect(ran.made).toEqual([]);
+    expect(await server.world("acme").log()).toEqual(before);
+  });
+
+  it("names every change in the order apply judges them, and says so when there is none", async () => {
+    await applied();
+    const changed = file("changed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: worker }\n");
+
+    const ran = await cli(["plan", changed]);
+    const same = await cli(["plan", file("same.yaml", YAML_TEAM)]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(
+      "Changes:\n  payments/worker removed\n  payments/lead role changed\n  the roles held in a team change\n",
+    );
+    expect(ran.stdout).toContain("  payments/worker removed, no session bound, 0 deliveries outstanding\n");
+    expect(same.stdout).toContain("over version 1.\nNo change.\nPositions of that version:\n");
+  });
+
+  it("prints the whole answer as JSON with --json, the same hash a second run prints", async () => {
+    await applied();
+    const path = file("grown.yaml", GROWN);
+
+    const ran = await cli(["plan", path, "--json"]);
+    const again = await cli(["plan", path]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const answer = topologyPlanAnswer.parse(JSON.parse(ran.stdout));
+    expect(answer).toMatchObject({
+      topology: "build",
+      baseVersion: 1,
+      changes: [{ change: "position_added", key: "payments/reviewer" }],
+    });
+    expect(hashIn(again.stdout)).toBe(answer.hash);
+  });
+
+  it("gives apply the hash to name, which applies while nothing has moved and is refused once the topology has", async () => {
+    await applied();
+    const grown = file("grown.yaml", GROWN);
+    const hash = hashIn((await cli(["plan", grown])).stdout);
+    const further = file("further.yaml", `${GROWN}    tester: { role: worker }\n`);
+    const furtherHash = hashIn((await cli(["plan", further])).stdout);
+
+    const ran = await cli(["apply", grown, "--base-version", "1", "--plan-hash", hash]);
+    const stale = await cli(["apply", further, "--base-version", "2", "--plan-hash", furtherHash]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toMatch(/^Applied topology build at version 2\.\n/);
+    const request = { topology: "build", baseVersion: 1, document: bodyOf(callsTo("apply_topology")[1]).document };
+    expect(bodyOf(callsTo("apply_topology")[1])).toEqual({
+      commandId: contentCommandId({ ...request, planHash: hash }),
+      ...request,
+      planHash: hash,
+    });
+    expect(contentCommandId({ ...request, planHash: hash })).not.toBe(contentCommandId(request));
+    const current = hashIn((await cli(["plan", further])).stdout);
+    expect([stale.exit, stale.stdout, stale.stderr]).toEqual([
+      EXIT.refused,
+      "",
+      `politburo: refused: topology_plan_stale {"current":"${current}"}\n${REFUSAL_SENTENCES.topology_plan_stale}\n`,
+    ]);
+  });
+
+  it("is refused for a person who is not an owner, and for a topology never applied", async () => {
+    const never = await cli(["plan", file("team.yaml", YAML_TEAM)]);
+    await applied();
+    const bea = await cli(["plan", file("team.yaml", YAML_TEAM)], { env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN } });
+
+    for (const ran of [never, bea]) {
+      expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+        EXIT.refused,
+        "",
+        `politburo: refused: topology_plan_not_owner\n${REFUSAL_SENTENCES.topology_plan_not_owner}\n`,
+      ]);
+    }
+  });
+
+  it("is a usage error, calling nothing, for no file, two files, an apply option, or a plan hash given wrongly", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+    const cases: readonly (readonly [readonly string[], string])[] = [
+      [["plan"], "takes one argument, the topology file's path"],
+      [["plan", path, "pasted.secret"], "takes one argument, the topology file's path"],
+      [["plan", path, "--base-version", "1"], "An unknown option: --base-version."],
+      [["apply", path, "--plan-hash", "a".repeat(63)], "--plan-hash is the hash plan printed"],
+      [["apply", path, "--plan-hash", "A".repeat(64)], "--plan-hash is the hash plan printed"],
+      [["apply", path, "--plan-hash", `${"a".repeat(64)}0`], "--plan-hash is the hash plan printed"],
+    ];
+    for (const [argv, message] of cases) {
+      const ran = await cli(argv);
       expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
       expect(ran.stderr).toContain(message);
       expect(ran.stderr).not.toContain("pasted");

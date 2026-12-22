@@ -15,6 +15,7 @@ import { READ_OPTIONS } from "../mail/read.ts";
 import { SEND_OPTIONS } from "../mail/send.ts";
 import { APPLY_OPTIONS } from "../person/apply.ts";
 import { ISSUE_CODE_OPTIONS } from "../person/issue-code.ts";
+import { PLAN_OPTIONS } from "../person/plan.ts";
 import { ROLE_OPTIONS } from "../person/role.ts";
 import { POSITIONS_OPTIONS } from "../positions/positions.ts";
 import { STATUS_OPTIONS } from "../status/status.ts";
@@ -80,6 +81,7 @@ const COMMANDS = [
   "hook",
   "init",
   "apply",
+  "plan",
   "issue-code",
   "bind-role",
   "unbind-role",
@@ -127,6 +129,7 @@ describe("help", () => {
     hook: HOOK_OPTIONS,
     init: INIT_OPTIONS,
     apply: APPLY_OPTIONS,
+    plan: PLAN_OPTIONS,
     "issue-code": ISSUE_CODE_OPTIONS,
     "bind-role": ROLE_OPTIONS,
     "unbind-role": ROLE_OPTIONS,

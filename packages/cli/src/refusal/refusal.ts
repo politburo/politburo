@@ -25,6 +25,7 @@ type PersonMailOperation = "send" | "receive" | "fetch" | "ack_receipt" | "ack_p
 /** The routes a person's commands call, with the owner token. */
 type PersonOperation =
   | "apply_topology"
+  | "plan_topology"
   | "issue_enrolment_code"
   | "issue_role_invite"
   | "bind_role"
@@ -100,7 +101,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   delivery_processing_already_acked:
     "Processing of the delivery has already been acked, which ends it: nothing more is needed.",
   topology_invalid:
-    "The topology file has faults, each listed with its code and path: put them right and apply again, which is a new command once the file changes.",
+    "The topology file has faults, each listed with its code and path: put them right and run the command again, which for apply is a new command once the file changes.",
   topology_not_owner:
     "Only an owner of the topology may apply it once it exists: ask an owner to bind you with bind-role, then apply again with --fresh.",
   topology_version_conflict:
@@ -108,7 +109,11 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_reapply_not_supported:
     "Applying a topology again may only add positions for now: the change shown as detail, a position removed or its role changed, or the teams, memberships or roles changed, is not built yet. With no detail, the refusal was stored before an apply could add positions: apply again with --fresh.",
   topology_name_mismatch:
-    "The topology file names another topology than the one applied, which this CLI does not send: report it as a bug.",
+    "The topology file names another topology than the one the command sent it for, which this CLI does not send: report it as a bug.",
+  topology_plan_stale:
+    "The topology or the file has changed since plan printed that hash, the hash it would print now shown as current: run plan again, read what it says, and apply with the hash it prints.",
+  topology_plan_not_owner:
+    "Only an owner of the topology may plan an apply over it, and only once it is applied: check the topology the file names, or ask an owner to bind you with bind-role. A first apply needs no plan.",
   enrolment_code_not_owner:
     "Only an owner of the topology may issue its codes: check --topology or POLITBURO_TOPOLOGY, or ask an owner to bind you with bind-role.",
   position_unknown:

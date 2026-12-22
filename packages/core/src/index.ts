@@ -396,16 +396,6 @@ export {
 } from "./topology/topology.ts";
 export { applyTopology } from "./topology/topology-handlers.ts";
 export {
-  type OlderCharter,
-  type PlanConsequences,
-  type PlannedFate,
-  type PlannedPosition,
-  type PlanTopology,
-  planTopology,
-  type TopologyPlan,
-  type TopologyPlanError,
-} from "./topology-plan/plan-topology.ts";
-export {
   type NormalisedPosition,
   type NormalisedTeam,
   type NormalisedTopology,
@@ -429,6 +419,16 @@ export type {
   NormalisedRole,
   RoleGrant,
 } from "./topology-document/topology-roles.ts";
+export {
+  type OlderCharter,
+  type PlanConsequences,
+  type PlannedFate,
+  type PlannedPosition,
+  type PlanTopology,
+  planTopology,
+  type TopologyPlan,
+  type TopologyPlanError,
+} from "./topology-plan/plan-topology.ts";
 export { unreachable } from "./unreachable/unreachable.ts";
 export type { Wake } from "./wake/wake.ts";
 export { openWorkspace } from "./workspace/workspace.ts";

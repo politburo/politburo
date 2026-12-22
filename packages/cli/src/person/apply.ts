@@ -32,6 +32,7 @@ const OPTIONS = {
   workspace: { type: "string" },
   json: { type: "boolean" },
   "base-version": { type: "string" },
+  "plan-hash": { type: "string" },
   fresh: { type: "boolean" },
 } as const;
 
@@ -61,12 +62,19 @@ export async function apply(io: Io, args: readonly string[]): Promise<ExitCode> 
 
   const baseVersion = baseVersionFrom(values["base-version"]);
   if (!baseVersion.ok) return failUsage(io, { json, message: baseVersion.error.message });
-  const document = await documentFrom(path);
+  const planHash = planHashFrom(values["plan-hash"]);
+  if (!planHash.ok) return failUsage(io, { json, message: planHash.error.message });
+  const document = await topologyDocumentFrom(path);
   if (!document.ok) return failUsage(io, { json, message: document.error.message });
   const owner = await openOwner(io, values);
   if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
 
-  const request = { topology: document.value.topology, baseVersion: baseVersion.value, document: document.value.json };
+  const request = {
+    topology: document.value.topology,
+    baseVersion: baseVersion.value,
+    document: document.value.json,
+    ...(planHash.value === undefined ? {} : { planHash: planHash.value }),
+  };
   const result = await callRetrying(
     {
       server: owner.value.server,
@@ -84,8 +92,11 @@ export async function apply(io: Io, args: readonly string[]): Promise<ExitCode> 
 
 /**
  * The command id of an apply, made from what it sends: a SHA-256 over the
- * topology, the base version and the document, as 64 hex digits, which is an
- * id. So running apply again with the same file and base, after an answer
+ * topology, the base version and the document, and the plan's hash when one
+ * is given, as 64 hex digits, which is an id. An apply with no hash keeps the
+ * id it had before the hash existed, so a re-run of one sent then is still a
+ * retry; one with a hash is a command of its own, since the server may refuse
+ * it where the same apply with no hash goes through. So running apply again with the same file and base, after an answer
  * that never arrived, is a retry, and the server gives back what it did the
  * first time rather than refusing the topology as already applied; a changed
  * file or base is a new command. A refusal is stored like any outcome, so
@@ -98,10 +109,24 @@ export function contentCommandId(request: {
   readonly topology: string;
   readonly baseVersion: number;
   readonly document: unknown;
+  readonly planHash?: string;
 }): string {
+  const sent = [request.topology, request.baseVersion, request.document];
   return createHash("sha256")
-    .update(JSON.stringify([request.topology, request.baseVersion, request.document]))
+    .update(JSON.stringify(request.planHash === undefined ? sent : [...sent, request.planHash]))
     .digest("hex");
+}
+
+/**
+ * The plan's hash an apply names, as plan printed it: 64 lowercase hex
+ * digits, checked here so a hash cut short in a paste is a usage error, not a
+ * stored refusal.
+ */
+function planHashFrom(given: string | undefined): Result<string | undefined, UsageError> {
+  if (given === undefined) return ok(undefined);
+  return /^[0-9a-f]{64}$/.test(given)
+    ? ok(given)
+    : usage("--plan-hash is the hash plan printed for this file, 64 lowercase hex digits.");
 }
 
 function baseVersionFrom(given: string | undefined): Result<number, UsageError> {
@@ -112,8 +137,8 @@ function baseVersionFrom(given: string | undefined): Result<number, UsageError> 
     : ok(version);
 }
 
-/** The document a topology file holds, as plain JSON, and the topology it names. */
-async function documentFrom(
+/** The document a topology file holds, as plain JSON, and the topology it names; plan reads it as apply does. */
+export async function topologyDocumentFrom(
   path: string,
 ): Promise<Result<{ readonly json: unknown; readonly topology: TopologyName }, UsageError>> {
   // The path is never repeated: it was given as an argument.

@@ -75,12 +75,6 @@ import { type PlanHash, storedPlanHash } from "../topology/plan-hash.ts";
 import { Topology, type TopologyChange, type TopologyError } from "../topology/topology.ts";
 import { applyTopology } from "../topology/topology-handlers.ts";
 import {
-  type PlannedFate,
-  planTopology,
-  type TopologyPlan,
-  type TopologyPlanError,
-} from "../topology-plan/plan-topology.ts";
-import {
   parseTeamPath,
   type RoleName,
   roleName,
@@ -88,6 +82,12 @@ import {
   type TopologyName,
   topologyName,
 } from "../topology-document/topology-names.ts";
+import {
+  type PlannedFate,
+  planTopology,
+  type TopologyPlan,
+  type TopologyPlanError,
+} from "../topology-plan/plan-topology.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // The operations the HTTP boundary serves, one row each: the route's name,
