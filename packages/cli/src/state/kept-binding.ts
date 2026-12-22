@@ -138,7 +138,9 @@ export function bindingMovedFile(home: string, at: At): string {
 /**
  * The harness session the state is bound to, or `undefined` when it is bound
  * to none: no file, one that does not read, or one kept for another session
- * of the position, such as an earlier generation's. Unbound is what every
+ * of the position, such as one from another server's state of the same
+ * generation. An earlier generation's binding is in a file of its own, which
+ * this does not read. Unbound is what every
  * state was before bindings, so a bad file costs no more than that.
  */
 export async function readBinding(home: string, session: Session): Promise<string | undefined> {
