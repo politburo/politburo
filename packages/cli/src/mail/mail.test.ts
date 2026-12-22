@@ -372,8 +372,8 @@ describe("send", () => {
     expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
     expect(ran.stderr).toBe(
       'politburo: refused: send_not_authorised {"grantKind":"direct"}\n' +
-        "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol printed. " +
-        'A message to the owners is always an inform. To a position, a directive needs a `may direct` mark in `positions`, and an inform needs it named in the charter\'s "Whom you may message" line; nothing goes to a position `positions` does not list.\n',
+        "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `charter` prints again. " +
+        "A message to the owners is always an inform. To another position, a directive needs a `may direct` mark in `positions`, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `positions` does not list.\n",
     );
   });
 
