@@ -66,9 +66,9 @@ function shell(command: string, env: Readonly<Record<string, string>>): Promise<
       resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
     });
     // Claude Code gives a hook its input as JSON on standard input. The CLI
-    // reads it (--hook-input) only once Node starts, and a guard can end the
-    // shell before that, so the write may meet a closed pipe (EPIPE), which is
-    // no failure of the hook.
+    // reads it (--hook-input) only once it has found a session, so either the
+    // guard or the CLI may end before anything reads it, and the write may meet
+    // a closed pipe (EPIPE), which is no failure of the hook.
     child.stdin?.on("error", () => {});
     child.stdin?.end('{"hook_event_name":"PostToolUse"}');
   });
