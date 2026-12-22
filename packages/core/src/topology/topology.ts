@@ -318,7 +318,7 @@ export class Topology {
     }
     const before = this.at(current);
     if (before !== undefined) {
-      const detail = topologyDiff(before.document, document.value).find(notTaken);
+      const detail = topologyDiff(before.document, document.value).find(reapplyRefuses);
       if (detail !== undefined) return err({ code: "topology_reapply_not_supported", detail });
     }
     // A key the version before holds keeps its id; only a new key gets one.
@@ -425,8 +425,12 @@ export function topologyDiff(before: NormalisedTopology, after: NormalisedTopolo
   return changes;
 }
 
-/** Whether a change is one a re-apply does not take yet: every change but a key added. */
-function notTaken(change: TopologyChange): change is ReapplyDetail {
+/**
+ * Whether a re-apply refuses a change: every change but a key added, for
+ * now. The one rule an apply refuses by, which a plan reads to mark each
+ * change, so the two cannot disagree.
+ */
+export function reapplyRefuses(change: TopologyChange): change is ReapplyDetail {
   return change.change !== "position_added";
 }
 

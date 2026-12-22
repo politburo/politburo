@@ -8,7 +8,7 @@ import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import { type PlanHash, planHash } from "../topology/plan-hash.ts";
-import { Topology, type TopologyChange, topologyDiff } from "../topology/topology.ts";
+import { reapplyRefuses, Topology, type TopologyChange, topologyDiff } from "../topology/topology.ts";
 import { normaliseTopology, type TopologyInvalid } from "../topology-document/topology-document.ts";
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 
@@ -50,6 +50,12 @@ export type PlannedPosition = {
  */
 export type OlderCharter = { readonly key: PositionKey; readonly generation: number };
 
+/** Whether an apply over the plan's base would take a change or refuse it. */
+export type ChangeMark = "taken" | "refused";
+
+/** A change a plan lists, marked by the rule an apply refuses by (see `reapplyRefuses`). */
+export type PlannedChange = TopologyChange & { readonly mark: ChangeMark };
+
 /** What applying a document would reach, read from current state. */
 export type PlanConsequences = {
   /** Each position of the version applied, in key order. */
@@ -66,7 +72,7 @@ export type TopologyPlan = {
   readonly topology: TopologyName;
   readonly baseVersion: number;
   readonly hash: PlanHash;
-  readonly changes: readonly TopologyChange[];
+  readonly changes: readonly PlannedChange[];
   readonly consequences: PlanConsequences;
 };
 
@@ -90,7 +96,11 @@ export type TopologyPlanError =
  *
  * The changes are the diff an apply decides from (see `topologyDiff`), in
  * its order, so an apply that is refused names the first of them that is not
- * a key added. The consequences are read in the same transaction as the
+ * a key added. Each is marked taken or refused by the same function the
+ * apply refuses by, so an apply on the plan's base by an owner, with the
+ * plan's hash, goes through exactly when every change is marked taken: the
+ * marks judge the changes alone, and an apply judges its caller an owner
+ * before them. The consequences are read in the same transaction as the
  * version: whether each position of the version applied has a session bound,
  * from the position list, and how much outstanding mail it holds, from its
  * mailbox. The hash covers the base version, the document applied at it and
@@ -127,7 +137,10 @@ export function planTopology(
       topology,
       baseVersion: applied.version,
       hash: await planHash({ baseVersion: applied.version, applied: before.document, document: document.value }),
-      changes: topologyDiff(before.document, document.value),
+      changes: topologyDiff(before.document, document.value).map((change) => ({
+        ...change,
+        mark: reapplyRefuses(change) ? "refused" : "taken",
+      })),
       consequences: { positions, olderCharters: [] },
     });
   });

@@ -450,7 +450,8 @@ describe("plan", () => {
       [
         "Plan for topology build over version 1.",
         "Changes:",
-        "  payments/reviewer added",
+        "  payments/reviewer added: taken",
+        "An apply over version 1 takes every change.",
         "Positions of that version:",
         "  payments/lead kept, no session bound, 0 deliveries outstanding",
         "  payments/worker kept, no session bound, 0 deliveries outstanding",
@@ -469,6 +470,34 @@ describe("plan", () => {
     expect(await server.world("acme").log()).toEqual(before);
   });
 
+  it("tells the apply refused by the plan's marks, with the refusal apply gives, and the one taken by apply", async () => {
+    await applied();
+    const refused = file("refused.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: worker }\n");
+    const grown = file("grown.yaml", GROWN);
+
+    const refusedPlan = await cli(["plan", refused]);
+    const refusedApply = await cli([
+      "apply",
+      refused,
+      "--base-version",
+      "1",
+      "--plan-hash",
+      hashIn(refusedPlan.stdout),
+    ]);
+    const grownPlan = await cli(["plan", grown]);
+    const grownApply = await cli(["apply", grown, "--base-version", "1", "--plan-hash", hashIn(grownPlan.stdout)]);
+
+    expect(refusedPlan.stdout).toContain(
+      "refuses this file, at its first change refused: payments/lead role changed.\n",
+    );
+    expect([refusedApply.exit, refusedApply.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: topology_reapply_not_supported {"detail":{"change":"position_role_changed","key":"payments/lead"}}\n${REFUSAL_SENTENCES.topology_reapply_not_supported}\n`,
+    ]);
+    expect(grownPlan.stdout).toContain("An apply over version 1 takes every change.\n");
+    expect(grownApply.exit).toBe(EXIT.ok);
+  });
+
   it("names every change in the order apply judges them, and says so when there is none", async () => {
     await applied();
     const changed = file("changed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: worker }\n");
@@ -478,7 +507,14 @@ describe("plan", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stdout).toContain(
-      "Changes:\n  payments/lead role changed\n  payments/worker removed\n  the roles held in a team change\n",
+      [
+        "Changes:",
+        "  payments/lead role changed: refused",
+        "  payments/worker removed: refused",
+        "  the roles held in a team change: refused",
+        "An apply over version 1 refuses this file, at its first change refused: payments/lead role changed.",
+        "",
+      ].join("\n"),
     );
     expect(ran.stdout).toContain("  payments/worker removed, no session bound, 0 deliveries outstanding\n");
     expect(same.stdout).toContain("over version 1.\nNo change.\nPositions of that version:\n");
@@ -497,10 +533,69 @@ describe("plan", () => {
     expect(ran.stdout).toContain(
       [
         "Changes:",
-        "  review/reviewer added",
-        "  the teams change",
-        "  the roles held in a team change",
-        "  the roles or their grants change",
+        "  review/reviewer added: taken",
+        "  the teams change: refused",
+        "  the roles held in a team change: refused",
+        "  the roles or their grants change: refused",
+        "An apply over version 1 refuses this file, at its first change refused: the teams change.",
+        "Positions of that version:",
+      ].join("\n"),
+    );
+  });
+
+  it("reads a plan from a server from before marks, with each change not marked and the verdict not known", async () => {
+    await applied();
+    const changed = file("changed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: worker }\n");
+    const marked = await cli(["plan", changed, "--json"]);
+    const answer = topologyPlanAnswer.parse(JSON.parse(marked.stdout));
+    // The answer such a server gives: this one's with every mark left out.
+    const unmarked = { ...answer, changes: answer.changes.map(({ mark: _mark, ...change }) => change) };
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: unmarked }) }
+        : undefined,
+    );
+
+    const ran = await cli(["plan", changed]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(
+      [
+        "Changes:",
+        "  payments/lead role changed: not marked",
+        "  payments/worker removed: not marked",
+        "  the roles held in a team change: not marked",
+        "This server marks no change, so whether an apply over version 1 takes them is not known.",
+        "Positions of that version:",
+      ].join("\n"),
+    );
+  });
+
+  it("says the verdict is not known when only some changes are marked, though the marks given show", async () => {
+    await applied();
+    const changed = file("changed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: worker }\n");
+    const answer = topologyPlanAnswer.parse(JSON.parse((await cli(["plan", changed, "--json"])).stdout));
+    // The first change keeps its mark, the others lose theirs.
+    const partly = {
+      ...answer,
+      changes: answer.changes.map(({ mark, ...change }, index) => (index === 0 ? { ...change, mark } : change)),
+    };
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: partly }) }
+        : undefined,
+    );
+
+    const ran = await cli(["plan", changed]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(
+      [
+        "Changes:",
+        "  payments/lead role changed: refused",
+        "  payments/worker removed: not marked",
+        "  the roles held in a team change: not marked",
+        "This server leaves some changes unmarked, so whether an apply over version 1 takes them is not known.",
         "Positions of that version:",
       ].join("\n"),
     );
@@ -518,7 +613,7 @@ describe("plan", () => {
     expect(answer).toMatchObject({
       topology: "build",
       baseVersion: 1,
-      changes: [{ change: "position_added", key: "payments/reviewer" }],
+      changes: [{ change: "position_added", key: "payments/reviewer", mark: "taken" }],
     });
     expect(hashIn(again.stdout)).toBe(answer.hash);
   });

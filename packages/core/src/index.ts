@@ -420,8 +420,10 @@ export type {
   RoleGrant,
 } from "./topology-document/topology-roles.ts";
 export {
+  type ChangeMark,
   type OlderCharter,
   type PlanConsequences,
+  type PlannedChange,
   type PlannedFate,
   type PlannedPosition,
   type PlanTopology,

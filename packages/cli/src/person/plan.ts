@@ -60,17 +60,47 @@ const CHANGE_WORDS: Readonly<Record<TopologyPlanAnswer["changes"][number]["chang
   roles: "the roles or their grants change",
 };
 
-// The version it would replace, the changes, a line per position of that
-// version with what it holds, and last the hash, the one line apply needs.
+type ListedChange = TopologyPlanAnswer["changes"][number];
+
+function changeLine({ change, key }: ListedChange): string {
+  return key === undefined ? CHANGE_WORDS[change] : `${visibleLine(key)} ${CHANGE_WORDS[change]}`;
+}
+
+// The core marks each change by the rule apply refuses by, so whether an
+// apply over the base goes through, and at which change it is refused, is
+// read from the marks alone: the first refused is the refusal's detail. A
+// server from before marks gives none, and then neither is known here; nor
+// is it when only some changes are marked, since a change with no mark may
+// be the one an apply refuses at.
+function verdict(planned: TopologyPlanAnswer): readonly string[] {
+  if (planned.changes.length === 0) return [];
+  const over = `An apply over version ${planned.baseVersion}`;
+  const unmarked = planned.changes.filter(({ mark }) => mark === undefined).length;
+  if (unmarked === planned.changes.length) {
+    return [`This server marks no change, so whether ${over.toLowerCase()} takes them is not known.`];
+  }
+  if (unmarked > 0) {
+    return [`This server leaves some changes unmarked, so whether ${over.toLowerCase()} takes them is not known.`];
+  }
+  const refused = planned.changes.find(({ mark }) => mark === "refused");
+  return [
+    refused === undefined
+      ? `${over} takes every change.`
+      : `${over} refuses this file, at its first change refused: ${changeLine(refused)}.`,
+  ];
+}
+
+// The version it would replace, the changes, each marked, whether an apply
+// would take them, a line per position of that version with what it holds,
+// and last the hash, the one line apply needs.
 function describe(planned: TopologyPlanAnswer): string {
   const { positions, olderCharters } = planned.consequences;
   const mail = (count: number) => (count === 1 ? "1 delivery outstanding" : `${count} deliveries outstanding`);
   return [
     `Plan for topology ${visibleLine(planned.topology)} over version ${planned.baseVersion}.`,
     planned.changes.length === 0 ? "No change." : "Changes:",
-    ...planned.changes.map(({ change, key }) =>
-      key === undefined ? `  ${CHANGE_WORDS[change]}` : `  ${visibleLine(key)} ${CHANGE_WORDS[change]}`,
-    ),
+    ...planned.changes.map((change) => `  ${changeLine(change)}: ${change.mark ?? "not marked"}`),
+    ...verdict(planned),
     "Positions of that version:",
     ...positions.map(
       ({ key, fate, bound, outstanding }) =>
