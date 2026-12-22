@@ -294,8 +294,10 @@ export async function keepBindingClaim(given: {
  * Binds the state to `harnessSession` when a claim kept for this session of
  * the position appears in `output`, the tool call's output as the hook was
  * given it, and then takes the claim away, so it binds once. Returns whether
- * it bound. A binding of an earlier session of the position is replaced,
- * and so is one of this session bound to another harness session. When a
+ * it bound. A binding of this generation of the position is replaced, as a
+ * handover by the same invite does, and so is one of this session bound to
+ * another harness session; an earlier generation's binding is in a file of
+ * its own, which a best-effort clean-up takes away once bound. When a
  * session told the position before is not the one bound, the marker is kept
  * first, so the tool-use line starts the CLI that tells it; the bound session
  * is then kept as told, and a failure to keep it is returned as `untold`.
@@ -310,8 +312,9 @@ export async function keepBindingClaim(given: {
  * could not be written, which is this session's own failure to be bound; as
  * a `BindingBug` for a bug met while binding; and as itself for a bug met
  * taking a claim away, which the hook tells to a person alone. Taking a claim
- * away runs in every session's hook, so its failure is returned as `untidy`,
- * with its code, for the hook to tell without stopping.
+ * away runs in every session's hook, so its failure is returned as
+ * `untidyClaim`, with its code, for the hook to tell without stopping, and a
+ * failure to take an earlier generation's binding away as `untidyBindings`.
  */
 export async function bindIfClaimed(given: {
   readonly home: string;
@@ -327,7 +330,12 @@ export async function bindIfClaimed(given: {
   const gone = (read: KeptBindingClaim | undefined): boolean =>
     read === undefined || lapsed(read.keptAt, now, BINDING_CLAIM_LIFETIME_MS);
   if (claim === undefined || gone(claim)) {
-    return withUntidy({ kind: "not_claimed" }, await tidyStep(() => removeIfStill(file, claimSchema, gone)));
+    return withUntidy(
+      { kind: "not_claimed" },
+      {
+        untidyClaim: await tidyStep(() => removeIfStill(file, claimSchema, gone)),
+      },
+    );
   }
   if (!sameSession(claim, session)) return { kind: "not_claimed" };
   if (call === undefined || !call.output.includes(claim.claim)) return { kind: "not_claimed" };
@@ -343,12 +351,13 @@ export async function bindIfClaimed(given: {
   // The claim is kept, so the same join or enrol run again keeps it as told.
   if (untold !== undefined) return { kind: "bound", untold };
   const taken = (read: KeptBindingClaim | undefined): boolean => read?.claim === claim.claim;
+  // Two steps, so a claim that cannot be taken away still lets the earlier bindings go, and each is told apart.
   return withUntidy(
     { kind: "bound" },
-    await tidyStep(async () => {
-      await removeIfStill(file, claimSchema, taken);
-      await removeEarlierBindings(home, session);
-    }),
+    {
+      untidyClaim: await tidyStep(() => removeIfStill(file, claimSchema, taken)),
+      untidyBindings: await tidyStep(() => removeEarlierBindings(home, session)),
+    },
   );
 }
 
@@ -410,14 +419,26 @@ async function bindClaimed(given: {
 
 /**
  * What `bindIfClaimed` did; the code of the claim's removal, if it failed;
- * and, when it bound, the code of keeping the session as told, if that failed.
+ * and, when it bound, the code of taking the earlier generations' bindings
+ * away and of keeping the session as told, each if it failed.
  */
 export type BindOutcome =
-  | { readonly kind: "bound"; readonly untidy?: string; readonly untold?: string }
-  | { readonly kind: "not_claimed"; readonly untidy?: string };
+  | {
+      readonly kind: "bound";
+      readonly untidyClaim?: string;
+      readonly untidyBindings?: string;
+      readonly untold?: string;
+    }
+  | { readonly kind: "not_claimed"; readonly untidyClaim?: string };
 
-function withUntidy(outcome: BindOutcome, untidy: string | undefined): BindOutcome {
-  return untidy === undefined ? outcome : { ...outcome, untidy };
+type Untidy = { readonly untidyClaim?: string | undefined; readonly untidyBindings?: string | undefined };
+
+function withUntidy(outcome: BindOutcome, untidy: Untidy): BindOutcome {
+  return {
+    ...outcome,
+    ...(untidy.untidyClaim === undefined ? {} : { untidyClaim: untidy.untidyClaim }),
+    ...(untidy.untidyBindings === undefined ? {} : { untidyBindings: untidy.untidyBindings }),
+  };
 }
 
 /** Runs a clean-up: `undefined` when it worked, or the file system's code; anything else is a bug and throws. */
