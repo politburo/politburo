@@ -988,7 +988,7 @@ describe("join", () => {
 
     expect([again.exit, again.stdout]).toEqual([
       EXIT.ok,
-      "Politburo: this session was replaced (session_replaced): a later session holds its position.\nStop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a new invite.\n",
+      "Politburo: this session was replaced (session_replaced): a later session holds its position.\nStop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.\n",
     ]);
   });
 });

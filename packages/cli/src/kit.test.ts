@@ -856,10 +856,18 @@ describe("status", () => {
 
     const stopped = await cli(home, ["status", "--position", lead.position]);
     const other = await cli(home, ["status", "--position", worker.position, "--json"]);
-    // A stop kept for an earlier generation is another session's, so it is none for the one kept now.
+    // A stop kept for another generation is another session's, so it is none for the one kept now. The generation
+    // must still read as one, or the file is refused before its generation is compared.
     const workerStop = join(home, "sessions", "acme", `${worker.position}.stop.json`);
     const leadStop = jsonOf(join(home, "sessions", "acme", `${lead.position}.stop.json`));
-    writeFileSync(workerStop, JSON.stringify({ ...leadStop, position: worker.position, generation: 0 }));
+    writeFileSync(
+      workerStop,
+      JSON.stringify({
+        ...leadStop,
+        position: worker.position,
+        generation: Number(jsonOf(worker.file).generation) + 1,
+      }),
+    );
     const earlier = await cli(home, ["status", "--position", worker.position]);
 
     expect(stopped.exit).toBe(EXIT.stop);
