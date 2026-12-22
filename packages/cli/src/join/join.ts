@@ -87,9 +87,11 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     );
     // Its line is not printed, so nothing could bind with it; kept, it would start the CLI on every tool call until it lapsed.
     // Already ending with a fault: a claim that cannot be taken away lapses on its own.
-    await dropBindingClaim(home, state).catch((dropped: unknown) => {
-      if (!isFileSystemError(dropped)) throw dropped;
-    });
+    if (redeemed.claim !== undefined) {
+      await dropBindingClaim(home, state, redeemed.claim).catch((dropped: unknown) => {
+        if (!isFileSystemError(dropped)) throw dropped;
+      });
+    }
     return EXIT.fault;
   }
   if (redeemed.claim !== undefined) io.stdout(`${claimLine(redeemed.claim)}\n`);

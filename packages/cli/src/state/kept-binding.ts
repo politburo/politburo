@@ -201,12 +201,38 @@ const NOTE_TOLD_WAIT_MS = 20;
 /** How far from `now` a told list's claim is taken as one a hook left behind. */
 export const NOTE_TOLD_CLAIM_STALE_MS = 10_000;
 
+/**
+ * How far past the hook's clock a claim or marker may have been kept and still
+ * be taken as written while the hook ran, by a join or another hook whose
+ * clock was read later. Further than this, it was kept before the clock went
+ * back, and is taken away.
+ */
+export const KEPT_AHEAD_TOLERANCE_MS: number = 60_000;
+
+/** Whether a record kept at `keptAt` has gone past `lifetime`, or was kept further ahead of `now` than a hook can run. */
+function lapsed(keptAt: number, now: number, lifetime: number): boolean {
+  return keptAt - now > KEPT_AHEAD_TOLERANCE_MS || now - keptAt > lifetime;
+}
+
+/**
+ * Takes `file` away if, read again, it still holds what `gone` judged should
+ * go: a join or a hook may have written a newer record since it was first
+ * read, which is not this hook's to take. This narrows the window to the
+ * moment between reading and removing, and is no lock.
+ */
+async function removeIfStill<T>(
+  file: string,
+  schema: z.ZodType<T>,
+  gone: (read: T | undefined) => boolean,
+): Promise<void> {
+  if (gone(await readKeptJson(file, schema))) await rm(file, { force: true });
+}
+
 /** Takes the marker away once it has lapsed, or when it does not read or was kept in the future (the clock went back since). */
 export async function tidyBindingMoved(home: string, at: At, now: number): Promise<void> {
-  const file = bindingMovedFile(home, at);
-  const read = await readKeptJson(file, movedSchema);
-  if (read !== undefined && read.keptAt <= now && now - read.keptAt <= BINDING_MOVED_LIFETIME_MS) return;
-  await rm(file, { force: true });
+  const gone = (read: KeptBindingMoved | undefined): boolean =>
+    read === undefined || lapsed(read.keptAt, now, BINDING_MOVED_LIFETIME_MS);
+  await removeIfStill(bindingMovedFile(home, at), movedSchema, gone);
 }
 
 async function readTold(home: string, session: Session): Promise<readonly string[]> {
@@ -219,9 +245,9 @@ async function readTold(home: string, session: Session): Promise<readonly string
   return same ? read.told : [];
 }
 
-/** Takes a claim away: for a command that kept one and then failed before printing it. */
-export async function dropBindingClaim(home: string, at: At): Promise<void> {
-  await rm(bindingClaimFile(home, at), { force: true });
+/** Takes a claim away: for a command that kept one and then failed before printing it. A newer claim kept since is left. */
+export async function dropBindingClaim(home: string, at: At, claim: string): Promise<void> {
+  await removeIfStill(bindingClaimFile(home, at), claimSchema, (read) => read?.claim === claim);
 }
 
 /** Whether a text reads as a harness's session id, which a binding keeps. */
@@ -261,11 +287,12 @@ export async function keepBindingClaim(given: {
  * session told the position before is not the one bound, the marker is kept
  * first, so the tool-use line starts the CLI that tells it; the bound session
  * is then kept as told, and a failure to keep it is returned as `untold`.
- * A claim that does not read, is past its lifetime or was kept in the future
- * (the clock went back since) is taken away without binding, whatever the call
- * gave. One kept for another session of the position is left as it is: the
- * hook read the state before a join that is writing a newer one, and the
- * join's own hook binds it.
+ * A claim that does not read, is past its lifetime or was kept further in the
+ * future than `KEPT_AHEAD_TOLERANCE_MS` (the clock went back since) is taken
+ * away without binding, whatever the call gave; a claim is taken away only if
+ * the file still holds it when read again. One kept for another session of
+ * the position is left as it is: the hook read the state before a join that
+ * is writing a newer one, and the join's own hook binds it.
  *
  * It throws when this call's claim matched and the marker or the binding
  * could not be written, which is this session's own failure to be bound; as
@@ -285,8 +312,10 @@ export async function bindIfClaimed(given: {
   const { home, session, call, now, sleep } = given;
   const file = bindingClaimFile(home, session);
   const claim = await readKeptJson(file, claimSchema);
-  if (claim === undefined || now < claim.keptAt || now - claim.keptAt > BINDING_CLAIM_LIFETIME_MS) {
-    return withUntidy({ kind: "not_claimed" }, await tidyStep(() => rm(file, { force: true })));
+  const gone = (read: KeptBindingClaim | undefined): boolean =>
+    read === undefined || lapsed(read.keptAt, now, BINDING_CLAIM_LIFETIME_MS);
+  if (claim === undefined || gone(claim)) {
+    return withUntidy({ kind: "not_claimed" }, await tidyStep(() => removeIfStill(file, claimSchema, gone)));
   }
   if (!sameSession(claim, session)) return { kind: "not_claimed" };
   if (call === undefined || !call.output.includes(claim.claim)) return { kind: "not_claimed" };
@@ -301,7 +330,8 @@ export async function bindIfClaimed(given: {
   }
   // The claim is kept, so the same join or enrol run again keeps it as told.
   if (untold !== undefined) return { kind: "bound", untold };
-  return withUntidy({ kind: "bound" }, await tidyStep(() => rm(file, { force: true })));
+  const taken = (read: KeptBindingClaim | undefined): boolean => read?.claim === claim.claim;
+  return withUntidy({ kind: "bound" }, await tidyStep(() => removeIfStill(file, claimSchema, taken)));
 }
 
 /**

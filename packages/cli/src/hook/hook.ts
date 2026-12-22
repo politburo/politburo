@@ -129,9 +129,18 @@ export const HOOK_KIND_MAX = 40;
 
 /** An error's kind or code as a line shows it: visible, and cut to `HOOK_KIND_MAX`. */
 function kindText(kind: string): string {
-  // Counted and cut by code point, so a character outside the basic plane is never cut in half.
-  const visible = Array.from(visibleLine(kind));
-  return visible.length <= HOOK_KIND_MAX ? visible.join("") : `${visible.slice(0, HOOK_KIND_MAX - 1).join("")}…`;
+  // Each code point is shown on its own and counted by the code points it is shown as, so a cut
+  // never lands inside an escape or halves a character outside the basic plane.
+  const shown = Array.from(kind, (character) => Array.from(visibleLine(character)));
+  if (shown.flat().length <= HOOK_KIND_MAX) return shown.flat().join("");
+  let kept = "";
+  let length = 0;
+  for (const piece of shown) {
+    if (length + piece.length > HOOK_KIND_MAX - 1) break;
+    kept += piece.join("");
+    length += piece.length;
+  }
+  return `${kept}…`;
 }
 
 /** The session a hook acts for: its server, state folder and state, or what to say instead. */
@@ -426,9 +435,10 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
         bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now, sleep: io.sleep }));
       } catch (error) {
         // Any other bug, as in taking away a lapsed claim, which every session's hook does, is told to a person.
-        // Untested: the one fault a test can inject, a failing sleep, is met only in keeping the told list,
-        // inside binding, so every bug a test can raise here is a BindingBug, and no test fails with this
-        // line removed. A seam for taking a claim away would make it testable, and is not worth one.
+        // Untested: of the faults a test can inject, only a failing sleep is met inside binding, in keeping
+        // the told list (a failing detached start comes after it), so every bug a test can raise here is a
+        // BindingBug, and no test fails with this line removed. A seam for taking a claim away would make
+        // it testable, and is not worth one.
         if (!(error instanceof BindingBug)) throw error;
         // The agent's own join or enrol just told it that it holds the position, so the bug reaches it too.
         // It may have been met before the binding was written, so the hook does not go on to keep the

@@ -268,7 +268,7 @@ export async function redeem(
     io.stderr(
       json
         ? `${JSON.stringify({ warning: { code: "binding_claim_not_kept", reason: errorCode(error) } })}\n`
-        : `politburo: the claim that binds this position to this session could not be kept (${errorCode(error)}), so every session that shares this home can act as it.\n`,
+        : `politburo: the claim that binds this position to this session could not be kept (${errorCode(error)}), so this session is not bound to it: a binding kept before is left as it was, so the position may still be another session's, and with none every session that shares this home can act as it.\n`,
     );
   }
   return {

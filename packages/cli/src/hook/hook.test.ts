@@ -25,6 +25,7 @@ import {
   BINDING_CLAIM_LIFETIME_MS,
   BINDING_MOVED_LIFETIME_MS,
   BINDING_TOLD_MAX,
+  KEPT_AHEAD_TOLERANCE_MS,
   NOTE_TOLD_CLAIM_STALE_MS,
 } from "../state/kept-binding.ts";
 import { isFileSystemError, withHeartbeatClaim } from "../state/kept-heartbeat.ts";
@@ -73,6 +74,8 @@ let sleepFails: boolean;
 let sleepError: () => Error;
 // Whether starting a detached process meets a bug.
 let startsThrow: boolean;
+// Run at the next wait, once: how a test acts while a hook waits.
+let atSleep: (() => void) | undefined;
 
 beforeEach(async () => {
   now = START;
@@ -81,6 +84,7 @@ beforeEach(async () => {
   sleepFails = false;
   sleepError = () => new TypeError("a bug");
   startsThrow = false;
+  atSleep = undefined;
   server = await loopbackServer({ now: () => now });
   server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
   root = mkdtempSync(join(tmpdir(), "politburo-hook-"));
@@ -145,7 +149,12 @@ async function cli(
     },
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
-    sleep: () => (sleepFails ? Promise.reject(sleepError()) : Promise.resolve()),
+    sleep: () => {
+      const act = atSleep;
+      atSleep = undefined;
+      act?.();
+      return sleepFails ? Promise.reject(sleepError()) : Promise.resolve();
+    },
     now: () => now,
     interrupt: new AbortController().signal,
     cli: CLI,
@@ -1176,16 +1185,38 @@ describe("binding a session to its position", () => {
     expect(existsSync(claimIn(home, position))).toBe(false);
   });
 
-  it("takes away a claim kept later than the clock, which went back, without binding", async () => {
+  it("binds a claim kept up to the tolerance later than the hook's clock, as a join that read its clock after the hook did, and takes away one kept further ahead, without binding", async () => {
+    const { enrol } = await workspace();
+    const near = join(root, "near");
+    const first = await enrol("payments/lead", near);
+    const far = join(root, "far");
+    const second = await enrol("payments/worker", far);
+    const enrolledAt = now;
+
+    now = enrolledAt - KEPT_AHEAD_TOLERANCE_MS;
+    await toolUseAs(near, bashCall("session-a", first.stdout));
+    now = enrolledAt - KEPT_AHEAD_TOLERANCE_MS - 1;
+    await toolUseAs(far, bashCall("session-b", second.stdout));
+
+    expect(JSON.parse(readFileSync(bindingIn(near, first.position), "utf8")).session).toBe("session-a");
+    expect(existsSync(claimIn(far, second.position))).toBe(false);
+    expect(existsSync(bindingIn(far, second.position))).toBe(false);
+  });
+
+  it("leaves a newer claim kept while it bound, which is another join's to bind", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position, stdout } = await enrol("payments/lead", home);
-    now -= 1;
+    // A claim on the told list held, so binding waits, and a join keeps a claim of its own meanwhile.
+    writeFileSync(`${join(home, "sessions", "acme", `${position}.binding-told.json`)}.claim`, `${now}\n`);
+    const kept = readFileSync(claimIn(home, position), "utf8");
+    const newer = kept.replace(/"claim": "[^"]*"/, '"claim": "a-newer-claim"');
+    atSleep = () => writeFileSync(claimIn(home, position), newer);
 
     await toolUseAs(home, bashCall("session-a", stdout));
 
-    expect(existsSync(claimIn(home, position))).toBe(false);
-    expect(existsSync(bindingIn(home, position))).toBe(false);
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8")).session).toBe("session-a");
+    expect(readFileSync(claimIn(home, position), "utf8")).toBe(newer);
   });
 
   it("binds a session id of 200 characters and not one of 201", async () => {
@@ -1274,7 +1305,7 @@ describe("binding a session to its position", () => {
     expect(stillTold.exit).toBe(HOOK_TELLS_AGENT);
   });
 
-  it("takes away a binding marker kept later than the clock, which went back", async () => {
+  it("keeps a binding marker kept up to the tolerance later than the clock, and takes away one kept further ahead, since the clock went back", async () => {
     const { issue, positionOf } = await workspace();
     const home = join(root, "lead");
     const code = await issue("payments/lead");
@@ -1284,11 +1315,14 @@ describe("binding a session to its position", () => {
     await toolUseAs(home, bashCall("session-a", first.stdout));
     const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
     await toolUseAs(home, bashCall("session-b", again.stdout));
-    now -= 1;
-
+    const keptAt = now;
+    now = keptAt - KEPT_AHEAD_TOLERANCE_MS;
+    await toolUseAs(home, bashCall("session-b", "ls"));
+    const atTolerance = existsSync(movedIn(home, position));
+    now = keptAt - KEPT_AHEAD_TOLERANCE_MS - 1;
     await toolUseAs(home, bashCall("session-b", "ls"));
 
-    expect(existsSync(movedIn(home, position))).toBe(false);
+    expect([atTolerance, existsSync(movedIn(home, position))]).toEqual([true, false]);
   });
 
   it("keeps every session told the position when their hooks start at the same moment", async () => {
@@ -1354,6 +1388,12 @@ describe("binding a session to its position", () => {
   it.each([
     ["a kind at the bound whole", "N".repeat(HOOK_KIND_MAX), "N".repeat(HOOK_KIND_MAX)],
     ["a kind one past the bound cut", "N".repeat(HOOK_KIND_MAX + 1), `${"N".repeat(HOOK_KIND_MAX - 1)}…`],
+    ["an escape whole across the cut", `${"N".repeat(HOOK_KIND_MAX - 4)}\u009bxy`, `${"N".repeat(HOOK_KIND_MAX - 4)}…`],
+    [
+      "an escape whole before the cut",
+      `${"N".repeat(HOOK_KIND_MAX - 7)}\u009bxy`,
+      `${"N".repeat(HOOK_KIND_MAX - 7)}\\u009b…`,
+    ],
     [
       "a character outside the basic plane whole across the cut",
       `${"N".repeat(HOOK_KIND_MAX - 2)}😀xy`,
