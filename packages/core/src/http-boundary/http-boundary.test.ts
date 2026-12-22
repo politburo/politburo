@@ -598,6 +598,8 @@ describe("refusals", () => {
       | "topology_version_conflict"
       | "topology_reapply_not_supported"
       | "topology_name_mismatch"
+      | "topology_plan_stale"
+      | "topology_plan_not_owner"
       | "enrolment_code_not_owner"
       | "position_unknown"
       | "enrolment_code_lifetime_out_of_range"

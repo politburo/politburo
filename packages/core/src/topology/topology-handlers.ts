@@ -1,5 +1,7 @@
 import type { Handler } from "../handler/handler.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { normaliseTopology } from "../topology-document/topology-document.ts";
+import { planHash } from "./plan-hash.ts";
 import { type ApplyTopology, Topology, type TopologyError, topologyError } from "./topology.ts";
 import { applyPositionVersions, bindFirstOwner, createPositions } from "./topology-policies.ts";
 
@@ -8,6 +10,9 @@ import { applyPositionVersions, bindFirstOwner, createPositions } from "./topolo
 // kernel appends what it returns, then, in the same transaction, creates the
 // positions the apply adds, binds the first owner of a first apply and carries
 // the positions it keeps to its version, through the policies, in that order.
+// A command that names a plan's hash is given the hash its document has on
+// the current version, taken here since a digest is asynchronous and the
+// decision is not.
 
 export const applyTopology: Handler<ApplyTopology, TopologyError> = {
   name: "ApplyTopology",
@@ -19,7 +24,10 @@ export const applyTopology: Handler<ApplyTopology, TopologyError> = {
   async decide(models, command, context) {
     const { model: topology } = await models.load(Topology, command.topology);
     const { model: bindings } = await models.load(RoleBindings, command.topology);
-    return topology.apply(command, bindings, context);
+    if (command.planHash === undefined) return topology.apply(command, { bindings, context });
+    const document = normaliseTopology(command.document);
+    const currentHash = document.ok ? await planHash(topology.version, document.value) : undefined;
+    return topology.apply(command, { bindings, context, currentHash });
   },
   policies: [createPositions, bindFirstOwner, applyPositionVersions],
 };

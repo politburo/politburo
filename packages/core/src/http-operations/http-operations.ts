@@ -71,8 +71,15 @@ import type { RoleInviteIssueError } from "../role-invite/role-invite.ts";
 import { type IssuedRoleInvite, issueRoleInvite } from "../role-invite/role-invite-handlers.ts";
 import { Secret } from "../secret/secret.ts";
 import { type Duration, duration, type Instant } from "../time/time.ts";
-import { Topology, type TopologyError } from "../topology/topology.ts";
+import { type PlanHash, storedPlanHash } from "../topology/plan-hash.ts";
+import { Topology, type TopologyChange, type TopologyError } from "../topology/topology.ts";
 import { applyTopology } from "../topology/topology-handlers.ts";
+import {
+  type PlannedFate,
+  planTopology,
+  type TopologyPlan,
+  type TopologyPlanError,
+} from "../topology-plan/plan-topology.ts";
 import {
   parseTeamPath,
   type RoleName,
@@ -110,14 +117,19 @@ export type ApplyTopologyRequest = {
   readonly baseVersion: number;
   /** The topology file's parsed form; reading YAML is the client's. */
   readonly document: unknown;
+  /** The hash a plan of this apply gave, so the apply is refused if the base or the document has moved since. */
+  readonly planHash?: PlanHash;
 };
+
+// Required, though any JSON value parses: what the document holds is the topology's to judge.
+const givenDocument = z.custom<unknown>((value) => value !== undefined);
 
 export const applyTopologyRequest: z.ZodType<ApplyTopologyRequest> = z.strictObject({
   commandId: givenCommandId,
   topology: idOf(topologyName),
   baseVersion: z.int().min(0),
-  // Required, though any JSON value parses: what the document holds is the topology's to judge.
-  document: z.custom<unknown>((value) => value !== undefined),
+  document: givenDocument,
+  planHash: storedPlanHash.exactOptional(),
 });
 
 /** What an apply made: the version, and each position's key with the id it was given. */
@@ -145,6 +157,7 @@ const applyTopologyRoute: Route<CallerRefusal | TopologyError> = route({
         baseVersion: input.baseVersion,
         document: input.document,
         appliedBy: caller,
+        ...(input.planHash === undefined ? {} : { planHash: input.planHash }),
       },
       context,
     }),
@@ -893,6 +906,73 @@ const heartbeatRoute: Route<CallerRefusal> = route({
   answer: () => ({}),
 });
 
+// --- plan_topology ------------------------------------------------------------
+
+/**
+ * Plan applying a topology document over the topology's current version:
+ * every change it makes, what it would reach, and the hash an apply may name.
+ * The caller is a person, whom the operation judges an owner or not. A read:
+ * no command id.
+ */
+export type PlanTopologyRequest = { readonly topology: TopologyName; readonly document: unknown };
+
+export const planTopologyRequest: z.ZodType<PlanTopologyRequest> = z.strictObject({
+  topology: idOf(topologyName),
+  document: givenDocument,
+});
+
+/** A plan as the boundary answers it: keys, never ids. */
+export type TopologyPlanAnswer = {
+  readonly topology: string;
+  readonly baseVersion: number;
+  readonly hash: string;
+  /** Each change, with the key it names when it names one. */
+  readonly changes: readonly { readonly change: TopologyChange["change"]; readonly key?: string }[];
+  readonly consequences: {
+    readonly positions: readonly {
+      readonly key: string;
+      readonly fate: PlannedFate;
+      readonly bound: boolean;
+      readonly outstanding: number;
+    }[];
+    readonly olderCharters: readonly { readonly key: string; readonly generation: number }[];
+  };
+};
+
+/** Every change a plan lists, a `Record` so the compiler finds one missing. */
+const CHANGES: Readonly<Record<TopologyChange["change"], TopologyChange["change"]>> = {
+  position_added: "position_added",
+  position_removed: "position_removed",
+  position_role_changed: "position_role_changed",
+  teams: "teams",
+  memberships: "memberships",
+  roles: "roles",
+};
+
+/** Every fate a plan gives a position, a `Record` so the compiler finds one missing. */
+const FATES: Readonly<Record<PlannedFate, PlannedFate>> = { kept: "kept", removed: "removed" };
+
+export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = z.strictObject({
+  topology: z.string(),
+  baseVersion: z.int(),
+  hash: z.string(),
+  changes: z.array(z.strictObject({ change: z.enum(CHANGES), key: z.string().exactOptional() })),
+  consequences: z.strictObject({
+    positions: z.array(
+      z.strictObject({ key: z.string(), fate: z.enum(FATES), bound: z.boolean(), outstanding: z.int().min(0) }),
+    ),
+    olderCharters: z.array(z.strictObject({ key: z.string(), generation: z.int() })),
+  }),
+});
+
+const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
+  caller: PERSON,
+  input: planTopologyRequest,
+  run: (host, { caller, input }) =>
+    planTopology(host, { request: { topology: input.topology, caller, document: input.document } }),
+  answer: (plan: TopologyPlan): TopologyPlanAnswer => plan,
+});
+
 // --- list_positions -----------------------------------------------------------
 
 /**
@@ -970,6 +1050,7 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
  */
 export type Operations = {
   readonly apply_topology: Route<CallerRefusal | TopologyError>;
+  readonly plan_topology: Route<CallerRefusal | TopologyPlanError>;
   readonly issue_enrolment_code: Route<CallerRefusal | EnrolmentCodeError>;
   readonly issue_role_invite: Route<CallerRefusal | RoleInviteIssueError>;
   readonly report_in: Route<ReportInError>;
@@ -989,6 +1070,7 @@ export type OperationName = keyof Operations;
 
 export const OPERATIONS: Operations = {
   apply_topology: applyTopologyRoute,
+  plan_topology: planTopologyRoute,
   issue_enrolment_code: issueEnrolmentCodeRoute,
   issue_role_invite: issueRoleInviteRoute,
   report_in: reportInRoute,

@@ -157,6 +157,8 @@ export {
   type OperationName,
   type OperationRefusal,
   type Operations,
+  type PlanTopologyRequest,
+  planTopologyRequest,
   RECEIVE_WAIT_MAX,
   type ReceivedAnswer,
   type ReceiveRequest,
@@ -174,6 +176,8 @@ export {
   type StampAnswer,
   sendRequest,
   sentAnswer,
+  type TopologyPlanAnswer,
+  topologyPlanAnswer,
   unbindRoleRequest,
 } from "./http-operations/http-operations.ts";
 export {
@@ -381,14 +385,26 @@ export {
   type Applier,
   type ApplyTopology,
   type PositionIdEntry,
+  type ReapplyDetail,
   Topology,
   type TopologyApplied,
   type TopologyAppliedPayload,
+  type TopologyChange,
   type TopologyError,
   type TopologyEvent,
   type TopologyState,
 } from "./topology/topology.ts";
 export { applyTopology } from "./topology/topology-handlers.ts";
+export {
+  type OlderCharter,
+  type PlanConsequences,
+  type PlannedFate,
+  type PlannedPosition,
+  type PlanTopology,
+  planTopology,
+  type TopologyPlan,
+  type TopologyPlanError,
+} from "./topology-plan/plan-topology.ts";
 export {
   type NormalisedPosition,
   type NormalisedTeam,

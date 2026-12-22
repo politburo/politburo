@@ -51,6 +51,7 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   issue_mailbox_token: "issueMailboxToken",
   heartbeat: "recordContact",
   list_positions: "listPositions",
+  plan_topology: "planTopology",
 };
 
 /**

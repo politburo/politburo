@@ -1,0 +1,376 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  type Answer,
+  type HttpWorld,
+  httpWorld,
+  type PostOptions,
+  resultOf,
+} from "../../test-support/http/http-world.ts";
+import {
+  type AppliedTopologyAnswer,
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  reportedInAnswer,
+  sentAnswer,
+  type TopologyPlanAnswer,
+  topologyPlanAnswer,
+} from "../http-operations/http-operations.ts";
+
+// Given a topology ada applied, and so owns, with sessions bound and mail
+// outstanding, when a person plans applying a document over it through the
+// HTTP boundary, then every change the document makes, what it would reach,
+// and a hash over the base version and the document, or a refusal that says
+// nothing of the topology; and nothing is stored.
+
+let world: HttpWorld;
+beforeEach(() => {
+  world = httpWorld();
+  world.host.identity.signIn("ada-credential", "ada");
+  world.host.identity.signIn("bea-credential", "bea");
+});
+afterEach(() => world.dispose());
+
+const ADA = { person: "ada-credential" } as const;
+const BEA = { person: "bea-credential" } as const;
+
+/** A lead and two workers in one team, `payments`. */
+const TEAM = {
+  topology: "build",
+  teams: { payments: { lead: { role: "lead" }, worker: { role: "worker", count: 2 } } },
+};
+
+/** TEAM with a third worker. */
+const GROWN = {
+  topology: "build",
+  teams: { payments: { lead: { role: "lead" }, worker: { role: "worker", count: 3 } } },
+};
+
+async function applied(document: object = TEAM, baseVersion = 0): Promise<AppliedTopologyAnswer> {
+  return appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: `apply-${baseVersion}`, topology: "build", baseVersion, document },
+        ADA,
+      ),
+    ),
+  );
+}
+
+function idOf(answer: AppliedTopologyAnswer, key: string): string {
+  const found = answer.positions.find((position) => position.key === key);
+  if (found === undefined) throw new Error(`No position ${key}`);
+  return found.id;
+}
+
+/** Reports in to `position`; returns the session token. */
+async function reportIn(position: string, name: string): Promise<string> {
+  const issued = await world.post(
+    "issue_enrolment_code",
+    { commandId: `issue-${name}`, topology: "build", position },
+    ADA,
+  );
+  const code = issuedEnrolmentCodeAnswer.parse(resultOf(issued)).code;
+  const answer = await world.post("report_in", { commandId: `report-${name}`, code }, { now: 20_000 });
+  return reportedInAnswer.parse(resultOf(answer)).token;
+}
+
+/** Sends a directive from the session `token` to `position`. */
+async function direct(token: string, position: string, commandId: string): Promise<void> {
+  sentAnswer.parse(
+    resultOf(
+      await world.post(
+        "send",
+        { commandId, topology: "build", to: { kind: "position", position }, kind: "direct", body: "Ship it." },
+        { authorization: `Bearer ${token}` },
+      ),
+    ),
+  );
+}
+
+function plan(from: PostOptions, body: object = {}): Promise<Answer> {
+  return world.post("plan_topology", { topology: "build", document: TEAM, ...body }, from);
+}
+
+async function planned(document: object): Promise<TopologyPlanAnswer> {
+  return topologyPlanAnswer.parse(resultOf(await plan(ADA, { document })));
+}
+
+function refusal(answer: Answer): { readonly status: number; readonly body: unknown } {
+  if (answer.status === 200) throw new Error(`Expected a refusal, got ${JSON.stringify(answer.body)}`);
+  return { status: answer.status, body: answer.body };
+}
+
+describe("an owner plans an apply", () => {
+  it("lists every change the document makes, by key, in the order an apply decides from", async () => {
+    await applied();
+    const changed = {
+      topology: "build",
+      teams: {
+        payments: { lead: { role: "lead" }, worker: { role: "lead", count: 1 }, assistant: { role: "worker" } },
+      },
+    };
+
+    const result = await planned(changed);
+
+    expect(result.changes).toEqual([
+      { change: "position_added", key: "payments/assistant" },
+      { change: "position_removed", key: "payments/worker-2" },
+      { change: "position_role_changed", key: "payments/worker-1" },
+    ]);
+  });
+
+  it("lists the teams, memberships and roles after the keys, each that differs", async () => {
+    await applied();
+    const changed = {
+      topology: "build",
+      teams: {
+        payments: { lead: { role: "lead" }, worker: { role: "worker", count: 2 } },
+        review: { reviewer: { role: "reviewer" } },
+      },
+      roles: { reviewer: { grants: [] } },
+    };
+
+    const result = await planned(changed);
+
+    expect(result.changes.map((change) => change.change)).toEqual(expect.arrayContaining(["position_added", "teams"]));
+    expect(result.changes[0]).toEqual({ change: "position_added", key: "review/reviewer" });
+    expect(result.changes.slice(1).every((change) => change.key === undefined)).toBe(true);
+  });
+
+  it("lists no change for the document applied, and names the version it would replace", async () => {
+    await applied();
+
+    const result = await planned(TEAM);
+
+    expect(result.changes).toEqual([]);
+    expect(result.baseVersion).toBe(1);
+    expect(result.hash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("gives each position of the version applied, kept or removed, whether a session is bound and its outstanding mail", async () => {
+    const answer = await applied();
+    const lead = await reportIn(idOf(answer, "payments/lead"), "lead");
+    await reportIn(idOf(answer, "payments/worker-2"), "worker-2");
+    await direct(lead, idOf(answer, "payments/worker-2"), "send-1");
+    await direct(lead, idOf(answer, "payments/worker-2"), "send-2");
+    await direct(lead, idOf(answer, "payments/worker-1"), "send-3");
+    const shrunk = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+
+    const result = await planned(shrunk);
+
+    expect(result.consequences).toEqual({
+      positions: [
+        { key: "payments/lead", fate: "kept", bound: true, outstanding: 0 },
+        { key: "payments/worker-1", fate: "removed", bound: false, outstanding: 1 },
+        { key: "payments/worker-2", fate: "removed", bound: true, outstanding: 2 },
+      ],
+      olderCharters: [],
+    });
+  });
+
+  it("counts as outstanding a delivery acked as received, and not one acked as processed", async () => {
+    const answer = await applied();
+    const lead = await reportIn(idOf(answer, "payments/lead"), "lead");
+    const worker = await reportIn(idOf(answer, "payments/worker-1"), "worker");
+    const deliveries = [];
+    for (const name of ["send-1", "send-2", "send-3"]) {
+      const sent = sentAnswer.parse(
+        resultOf(
+          await world.post(
+            "send",
+            {
+              commandId: name,
+              topology: "build",
+              to: { kind: "position", position: idOf(answer, "payments/worker-1") },
+              kind: "direct",
+              body: "Ship it.",
+            },
+            { authorization: `Bearer ${lead}` },
+          ),
+        ),
+      );
+      deliveries.push(...sent.deliveries);
+    }
+    const [received, processed] = deliveries;
+    if (received === undefined || processed === undefined) throw new Error("Too few deliveries");
+    const asWorker = { authorization: `Bearer ${worker}` };
+    resultOf(await world.post("receive", { topology: "build", after: 0 }, asWorker));
+    resultOf(
+      await world.post("ack_receipt", { commandId: "receipt", topology: "build", delivery: received }, asWorker),
+    );
+    resultOf(
+      await world.post("ack_receipt", { commandId: "receipt-2", topology: "build", delivery: processed }, asWorker),
+    );
+    resultOf(
+      await world.post(
+        "ack_processing",
+        { commandId: "processing", topology: "build", delivery: processed, outcome: "finished" },
+        asWorker,
+      ),
+    );
+
+    const result = await planned(TEAM);
+
+    expect(result.consequences.positions.find((position) => position.key === "payments/worker-1")).toEqual({
+      key: "payments/worker-1",
+      fate: "kept",
+      bound: true,
+      outstanding: 2,
+    });
+  });
+
+  it("names keys, never a position's id", async () => {
+    const answer = await applied();
+
+    const text = JSON.stringify((await plan(ADA, { document: GROWN })).body);
+
+    for (const position of answer.positions) expect(text).not.toContain(position.id);
+    expect(text).toContain("payments/worker-3");
+  });
+
+  it("is a read: it appends nothing, stores no outcome and takes no new id", async () => {
+    const answer = await applied();
+    await reportIn(idOf(answer, "payments/lead"), "lead");
+    const before = await world.everyValue();
+
+    resultOf(await plan(ADA, { document: GROWN }));
+    await plan(BEA, { document: GROWN });
+    await plan(ADA, { document: { topology: "build" } });
+
+    expect(await world.everyValue()).toEqual(before);
+  });
+});
+
+describe("the plan's hash", () => {
+  it("is the same over mail and bindings that changed, since it covers only the base and the document", async () => {
+    const answer = await applied();
+    const first = (await planned(GROWN)).hash;
+    const lead = await reportIn(idOf(answer, "payments/lead"), "lead");
+    await direct(lead, idOf(answer, "payments/worker-1"), "send");
+
+    expect((await planned(GROWN)).hash).toBe(first);
+  });
+
+  it("is the same for one topology written in another order", async () => {
+    await applied();
+    const reordered = {
+      teams: { payments: { worker: { count: 3, role: "worker" }, lead: { role: "lead" } } },
+      topology: "build",
+    };
+
+    expect((await planned(reordered)).hash).toBe((await planned(GROWN)).hash);
+  });
+
+  it("changes with the document", async () => {
+    await applied();
+
+    expect((await planned(GROWN)).hash).not.toBe((await planned(TEAM)).hash);
+  });
+
+  it("changes with the base version, for the same document", async () => {
+    await applied();
+    const first = (await planned(GROWN)).hash;
+    await applied(TEAM, 1);
+
+    const after = await planned(GROWN);
+    expect(after.baseVersion).toBe(2);
+    expect(after.hash).not.toBe(first);
+  });
+});
+
+describe("refusals", () => {
+  const NOT_OWNER = { status: 403, body: { error: { code: "topology_plan_not_owner" } } };
+
+  it("refuses a person who is not an owner, saying nothing of the topology or the document", async () => {
+    await applied();
+
+    expect(refusal(await plan(BEA))).toEqual(NOT_OWNER);
+    expect(refusal(await plan(BEA, { document: { topology: "build" } }))).toEqual(NOT_OWNER);
+  });
+
+  it("refuses a topology never applied the same way, to anyone, so its existence is not told", async () => {
+    await applied();
+
+    expect(refusal(await plan(ADA, { topology: "never", document: { ...TEAM, topology: "never" } }))).toEqual(
+      NOT_OWNER,
+    );
+    expect(refusal(await plan(BEA, { topology: "never" }))).toEqual(NOT_OWNER);
+  });
+
+  it("refuses a document that is not a topology, as an apply does", async () => {
+    await applied();
+
+    const refused = refusal(await plan(ADA, { document: { topology: "build" } }));
+    expect(refused.status).toBe(422);
+    expect(refused.body).toMatchObject({ error: { code: "topology_invalid" } });
+  });
+
+  it("refuses a document naming another topology", async () => {
+    await applied();
+
+    expect(refusal(await plan(ADA, { document: { ...TEAM, topology: "other" } }))).toEqual({
+      status: 422,
+      body: { error: { code: "topology_name_mismatch" } },
+    });
+  });
+
+  it("refuses a request with a command id, since a plan is no command", async () => {
+    await applied();
+
+    expect(refusal(await plan(ADA, { commandId: "plan" })).status).toBe(400);
+  });
+});
+
+describe("an apply through the boundary that names the plan's hash", () => {
+  function applyNaming(planHash: string, commandId = "again"): Promise<Answer> {
+    return world.post(
+      "apply_topology",
+      { commandId, topology: "build", baseVersion: 1, document: GROWN, planHash },
+      ADA,
+    );
+  }
+
+  it("goes through with the hash the plan gave", async () => {
+    await applied();
+    const { hash } = await planned(GROWN);
+
+    const answer = appliedTopologyAnswer.parse(resultOf(await applyNaming(hash)));
+
+    expect(answer.version).toBe(2);
+  });
+
+  it("is 409 topology_plan_stale, with the current hash, once another apply has moved the version", async () => {
+    await applied();
+    const { hash } = await planned(GROWN);
+    await applied(TEAM, 1);
+    const current = (await planned(GROWN)).hash;
+
+    const refused = refusal(
+      await world.post(
+        "apply_topology",
+        { commandId: "late", topology: "build", baseVersion: 2, document: GROWN, planHash: hash },
+        ADA,
+      ),
+    );
+
+    expect(refused).toEqual({
+      status: 409,
+      body: {
+        error: { code: "topology_plan_stale", current },
+      },
+    });
+  });
+
+  it("refuses a hash with no plan hash's shape as request_invalid, before anything is decided", async () => {
+    await applied();
+    const { hash } = await planned(GROWN);
+
+    for (const shapeless of [hash.toUpperCase(), hash.slice(1), `${hash}0`, ""]) {
+      expect(refusal(await applyNaming(shapeless, `shapeless-${shapeless.length}`))).toEqual({
+        status: 400,
+        body: { error: { code: "request_invalid", path: ["planHash"] } },
+      });
+    }
+  });
+});
