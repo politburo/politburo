@@ -60,10 +60,15 @@ export async function fetchCharter(io: Io, args: readonly string[]): Promise<Exi
   // command prints, but keeping it over the later session's would.
   const now = await readState(stateFile(home, state));
   if (!now.ok) {
+    // Enrol and join put a state in place by renaming, never leaving a gap,
+    // so a state gone was taken away, not replaced: what was fetched is still
+    // this session's, and the server has recorded its handover, so it is
+    // printed, as when its file cannot be written.
+    io.stdout(printed(kept, result.value.version, json));
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason: now.error.code } })}\n`
-        : `politburo: the charter was fetched, but this session's state can no longer be read (${now.error.code}), so it was not kept: enrol again, or join again, for a session to keep it for.\n`,
+        : `politburo: the charter was fetched and is printed above, but this session's state can no longer be read (${now.error.code}), so it was not kept: enrol again, or join again, for a session to keep it for.\n`,
     );
     return EXIT.fault;
   }
@@ -73,8 +78,15 @@ export async function fetchCharter(io: Io, args: readonly string[]): Promise<Exi
   // than one a later run kept. Either is left as it is. Generations count
   // within one server's workspace, as enrol counts them: a charter kept for
   // another server is no later session of this one, and is replaced.
+  // A file of another position, copied in, or of another workspace is no
+  // session of this one either, and is replaced, as `charter` advises.
   const before = await readKeptCharters(home, state);
-  const later = before !== undefined && before.server === state.server && before.generation > state.generation;
+  const ours =
+    before !== undefined &&
+    before.server === state.server &&
+    before.workspace === state.workspace &&
+    before.position === state.position;
+  const later = ours && before.generation > state.generation;
   if (later || now.value.generation !== state.generation || now.value.server !== state.server) {
     io.stderr(
       json
@@ -83,12 +95,7 @@ export async function fetchCharter(io: Io, args: readonly string[]): Promise<Exi
     );
     return EXIT.fault;
   }
-  if (
-    before !== undefined &&
-    before.server === state.server &&
-    before.generation === state.generation &&
-    newerThan(before, kept)
-  ) {
+  if (ours && before.generation === state.generation && newerThan(before, kept)) {
     // A later run kept the version the server last handed over: that one stands, and is what is printed.
     io.stdout(printed(before, latestVersion(before), json));
     return EXIT.ok;
