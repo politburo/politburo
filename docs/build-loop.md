@@ -39,6 +39,7 @@ When the team works through Politburo itself, the lead directs a team lead posit
 - **A cloud builder's branch is not deleted after a merge.** A cloud session can push to one branch only, so it resets that branch onto the base and reuses the name for its next change. A delete from the lead can cross with that push and remove unmerged work from the remote, which has happened twice (both times the builder still held the work locally). The lead leaves a builder's branch alone, and deletes only a branch it made itself, once its pull request is merged.
 - **A blocked action is reported, not worked around.** When the harness or a permission refuses something, the lead finishes the rest and tells the maintainer what is blocked.
 - **Every issue and pull request mentioned to a person is a link.**
+- **Every review, comment and thread reply a session posts on GitHub begins with its position and what it is doing there,** such as `builders-2, author:` or `reviewer, second review:`. Sessions may post under one account, so without it an author's reply and a reviewer's finding read as one person's. It names the position alone, never a deployment or a person, and earlier comments stay as they are (22 Dec 2026).
 - **A pull request for part of an issue says "Part of #N", not "Closes #N".** GitHub closes an issue when a pull request whose description says "Closes" merges, which would close an issue with work still to do.
 - **Keep a wait on the inbox running while work is in flight,** so a builder's report is not left unread.
 
