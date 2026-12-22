@@ -186,7 +186,9 @@ export async function wasTold(home: string, session: Session, harnessSession: st
  * until `limit` has gone by on its clock, tries once more, since its last try
  * may have broken a claim left behind, and then leaves the list as it was and
  * returns `TOLD_CLAIM_HELD`, for the hook to tell the session it was not kept,
- * unless the list already holds the session. It never writes without the claim, which would
+ * unless the list already holds the session. A clock that jumps while it waits,
+ * back or forward by `NOTE_TOLD_STEP_MAX_MS` or more, ends the wait with no
+ * try more, since a jump can make a live holder's claim look stale. It never writes without the claim, which would
  * lose the holder's id, or another's, without a word. The wait is bounded by
  * the clock, not by a count of tries: a count ran out while a slow machine's
  * holder was still writing, and the write without the claim that followed
@@ -229,21 +231,27 @@ export async function noteTold(given: {
   const tryKeeping = async (): Promise<boolean> =>
     (await withFileClaim({ claim, now: clock(), interval: NOTE_TOLD_CLAIM_STALE_MS, decide: keep, link })).kind ===
     "decided";
+  // Kept by an earlier hook of the same session: it was told, and is said to be.
+  const toldOrHeld = async (): Promise<typeof TOLD_CLAIM_HELD | undefined> =>
+    (await readTold(home, session)).includes(harnessSession) ? undefined : TOLD_CLAIM_HELD;
   const started = clock();
   let last = started;
   for (;;) {
     if (await tryKeeping()) return undefined;
     const at = clock();
-    // A clock set back by any amount ends the wait, as the limit does, so the wait is never longer than the limit:
-    // read against the last reading, not the start, since a step back that leaves the clock past the start lengthens it too.
-    if (at < last || at - started >= limit) break;
+    // A clock that jumps, back by any amount or forward by a step no wait and try take, ends the wait with no try
+    // more: read against the last reading, not the start, since a step back that leaves the clock past the start
+    // lengthens the wait too, and a jump makes a live holder's claim look stale, so the try after it would write
+    // while the holder still writes.
+    if (at < last || at - last >= NOTE_TOLD_STEP_MAX_MS) return toldOrHeld();
+    if (at - started >= limit) break;
     last = at;
     await sleep(NOTE_TOLD_WAIT_MS);
   }
-  // The last try may have broken a claim a hook left behind, which leaves the way clear for one more.
+  // Reached in ordinary steps, the last try may have broken a claim a hook left behind, which leaves the way clear
+  // for one more.
   if (await tryKeeping()) return undefined;
-  // Kept by an earlier hook of the same session: it was told, and is said to be.
-  return (await readTold(home, session)).includes(harnessSession) ? undefined : TOLD_CLAIM_HELD;
+  return toldOrHeld();
 }
 
 /** Why `noteTold` did not keep the session as told: another hook held the list's claim past the wait's limit. */
@@ -251,6 +259,14 @@ export const TOLD_CLAIM_HELD = "told_list_claim_held";
 
 /** How long `noteTold` waits between tries for the claim. */
 export const NOTE_TOLD_WAIT_MS = 20;
+/**
+ * The longest step of the hook's clock from one try to the next that `noteTold`
+ * takes for ordinary time: one wait and one try take milliseconds, and a
+ * loaded machine many times that, while a step of `NOTE_TOLD_CLAIM_STALE_MS`
+ * makes a live claim look stale. A longer step, as a laptop waking from sleep
+ * makes, ends the wait.
+ */
+export const NOTE_TOLD_STEP_MAX_MS = 2_000;
 /**
  * How long, on the hook's clock, the tool-use hook waits for the told list's
  * claim before leaving the list as it was: half the shortest time it is given,

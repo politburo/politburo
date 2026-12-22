@@ -28,6 +28,7 @@ import {
   KEPT_AHEAD_TOLERANCE_MS,
   NOTE_TOLD_CLAIM_STALE_MS,
   NOTE_TOLD_SESSION_START_LIMIT_MS,
+  NOTE_TOLD_STEP_MAX_MS,
   NOTE_TOLD_TOOL_USE_LIMIT_MS,
   NOTE_TOLD_WAIT_MS,
   TOLD_CLAIM_HELD,
@@ -1509,9 +1510,49 @@ describe("binding a session to its position", () => {
   it("tells a session left off the told list at its start what it costs and when it is tried again", async () => {
     const { ran } = await toldWhileHeld("session-start", now + NOTE_TOLD_SESSION_START_LIMIT_MS + NOTE_TOLD_WAIT_MS);
 
-    expect(ran.stdout).toContain(
-      `politburo: that this session was told its position could not be kept (${TOLD_CLAIM_HELD}), so it would not be told to stop if a later join bound the position to another session. Another session's hook held the list of sessions told it; the session's next start tries again.\n`,
-    );
+    const line = `politburo: that this session was told its position could not be kept (${TOLD_CLAIM_HELD}), so it would not be told to stop if a later join bound the position to another session. Another session's hook held the list of sessions told it; the session's next start tries again.\n`;
+    expect(ran.stdout).toContain(line);
+    // The room kept after the charter holds the line.
+    expect(line.length).toBeLessThanOrEqual(HOOK_LINE_RESERVE);
+  });
+
+  it("tells a session the file system kept off the told list at its start, in a line the room after the charter holds", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    writeFileSync(`${join(home, "sessions", "acme", `${position}.binding-told.json`)}.claim`, `${now}\n`);
+    // Refused at the first wait with the longest code a line names whole.
+    const code = "E".repeat(HOOK_KIND_MAX);
+    sleepFails = true;
+    sleepError = () => Object.assign(new Error("refused"), { code, syscall: "open" });
+
+    const { exit, stdout } = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    const line = `politburo: that this session was told its position could not be kept (${code}), so it would not be told to stop if a later join bound the position to another session. Make the home's sessions folder writable; the session's next start tries again.\n`;
+    expect(exit).toBe(EXIT.ok);
+    expect(stdout.endsWith(line)).toBe(true);
+    expect(line.length).toBeLessThanOrEqual(HOOK_LINE_RESERVE);
+  });
+
+  it("tells a session already on the told list nothing at its start when the file system refuses the list", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout: enrolled } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    // Kept by the call of this session that bound it, then another id after it, so this start would write the list again.
+    await toolUseAs(home, bashCall("session-a", enrolled));
+    const kept = JSON.parse(readFileSync(told, "utf8"));
+    writeFileSync(told, JSON.stringify({ ...kept, told: [...kept.told, "session-b"] }));
+    expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a", "session-b"]);
+    writeFileSync(`${told}.claim`, `${now}\n`);
+    sleepFails = true;
+    sleepError = () => Object.assign(new Error("refused"), { code: "EACCES", syscall: "open" });
+
+    const { exit, stdout } = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
+
+    expect(exit).toBe(EXIT.ok);
+    expect(stdout).toContain("Role charter");
+    expect(stdout).not.toContain("could not be kept");
   });
 
   it("waits longer for the told list's claim at a session's start than at a tool call", () => {
@@ -1587,9 +1628,10 @@ describe("binding a session to its position", () => {
     const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
     writeFileSync(`${told}.claim`, `${now}\n`);
     let waits = 0;
-    // Forward four seconds at the first wait and back three at the second, so every reading is after the start.
+    // Forward a second and a half at the first wait, short of a jump, and back one at the second, so every
+    // reading is after the start.
     const hold = (): void => {
-      now += waits === 0 ? 4000 : waits === 1 ? -3000 : 0;
+      now += waits === 0 ? 1500 : waits === 1 ? -1000 : 0;
       waits += 1;
       writeFileSync(`${told}.claim`, `${now}\n`);
       atSleep = hold;
@@ -1601,6 +1643,58 @@ describe("binding a session to its position", () => {
     expect(existsSync(`${told}.claim`)).toBe(true);
     expect(stdout).toContain(`could not be kept (${TOLD_CLAIM_HELD})`);
     expect(waits).toBe(2);
+  });
+
+  it.each([
+    ["forward", NOTE_TOLD_CLAIM_STALE_MS + 1000],
+    ["back", -(NOTE_TOLD_CLAIM_STALE_MS + 1000)],
+    ["back an hour", -60 * 60 * 1000],
+  ])("writes nothing over a live holder's claim when the clock jumps %s while the hook waits", async (_, jump) => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    // Made at the hook's clock by a holder still at work, which the jump makes look stale.
+    writeFileSync(`${told}.claim`, `${now}\n`);
+    let waits = 0;
+    atSleep = () => {
+      now += jump;
+      waits += 1;
+    };
+
+    const { stdout } = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(existsSync(told)).toBe(false);
+    expect(stdout).toContain(`could not be kept (${TOLD_CLAIM_HELD})`);
+    expect(waits).toBe(1);
+  });
+
+  it.each([
+    ["just short of the jump bound as ordinary, waiting on until the holder lets go", NOTE_TOLD_STEP_MAX_MS - 1, 3],
+    ["at the jump bound as a jump, ending the wait", NOTE_TOLD_STEP_MAX_MS, 1],
+  ])("takes a step of the clock %s", async (_, step, expected) => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    writeFileSync(`${told}.claim`, `${now}\n`);
+    let waits = 0;
+    sleepMovesClock = false;
+    // The holder writes its claim at each wait, and lets go at the third.
+    const hold = (): void => {
+      waits += 1;
+      if (waits === 1) now += step;
+      if (waits < 3) {
+        writeFileSync(`${told}.claim`, `${now}\n`);
+        atSleep = hold;
+      } else rmSync(`${told}.claim`);
+    };
+    atSleep = hold;
+
+    await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(waits).toBe(expected);
+    expect(existsSync(told)).toBe(expected === 3);
   });
 
   it("tells a session bound while the told list's claim is held throughout that it was not kept as told, with exit 2", async () => {
