@@ -54,7 +54,7 @@ const SESSION_SECTIONS: readonly Section[] = [
     commands: ["send"],
     text: `  send      Send a message from the session, and print its id.
               --to <position> | --to-owners   The recipient.
-              --kind direct|inform            Default: direct.
+              --kind direct|inform            Default: direct, or inform with --to-owners.
               --body <text> | --body-file <path>
                                               The body; standard input if neither.
               --reference <uri>               A URI the message points at.

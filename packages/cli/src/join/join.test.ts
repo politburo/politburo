@@ -480,13 +480,14 @@ describe("join", () => {
         `ack <delivery> --finished --position ${position}`,
         `positions --position ${position}`,
         `send --to <id> --position ${position}`,
+        `send --to-owners --kind inform --position ${position}`,
         `join --again --position ${position}`,
       ]);
       let delivery = "";
       const outputs = new Map<string, string>();
       for (const command of commands) {
         // A worker may only message the lead, which the instructions say to send as an inform.
-        const kind = command.startsWith("send ") && position === worker ? ["--kind", "inform"] : [];
+        const kind = command.startsWith("send --to <id>") && position === worker ? ["--kind", "inform"] : [];
         const argv = [...command.replace("<delivery>", delivery).replace("<id>", other).split(" "), ...kind];
         const each = await cli(argv, { stdin: `From ${position}.` });
         expect([command, each.exit]).toEqual([command, EXIT.ok]);

@@ -336,7 +336,7 @@ describe("send --as-person", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
     expect(ran.stderr).toBe(
-      `politburo: refused: send_not_authorised {"grantKind":"direct"}\n${PERSON_SENTENCES.send_not_authorised}\n`,
+      `politburo: refused: send_not_authorised {"grantKind":"message"}\n${PERSON_SENTENCES.send_not_authorised}\n`,
     );
   });
 
