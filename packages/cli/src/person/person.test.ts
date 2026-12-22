@@ -543,6 +543,34 @@ describe("plan", () => {
     );
   });
 
+  it("reads a plan from a server from before marks, with each change not marked and the verdict not known", async () => {
+    await applied();
+    const changed = file("changed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: worker }\n");
+    const marked = await cli(["plan", changed, "--json"]);
+    const answer = topologyPlanAnswer.parse(JSON.parse(marked.stdout));
+    // The answer such a server gives: this one's with every mark left out.
+    const unmarked = { ...answer, changes: answer.changes.map(({ mark: _mark, ...change }) => change) };
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: unmarked }) }
+        : undefined,
+    );
+
+    const ran = await cli(["plan", changed]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(
+      [
+        "Changes:",
+        "  payments/lead role changed: not marked",
+        "  payments/worker removed: not marked",
+        "  the roles held in a team change: not marked",
+        "This server marks no change, so whether an apply over version 1 takes them is not known.",
+        "Positions of that version:",
+      ].join("\n"),
+    );
+  });
+
   it("prints the whole answer as JSON with --json, the same hash a second run prints", async () => {
     await applied();
     const path = file("grown.yaml", GROWN);

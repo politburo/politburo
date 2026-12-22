@@ -927,11 +927,16 @@ export type TopologyPlanAnswer = {
   readonly topology: string;
   readonly baseVersion: number;
   readonly hash: string;
-  /** Each change, with the key it names when it names one, and whether an apply would take it. */
+  /**
+   * Each change, with the key it names when it names one, and whether an
+   * apply would take it. A server from before marks (#203) gives no mark, so
+   * a client reads a change without one as not known, rather than refusing
+   * the whole plan; this server always gives one.
+   */
   readonly changes: readonly {
     readonly change: TopologyChange["change"];
     readonly key?: string;
-    readonly mark: ChangeMark;
+    readonly mark?: ChangeMark;
   }[];
   readonly consequences: {
     readonly positions: readonly {
@@ -964,7 +969,9 @@ export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = z.strictObject(
   topology: z.string(),
   baseVersion: z.int(),
   hash: z.string(),
-  changes: z.array(z.strictObject({ change: z.enum(CHANGES), key: z.string().exactOptional(), mark: z.enum(MARKS) })),
+  changes: z.array(
+    z.strictObject({ change: z.enum(CHANGES), key: z.string().exactOptional(), mark: z.enum(MARKS).exactOptional() }),
+  ),
   consequences: z.strictObject({
     positions: z.array(
       z.strictObject({ key: z.string(), fate: z.enum(FATES), bound: z.boolean(), outstanding: z.int().min(0) }),
