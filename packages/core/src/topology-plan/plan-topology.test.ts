@@ -301,8 +301,8 @@ async function sent(
   return { message: answer.message, delivery };
 }
 
-describe("the directives a plan lists as standing on a removed grant", () => {
-  it("lists each directive whose grant the document removes, by message, keys and time sent, never the body", async () => {
+describe("the directives a plan lists as standing on no grant of the document", () => {
+  it("lists each directive no grant of the document covers, by message, keys and time sent, never the body", async () => {
     const answer = await applied();
     const lead = { authorization: `Bearer ${await reportIn(idOf(answer, "payments/lead"), "lead")}` };
     const toWorker = (key: string) => ({ kind: "position", position: idOf(answer, key) });

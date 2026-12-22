@@ -85,7 +85,13 @@ export async function apply(io: Io, args: readonly string[]): Promise<ExitCode> 
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
+  if (result.kind !== "ok")
+    return failCall(io, {
+      json,
+      failure: result,
+      caller: "person",
+      rerun: values.fresh === true ? "fresh_apply" : "safe",
+    });
   io.stdout(json ? `${visibleJson(result.value)}\n` : describe(result.value));
   return EXIT.ok;
 }

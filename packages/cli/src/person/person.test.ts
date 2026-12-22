@@ -259,6 +259,30 @@ describe("apply", () => {
     expect(applies).toHaveLength(1);
   });
 
+  it("does not call a re-run safe after --fresh lost its answer, since each --fresh run is a new command", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+    interceptions.push((seen) => (seen.path.endsWith("/apply_topology") ? { kind: "lose" } : undefined));
+
+    const lost = await cli(["apply", path, "--fresh"]);
+    interceptions.length = 0;
+    const again = await cli(["apply", path, "--fresh"]);
+
+    expect([again.exit, again.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: topology_version_conflict {"current":1}\n${REFUSAL_SENTENCES.topology_version_conflict}\n`,
+    ]);
+    expect(REFUSAL_SENTENCES.topology_version_conflict).toContain(
+      "after an apply --fresh whose answer was lost, this conflict can mean that run applied the file, so run politburo plan before passing the version shown.",
+    );
+    const applies = (await server.world("acme").log()).filter((event) => event.type === "TopologyApplied");
+    expect(applies).toHaveLength(1);
+    expect(lost.exit).toBe(EXIT.fault);
+    expect(lost.stderr).not.toContain("Running the command again is safe.");
+    expect(lost.stderr).toContain(
+      "The apply may have been applied: running apply --fresh again is a new command, refused as a version conflict if the first was applied. Such a conflict means the file is applied already: run politburo plan before passing the version it shows, since applying the same file at that version applies it again.",
+    );
+  });
+
   it("is a new command for a changed file or base, and applies one that only adds a position over the applied version", async () => {
     await applied();
     const changed = file("changed.yaml", `${YAML_TEAM}    reviewer: { role: worker }\n`);
@@ -324,7 +348,7 @@ describe("apply", () => {
     );
     expect(REFUSAL_SENTENCES.topology_version_conflict).not.toMatch(/^[^.]*first run's answer/);
     expect(REFUSAL_SENTENCES.topology_version_conflict).toContain(
-      "If you ran this same command before, with the same file, --base-version and --plan-hash if you gave one, and gave no --fresh this time, this is that first run's answer and the version may have moved: run politburo plan on the file to see the version now, which stores nothing, and pass that one. apply --fresh tries the apply again on purpose, and passes this check",
+      "If you ran this same command before, with the same file, --base-version and --plan-hash if you gave one, and gave no --fresh this time, this is that first run's answer and the version may have moved: run politburo plan on the file to see the version now, which stores nothing, and pass that one; plan refuses a topology never applied, whose version now is 0, and a caller who is not one of its owners. apply --fresh tries the apply again on purpose, and passes this check",
     );
   });
 
@@ -336,6 +360,11 @@ describe("apply", () => {
       EXIT.refused,
       `politburo: refused: topology_version_conflict {"current":0}\n${REFUSAL_SENTENCES.topology_version_conflict}\n`,
     ]);
+    // plan refuses a topology never applied, so the sentence must not send a
+    // first apply there alone.
+    expect(REFUSAL_SENTENCES.topology_version_conflict).toContain(
+      "Shown as current 0, the topology was never applied, and a first apply needs no plan: pass --base-version 0.",
+    );
   });
 
   it("sends a new command id with --fresh, so a stored refusal is judged again once its cause is put right", async () => {
@@ -780,8 +809,11 @@ describe("plan", () => {
       `politburo: refused: topology_plan_stale {"current":"${current}"}\n${REFUSAL_SENTENCES.topology_plan_stale}\n`,
     ]);
     expect(REFUSAL_SENTENCES.topology_plan_stale).toContain("or the plan was made in another workspace");
+    // A --fresh run is no replay, so the sentence calls the hash a first
+    // run's only for a run without it, as the conflict sentence does.
+    expect(REFUSAL_SENTENCES.topology_plan_stale).not.toMatch(/^[^.]*first run/);
     expect(REFUSAL_SENTENCES.topology_plan_stale).toContain(
-      "the one plan would have printed at this apply's first run",
+      "If you ran this same command before, with the same file, --base-version and --plan-hash, and gave no --fresh this time, this is that first run's answer, and the hash shown as current is the one plan would have printed then.",
     );
     expect(REFUSAL_SENTENCES.topology_plan_stale).toContain("apply with the base version and the hash it prints.");
   });

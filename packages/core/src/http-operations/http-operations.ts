@@ -947,8 +947,10 @@ export type TopologyPlanAnswer = {
     }[];
     readonly olderCharters: readonly { readonly key: string; readonly generation: number }[];
     /**
-     * The directives left standing on a grant the new version lacks, by
-     * message id and the positions' keys, never the body. A server from
+     * The directives that no grant of the new version covers, which still
+     * stand, by message id and the positions' keys, never the body. The file
+     * may remove a grant or only move the sender or the recipient, so a
+     * listed directive is no proof that a grant is removed. A server from
      * before #206 gives none, so a client reads the list as not known when
      * it is absent; this server always gives one.
      */
