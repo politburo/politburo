@@ -764,7 +764,7 @@ describe("fetch-charter", () => {
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
   });
 
-  it("prints nothing and says to report in again when the state went after an enrol kept a later session's charter", async () => {
+  it("prints nothing and says a later session holds the position when the state went after an enrol kept a later session's charter", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const later = readFileSync(lead.charterFile, "utf8").replace('"generation": 1', '"generation": 2');
@@ -777,10 +777,11 @@ describe("fetch-charter", () => {
 
     expect(change.changed()).toBe(true);
     expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
-    // No state is kept, so there is no session to run the command again as.
+    // A later session holds the position: reporting in again with this session's credential would bring it back.
     expect(ran.stderr).toBe(
-      "politburo: the charter was fetched, but a later session's charter is kept and this session's state can no longer be read (state_absent), so it was not kept: run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+      "politburo: the charter was fetched, but a later session's charter is kept, so a later session holds this position, and this session's state can no longer be read (state_absent), so it was not kept: stop working as this position, and to take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n",
     );
+    expect(ran.stderr).not.toContain("again with the");
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
   });
 

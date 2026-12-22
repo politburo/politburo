@@ -532,9 +532,9 @@ async function keptText(
 ): Promise<string> {
   const { server, home, state, homeLine, position } = found;
   const stop = await readStop(home, state);
-  // Read after the lost were chosen: a stop kept since for the position acted as leaves none to carry on as,
+  // Read after the lost were chosen: a stop kept since for the position acted as takes it out of those held,
   // so the lines for the lost say so, as the tool-use hook's do, and do not contradict the stop that follows.
-  const lost = lostLines(stop === undefined ? found.lost : { ...found.lost, held: [] });
+  const lost = lostLines(stop === undefined ? found.lost : stoppedAs(found.lost, state.position));
   if (stop !== undefined) {
     return [...(lost === "" ? [] : [lost.slice(0, -1)]), ...replacedLines(stop.code), ""].join("\n");
   }
@@ -634,8 +634,8 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
         const ended = await afterBinding(io, { ...found, untidy, now });
         if (found.lost.positions.length === 0) return ended;
         // Told after every tool call, as a stop is, while the session acts as the position that remains. A
-        // stop afterBinding told for that position too, read since the lost were chosen, leaves none to carry on as.
-        io.stderr(lostLines(ended === HOOK_TELLS_AGENT ? { ...found.lost, held: [] } : found.lost));
+        // stop afterBinding told for that position too, read since the lost were chosen, takes it out of those held.
+        io.stderr(lostLines(ended === HOOK_TELLS_AGENT ? stoppedAs(found.lost, found.state.position) : found.lost));
         return HOOK_TELLS_AGENT;
       }
       // Binding is done first, so the lines for the lost know whether it told a stop for the position acted as,
@@ -647,7 +647,7 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       } catch (error) {
         bug = bugLine("tool-use", error);
       }
-      io.stderr(lostLines(ended === HOOK_TELLS_AGENT ? { ...found.lost, held: [] } : found.lost));
+      io.stderr(lostLines(ended === HOOK_TELLS_AGENT ? stoppedAs(found.lost, found.state.position) : found.lost));
       io.stderr(
         `politburo: this session is bound to its position, but could not be kept as told it (${kindText(untold)}), so it would not be told to stop if a later join bound the position to another session. ${untold === TOLD_CLAIM_HELD ? "Another session's hook held the list of sessions told it; run" : "Make the home's sessions folder writable and run"} the same join or enrol again: it gives the same session back.\n`,
       );
@@ -657,6 +657,15 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
     default:
       return unreachable(found);
   }
+}
+
+/**
+ * The lost and held once a stop is told for the position acted as: that one
+ * is no longer held, and every other it still holds is, so the lines name
+ * what the session may carry on as (22 Dec 2026, #210).
+ */
+function stoppedAs(lost: Lost, position: string): Lost {
+  return { positions: lost.positions, held: lost.held.filter((each) => each !== position) };
 }
 
 /**

@@ -38,8 +38,8 @@ export function listenerCommand(cli: string, position?: string): string {
 }
 
 /**
- * What is true of a home's one position while no session is bound to it:
- * every session sharing the home runs as it, and nothing in the home tells
+ * What is true of a home's position while no session is bound to it: any
+ * session sharing the home may be acting as it, and nothing in the home tells
  * them apart. Sessions on a person's machine often share one environment, so
  * no variable is offered as the remedy; telling the person is (22 Dec 2026,
  * #163). Once a binding is kept it does tell them apart, so this line is not

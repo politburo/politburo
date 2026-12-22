@@ -130,8 +130,9 @@ export async function obtainCharter(
         ? `${JSON.stringify({ error: { code: "state_replaced" } })}\n`
         : now.ok
           ? "politburo: the charter was fetched, but this session's state was replaced while the call ran, so it was not kept: run the command again as the session now kept.\n"
-          : // A later session's charter is kept and no state reads: no session is kept to run the command as.
-            `politburo: the charter was fetched, but a later session's charter is kept and this session's state can no longer be read (${now.error.code}), so it was not kept: ${REPORT_IN_AGAIN}.\n`,
+          : // A later session's charter is kept and no state reads: a later session took the position, and reporting in
+            // again with this session's own credential would replay its old binding over the later one's (#210).
+            `politburo: the charter was fetched, but a later session's charter is kept, so a later session holds this position, and this session's state can no longer be read (${now.error.code}), so it was not kept: stop working as this position, and to take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
     );
     return { kind: "ended", exit: EXIT.fault };
   };
