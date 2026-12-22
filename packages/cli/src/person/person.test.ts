@@ -302,7 +302,7 @@ describe("apply", () => {
       `politburo: refused: topology_plan_not_owner\n${REFUSAL_SENTENCES.topology_plan_not_owner}\n`,
     ]);
     expect(REFUSAL_SENTENCES.topology_plan_not_owner).toContain(
-      "A first apply needs no plan: if the topology has never been applied, as after a first apply whose answer was lost and that applied nothing, run apply again.",
+      "A first apply needs no plan: if the topology has never been applied, as after a first apply whose answer was lost and that applied nothing, run apply again, with --fresh if you gave it.",
     );
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(again.stdout).toMatch(/^Applied topology build at version 1\.\n/);

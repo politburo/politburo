@@ -76,18 +76,13 @@ export async function openSession(
 }
 
 /**
- * The server a session's command calls, and the state folder: from the
- * flags, else the environment, else where the last `join` here reported in,
- * which is used only when the first two leave the URL or the workspace unset,
- * and returned whenever it reads, for a command to say where this home joined.
- */
-/**
  * What to tell a home that joined one server and workspace when the flags or
  * the environment name another with no session kept here, or undefined when
  * they name the one it joined or it joined none. While the joined session is
  * kept, `join` refuses another from this home, so the advice is a state folder
  * of its own; once its state is gone, a join here works, and unsetting the
- * variables would find no session (22 Dec 2026, #226).
+ * variables would find no session, as it would where the session kept for
+ * that workspace is another server's (22 Dec 2026, #226).
  */
 export async function joinedElsewhere(given: {
   readonly home: string;
@@ -99,13 +94,20 @@ export async function joinedElsewhere(given: {
     return undefined;
   const named = `No session is kept here for workspace ${server.workspace} at ${server.base}, which ${ENV.url}, ${ENV.workspace} or a flag names`;
   const where = `workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}`;
+  // A session kept for that workspace at another server, as an enrol after the joined state went leaves, is not the one that joined.
   const kept = await findState({ home, workspace: joined.workspace, position: undefined });
-  if (!kept.ok && kept.error.code === "state_absent") {
+  if (kept.ok ? kept.value.server !== joined.server : kept.error.code === "state_absent") {
     return `${named}; this home joined ${where}, and no session of it is kept here now. Join with an invite or enrol with a code for the one they name, or unset them and join that workspace again with its invite.`;
   }
   return `${named}; the session here joined ${where}. Unset them to act as that session, or join or enrol for the one they name from a state folder of its own.`;
 }
 
+/**
+ * The server a session's command calls, and the state folder: from the
+ * flags, else the environment, else where the last `join` here reported in,
+ * which is used only when the first two leave the URL or the workspace unset,
+ * and returned whenever it reads, for a command to say where this home joined.
+ */
 export async function sessionServer(
   io: Io,
   given: { readonly url?: string | undefined; readonly workspace?: string | undefined },

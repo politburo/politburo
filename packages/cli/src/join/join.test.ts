@@ -710,6 +710,24 @@ describe("join", () => {
     expect(unset.stderr).toContain("No session has reported in here");
   });
 
+  it("does not tell a home to act as the session it joined when the session kept for that workspace is another server's", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    // As after the joined state went and an enrol for the same workspace at another server: the join record is unchanged.
+    const state = join(home, "sessions", "acme", `${positionOf("payments/lead")}.json`);
+    const kept = readFileSync(state, "utf8");
+    const moved = kept.replace(JSON.stringify(server.url), JSON.stringify("https://politburo.example.org"));
+    expect(moved).not.toBe(kept);
+    writeFileSync(state, moved);
+
+    const ran = await cli(["inbox"], { env: { POLITBURO_WORKSPACE: "other" } });
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+    expect(ran.stderr).toBe(
+      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; this home joined workspace acme at ${server.url}, and no session of it is kept here now. Join with an invite or enrol with a code for the one they name, or unset them and join that workspace again with its invite.\n`,
+    );
+  });
+
   it("says where this home joined when the URL and the workspace are both named elsewhere", async () => {
     const { invite } = await workspaceWithTopology();
     await cli(["join", await invite("payments/lead")]);

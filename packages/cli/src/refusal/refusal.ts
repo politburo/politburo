@@ -126,7 +126,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_plan_stale:
     "The topology or the file has changed since plan printed that hash, or the plan was made in another workspace. If you ran this same command before, with the same file, --base-version and --plan-hash, and gave no --fresh this time, this is that first run's answer, and the hash shown as current is the one plan would have printed then. Check that this command calls the server and workspace you planned in, then run plan again and, if it lists a change, apply with the base version and the hash it prints.",
   topology_plan_not_owner:
-    "Only an owner of the topology may plan an apply over it, and only once it is applied: check the topology the file names, or ask an owner to bind you with bind-role. A first apply needs no plan: if the topology has never been applied, as after a first apply whose answer was lost and that applied nothing, run apply again.",
+    "Only an owner of the topology may plan an apply over it, and only once it is applied: check the topology the file names, or ask an owner to bind you with bind-role. A first apply needs no plan: if the topology has never been applied, as after a first apply whose answer was lost and that applied nothing, run apply again, with --fresh if you gave it.",
   enrolment_code_not_owner:
     "Only an owner of the topology may issue its codes: check --topology or POLITBURO_TOPOLOGY, or ask an owner to bind you with bind-role.",
   position_unknown:
