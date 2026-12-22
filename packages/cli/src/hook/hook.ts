@@ -10,6 +10,7 @@ import {
   BindingBug,
   type BindOutcome,
   bindIfClaimed,
+  claimedBy,
   isSessionId,
   noteTold,
   readBinding,
@@ -242,12 +243,10 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
           server: server.value,
           unreadable: `The session's state in ${found.error.file} cannot be read: report in again.`,
         };
-      case "state_ambiguous":
-        return {
-          kind: "line",
-          // Sessions that share one environment cannot each set a variable, so the line says only what is true.
-          line: `Several positions are kept in this home in workspace ${server.value.workspace} (${found.error.positions.join(", ")}), and none is named, so the hooks cannot tell which is this session's and act as no position: carry on with this session's work, and tell the person who started it.`,
-        };
+      case "state_ambiguous": {
+        const input = await readHookInput(io, options.value["hook-input"] === true ? "read" : "skip");
+        return chooseAmong({ io, server: server.value, home, positions: found.error.positions, input });
+      }
       case "state_position_invalid":
         return {
           kind: "line",
@@ -268,6 +267,62 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
     state: found.value,
     named: named !== undefined && named !== "",
     input,
+  };
+}
+
+/**
+ * The session a hook acts for in a home that keeps several positions in the
+ * workspace and none named: the one whose claim the tool call printed, which
+ * the call joined as; else the one whose binding names this session; else one
+ * this session was told that is now bound to another, which tells it to stop
+ * (22 Dec 2026, #199). With none of these, a session every position is bound
+ * away from is told none is its own, and one that some unbound position may
+ * belong to, or with no session id to compare, acts as no position and is
+ * told so: an unbound position is every session's in a home of one, but
+ * which of several is this session's no hook can tell.
+ */
+async function chooseAmong(given: {
+  readonly io: Io;
+  readonly server: Server;
+  readonly home: string;
+  readonly positions: readonly string[];
+  readonly input: HookInput;
+}): Promise<Found> {
+  const { io, server, home, positions, input } = given;
+  const severalLine: Found = {
+    kind: "line",
+    // Sessions that share one environment cannot each set a variable, so the line says only what is true.
+    line: `Several positions are kept in this home in workspace ${server.workspace} (${positions.join(", ")}), and none is named, so the hooks cannot tell which is this session's and act as no position: carry on with this session's work, and tell the person who started it.`,
+  };
+  const { session, output } = input;
+  if (session === undefined) return severalLine;
+  const states: { readonly state: SessionState; readonly bound: string | undefined }[] = [];
+  for (const position of positions) {
+    const read = await findState({ home, workspace: server.workspace, position });
+    // A state that does not read, or one kept for another server, is no session for this one.
+    if (!read.ok || read.value.server !== server.base) continue;
+    states.push({ state: read.value, bound: await readBinding(home, read.value) });
+  }
+  const kept = (state: SessionState): Found => ({ kind: "kept", server, home, state, named: false, input });
+  const now = io.now();
+  if (output !== undefined) {
+    for (const { state } of states) {
+      if (await claimedBy({ home, session: state, output, now })) return kept(state);
+    }
+  }
+  const own = states.find(({ bound }) => bound === session);
+  if (own !== undefined) return kept(own.state);
+  for (const { state, bound } of states) {
+    if (bound !== undefined && (await wasTold(home, state, session))) return kept(state);
+  }
+  if (states.length === 0 || states.some(({ bound }) => bound === undefined)) return severalLine;
+  const rejoin =
+    input.source === "clear"
+      ? "A session that was cleared is a new session: to take a position, ask an owner of the topology for a fresh invite and join with it."
+      : "To take a position, ask an owner of the topology for a fresh invite and join with it.";
+  return {
+    kind: "line",
+    line: `Every position in this home in workspace ${server.workspace} (${states.map(({ state }) => state.position).join(", ")}) belongs to another session, which joined as it; this session joined as none, and must not act as any of them: carry on with its work. ${rejoin}`,
   };
 }
 

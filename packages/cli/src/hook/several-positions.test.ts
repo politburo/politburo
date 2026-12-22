@@ -237,4 +237,44 @@ describe("a home that holds two positions, each joined by its own session", () =
     expect(workerResumed.stdout).toContain(charterOf("worker"));
     expect(workerResumed.stdout).not.toContain("Stop working as this position");
   }, 30_000);
+
+  it("tells a session to stop when another session in the home joins as its position, and the others carry on", async () => {
+    const { invite } = await workspaceWithTopology();
+    const home = join(root, "shared");
+    const first = session(home, "session-first");
+    const second = session(home, "session-second");
+    const fourth = session(home, "session-fourth");
+    expect((await first.join(await invite("payments/lead"))).hook.exit).toBe(EXIT.ok);
+    now += 1_000;
+    expect((await second.join(await invite("payments/worker"))).hook.exit).toBe(EXIT.ok);
+    // Told the worker's charter at its start, so it is kept as told the position.
+    expect((await second.start("resume")).stdout).toContain(charterOf("worker"));
+
+    // Another session in the same home joins as the worker with a fresh invite, which binds it there.
+    now += minute;
+    const rejoined = await fourth.join(await invite("payments/worker"));
+    expect([rejoined.joined.exit, rejoined.hook.exit]).toEqual([EXIT.ok, EXIT.ok]);
+    expect(rejoined.hook.stdout).not.toContain(SEVERAL);
+
+    // The session it took the position from is told to stop, at its calls and at its start.
+    const stopped = await second.toolUse("ok");
+    expect([stopped.exit, stopped.started]).toEqual([EXIT.usage, []]);
+    expect(stopped.stderr).toContain("Stop working as this position");
+    const resumed = await second.start("resume");
+    expect(resumed.stdout).toContain("Stop working as this position");
+    expect(resumed.stdout).not.toContain(charterOf("lead"));
+
+    // The new worker and the lead each act as their own.
+    for (const [each, own, other] of [
+      [fourth, "worker", "lead"],
+      [first, "lead", "worker"],
+    ] as const) {
+      const started = await each.start("resume");
+      expect(started.stdout).toContain(charterOf(own));
+      expect(started.stdout).not.toContain(charterOf(other));
+      expect(started.stdout).not.toContain("Stop working");
+    }
+    now += minute;
+    expect((await fourth.toolUse("ok")).started).toHaveLength(1);
+  }, 30_000);
 });

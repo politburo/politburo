@@ -1742,3 +1742,200 @@ describe("binding a session to its position", () => {
     expect(notAnId.stdout).not.toContain("belongs to another session");
   });
 });
+
+describe("a home that keeps several positions, none named", () => {
+  const severalLine = (positions: readonly string[]): string =>
+    `politburo: Several positions are kept in this home in workspace acme (${[...positions].sort().join(", ")}), and none is named, so the hooks cannot tell which is this session's and act as no position: carry on with this session's work, and tell the person who started it.\n`;
+  const everyLine = (positions: readonly string[], cleared: boolean): string =>
+    `politburo: Every position in this home in workspace acme (${[...positions].sort().join(", ")}) belongs to another session, which joined as it; this session joined as none, and must not act as any of them: carry on with its work. ${
+      cleared
+        ? "A session that was cleared is a new session: to take a position, ask an owner of the topology for a fresh invite and join with it."
+        : "To take a position, ask an owner of the topology for a fresh invite and join with it."
+    }\n`;
+  const stopLine = (position: string): string =>
+    `politburo: position ${position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as this position: send and ack nothing more, and do not arm the listener again. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`;
+  const start = (home: string, session: string, source = "resume"): Promise<Ran> =>
+    sessionStartAs(home, { session_id: session, hook_event_name: "SessionStart", source });
+
+  /** The lead and the worker enrolled into one home, each bound to its own session by that session's call. */
+  async function bothBound() {
+    const given = await workspace();
+    const home = join(root, "both");
+    const lead = await given.enrol("payments/lead", home);
+    expect((await toolUseAs(home, bashCall("session-lead", lead.stdout))).exit).toBe(EXIT.ok);
+    now += 1_000;
+    const worker = await given.enrol("payments/worker", home);
+    const bound = await toolUseAs(home, bashCall("session-worker", worker.stdout));
+    expect([bound.exit, bound.stdout, bound.stderr]).toEqual([EXIT.ok, "", ""]);
+    expect(bound.started).toEqual([["heartbeat", "--position", worker.position]]);
+    return { ...given, home, lead, worker };
+  }
+
+  it("acts for each session as the position bound to it, at its start and its calls", async () => {
+    const { home, lead, worker } = await bothBound();
+    for (const [session, own, other] of [
+      ["session-lead", lead, worker],
+      ["session-worker", worker, lead],
+    ] as const) {
+      const started = await start(home, session);
+      expect([started.exit, started.stderr, started.calls]).toEqual([EXIT.ok, "", 0]);
+      expect(started.stdout).toContain(own.charter);
+      expect(started.stdout).not.toContain(other.charter);
+      // Bound and with an id to compare, it is told nothing of the home.
+      expect(started.stdout).not.toContain("every session that shares this home");
+      now += HEARTBEAT_INTERVAL;
+      expect((await toolUseAs(home, bashCall(session, "ls"))).started).toEqual([
+        ["heartbeat", "--position", own.position],
+      ]);
+    }
+  });
+
+  it("binds the position whose claim the call printed, even for a session another position is bound to", async () => {
+    const { home, lead, worker, enrol } = await bothBound();
+    // The lead's session enrols as the worker too: its call printed the worker's new claim.
+    now += 1_000;
+    const again = await enrol("payments/worker", home);
+    const call = await toolUseAs(home, bashCall("session-lead", again.stdout));
+    expect([call.exit, call.stderr]).toEqual([EXIT.ok, ""]);
+    expect(call.started).toEqual([["heartbeat", "--position", worker.position]]);
+    expect(
+      JSON.parse(
+        readFileSync(
+          join(home, "sessions", "acme", `${worker.position}.binding-${generationIn(home, worker.position)}.json`),
+          "utf8",
+        ),
+      ),
+    ).toMatchObject({ session: "session-lead" });
+    // The lead stays bound to it, so its start is the lead's, the binding found before a told list.
+    expect((await start(home, "session-lead")).stdout).toContain(lead.charter);
+  });
+
+  it("tells a session to stop when its position is bound to another session in the home, and no other", async () => {
+    const { home, lead, worker, enrol } = await bothBound();
+    expect((await start(home, "session-worker")).stdout).toContain(worker.charter);
+    now += 1_000;
+    const again = await enrol("payments/worker", home);
+    expect((await toolUseAs(home, bashCall("session-new", again.stdout))).exit).toBe(EXIT.ok);
+
+    const told = await start(home, "session-worker");
+    const call = await toolUseAs(home, bashCall("session-worker", "ls"));
+    expect([told.exit, told.stdout]).toEqual([EXIT.ok, stopLine(worker.position)]);
+    expect(call).toEqual({
+      exit: HOOK_TELLS_AGENT,
+      stdout: "",
+      stderr: stopLine(worker.position),
+      calls: 0,
+      started: [],
+    });
+    expect((await start(home, "session-new")).stdout).toContain(worker.charter);
+    expect((await start(home, "session-lead")).stdout).toContain(lead.charter);
+  });
+
+  it("acts as the position bound to a session before one it was told and lost, whichever the home lists first", async () => {
+    const { enrol, positionOf } = await workspace();
+    const home = join(root, "both");
+    // The position listed first is the one the session loses, so a told list read first would find it.
+    const [lostKey, ownKey] = ["payments/lead", "payments/worker"].sort((a, b) =>
+      positionOf(a).localeCompare(positionOf(b)),
+    );
+    if (lostKey === undefined || ownKey === undefined) throw new Error("Two positions");
+    const lost = await enrol(lostKey, home);
+    await toolUseAs(home, bashCall("session-a", lost.stdout));
+    expect((await start(home, "session-a")).stdout).toContain(lost.charter);
+    now += 1_000;
+    const taken = await enrol(lostKey, home);
+    await toolUseAs(home, bashCall("session-b", taken.stdout));
+    now += 1_000;
+    const own = await enrol(ownKey, home);
+    await toolUseAs(home, bashCall("session-a", own.stdout));
+
+    const started = await start(home, "session-a");
+    expect(started.stdout).toContain(own.charter);
+    expect(started.stdout).not.toContain("Stop working");
+  });
+
+  it("tells a session every position is bound to another that none is its own, a cleared one that it is new", async () => {
+    const { home, lead, worker } = await bothBound();
+    const positions = [lead.position, worker.position];
+    const started = await start(home, "session-other", "startup");
+    const cleared = await start(home, "session-other", "clear");
+    const call = await toolUseAs(home, bashCall("session-other", "ls"));
+    expect([started.exit, started.stdout, started.stderr, started.calls]).toEqual([
+      EXIT.ok,
+      everyLine(positions, false),
+      "",
+      0,
+    ]);
+    expect(cleared.stdout).toBe(everyLine(positions, true));
+    expect(call).toEqual({ exit: EXIT.ok, stdout: everyLine(positions, false), stderr: "", calls: 0, started: [] });
+  });
+
+  it("acts as no position for a session no binding names while a position is unbound, or with no session id", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    const lead = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-lead", lead.stdout));
+    // The worker enrolled from a terminal: its claim is never printed in a call, so it stays unbound.
+    const worker = await enrol("payments/worker", home);
+    const positions = [lead.position, worker.position];
+
+    const unbound = await start(home, "session-other");
+    const call = await toolUseAs(home, bashCall("session-other", "ls"));
+    const noId = await sessionStartAs(home, { source: "resume" });
+    expect([unbound.exit, unbound.stdout]).toEqual([EXIT.ok, severalLine(positions)]);
+    expect(call).toEqual({ exit: EXIT.ok, stdout: severalLine(positions), stderr: "", calls: 0, started: [] });
+    expect(noId.stdout).toBe(severalLine(positions));
+    expect((await sessionStart(home)).stdout).toBe(severalLine(positions));
+    // The lead's own session is still the lead.
+    expect((await start(home, "session-lead")).stdout).toContain(lead.charter);
+  });
+
+  it("acts as no position for a session told a position that is now kept unbound, as a later enrol from a terminal leaves it", async () => {
+    const { home, lead, worker, enrol } = await bothBound();
+    expect((await start(home, "session-worker")).stdout).toContain(worker.charter);
+    now += 1_000;
+    await enrol("payments/worker", home);
+    expect((await start(home, "session-worker")).stdout).toBe(severalLine([lead.position, worker.position]));
+  });
+
+  it("binds no position for a call that printed a claim past its lifetime, or one kept for an earlier generation", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    const lead = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-lead", lead.stdout));
+    const worker = await enrol("payments/worker", home);
+    const positions = [lead.position, worker.position];
+    const claimFile = join(home, "sessions", "acme", `${worker.position}.binding-claim.json`);
+    const earlier = readFileSync(claimFile, "utf8");
+
+    now += BINDING_CLAIM_LIFETIME_MS + 1;
+    const late = await toolUseAs(home, bashCall("session-late", worker.stdout));
+    expect([late.exit, late.stdout, late.started]).toEqual([EXIT.ok, severalLine(positions), []]);
+
+    // A later enrol of the worker, from a terminal, with the earlier generation's claim put back.
+    await enrol("payments/worker", home);
+    writeFileSync(claimFile, earlier.replace(/"keptAt":\s*[0-9]+/, `"keptAt": ${now}`));
+    const stale = await toolUseAs(home, bashCall("session-late", worker.stdout));
+    expect([stale.exit, stale.stdout, stale.started]).toEqual([EXIT.ok, severalLine(positions), []]);
+  });
+
+  it("passes over a state that does not read or is kept for another server, and says so of no state at all", async () => {
+    const { home, lead, worker } = await bothBound();
+    const folder = join(home, "sessions", "acme");
+    // A copy of the lead's state for another server, under a position id of its own.
+    const elsewhere = JSON.parse(readFileSync(join(folder, `${lead.position}.json`), "utf8"));
+    writeFileSync(
+      join(folder, "elsewhere.json"),
+      JSON.stringify({ ...elsewhere, position: "elsewhere", server: "https://politburo.example.org" }),
+    );
+    writeFileSync(join(folder, "broken.json"), "{");
+    const every = await start(home, "session-other");
+    expect(every.stdout).toBe(everyLine([lead.position, worker.position], false));
+
+    const none = join(root, "none");
+    mkdirSync(join(none, "sessions", "acme"), { recursive: true });
+    writeFileSync(join(none, "sessions", "acme", "one.json"), "{");
+    writeFileSync(join(none, "sessions", "acme", "two.json"), "{");
+    expect((await start(none, "session-other")).stdout).toBe(severalLine(["one", "two"]));
+  });
+});
