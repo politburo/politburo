@@ -1023,8 +1023,9 @@ describe("binding a session to its position", () => {
         ? "A session that was cleared is a new session: to take the position again, ask an owner of the topology for a fresh invite and join with it."
         : "To take the position, ask an owner of the topology for a fresh invite and join with it."
     }\n`;
+  // The binding of the generation the home keeps now.
   const bindingIn = (home: string, position: string): string =>
-    join(home, "sessions", "acme", `${position}.binding.json`);
+    join(home, "sessions", "acme", `${position}.binding-${generationIn(home, position)}.json`);
   const claimIn = (home: string, position: string): string =>
     join(home, "sessions", "acme", `${position}.binding-claim.json`);
   const movedIn = (home: string, position: string): string =>
@@ -1233,6 +1234,28 @@ describe("binding a session to its position", () => {
 
     expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8")).session).toBe(longest);
     expect(existsSync(bindingIn(past, second.position))).toBe(false);
+  });
+
+  it("keeps a later generation's binding when a hook that read an earlier one writes late, and takes the earlier one away", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const first = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") });
+    const position = positionOf("payments/lead");
+    await toolUseAs(home, bashCall("session-a", first.stdout));
+    const earlier = bindingIn(home, position);
+    const bound = readFileSync(earlier, "utf8");
+    const later = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") });
+    await toolUseAs(home, bashCall("session-b", later.stdout));
+    const taken = existsSync(earlier);
+    // A hook that read the first generation, and paused before writing its binding, writes it now.
+    writeFileSync(earlier, bound);
+
+    const start = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
+
+    expect(generationIn(home, position)).toBe(2);
+    expect(taken).toBe(false);
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8")).session).toBe("session-b");
+    expect([start.exit, start.stdout, start.stderr]).toEqual([EXIT.ok, stopLine(position), ""]);
   });
 
   it("tells a bound session, with exit 2 after every tool call, that a later join bound its position to another", async () => {

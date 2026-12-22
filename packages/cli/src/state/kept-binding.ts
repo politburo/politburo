@@ -1,4 +1,4 @@
-import { link, rm } from "node:fs/promises";
+import { link, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { isFileSystemError, withFileClaim } from "./kept-heartbeat.ts";
@@ -101,9 +101,19 @@ const movedSchema: z.ZodType<KeptBindingMoved> = z.strictObject({
 type At = Pick<SessionState, "workspace" | "position">;
 type Session = Pick<SessionState, "server" | "workspace" | "position" | "generation">;
 
-/** The binding's file beside the state: `<position>.binding.json`. A position id holds no dot, so `findState` passes over it. */
-export function bindingFile(home: string, at: At): string {
-  return join(workspaceFolder(home, at.workspace), `${at.position}.binding.json`);
+/**
+ * The binding's file beside the state, one per generation:
+ * `<position>.binding-<generation>.json`. A position id holds no dot, so
+ * `findState` passes over it. A hook that read an earlier generation and
+ * writes late writes that generation's file, so it can never replace the
+ * binding a later generation's hook wrote; within one generation a later
+ * binding replaces an earlier, as a handover by the same invite does.
+ */
+export function bindingFile(
+  home: string,
+  session: Pick<SessionState, "workspace" | "position" | "generation">,
+): string {
+  return join(workspaceFolder(home, session.workspace), `${session.position}.binding-${session.generation}.json`);
 }
 
 /** The claim's file beside the state: `<position>.binding-claim.json`. */
@@ -331,7 +341,26 @@ export async function bindIfClaimed(given: {
   // The claim is kept, so the same join or enrol run again keeps it as told.
   if (untold !== undefined) return { kind: "bound", untold };
   const taken = (read: KeptBindingClaim | undefined): boolean => read?.claim === claim.claim;
-  return withUntidy({ kind: "bound" }, await tidyStep(() => removeIfStill(file, claimSchema, taken)));
+  return withUntidy(
+    { kind: "bound" },
+    await tidyStep(async () => {
+      await removeIfStill(file, claimSchema, taken);
+      await removeEarlierBindings(home, session);
+    }),
+  );
+}
+
+/** Takes away the bindings of the position's earlier generations, which no hook reads again. */
+async function removeEarlierBindings(home: string, session: Session): Promise<void> {
+  const folder = workspaceFolder(home, session.workspace);
+  const prefix = `${session.position}.binding-`;
+  for (const name of await readdir(folder)) {
+    const generation =
+      name.startsWith(prefix) && name.endsWith(".json") ? name.slice(prefix.length, -".json".length) : "";
+    if (/^[1-9][0-9]*$/.test(generation) && Number(generation) < session.generation) {
+      await rm(join(folder, name), { force: true });
+    }
+  }
 }
 
 /**
