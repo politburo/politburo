@@ -27,7 +27,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { workspaceId } from "../configuration/configuration.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import { HOOK_OUTPUT_MAX } from "../hook/hook.ts";
-import { standingInstructions } from "../hook/standing-instructions.ts";
+import { reportInMailLine, sessionCommand, standingInstructions } from "../hook/standing-instructions.ts";
 import { inviteText } from "../invite/invite.ts";
 import type { Io } from "../io/io.ts";
 import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
@@ -232,11 +232,14 @@ const charterOf = (position: string): string => {
 };
 
 /** What join prints before the charter, for the lead's session. */
-const headOf = (position: string, opening: string): string =>
+const headOf = (position: string, opening: "joined" | "this session joined"): string =>
   [
     `Politburo: ${opening} workspace acme at ${new URL(server.url).origin}.`,
     `It is position ${position} (payments/lead): role lead in team payments of topology build, generation 1.`,
-    `Now arm the listener: run \`${CLI} listen --once --position ${position}\` under the Monitor tool. Then check for mail waiting with \`${CLI} inbox --position ${position}\`.`,
+    `Now arm the listener: run \`${CLI} listen --once --position ${position}\` under the Monitor tool.`,
+    opening === "joined"
+      ? "No mail was waiting when this session joined."
+      : reportInMailLine((text) => sessionCommand(CLI, text, position)),
     "",
     standingInstructions(CLI, position),
   ].join("\n");
@@ -465,9 +468,9 @@ describe("join", () => {
       // Every command printed is run below; one added to what join prints must be added here too.
       expect(commands).toEqual([
         `listen --once --position ${position}`,
-        `inbox --position ${position}`,
         `read <delivery> --position ${position}`,
         `ack <delivery> --position ${position}`,
+        `inbox --all --position ${position}`,
         `ack <delivery> --finished --position ${position}`,
         `positions --position ${position}`,
         `send --to <id> --position ${position}`,
@@ -596,6 +599,109 @@ describe("join", () => {
     expect([again.exit, fixed.exit]).toEqual([EXIT.ok, EXIT.ok]);
   });
 
+  describe("with mail sent to the position before it was bound", () => {
+    /** Sends `body` to `position` as the topology's owner, and gives the delivery's id. */
+    const sendTo = async (world: ReturnType<LoopbackServer["world"]>, position: string, body: string) => {
+      const sent = await world.post(
+        "send",
+        {
+          commandId: commandId("send"),
+          topology: "build",
+          to: { kind: "position", position },
+          kind: "direct",
+          body,
+        },
+        ADA,
+      );
+      expect(sent.status).toBe(200);
+    };
+    /** The lines join prints for the mail report-in handed over, from the count to the line that says to read them. */
+    const mailPrinted = (stdout: string): readonly string[] => {
+      const lines = stdout.split("\n");
+      const first = lines.findIndex((line) => line.includes("waiting. Report-in handed"));
+      const last = lines.findIndex((line) => line.startsWith("Read each of those deliveries"));
+      return first === -1 || last === -1 ? [] : lines.slice(first, last + 1);
+    };
+    const NOTICE = /^([\w-]+) ([\w-]+) (\d+)$/;
+
+    it("names each delivery report-in handed over, in the form the listener prints a notice, and how to list them again", async () => {
+      const { world, positionOf, invite } = await workspaceWithTopology();
+      const lead = positionOf("payments/lead");
+      await sendTo(world, lead, "First.");
+      await sendTo(world, lead, "Second.");
+
+      const ran = await cli(["join", await invite("payments/lead")]);
+      const all = await cli(["inbox", "--all"]);
+
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+      const printed = mailPrinted(ran.stdout);
+      expect(printed[0]).toBe(
+        "2 deliveries are waiting. Report-in handed them over, so the listener will not print them; one line each, as the listener prints a notice (<delivery> <message> <cursor>):",
+      );
+      expect(printed.slice(1, -1)).toEqual(all.stdout.trimEnd().split("\n"));
+      expect(printed.slice(1, -1).every((line) => NOTICE.test(line))).toBe(true);
+      expect(printed.at(-1)).toBe(
+        `Read each of those deliveries with \`${CLI} read <delivery> --position ${lead}\` and ack it as the standing instructions say; \`${CLI} inbox --all --position ${lead}\` lists them again.`,
+      );
+      // The lines come before the standing instructions, which an agent reads after them.
+      expect(ran.stdout.indexOf(printed[0] ?? "")).toBeLessThan(ran.stdout.indexOf("Standing instructions"));
+      // Each delivery named reads as the message sent.
+      const bodies = [];
+      for (const line of printed.slice(1, -1)) {
+        const read = await cli(["read", NOTICE.exec(line)?.[1] ?? ""]);
+        bodies.push(read.stdout);
+      }
+      expect(bodies.join("")).toContain("First.");
+      expect(bodies.join("")).toContain("Second.");
+    });
+
+    it("names them again when join runs again with the same invite, which gives the session back", async () => {
+      const { world, positionOf, invite } = await workspaceWithTopology();
+      const lead = positionOf("payments/lead");
+      await sendTo(world, lead, "Waiting.");
+      const text = await invite("payments/lead");
+
+      const first = await cli(["join", text]);
+      const second = await cli(["join", text]);
+
+      expect([second.exit, second.stderr]).toEqual([EXIT.ok, ""]);
+      expect(stateOf(lead).generation).toBe(1);
+      expect(mailPrinted(second.stdout)).toHaveLength(3);
+      expect(mailPrinted(second.stdout)).toEqual(mailPrinted(first.stdout));
+    });
+
+    it("leaves the cursor past them, so the listener prints only mail that came after", async () => {
+      const { world, positionOf, invite } = await workspaceWithTopology();
+      const lead = positionOf("payments/lead");
+      await sendTo(world, lead, "Before.");
+      const joined = await cli(["join", await invite("payments/lead")]);
+      const handedOver = NOTICE.exec(mailPrinted(joined.stdout)[1] ?? "")?.[1];
+      await sendTo(world, lead, "After.");
+
+      const listened = await cli(["listen", "--once"]);
+      const inbox = await cli(["inbox"]);
+
+      expect([listened.exit, listened.stderr]).toEqual([EXIT.ok, ""]);
+      expect(handedOver).toEqual(expect.any(String));
+      const notices = listened.stdout.trimEnd().split("\n");
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatch(NOTICE);
+      expect(notices[0]?.startsWith(`${handedOver} `)).toBe(false);
+      const read = await cli(["read", notices[0]?.split(" ")[0] ?? ""]);
+      expect(read.stdout).toContain("After.");
+      expect(inbox.stdout).toBe("");
+    });
+
+    it("says no mail was waiting when none was", async () => {
+      const { invite } = await workspaceWithTopology();
+
+      const ran = await cli(["join", await invite("payments/lead")]);
+
+      expect(ran.stdout).toContain("\nNo mail was waiting when this session joined.\n");
+      expect(mailPrinted(ran.stdout)).toEqual([]);
+    });
+  });
+
   it("prints it all again with --again, from what was kept, without a call", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");
@@ -607,7 +713,10 @@ describe("join", () => {
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(server.seen.length).toBe(calls);
     expect(again.stdout).toBe(
-      joined.stdout.replace("Politburo: joined workspace", "Politburo: this session joined workspace"),
+      joined.stdout.replace("Politburo: joined workspace", "Politburo: this session joined workspace").replace(
+        "No mail was waiting when this session joined.",
+        reportInMailLine((text) => sessionCommand(CLI, text, lead)),
+      ),
     );
     expect(again.stdout).toBe(
       `${headOf(lead, "this session joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${againOf(lead)}`,

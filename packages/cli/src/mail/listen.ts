@@ -2,7 +2,6 @@ import {
   issuedMailboxTokenAnswer,
   ok,
   RECEIVE_WAIT_MAX,
-  type ReceivedAnswer,
   type Result,
   receivedAnswer,
   Secret,
@@ -14,8 +13,9 @@ import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
+import { type Notice, noticeLine } from "../notice/notice.ts";
 import { keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
+import { visibleJson } from "../visible/visible.ts";
 import { openSession, SESSION_OPTIONS, type Session } from "./session.ts";
 
 // `politburo listen`: a loop of waiting receives with the session's mailbox
@@ -66,8 +66,6 @@ export const BACKOFF_MAX = 60_000;
 export function backoff(failures: number): number {
   return Math.min(BACKOFF_FIRST * 2 ** (failures - 1), BACKOFF_MAX);
 }
-
-type Notice = ReceivedAnswer["notices"][number];
 
 export async function listen(io: Io, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
@@ -239,11 +237,7 @@ class Listener {
   }
 
   #print(notice: Notice): Promise<"written" | "closed"> {
-    return this.#io.print(
-      this.#json
-        ? `${visibleJson(notice)}\n`
-        : `${visibleLine(`${notice.delivery} ${notice.message} ${notice.cursor}`)}\n`,
-    );
+    return this.#io.print(this.#json ? `${visibleJson(notice)}\n` : `${noticeLine(notice)}\n`);
   }
 
   // Standard output is gone, so a notice may not have reached anyone: its cursor is not kept.

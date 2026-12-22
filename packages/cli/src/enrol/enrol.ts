@@ -6,6 +6,7 @@ import { ENV, type Server, serverFrom, stateHome } from "../configuration/config
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
+import { noticeLine } from "../notice/notice.ts";
 import { CHARTER_FORMAT, writeCharters } from "../state/kept-charter.ts";
 import { forgetReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
 import {
@@ -185,9 +186,9 @@ export async function redeem(
     return ended(failCall(io, { json, failure: { kind: "stop", code: "session_replaced" }, caller: "session" }));
   }
   // The same session given back, as when enrol runs again to keep its charter:
-  // the cursor its listener kept stays, since report-in's cursor is past the
-  // waiting mail, which enrol prints only as a count, and moving to it would
-  // keep the listener from ever printing those notices.
+  // the cursor its listener kept stays: report-in's cursor is past the mail
+  // outstanding now, which enrol prints, but the listener's may be before
+  // mail it has not yet printed, and moving it on would skip those notices.
   const same = kept.ok && kept.value.server === state.value.server && kept.value.generation === state.value.generation;
   const keeping = same ? { ...state.value, cursor: kept.value.cursor } : state.value;
   let file: string;
@@ -227,11 +228,6 @@ function withoutTokens(answer: SessionAnswer): object {
 // every control in them is shown, as `charter --json` shows it; the charter
 // keeps its own newlines and tabs.
 function describe(answer: SessionAnswer, state: SessionState, file: string): string {
-  const waiting = answer.mail.notices.length;
-  const mail =
-    waiting === 0
-      ? "No mail is waiting."
-      : `${waiting} ${waiting === 1 ? "delivery is" : "deliveries are"} waiting${answer.mail.more ? ", and more after them" : ""}.`;
   return [
     visibleLine(
       `Enrolled as position ${answer.position} (${answer.key}): role ${answer.role} in team ${answer.team} of topology ${state.topology}, generation ${answer.generation}.`,
@@ -239,9 +235,23 @@ function describe(answer: SessionAnswer, state: SessionState, file: string): str
     "",
     ...answer.charters.map((charter) => visibleBody(charter.text)),
     "",
-    mail,
+    ...waitingLines(answer.mail),
     `State kept in ${file}.`,
     "The charter is kept beside it: politburo charter prints it again.",
     "",
   ].join("\n");
+}
+
+/**
+ * The mail report-in handed over: a count, then one line per delivery in the
+ * form the listener prints a notice. The cursor kept is past it, so the
+ * listener never prints it, and these lines are how the session learns of it.
+ */
+export function waitingLines(mail: SessionAnswer["mail"]): readonly string[] {
+  const waiting = mail.notices.length;
+  if (waiting === 0) return ["No mail is waiting."];
+  return [
+    `${waiting} ${waiting === 1 ? "delivery is" : "deliveries are"} waiting${mail.more ? ", and more after them" : ""}. Report-in handed ${waiting === 1 ? "it" : "them"} over, so the listener will not print ${waiting === 1 ? "it" : "them"}; one line each, as the listener prints a notice (<delivery> <message> <cursor>):`,
+    ...mail.notices.map(noticeLine),
+  ];
 }

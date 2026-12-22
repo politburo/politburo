@@ -1,11 +1,16 @@
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { Secret } from "@politburo/core";
 import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
-import { redeem } from "../enrol/enrol.ts";
+import { redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { charterText, HOOK_OUTPUT_MAX } from "../hook/hook.ts";
-import { listenerCommand, sessionCommand, standingInstructions } from "../hook/standing-instructions.ts";
+import {
+  listenerCommand,
+  reportInMailLine,
+  sessionCommand,
+  standingInstructions,
+} from "../hook/standing-instructions.ts";
 import { type Invite, parseInvite } from "../invite/invite.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { openSession } from "../mail/session.ts";
@@ -57,7 +62,7 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     again: "join",
   });
   if (redeemed.kind === "ended") return redeemed.exit;
-  const { state, home } = redeemed;
+  const { state, home, answer } = redeemed;
   try {
     await writeJoined(home, {
       format: JOINED_FORMAT,
@@ -72,7 +77,14 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     return EXIT.fault;
   }
   if (redeemed.earlier) io.stdout(`${EARLIER}\n\n`);
-  io.stdout(await joinedText(io.cli, { server: invite.value.server, home, state, opening: "joined" }));
+  io.stdout(
+    await joinedText(io.cli, {
+      server: invite.value.server,
+      home,
+      state,
+      opening: { kind: "joined", mail: answer.mail },
+    }),
+  );
   return EXIT.ok;
 }
 
@@ -144,7 +156,7 @@ async function printAgain(io: Io, position: string | undefined): Promise<ExitCod
   const session = await openSession(io, { position });
   if (!session.ok) return failUsage(io, { json: false, message: session.error.message });
   const { server, home, state } = session.value;
-  io.stdout(await joinedText(io.cli, { server, home, state, opening: "again" }));
+  io.stdout(await joinedText(io.cli, { server, home, state, opening: { kind: "again" } }));
   return EXIT.ok;
 }
 
@@ -159,7 +171,7 @@ async function joinedText(
     readonly server: Server;
     readonly home: string;
     readonly state: SessionState;
-    readonly opening: "joined" | "again";
+    readonly opening: Opening;
   },
 ): Promise<string> {
   const { server, home, state, opening } = given;
@@ -176,14 +188,15 @@ async function joinedText(
   }
   const before = [
     visibleLine(
-      opening === "joined"
+      opening.kind === "joined"
         ? `Politburo: joined workspace ${server.workspace} at ${origin}.`
         : `Politburo: this session joined workspace ${server.workspace} at ${origin}.`,
     ),
     visibleLine(
       `It is position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}.`,
     ),
-    `Now arm the listener: run \`${listenerCommand(cli, state.position)}\` under the Monitor tool. Then check for mail waiting with \`${command("inbox")}\`.`,
+    `Now arm the listener: run \`${listenerCommand(cli, state.position)}\` under the Monitor tool.`,
+    ...mailLines(command, opening),
     "",
     standingInstructions(cli, state.position),
   ].join("\n");
@@ -197,6 +210,21 @@ async function joinedText(
     ? whole
     : `${before}Its role charter is too long to print here: read it whole with \`${command("charter")}\`.\n${again}`;
 }
+
+// The mail report-in handed over is past the cursor kept, so neither the
+// listener nor inbox prints it: join names each delivery, and says how to list
+// them again. Printed again later, join has only the state, which keeps no mail.
+function mailLines(command: (text: string) => string, opening: Opening): readonly string[] {
+  if (opening.kind === "again") return [reportInMailLine(command)];
+  if (opening.mail.notices.length === 0) return ["No mail was waiting when this session joined."];
+  return [
+    ...waitingLines(opening.mail),
+    `Read each of those deliveries with \`${command("read <delivery>")}\` and ack it as the standing instructions say; \`${command("inbox --all")}\` lists them again.`,
+  ];
+}
+
+/** How a join, or the session-start hook, tells a session of mail report-in handed over, once only the state is kept. */
+type Opening = { readonly kind: "joined"; readonly mail: SessionAnswer["mail"] } | { readonly kind: "again" };
 
 // One home keeps where one session joined, and a command with nothing set
 // reads it to find its session. A second session joining another server or
