@@ -1,0 +1,19 @@
+{
+  "type": "PositionVersionApplied",
+  "v": 1,
+  "stream": {
+    "kind": "position",
+    "id": "position-1"
+  },
+  "streamVersion": 2,
+  "sequence": 4,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797379260000,
+  "recordedAt": 1797379260000,
+  "commandId": "reapply",
+  "payload": {
+    "topologyVersion": 2
+  }
+}

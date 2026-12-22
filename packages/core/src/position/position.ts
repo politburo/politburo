@@ -64,7 +64,20 @@ export type SessionBoundPayload = {
  * has stopped.
  */
 export type SessionBound = NewEvent<"SessionBound", 3, SessionBoundPayload>;
-export type PositionEvent = PositionCreated | SessionBound;
+
+export type PositionVersionAppliedPayload = {
+  /** The version of the position's topology that the apply made, later than the one the position was at. */
+  readonly topologyVersion: number;
+};
+
+/**
+ * Asserted by the control plane: an apply of the position's topology carried
+ * the position to a new version of it, keeping its key, team and role. It is
+ * a decision about the control plane's own records, and claims nothing about
+ * whether a bound session has read the new charter.
+ */
+export type PositionVersionApplied = NewEvent<"PositionVersionApplied", 1, PositionVersionAppliedPayload>;
+export type PositionEvent = PositionCreated | SessionBound | PositionVersionApplied;
 
 const storedEnrolmentCodeId = z.string().transform((input, context) => {
   const made = enrolmentCodeId(input);
@@ -132,6 +145,11 @@ const positionEvents = z.discriminatedUnion("type", [
       }),
     }),
   ]),
+  z.strictObject({
+    type: z.literal("PositionVersionApplied"),
+    v: z.literal(1),
+    payload: z.strictObject({ topologyVersion: z.int().min(1) }),
+  }),
 ]);
 
 /**
@@ -151,7 +169,13 @@ export type PositionError =
    * The position was never created. Only a policy binds sessions, for a code
    * issued for a created position, so this too is a bug where it is seen.
    */
-  | { readonly code: "position_unknown" };
+  | { readonly code: "position_unknown" }
+  /**
+   * The version named is not later than the one the position is at. An apply
+   * only moves a position forward, and only a policy carries a position to a
+   * version, so this is a bug where it is seen.
+   */
+  | { readonly code: "position_version_not_later" };
 
 /** Create the position `position` for the apply that names it. Issued by the topology's policy, never by a caller. */
 export type CreatePosition = Command & { readonly position: PositionId } & PositionCreatedPayload;
@@ -161,6 +185,12 @@ export type CreatePosition = Command & { readonly position: PositionId } & Posit
  * the policy of the enrolment code or role invite redeemed, never by a caller.
  */
 export type BindSession = Command & { readonly position: PositionId; readonly boundBy: SessionSource };
+
+/**
+ * Carry `position` to `topologyVersion` of its topology, for the apply that
+ * made that version. Issued by the topology's policy, never by a caller.
+ */
+export type ApplyPositionVersion = Command & { readonly position: PositionId } & PositionVersionAppliedPayload;
 
 type Decision = Result<readonly PositionEvent[], PositionError>;
 
@@ -271,6 +301,48 @@ export class Position {
   }
 
   /**
+   * Carry the position to a later version of its topology. A session bound
+   * after it records that version as its charter's, since a binding records
+   * the version the position is at; the session already bound keeps the
+   * charter version its binding recorded.
+   */
+  applyVersion(command: ApplyPositionVersion, context: CallContext): Decision {
+    switch (this.state.status) {
+      case "absent":
+        return err({ code: "position_unknown" });
+      case "created":
+      case "bound":
+        break;
+      default:
+        return unreachable(this.state);
+    }
+    if (command.topologyVersion <= this.state.topologyVersion) return err({ code: "position_version_not_later" });
+    // Copied field by field, as the creation's payload is: the event's schema
+    // is strict, and a key the command happened to carry would make the stream
+    // unloadable.
+    const payload: PositionVersionAppliedPayload = { topologyVersion: command.topologyVersion };
+    // Read back as a load will read it, so an event the model could not load
+    // is never appended: that would make every later load of the stream throw.
+    const readBack = Position.events.safeParse({ type: "PositionVersionApplied", v: 1, payload });
+    if (!readBack.success) {
+      throw new Error(
+        `ApplyPositionVersion decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`,
+      );
+    }
+    return ok([
+      {
+        type: "PositionVersionApplied",
+        v: 1,
+        stream: Position.stream(command.position),
+        assertedBy: { kind: "control_plane" },
+        occurredAt: context.now,
+        commandId: command.commandId,
+        payload,
+      },
+    ]);
+  }
+
+  /**
    * Whether a session token of `generation` speaks for this position: only
    * while a session is bound, and only for the generation of the latest
    * binding, so one session holds the position at a time.
@@ -327,6 +399,18 @@ export class Position {
           role,
           session: event.payload,
         });
+      }
+      case "PositionVersionApplied": {
+        if (this.state.status === "absent") {
+          throw new Error(`PositionVersionApplied cannot follow a position that is absent, ${at}`);
+        }
+        const { topologyVersion } = event.payload;
+        if (topologyVersion <= this.state.topologyVersion) {
+          throw new Error(
+            `PositionVersionApplied gives version ${topologyVersion} to a position at version ${this.state.topologyVersion}, ${at}`,
+          );
+        }
+        return new Position({ ...this.state, topologyVersion });
       }
       default:
         return unreachable(event);
