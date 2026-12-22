@@ -13,7 +13,13 @@ import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
-import { charterChangedLine, charterNotKeptLine, type Notice, noticeLine } from "../notice/notice.ts";
+import {
+  charterChangedLine,
+  charterNotKeptLine,
+  charterStandingLine,
+  type Notice,
+  noticeLine,
+} from "../notice/notice.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { charterDue, clearCharterDue } from "../state/kept-charter.ts";
@@ -306,7 +312,9 @@ class Listener {
           ? visibleJson({ charter: { changed: true, version, kept } })
           : kept
             ? charterChangedLine(version)
-            : charterNotKeptLine(version);
+            : obtained.printed === "standing"
+              ? charterStandingLine(version)
+              : charterNotKeptLine(version);
         if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
         if (!kept) return { kind: "end", exit: obtained.exit };
         await clearCharterDue(home, this.#state);

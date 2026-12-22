@@ -33,7 +33,9 @@ export type ChartedSession = {
  * charter, with nothing said of it yet: `fetch-charter` reports it and
  * `listen` backs off from a passing one, as from a failed receive.
  * `obtained` holds the charters to print, which there are whenever the server
- * handed them over, kept or not; `ended` is a run that has nothing to print.
+ * handed them over, kept or not, and says whether they are the ones fetched or
+ * a later version of this session's already kept; `ended` is a run that has
+ * nothing to print.
  * Any other word is on standard error already. The file that says a charter
  * is due stays until the caller has printed what it obtained and removes it
  * with `clearCharterDue`, so a line that never reached anyone leaves
@@ -41,7 +43,13 @@ export type ChartedSession = {
  */
 export type ObtainedCharter =
   | { readonly kind: "failed"; readonly failure: CallFailure }
-  | { readonly kind: "obtained"; readonly exit: ExitCode; readonly charters: KeptCharters; readonly version: number }
+  | {
+      readonly kind: "obtained";
+      readonly exit: ExitCode;
+      readonly charters: KeptCharters;
+      readonly version: number;
+      readonly printed: "fetched" | "standing";
+    }
   | { readonly kind: "ended"; readonly exit: ExitCode };
 
 /**
@@ -120,7 +128,10 @@ export async function obtainCharter(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_replaced" } })}\n`
-        : "politburo: the charter was fetched, but this session's state was replaced while the call ran, so it was not kept: run the command again as the session now kept.\n",
+        : now.ok
+          ? "politburo: the charter was fetched, but this session's state was replaced while the call ran, so it was not kept: run the command again as the session now kept.\n"
+          : // A later session's charter is kept and no state reads: no session is kept to run the command as.
+            `politburo: the charter was fetched, but a later session's charter is kept and this session's state can no longer be read (${now.error.code}), so it was not kept: ${REPORT_IN_AGAIN}.\n`,
     );
     return { kind: "ended", exit: EXIT.fault };
   };
@@ -135,15 +146,29 @@ export async function obtainCharter(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason: now.error.code } })}\n`
-        : `politburo: the charter was fetched and is printed, but this session's state can no longer be read (${now.error.code}), so it was not kept: to keep it, ${REPORT_IN_AGAIN}.\n`,
+        : standing === undefined
+          ? `politburo: the charter was fetched and is printed, but this session's state can no longer be read (${now.error.code}), so it was not kept: to keep it, ${REPORT_IN_AGAIN}.\n`
+          : `politburo: a later charter of this session, already kept, is printed in place of the one fetched, and this session's state can no longer be read (${now.error.code}): to keep the session, ${REPORT_IN_AGAIN}.\n`,
     );
     return standing === undefined
-      ? { kind: "obtained", exit: EXIT.fault, charters: kept, version }
-      : { kind: "obtained", exit: EXIT.fault, charters: standing, version: latestVersion(standing) };
+      ? { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched" }
+      : {
+          kind: "obtained",
+          exit: EXIT.fault,
+          charters: standing,
+          version: latestVersion(standing),
+          printed: "standing",
+        };
   }
   if (now.value.generation !== state.generation || now.value.server !== state.server) return replaced();
   if (standing !== undefined)
-    return { kind: "obtained", exit: EXIT.ok, charters: standing, version: latestVersion(standing) };
+    return {
+      kind: "obtained",
+      exit: EXIT.ok,
+      charters: standing,
+      version: latestVersion(standing),
+      printed: "standing",
+    };
   try {
     await writeCharters(home, kept);
   } catch (error) {
@@ -156,9 +181,9 @@ export async function obtainCharter(
         ? `${JSON.stringify({ error: { code: "charter_not_kept", reason } })}\n`
         : `politburo: the charter was fetched and is printed, but it could not be kept in ${home} (${reason}). Make the folder writable and run the command again.\n`,
     );
-    return { kind: "obtained", exit: EXIT.fault, charters: kept, version };
+    return { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched" };
   }
-  return { kind: "obtained", exit: EXIT.ok, charters: kept, version };
+  return { kind: "obtained", exit: EXIT.ok, charters: kept, version, printed: "fetched" };
 }
 
 // Whether the charters kept hold a later version, of a topology fetched, than the ones fetched.

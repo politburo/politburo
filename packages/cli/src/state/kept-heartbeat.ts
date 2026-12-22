@@ -296,7 +296,16 @@ export async function keepStopTold(
     return;
   }
   const kept = await readKeptJson(stopFile(home, session), stopSchema);
-  if (kept !== undefined && kept.server === session.server && kept.generation > session.generation) return;
+  // Only this position's own later session counts: a file naming another position or workspace, copied in
+  // under this name, is no stop of this one, which readStop reads as none, and is replaced.
+  if (
+    kept !== undefined &&
+    kept.server === session.server &&
+    kept.workspace === session.workspace &&
+    kept.position === session.position &&
+    kept.generation > session.generation
+  )
+    return;
   try {
     await keepStop({ home, session, code });
   } catch (error) {

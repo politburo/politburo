@@ -32,3 +32,14 @@ export function charterChangedLine(version: number): string {
 export function charterNotKeptLine(version: number): string {
   return `charter changed: the charter at topology version ${version} was fetched but not kept, and mail waits until it is; fetch and read it with the fetch-charter command`;
 }
+
+/**
+ * The line the listener prints when the server handed a charter over while
+ * a later version of this session's was already kept, and the session's
+ * state could no longer be read: the later one stands and the `charter`
+ * command prints it, but with no state no command runs as the session, so
+ * mail waits until it reports in again.
+ */
+export function charterStandingLine(version: number): string {
+  return `charter changed: a later charter, at topology version ${version}, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; read the charter with the charter command`;
+}

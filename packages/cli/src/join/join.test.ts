@@ -1094,10 +1094,12 @@ describe("join with a role invite", () => {
     expect(linesOf(unclaimed)).toEqual([line]);
     // A session that names its position is told nothing of sharing.
     expect(named.stdout).not.toContain("is used by every session that shares this home");
+    expect(named.stdout).not.toContain("so any session that shares this home may be acting as it");
     // An empty variable names no position.
     expect(linesOf(empty)).toEqual([line]);
     expect(bound.stdout).not.toContain("Politburo: binding claim ");
     expect(bound.stdout).not.toContain("is used by every session that shares this home");
+    expect(bound.stdout).not.toContain("so any session that shares this home may be acting as it");
     expect([boundClaimed.exit, boundClaimed.stdout.includes("Politburo: binding claim ")]).toEqual([EXIT.ok, true]);
     expect(linesOf(boundClaimed)).toEqual([]);
   });
@@ -1118,6 +1120,7 @@ describe("join with a role invite", () => {
     expect(again.stdout).toContain("Politburo: this session was replaced (session_replaced)");
     expect(again.stdout).toContain("Politburo: binding claim ");
     expect(again.stdout).not.toContain("is used by every session that shares this home");
+    expect(again.stdout).not.toContain("so any session that shares this home may be acting as it");
   });
 
   it("says nothing of sharing when the home held that position for another server", async () => {
@@ -1136,6 +1139,7 @@ describe("join with a role invite", () => {
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(again.stdout).not.toContain("is used by every session that shares this home");
+    expect(again.stdout).not.toContain("so any session that shares this home may be acting as it");
   });
 
   it("says nothing of sharing when the home holds several positions", async () => {
@@ -1146,12 +1150,14 @@ describe("join with a role invite", () => {
     const second = await cli(["join", lead]);
     expect(second.exit).toBe(EXIT.ok);
     expect(second.stdout).not.toContain("is used by every session that shares this home");
+    expect(second.stdout).not.toContain("so any session that shares this home may be acting as it");
 
     const again = await cli(["join", lead]);
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(again.stdout).toContain("joined with this invite before");
     expect(again.stdout).not.toContain("is used by every session that shares this home");
+    expect(again.stdout).not.toContain("so any session that shares this home may be acting as it");
   });
 
   it("keeps a command id for each invite joined from one home, so a second invite does not take the first's", async () => {

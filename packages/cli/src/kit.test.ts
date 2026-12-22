@@ -757,11 +757,14 @@ describe("fetch-charter", () => {
 
     expect(change.changed()).toBe(true);
     expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, "The later charter.\n"]);
-    expect(ran.stderr).toContain("this session's state can no longer be read (state_absent)");
+    // Said of the charter printed, which is the later one kept, not the one fetched.
+    expect(ran.stderr).toBe(
+      "politburo: a later charter of this session, already kept, is printed in place of the one fetched, and this session's state can no longer be read (state_absent): to keep the session, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+    );
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
   });
 
-  it("prints nothing and says the state was replaced when the state went after an enrol kept a later session's charter", async () => {
+  it("prints nothing and says to report in again when the state went after an enrol kept a later session's charter", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const later = readFileSync(lead.charterFile, "utf8").replace('"generation": 1', '"generation": 2');
@@ -774,7 +777,10 @@ describe("fetch-charter", () => {
 
     expect(change.changed()).toBe(true);
     expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
-    expect(ran.stderr).toContain("this session's state was replaced while the call ran, so it was not kept");
+    // No state is kept, so there is no session to run the command again as.
+    expect(ran.stderr).toBe(
+      "politburo: the charter was fetched, but a later session's charter is kept and this session's state can no longer be read (state_absent), so it was not kept: run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+    );
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
   });
 

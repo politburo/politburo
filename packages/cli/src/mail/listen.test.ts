@@ -493,6 +493,34 @@ describe("listen", () => {
     expect(existsSync(dueFile(worker))).toBe(true);
   });
 
+  it("says a later charter already kept stands when the state went after an enrol kept it, and leaves it due", async () => {
+    const { worker } = await team();
+    const charterFile = join(worker.home, "sessions", "acme", `${worker.position}.charter.json`);
+    const later = JSON.stringify({
+      ...JSON.parse(readFileSync(charterFile, "utf8")),
+      charters: [{ topology: "build", version: 2, text: "The later charter." }],
+    });
+    interceptions.push(toldOnce());
+    interceptions.push((seen) => {
+      // A later enrol keeps its charter, and the state goes, while the server hands this one over.
+      if (seen.path.endsWith("/fetch_charter")) {
+        writeFileSync(charterFile, later);
+        unlinkSync(worker.file);
+      }
+      return undefined;
+    });
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    // Of the later charter, at its own version, and not a line that says to fetch it, which would replace it.
+    expect(heard.stdout).toBe(
+      "charter changed: a later charter, at topology version 2, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; read the charter with the charter command\n",
+    );
+    expect(readFileSync(charterFile, "utf8")).toBe(later);
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
   it("fetches a charter left due by an earlier run before it receives, and then it is no longer due", async () => {
     const { worker } = await team();
     writeFileSync(dueFile(worker), "{}\n");
@@ -1032,6 +1060,20 @@ describe("listen", () => {
           text
             .replace('"generation": 1', '"generation": 2')
             .replace(/"server": "[^"]+"/, '"server": "https://politburo.example.org"'),
+      },
+      {
+        what: "a later generation's of another position, copied in",
+        change: (text: string) =>
+          text
+            .replace('"generation": 1', '"generation": 2')
+            .replace(/"position": "[^"]+"/, '"position": "another-position"'),
+      },
+      {
+        what: "a later generation's of another workspace, copied in",
+        change: (text: string) =>
+          text
+            .replace('"generation": 1', '"generation": 2')
+            .replace(/"workspace": "[^"]+"/, '"workspace": "elsewhere"'),
       },
     ]) {
       it(`keeps its own stop in place of ${other.what}`, async () => {

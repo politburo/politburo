@@ -47,7 +47,9 @@ export function listenerCommand(cli: string, position?: string): string {
  * there (22 Dec 2026, #192).
  */
 export function sharedHomeLine(position: string): string {
-  return `This home's position, ${position}, is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person.`;
+  // True in a home of several too, where a start that names its position is told it and another session may be
+  // bound to another position: that one does not use this position, so the line says only what the home shows.
+  return `No session is bound to this home's position ${position}, so any session that shares this home may be acting as it: a session that did not enrol or join as it must not act as it, and should tell its person.`;
 }
 
 /**

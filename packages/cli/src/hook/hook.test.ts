@@ -1138,6 +1138,7 @@ describe("binding a session to its position", () => {
     expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
     expect(bound.stdout).toBe(enrolledText(charter, position).replace(`${line}\n`, ""));
     expect(bound.stdout).not.toContain("is used by every session that shares this home");
+    expect(bound.stdout).not.toContain("so any session that shares this home may be acting as it");
     // With no session id to compare, the hook cannot tell this session from another, but the binding still
     // says the position is one session's: it is told whose, as the kit's own step after enrol runs it by hand.
     const toldWhose = enrolledText(charter, position).replace(line, boundHomeLine(position));
@@ -2102,7 +2103,7 @@ describe("a home that keeps several positions, none named", () => {
       expect(commands.length).toBeGreaterThan(5);
       expect(commands.filter((command) => !command.endsWith(` --position ${own.position}`))).toEqual([]);
       // Bound and with an id to compare, it is told nothing of the home.
-      expect(started.stdout).not.toContain("every session that shares this home");
+      expect(started.stdout).not.toContain("any session that shares this home may be acting as it");
       now += HEARTBEAT_INTERVAL;
       expect((await toolUseAs(home, bashCall(session, "ls"))).started).toEqual([
         ["heartbeat", "--position", own.position],
@@ -2311,8 +2312,8 @@ describe("a home that keeps several positions, none named", () => {
       lostLine(lead.position, worker.position),
       [["heartbeat", "--position", worker.position]],
     ]);
-    // A session never told the lead is not told it lost it.
-    expect((await start(home, "session-other")).stdout).not.toContain("is no longer this session's");
+    // A session never told the lead is not told it lost it, nor given it as its own: the lead is open to it.
+    expect((await start(home, "session-other")).stdout).toBe(severalLine([lead.position, worker.position]));
   });
 
   it("acts as none and still tells the lost position when another position bound to no session may be this session's", async () => {
@@ -2330,6 +2331,128 @@ describe("a home that keeps several positions, none named", () => {
     const started = await start(home, "session-a");
 
     expect(started.stdout).toBe(`${lostLine(lead.position)}${severalLine([lead.position, worker.position])}`);
+  });
+
+  it("still tells the lost position, and acts as none, when another position's state does not read", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    const lead = await enrol("payments/lead", home);
+    expect((await start(home, "session-a")).stdout).toContain(lead.charter);
+    now += 1_000;
+    await enrol("payments/lead", join(root, "later"));
+    expect((await cli(home, ["listen", "--once", "--position", lead.position])).exit).toBe(EXIT.stop);
+    now += 1_000;
+    const worker = await enrol("payments/worker", home);
+    // The worker's state may be this session's, but no hook can read it.
+    writeFileSync(join(home, "sessions", "acme", `${worker.position}.json`), "{");
+
+    const started = await start(home, "session-a");
+
+    expect(started.stdout).toBe(`${lostLine(lead.position)}${severalLine([lead.position, worker.position])}`);
+  });
+
+  it("names no position to carry on as when a session lost every position it held", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    const lead = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", lead.stdout));
+    now += 1_000;
+    const worker = await enrol("payments/worker", home);
+    await toolUseAs(home, bashCall("session-a", worker.stdout));
+    // Both replaced from another home, and this home's heartbeats learn it.
+    now += 1_000;
+    await enrol("payments/lead", join(root, "later"));
+    await enrol("payments/worker", join(root, "later"));
+    for (const position of [lead.position, worker.position]) {
+      expect((await cli(home, ["heartbeat", "--position", position])).exit).toBe(EXIT.stop);
+    }
+
+    const started = await start(home, "session-a");
+
+    // One is acted as and told its stop; the line for the other names nothing to carry on as.
+    expect(started.stdout).toContain("is no longer this session's");
+    expect(started.stdout).toContain("Politburo: this session was replaced");
+    expect(started.stdout).not.toContain("Carry on as");
+    // And so at a tool call.
+    now += HEARTBEAT_INTERVAL;
+    const call = await toolUseAs(home, bashCall("session-a", "ls"));
+    expect(call.exit).toBe(HOOK_TELLS_AGENT);
+    expect(call.stderr).toContain("is no longer this session's");
+    expect(`${call.stdout}${call.stderr}`).not.toContain("Carry on as");
+  });
+
+  it("names no position to carry on as when another session in the home took every position this one held", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    const lead = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", lead.stdout));
+    now += 1_000;
+    const worker = await enrol("payments/worker", home);
+    await toolUseAs(home, bashCall("session-a", worker.stdout));
+    // Both taken by another session in the home, so session-a is told of each and no stop is kept for it.
+    for (const key of ["payments/lead", "payments/worker"]) {
+      now += 1_000;
+      const taken = await enrol(key, home);
+      expect((await toolUseAs(home, bashCall("session-b", taken.stdout))).exit).toBe(EXIT.ok);
+    }
+
+    const started = await start(home, "session-a");
+
+    expect(started.stdout).toContain("is no longer this session's");
+    expect(started.stdout).toContain("is now bound to another session, which joined as it after this one was told it");
+    expect(started.stdout).not.toContain("Carry on as");
+  });
+
+  it("names every position the session still holds when a call joins another after it lost one", async () => {
+    const { enrol } = await workspace(TRIO);
+    const home = join(root, "trio");
+    const lead = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", lead.stdout));
+    now += 1_000;
+    const worker = await enrol("payments/worker", home);
+    await toolUseAs(home, bashCall("session-a", worker.stdout));
+    now += 1_000;
+    await enrol("payments/lead", join(root, "later"));
+    expect((await cli(home, ["heartbeat", "--position", lead.position])).exit).toBe(EXIT.stop);
+    now += 1_000;
+    const tester = await enrol("payments/tester", home);
+
+    const joined = await toolUseAs(home, bashCall("session-a", tester.stdout));
+
+    expect([joined.exit, joined.stderr]).toEqual([
+      HOOK_TELLS_AGENT,
+      lostLine(lead.position, tester.position, worker.position),
+    ]);
+  });
+
+  it("names no position to carry on as, and keeps the stop's word, when the one it binds was stopped while the told list's claim was held", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    const lead = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", lead.stdout));
+    now += 1_000;
+    await enrol("payments/lead", join(root, "later"));
+    expect((await cli(home, ["heartbeat", "--position", lead.position])).exit).toBe(EXIT.stop);
+    now += 1_000;
+    const worker = await enrol("payments/worker", home);
+    now += 1_000;
+    await enrol("payments/worker", join(root, "later-worker"));
+    expect((await cli(home, ["heartbeat", "--position", worker.position])).exit).toBe(EXIT.stop);
+    const stopFile = join(home, "sessions", "acme", `${worker.position}.stop.json`);
+    const stop = readFileSync(stopFile, "utf8");
+    rmSync(stopFile);
+    // Held for every try, and never stale within the wait; the worker's stop comes back while the hook waits.
+    const told = join(home, "sessions", "acme", `${worker.position}.binding-told.json`);
+    writeFileSync(`${told}.claim`, `${now}\n`);
+    atSleep = () => writeFileSync(stopFile, stop);
+
+    const joined = await toolUseAs(home, bashCall("session-a", worker.stdout));
+
+    expect(joined.exit).toBe(HOOK_TELLS_AGENT);
+    expect(joined.stderr).toContain("could not be kept as told it");
+    expect(joined.stderr).toContain("politburo: this session was replaced");
+    expect(joined.stderr).toContain(lostLine(lead.position));
+    expect(joined.stderr).not.toContain("Carry on as");
   });
 
   it("names no position to carry on as when the one it binds was stopped while the hook bound it", async () => {
@@ -2555,6 +2678,6 @@ describe("a home that keeps several positions, none named", () => {
     );
     const single = await start(one, "session-other");
     expect(single.stdout).toContain(alone.charter);
-    expect(single.stdout).toContain("every session that shares this home");
+    expect(single.stdout).toContain("any session that shares this home may be acting as it");
   });
 });
