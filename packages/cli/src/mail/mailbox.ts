@@ -1,9 +1,12 @@
 import { ok, type Result, type TopologyName } from "@politburo/core";
 import type { Credential } from "../client/client.ts";
 import { ENV, type Server, type UsageError, usage } from "../configuration/configuration.ts";
+import type { ExitCode } from "../exit-code/exit-code.ts";
+import { type CallFailure, failCall, type Rerun } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { openOwner, topologyFrom } from "../person/owner.ts";
 import type { Caller } from "../refusal/refusal.ts";
+import { keepStopTold } from "../state/kept-heartbeat.ts";
 import { openSession, type Session } from "./session.ts";
 
 // Whose mailbox `send`, `inbox`, `read` and `ack` act on: an enrolled
@@ -90,4 +93,23 @@ export async function openMailbox(io: Io, given: Acting): Promise<Result<Mailbox
     credential: owner.value.credential,
     topology: topology.value,
   });
+}
+
+/**
+ * Ends a mail command's failed call as `failCall` does, for the mailbox's
+ * caller. A stop a session is told is kept beside its state first, as a
+ * heartbeat keeps one, so the hooks know the position is no longer its own
+ * whichever command learned it.
+ */
+export async function failMailCall(
+  io: Io,
+  mailbox: Mailbox,
+  given: { readonly json: boolean; readonly failure: CallFailure; readonly rerun?: Rerun },
+): Promise<ExitCode> {
+  const { json, failure } = given;
+  if (mailbox.caller === "session" && failure.kind === "stop") {
+    const { home, state } = mailbox.session;
+    await keepStopTold(io, { home, session: state, code: failure.code, json });
+  }
+  return failCall(io, { ...given, caller: mailbox.caller });
 }

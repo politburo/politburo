@@ -10,6 +10,7 @@ import {
   BindingBug,
   type BindOutcome,
   bindIfClaimed,
+  claimedBy,
   isSessionId,
   noteTold,
   readBinding,
@@ -155,6 +156,8 @@ type Found =
       readonly home: string;
       readonly state: SessionState;
       readonly named: boolean;
+      /** Other positions of the home this session held and has lost, each told to stop as a stop is. */
+      readonly lost: readonly SessionState[];
       readonly input: HookInput;
     };
 
@@ -242,12 +245,10 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
           server: server.value,
           unreadable: `The session's state in ${found.error.file} cannot be read: report in again.`,
         };
-      case "state_ambiguous":
-        return {
-          kind: "line",
-          // Sessions that share one environment cannot each set a variable, so the line says only what is true.
-          line: `Several positions are kept in this home in workspace ${server.value.workspace} (${found.error.positions.join(", ")}), and none is named, so the hooks cannot tell which is this session's and act as no position: carry on with this session's work, and tell the person who started it.`,
-        };
+      case "state_ambiguous": {
+        const input = await readHookInput(io, options.value["hook-input"] === true ? "read" : "skip");
+        return chooseAmong({ io, server: server.value, home, positions: found.error.positions, input });
+      }
       case "state_position_invalid":
         return {
           kind: "line",
@@ -267,7 +268,100 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
     home,
     state: found.value,
     named: named !== undefined && named !== "",
+    lost: [],
     input,
+  };
+}
+
+/**
+ * The session a hook acts for in a home that keeps several positions in the
+ * workspace and none named: the one whose claim the tool call printed, which
+ * the call joined as; else the one whose binding names this session; else one
+ * this session was told that is now bound to another, which tells it to stop
+ * (22 Dec 2026, #199). With none of these, a session every position is bound
+ * away from is told none is its own, and one that some unbound position may
+ * belong to, or with no session id to compare, acts as no position and is
+ * told so: an unbound position is every session's in a home of one, but
+ * which of several is this session's no hook can tell.
+ */
+async function chooseAmong(given: {
+  readonly io: Io;
+  readonly server: Server;
+  readonly home: string;
+  readonly positions: readonly string[];
+  readonly input: HookInput;
+}): Promise<Found> {
+  const { io, server, home, positions, input } = given;
+  const severalLine: Found = {
+    kind: "line",
+    // Sessions that share one environment cannot each set a variable, so the line says only what is true.
+    line: `Several positions are kept in this home in workspace ${server.workspace} (${positions.join(", ")}), and none is named, so the hooks cannot tell which is this session's and act as no position: carry on with this session's work, and tell the person who started it.`,
+  };
+  const { session, output } = input;
+  if (session === undefined) return severalLine;
+  const states: { readonly state: SessionState; readonly bound: string | undefined }[] = [];
+  let unreadable = false;
+  for (const position of positions) {
+    const read = await findState({ home, workspace: server.workspace, position });
+    // A state that does not read, or one kept for another server, is no session for this one.
+    if (!read.ok) unreadable = true;
+    if (!read.ok || read.value.server !== server.base) continue;
+    states.push({ state: read.value, bound: await readBinding(home, read.value) });
+  }
+  // Every position kept for another server: no session for this one, as in a home of one.
+  if (states.length === 0 && !unreadable) return { kind: "none", server };
+  // One for this server, the rest read and kept for another: a home of one, as findSession gives it.
+  const [only] = states;
+  if (states.length === 1 && only !== undefined && !unreadable) {
+    return { kind: "kept", server, home, state: only.state, named: false, lost: [], input };
+  }
+  // A position this session held and lost: replaced there, which its heartbeat kept, or bound to another
+  // session after this one was told it. Each is told to stop, and the session acts as the one that remains.
+  const lost: SessionState[] = [];
+  for (const { state, bound } of states) {
+    if (
+      bound === session
+        ? (await readStop(home, state)) !== undefined
+        : bound !== undefined && (await wasTold(home, state, session))
+    ) {
+      lost.push(state);
+    }
+  }
+  const kept = (state: SessionState): Found => ({
+    kind: "kept",
+    server,
+    home,
+    state,
+    named: false,
+    lost: lost.filter(({ position }) => position !== state.position),
+    input,
+  });
+  const now = io.now();
+  if (output !== undefined) {
+    for (const { state } of states) {
+      if (await claimedBy({ home, session: state, output, now })) return kept(state);
+    }
+  }
+  const own = states.filter(({ state, bound }) => bound === session && !lost.includes(state));
+  // A session that joined as two positions of one home, each as its own call, cannot be told which it acts as now.
+  if (own.length > 1) {
+    return {
+      kind: "line",
+      line: `This session joined as several positions in this home in workspace ${server.workspace} (${own.map(({ state }) => state.position).join(", ")}), so the hooks cannot tell which it acts as now and act as none: carry on with this session's work, and tell the person who started it.`,
+    };
+  }
+  if (own[0] !== undefined) return kept(own[0].state);
+  // Nothing remains: the first lost position tells its stop, as in a home of one, and the rest as lost.
+  if (lost[0] !== undefined) return kept(lost[0]);
+  // An unbound position, or one whose state did not read, may be this session's.
+  if (unreadable || states.some(({ bound }) => bound === undefined)) return severalLine;
+  const rejoin =
+    input.source === "clear"
+      ? "A session that was cleared is a new session: to take a position, ask an owner of the topology for a fresh invite and join with it."
+      : "To take a position, ask an owner of the topology for a fresh invite and join with it.";
+  return {
+    kind: "line",
+    line: `Every position in this home in workspace ${server.workspace} (${states.map(({ state }) => state.position).join(", ")}) belongs to another session, which joined as it; this session joined as none, and must not act as any of them: carry on with its work. ${rejoin}`,
   };
 }
 
@@ -289,6 +383,7 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
       io.stdout(reportInText(io.cli, found.server, found.unreadable));
       return EXIT.ok;
     case "kept": {
+      io.stdout(lostLines(found.lost));
       // Read once, so whose session this is and whether the home is shared are decided from the same binding.
       const bound = await readBinding(found.home, found.state);
       const other = await otherSessionLine({ ...found, bound });
@@ -306,7 +401,11 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
             ? boundHomeLine(found.state.position)
             : undefined;
       // Printed first, so a bug in keeping the session as told costs it no more than the told list.
-      io.stdout(await keptText(io.cli, { ...found, homeLine }));
+      io.stdout(
+        // Named whatever the home holds now, and whether or not the environment named it, since the report-in
+        // steps name it for one command alone: so a later join of another position into it refuses none of them.
+        await keptText(io.cli, { ...found, homeLine, position: found.state.position }),
+      );
       const { session } = found.input;
       // Kept so that, if a later join binds the state to another session, this one is told to stop.
       const noted =
@@ -372,7 +471,7 @@ function reportInText(cli: string, server: Server, unreadable: string | undefine
     `Politburo: no session is kept here for workspace ${server.workspace} at ${visibleLine(server.base)}. To report in:`,
     "1. Take the enrolment code from this session's first prompt. If it carries none, ask the person who started this session for one.",
     `2. Run \`${ENV.enrolmentCode}=<the code> ${cli} enrol\`, with the code in that one command's environment and nowhere else.`,
-    `3. Then run \`${cli} hook session-start\`: it prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
+    `3. Then run \`${ENV.position}=<the position id enrol printed> ${cli} hook session-start\`: it prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
     "If this session was not started to take part in the control plane, its first prompt carries no code: carry on with its work and leave this be.",
     "",
   ].join("\n");
@@ -385,9 +484,11 @@ async function keptText(
     readonly home: string;
     readonly state: SessionState;
     readonly homeLine: string | undefined;
+    /** The position the printed commands name, so they work whatever else the home comes to keep. */
+    readonly position: string;
   },
 ): Promise<string> {
-  const { server, home, state, homeLine } = found;
+  const { server, home, state, homeLine, position } = found;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
     return [
@@ -401,11 +502,11 @@ async function keptText(
   const before = [
     `Politburo: this session is enrolled in workspace ${server.workspace} at ${visibleLine(server.base)}.`,
     ...(homeLine === undefined ? [] : [homeLine]),
-    `Now arm the listener: run \`${listenerCommand(cli)}\` under the Monitor tool.`,
+    `Now arm the listener: run \`${listenerCommand(cli, position)}\` under the Monitor tool.`,
     "",
     // After the standing instructions, in the order join prints the same state.
-    standingInstructions(cli),
-    reportInMailLine((text) => sessionCommand(cli, text)),
+    standingInstructions(cli, position),
+    reportInMailLine((text) => sessionCommand(cli, text, position)),
     "",
   ].join("\n");
   if (!charters.ok) {
@@ -415,7 +516,7 @@ async function keptText(
   // Past the bound Claude Code shows the agent only a preview, which would cut the charter short.
   return whole.length <= HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE
     ? whole
-    : `${before}Its role charter is too long to print here: read it whole with \`${cli} charter\`.\n`;
+    : `${before}Its role charter is too long to print here: read it whole with \`${sessionCommand(cli, "charter", position)}\`.\n`;
 }
 
 // Each charter's text as report-in gave it, ending in a newline, a blank line between two.
@@ -478,7 +579,14 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       // a bug met afterwards included.
       const untold = bound.value.kind === "bound" ? bound.value.untold : undefined;
       const untidy = untidyOf(bound.value);
-      if (untold === undefined) return afterBinding(io, { ...found, untidy, now });
+      if (untold === undefined) {
+        const ended = await afterBinding(io, { ...found, untidy, now });
+        if (found.lost.length === 0) return ended;
+        // Told after every tool call, as a stop is, while the session acts as the position that remains.
+        io.stderr(lostLines(found.lost));
+        return HOOK_TELLS_AGENT;
+      }
+      io.stderr(lostLines(found.lost));
       io.stderr(
         `politburo: this session is bound to its position, but could not be kept as told it (${kindText(untold)}), so it would not be told to stop if a later join bound the position to another session. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
       );
@@ -492,6 +600,16 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
     default:
       return unreachable(found);
   }
+}
+
+/** A stop line for each position of the home this session held and has lost (#199). */
+function lostLines(lost: readonly SessionState[]): string {
+  return lost
+    .map(
+      ({ position }) =>
+        `politburo: position ${position} in this home is no longer this session's: it was replaced there, or the position is now bound to another session. Stop working as that position: send and ack nothing more as it, and end its listener.\n`,
+    )
+    .join("");
 }
 
 /** Which of the binding's clean-ups failed, with the file system's code. */

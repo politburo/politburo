@@ -2,9 +2,9 @@ import { ackedAnswer, deliveryId, type ProcessingOutcome } from "@politburo/core
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
-import { failCall, failUsage } from "../failure/failure.ts";
+import { failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
-import { callerOf, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
+import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
 // `politburo ack <delivery>`: acks receipt of a delivery, saying this session,
 // or with `--as-person` this person, has its message; with one of `--finished`, `--declined` or `--blocked`,
@@ -50,7 +50,7 @@ export async function ack(io: Io, args: readonly string[]): Promise<ExitCode> {
       : { server, operation: "ack_processing", body: { ...named, outcome }, credential, answer: ackedAnswer },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: callerOf(values) });
+  if (result.kind !== "ok") return failMailCall(io, mailbox.value, { json, failure: result });
   io.stdout(
     json
       ? `${JSON.stringify(outcome === undefined ? { delivery: delivery.value, acked: "receipt" } : { delivery: delivery.value, acked: "processing", outcome })}\n`
