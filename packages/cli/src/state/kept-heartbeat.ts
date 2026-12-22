@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { link, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { keepFile, type SessionState, workspaceFolder } from "./state.ts";
@@ -51,6 +52,22 @@ export function heartbeatFile(home: string, at: At): string {
   return join(workspaceFolder(home, at.workspace), `${at.position}.heartbeat.json`);
 }
 
+/**
+ * The whole seconds in which the tool-use hook's shell line may skip the CLI,
+ * beside the state: `<position>.heartbeat.window`, two numbers of seconds since
+ * the epoch and a newline, which `sh` reads with `read` and compares with
+ * `date +%s`, so no JSON is parsed in a shell. It names no session: the line
+ * starts the CLI whenever the state is newer than it.
+ */
+export function heartbeatWindowFile(home: string, at: At): string {
+  return join(workspaceFolder(home, at.workspace), `${at.position}.heartbeat.window`);
+}
+
+/** The claim a tool-use hook holds while it decides on a heartbeat, beside the state: `<position>.heartbeat.claim`. */
+export function heartbeatClaimFile(home: string, at: At): string {
+  return join(workspaceFolder(home, at.workspace), `${at.position}.heartbeat.claim`);
+}
+
 /** The file of a stop a heartbeat learned, beside the state: `<position>.stop.json`. */
 export function stopFile(home: string, at: At): string {
   return join(workspaceFolder(home, at.workspace), `${at.position}.stop.json`);
@@ -67,15 +84,116 @@ export async function readHeartbeatStarted(home: string, session: Session): Prom
   return read !== undefined && sameSession(read, session) ? read.startedAt : undefined;
 }
 
-/** Keeps the time a heartbeat was started for this session, in place of any kept. */
+/**
+ * Keeps the time a heartbeat was started for this session, in place of any
+ * kept, and then the window of whole seconds inside `interval` after it for
+ * the shell's test. Its ends round inwards, up at the start and down at the
+ * end, so a second the shell skips in is wholly inside the interval.
+ */
 export async function keepHeartbeatStarted(given: {
   readonly home: string;
   readonly session: Session;
   readonly startedAt: number;
+  readonly interval: number;
 }): Promise<void> {
   const { home, session, startedAt } = given;
   const value: HeartbeatStarted = { ...keptOf(session), startedAt };
   await write({ home, file: heartbeatFile(home, session), schema: startedSchema, value });
+  await keepHeartbeatWindow(given);
+}
+
+/**
+ * Keeps the window for a heartbeat started at `startedAt`, as well as it can.
+ * The window only lets the shell skip the CLI, so one that cannot be written
+ * costs a start of the CLI per tool call and never a heartbeat: the old file,
+ * if any, holds a window already past, or one the state is newer than.
+ */
+export async function keepHeartbeatWindow(given: {
+  readonly home: string;
+  readonly session: Session;
+  readonly startedAt: number;
+  readonly interval: number;
+}): Promise<void> {
+  const { home, session, startedAt, interval } = given;
+  const from = Math.ceil(startedAt / 1000);
+  const until = Math.floor((startedAt + interval) / 1000);
+  try {
+    await keepFile({
+      home,
+      workspace: session.workspace,
+      file: heartbeatWindowFile(home, session),
+      text: `${from} ${until}\n`,
+    });
+  } catch {
+    // Not kept: the shell starts the CLI, which decides as it would without the window.
+  }
+}
+
+/**
+ * Runs `decide` while this hook holds the session's heartbeat claim, so two
+ * tool-use hooks at once do not both find a minute passed: the claim is made
+ * with a link, which fails when the file is there, and it holds the time it
+ * was made. A hook that finds a claim decides nothing: `held`. One that finds
+ * a claim `interval` or more away from `now`, either way, or holding no time,
+ * which a hook that ended before removing it left, removes it and still
+ * decides nothing, so the next tool call decides. A claim a few milliseconds
+ * later than `now` is another hook's, started at the same moment with a clock
+ * read a little later, and is held. A claim gone before it is read was
+ * removed by its holder, and nothing is removed, since the name may already
+ * be a new hook's claim. A claim is removed by name, so two hooks that break
+ * one left behind may, rarely, both decide, which costs a heartbeat more.
+ */
+export async function withHeartbeatClaim<T>(given: {
+  readonly home: string;
+  readonly session: Session;
+  readonly now: number;
+  readonly interval: number;
+  readonly decide: () => Promise<T>;
+}): Promise<{ readonly kind: "decided"; readonly decision: T } | { readonly kind: "held" }> {
+  const { home, session, now, interval, decide } = given;
+  const claim = heartbeatClaimFile(home, session);
+  // Written whole beside the claim first, so a claim is never seen half made.
+  const made = `${claim}.${randomUUID()}.tmp`;
+  try {
+    const handle = await open(made, "wx", 0o600);
+    try {
+      await handle.writeFile(`${now}\n`, "utf8");
+    } finally {
+      await handle.close();
+    }
+    try {
+      await link(made, claim);
+    } catch (error) {
+      if (!isCode(error, "EEXIST")) throw error;
+      const since = await claimedAt(claim);
+      if (since === "gone") return { kind: "held" };
+      if (since === undefined || Math.abs(now - since) >= interval) await rm(claim, { force: true });
+      return { kind: "held" };
+    }
+  } finally {
+    await rm(made, { force: true });
+  }
+  try {
+    return { kind: "decided", decision: await decide() };
+  } finally {
+    await rm(claim, { force: true });
+  }
+}
+
+/** The time a claim holds, `undefined` when it holds none or cannot be read, or `gone` when its holder removed it. */
+async function claimedAt(claim: string): Promise<number | undefined | "gone"> {
+  let text: string;
+  try {
+    text = await readFile(claim, "utf8");
+  } catch (error) {
+    if (isCode(error, "ENOENT")) return "gone";
+    return undefined;
+  }
+  return /^\d{1,16}\n$/.test(text) ? Number(text.slice(0, -1)) : undefined;
+}
+
+function isCode(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
 }
 
 /** The stop kept for this session, if a heartbeat learned one; one kept for another session is none. */

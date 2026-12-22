@@ -1,4 +1,15 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
@@ -471,6 +482,136 @@ describe("hook tool-use", () => {
     expect(sameMinute.started).toEqual([]);
   });
 
+  it("starts one heartbeat for two tool-use hooks run at once", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    await enrol("payments/lead", home);
+
+    const both = await Promise.all([toolUse(home), toolUse(home)]);
+
+    expect(both.map((ran) => [ran.exit, ran.stdout, ran.stderr])).toEqual([
+      [EXIT.ok, "", ""],
+      [EXIT.ok, "", ""],
+    ]);
+    expect(started).toHaveLength(1);
+  });
+
+  it("starts none while another hook holds the claim, and breaks a claim a minute old, which a hook left", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const claim = join(home, "sessions", "acme", `${position}.heartbeat.claim`);
+    writeFileSync(claim, `${now}\n`);
+
+    const held = await toolUse(home);
+    now = START + HEARTBEAT_INTERVAL - 1;
+    const stillHeld = await toolUse(home);
+    now = START + HEARTBEAT_INTERVAL;
+    const broken = await toolUse(home);
+    const after = await toolUse(home);
+
+    expect([held.started, stillHeld.started, broken.started]).toEqual([[], [], []]);
+    expect(after.started).toHaveLength(1);
+    expect(existsSync(claim)).toBe(false);
+  });
+
+  it("holds a claim up to a minute later than the clock, as a hook started at the same moment makes, and breaks it at a minute", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const claim = join(home, "sessions", "acme", `${position}.heartbeat.claim`);
+
+    for (const ahead of [3, HEARTBEAT_INTERVAL - 1]) {
+      writeFileSync(claim, `${now + ahead}\n`);
+      expect((await toolUse(home)).started).toEqual([]);
+      expect(readFileSync(claim, "utf8")).toBe(`${now + ahead}\n`);
+    }
+    writeFileSync(claim, `${now + HEARTBEAT_INTERVAL}\n`);
+    expect((await toolUse(home)).started).toEqual([]);
+    expect(existsSync(claim)).toBe(false);
+  });
+
+  it("removes nothing when the claim is gone before it is read, since the name may be a new hook's by then", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const claim = join(home, "sessions", "acme", `${position}.heartbeat.claim`);
+    // A link to nothing: the claim's link fails, as the name is taken, and its read finds no file, as after its holder removed it.
+    symlinkSync(join(root, "gone"), claim);
+
+    expect((await toolUse(home)).started).toEqual([]);
+    expect(lstatSync(claim).isSymbolicLink()).toBe(true);
+  });
+
+  it("breaks a claim that holds no time, or one a minute or more later than the clock, which went back", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const claim = join(home, "sessions", "acme", `${position}.heartbeat.claim`);
+
+    for (const text of ["", "not a time\n", `${now + 10 * HEARTBEAT_INTERVAL}\n`]) {
+      writeFileSync(claim, text);
+      expect((await toolUse(home)).started).toEqual([]);
+      expect(existsSync(claim)).toBe(false);
+    }
+    expect((await toolUse(home)).started).toHaveLength(1);
+  });
+
+  it("keeps the whole seconds inside the minute for the shell's test, after the state", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const window = join(home, "sessions", "acme", `${position}.heartbeat.window`);
+    // Inside a second, so the window's ends round inwards: up at its start, down at its end.
+    now = START + 400;
+
+    await toolUse(home);
+
+    expect(readFileSync(window, "utf8")).toBe(`${START / 1000 + 1} ${START / 1000 + 60}\n`);
+    expect(statSync(window).mode & 0o777).toBe(0o600);
+    expect(statSync(window).mtimeMs).toBeGreaterThanOrEqual(
+      statSync(join(home, "sessions", "acme", `${position}.json`)).mtimeMs,
+    );
+    expect(existsSync(join(home, "sessions", "acme", `${position}.heartbeat.claim`))).toBe(false);
+
+    // Past the middle of a second, where rounding the end to the nearest second would give one past the minute.
+    now = START + 3 * HEARTBEAT_INTERVAL + 600;
+    await toolUse(home);
+    expect(readFileSync(window, "utf8")).toBe(
+      `${(START + 3 * HEARTBEAT_INTERVAL) / 1000 + 1} ${(START + 3 * HEARTBEAT_INTERVAL) / 1000 + 60}\n`,
+    );
+  });
+
+  it("keeps the window again when it starts none inside the minute, as after the state was written since", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const window = join(home, "sessions", "acme", `${position}.heartbeat.window`);
+    expect((await toolUse(home)).started).toHaveLength(1);
+    const kept = readFileSync(window, "utf8");
+    rmSync(window);
+
+    now = START + 5_000;
+
+    expect((await toolUse(home)).started).toEqual([]);
+    expect(readFileSync(window, "utf8")).toBe(kept);
+  });
+
+  it("starts the heartbeat when the window cannot be kept, which only lets the shell skip the CLI", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    mkdirSync(join(home, "sessions", "acme", `${position}.heartbeat.window`));
+
+    expect(await toolUse(home)).toEqual({
+      exit: EXIT.ok,
+      stdout: "",
+      stderr: "",
+      calls: 0,
+      started: [["heartbeat", "--position", position]],
+    });
+  });
+
   it("starts one when the time kept is later than the clock, which went back, instead of waiting for it", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
@@ -479,6 +620,21 @@ describe("hook tool-use", () => {
 
     now = START - 1;
 
+    expect((await toolUse(home)).started).toHaveLength(1);
+  });
+
+  it("forgets a stop kept for an earlier session when a later one enrols, so the shell's test is not held off by it", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    await enrol("payments/lead", join(root, "later"));
+    expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.stop);
+    const stop = join(home, "sessions", "acme", `${position}.stop.json`);
+    expect(existsSync(stop)).toBe(true);
+
+    await enrol("payments/lead", home);
+
+    expect(existsSync(stop)).toBe(false);
     expect((await toolUse(home)).started).toHaveLength(1);
   });
 
@@ -503,7 +659,9 @@ describe("hook tool-use", () => {
     const ran = await toolUse(home);
 
     expect([ran.exit, ran.stderr, ran.calls, ran.started]).toEqual([EXIT.ok, "", 0, []]);
-    expect(ran.stdout).toMatch(/^politburo: no heartbeat was sent: when it was sent could not be kept \(\w+\)\.\n$/);
+    expect(ran.stdout).toMatch(
+      /^politburo: no heartbeat was sent: its claim, or when it was sent, could not be kept \(\w+\)\.\n$/,
+    );
   });
 
   it("says so in one line when the heartbeat's process cannot be started", async () => {
