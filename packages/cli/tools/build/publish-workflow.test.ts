@@ -449,9 +449,10 @@ describe("running the published version", () => {
     }
 
     /**
-     * How the npm on the PATH says the package or tarball `spec` (a pattern) is missing: npm 10 and npm 11 word it
-     * differently, and the release runs another npm than the check workflow (issue #212), so the tests that run
-     * the real npm take either, in the words the step reads, and the fake npx's below pin each.
+     * How the npm on the PATH says the package or tarball `spec` (a pattern) is missing: npm 10, and npm 11
+     * before 11.5.0, word it one way, and npm from 11.5.0 another, and the release runs a later npm than the
+     * check workflow (issue #212), so the tests that run the real npm take either, in the words the step reads,
+     * and the fake npx's below pin each.
      */
     const missing = (spec: string): RegExp =>
       new RegExp(
@@ -805,10 +806,10 @@ describe("running the published version", () => {
       expect(ended.seconds).toBeLessThan(10);
     }, 60_000);
 
-    /** npm 10's and npm 11's lines for a missing package or tarball, as each prints them for `spec`. */
+    /** npm 10's and npm 11.21.3's lines for a missing package or tarball, as each prints them for `spec`. */
     const npmWords = {
       "npm 10": (spec: string) => `npm error code E404\nnpm error 404  '${spec}' is not in this registry.\n`,
-      "npm 11": (spec: string) =>
+      "npm 11.5.0 and later": (spec: string) =>
         `npm error code E404\nnpm error 404  The requested resource '${spec}' could not be found or you do not have permission to access it.\n`,
     } as const;
 
