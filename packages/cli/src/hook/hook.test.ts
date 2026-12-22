@@ -1210,7 +1210,8 @@ describe("binding a session to its position", () => {
     // A claim on the told list held, so binding waits, and a join keeps a claim of its own meanwhile.
     writeFileSync(`${join(home, "sessions", "acme", `${position}.binding-told.json`)}.claim`, `${now}\n`);
     const kept = readFileSync(claimIn(home, position), "utf8");
-    const newer = kept.replace(/"claim": "[^"]*"/, '"claim": "a-newer-claim"');
+    // A claim the schema reads, so the comparison of claim texts decides, not a failed read.
+    const newer = kept.replace(/"claim": "[^"]*"/, `"claim": "${"b".repeat(32)}"`);
     atSleep = () => writeFileSync(claimIn(home, position), newer);
 
     await toolUseAs(home, bashCall("session-a", stdout));
