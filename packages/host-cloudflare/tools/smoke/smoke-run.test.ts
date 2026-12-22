@@ -261,7 +261,7 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
     );
   }, 30_000);
 
-  it("fails at step 6 when the receive is answered before its wait, whatever round trip the clock sets", async () => {
+  it("fails at step 6 when the receive is answered before its wait", async () => {
     const { outcome, out } = await smoke("smoke-unheld", {
       pauseMs: QUICK_PAUSE_MS,
       change: { kind: "unheld", index: 5 },

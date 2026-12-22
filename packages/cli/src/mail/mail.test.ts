@@ -342,6 +342,41 @@ describe("send", () => {
     expect((await world.log()).filter((event) => event.type === "MessageStored")).toHaveLength(2);
   });
 
+  it("sends an inform to the owners when no kind is given, since no grant lets a session direct a person", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+
+    const ran = await worker.as(["send", "--to-owners", "--body", "Blocked."]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(bodyOf(callsTo("send")[0])).toMatchObject({ to: { kind: "person_role", role: "owner" }, kind: "inform" });
+  });
+
+  it("still sends a directive to a position when no kind is given", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+
+    const ran = await lead.as(["send", "--to", worker.position, "--body", "Do this."]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(bodyOf(callsTo("send")[0]).kind).toBe("direct");
+  });
+
+  it("is refused for a directive to the owners, and says to send it as an inform", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+
+    const ran = await worker.as(["send", "--to-owners", "--kind", "direct", "--body", "Do this."]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(ran.stderr).toBe(
+      'politburo: refused: send_not_authorised {"grantKind":"direct"}\n' +
+        "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol printed. " +
+        "A message to the owners, or to a position `positions` marks `may message`, is an inform: send it with `--kind inform`.\n",
+    );
+  });
+
   it("is refused, with the code and a sentence, when the topology does not let the session send it", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");

@@ -38,7 +38,8 @@ export async function send(io: Io, args: readonly string[]): Promise<ExitCode> {
 
   const to = addressee(values);
   if (!to.ok) return failUsage(io, { json, message: to.error.message });
-  const kind = values.kind ?? "direct";
+  // No grant lets anyone direct a person, so a message to the owners is an inform unless the caller says otherwise.
+  const kind = values.kind ?? (values["to-owners"] === true ? "inform" : "direct");
   if (kind !== "direct" && kind !== "inform") return failUsage(io, { json, message: "--kind is direct or inform." });
   // Checked before standard input is read, so a usage error never waits on it.
   const given = [values.body, values["body-file"]].filter((source) => source !== undefined).length;
