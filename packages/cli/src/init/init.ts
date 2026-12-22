@@ -66,7 +66,7 @@ export function hookCommands(version: string): { readonly sessionStart: string; 
     sessionStart: [
       KEPT_TEST,
       `command -v npx >/dev/null 2>&1 || { echo "politburo: the session kit cannot run: it needs Node, with npx, on the PATH."; exit 0; }`,
-      `${cli} hook session-start`,
+      `${cli} hook session-start --hook-input`,
       "s=$?",
       passOn,
       'echo "politburo: the session kit could not start the CLI through npx (exit $s)."',
@@ -76,7 +76,7 @@ export function hookCommands(version: string): { readonly sessionStart: string; 
       KEPT_TEST,
       HEARTBEAT_SKIP_TEST,
       "command -v npx >/dev/null 2>&1 || exit 0",
-      `${cli} hook tool-use`,
+      `${cli} hook tool-use --hook-input`,
       "s=$?",
       passOn,
       "exit 0",

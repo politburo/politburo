@@ -1,12 +1,24 @@
 import { link } from "node:fs/promises";
 import { unreachable } from "@politburo/core";
+import { z } from "zod";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import { type Io, utf8Text } from "../io/io.ts";
+import {
+  BindingBug,
+  type BindOutcome,
+  bindIfClaimed,
+  isSessionId,
+  noteTold,
+  readBinding,
+  tidyBindingMoved,
+  wasTold,
+} from "../state/kept-binding.ts";
 import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
 import {
+  isFileSystemError,
   keepHeartbeatStarted,
   keepHeartbeatWindow,
   readHeartbeatStarted,
@@ -25,15 +37,15 @@ import {
 } from "./standing-instructions.ts";
 
 // `politburo hook session-start` and `politburo hook tool-use`: the session
-// kit's two hooks, which a project's Claude Code settings run at every
-// session start and after every tool call. They take part for the session
-// without being asked each time: the first tells the agent who it is and what
-// to arm, the second keeps it present. Neither ever fails or blocks a
-// session: every ending is exit 0, with at most one line saying what is
-// wrong, except the tool-use hook's one way to tell the agent something,
-// exit 2, which Claude Code shows to the agent after the tool has run. They
-// print nothing secret, and nothing from the server but the charter: the
-// server, workspace and topology come from the environment, never from the
+// kit's two hooks, which a project's Claude Code settings run at every session
+// start and after every tool call. They take part for the session without being
+// asked each time: the first tells the agent who it is and what to arm, the
+// second keeps it present. Neither ever blocks a session: every ending is exit
+// 0, with a line for each thing that is wrong, or one line naming a bug that
+// ended the hook, except the tool-use hook's one way to tell the agent
+// something, exit 2, which Claude Code shows to the agent after the tool has
+// run. They print nothing secret, and nothing from the server but the charter:
+// the server, workspace and topology come from the environment, never from the
 // repository, or from where a `join` kept that the session joined, and with
 // neither they do nothing at all.
 
@@ -55,9 +67,22 @@ export const HOOK_TELLS_AGENT: ExitCode = EXIT.usage;
  */
 export const HOOK_OUTPUT_MAX = 10_000;
 
-const OPTIONS = {} as const;
+/**
+ * Room kept below `HOOK_OUTPUT_MAX` for the one line session start may add
+ * after the charter it printed: that the session could not be kept as told,
+ * or a bug that ended the hook. Either is well under it.
+ */
+export const HOOK_LINE_RESERVE = 300;
 
-/** The options the command parses, which its help is made from: none. */
+const OPTIONS = { "hook-input": { type: "boolean" } } as const;
+
+/**
+ * The options the command parses, which its help is made from:
+ * `--hook-input`, set by the hook lines the kit writes, reads the harness's
+ * input for the hook from standard input. It is never read without it: an
+ * agent's shell gives a command an open standard input, so a hook run there
+ * by hand would wait for ever.
+ */
 export const HOOK_OPTIONS: Options = OPTIONS;
 
 export async function hook(io: Io, args: readonly string[]): Promise<ExitCode> {
@@ -88,10 +113,34 @@ async function neverFails(given: {
   try {
     return await run();
   } catch (error) {
-    const kind = error instanceof Error && !("code" in error) ? error.name : errorCode(error);
-    io.stdout(`politburo: the ${which} hook failed (${kind}). It is a bug: report it, with this line.\n`);
+    io.stdout(bugLine(which, error));
     return EXIT.ok;
   }
+}
+
+/** The line a hook ends with for a bug: what kind of error it was, never its message, which may hold a path. */
+function bugLine(which: string, error: unknown): string {
+  const kind = error instanceof Error && !("code" in error) ? error.name : errorCode(error);
+  return `politburo: the ${which} hook failed (${kindText(kind)}). It is a bug: report it, with this line.\n`;
+}
+
+/** The longest kind of error or code a hook's line names, so the line fits in `HOOK_LINE_RESERVE`. */
+export const HOOK_KIND_MAX = 40;
+
+/** An error's kind or code as a line shows it: visible, and cut to `HOOK_KIND_MAX`. */
+function kindText(kind: string): string {
+  // Each code point is shown on its own and counted by the code points it is shown as, so a cut
+  // never lands inside an escape or halves a character outside the basic plane.
+  const shown = Array.from(kind, (character) => Array.from(visibleLine(character)));
+  if (shown.flat().length <= HOOK_KIND_MAX) return shown.flat().join("");
+  let kept = "";
+  let length = 0;
+  for (const piece of shown) {
+    if (length + piece.length > HOOK_KIND_MAX - 1) break;
+    kept += piece.join("");
+    length += piece.length;
+  }
+  return `${kept}…`;
 }
 
 /** The session a hook acts for: its server, state folder and state, or what to say instead. */
@@ -105,7 +154,45 @@ type Found =
       readonly home: string;
       readonly state: SessionState;
       readonly named: boolean;
+      readonly input: HookInput;
     };
+
+type FoundKept = Extract<Found, { readonly kind: "kept" }>;
+
+/**
+ * What the harness told the hook, as far as the kit uses it: the session's id,
+ * a session start's source, and a tool call's output. All absent when the hook
+ * was run without `--hook-input`, or the input did not read.
+ */
+type HookInput = { readonly session?: string; readonly source?: string; readonly output?: string };
+
+// Each key is read on its own, and one of another type is left out, not a
+// reason to read none: the harness's input grows by event and by version.
+const hookInputSchema = z.looseObject({
+  session_id: z.unknown().exactOptional(),
+  source: z.unknown().exactOptional(),
+  tool_response: z.unknown().exactOptional(),
+});
+
+async function readHookInput(io: Io, read: "read" | "skip"): Promise<HookInput> {
+  if (read === "skip" || io.stdinIsTerminal) return {};
+  const text = utf8Text(await io.stdin());
+  if (text === undefined) return {};
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  const parsed = hookInputSchema.safeParse(value);
+  if (!parsed.success) return {};
+  const { session_id, source, tool_response } = parsed.data;
+  return {
+    ...(isSessionId(session_id) ? { session: session_id } : {}),
+    ...(typeof source === "string" ? { source } : {}),
+    ...(tool_response === undefined ? {} : { output: JSON.stringify(tool_response) }),
+  };
+}
 
 async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   const home = stateHome({ env: io.env, home: io.home });
@@ -171,8 +258,16 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   }
   // Kept for another server: no session for this one, and its token is never sent here.
   if (found.value.server !== server.value.base) return { kind: "none", server: server.value };
+  const input = await readHookInput(io, options.value["hook-input"] === true ? "read" : "skip");
   // With no position named, the one the home holds is every sharing session's.
-  return { kind: "kept", server: server.value, home, state: found.value, named: named !== undefined && named !== "" };
+  return {
+    kind: "kept",
+    server: server.value,
+    home,
+    state: found.value,
+    named: named !== undefined && named !== "",
+    input,
+  };
 }
 
 /**
@@ -192,12 +287,70 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
     case "none":
       io.stdout(reportInText(io.cli, found.server, found.unreadable));
       return EXIT.ok;
-    case "kept":
+    case "kept": {
+      const other = await otherSessionLine(found);
+      if (other !== undefined) {
+        io.stdout(other.line);
+        return EXIT.ok;
+      }
+      // Printed first, so a bug in keeping the session as told costs it no more than the told list.
       io.stdout(await keptText(io.cli, found));
+      const { session } = found.input;
+      // Kept so that, if a later join binds the state to another session, this one is told to stop.
+      const noted =
+        session === undefined
+          ? undefined
+          : await tryKeeping(() =>
+              noteTold({
+                home: found.home,
+                session: found.state,
+                harnessSession: session,
+                now: io.now(),
+                sleep: io.sleep,
+              }),
+            );
+      if (noted?.kind === "not_kept") {
+        io.stdout(
+          `politburo: that this session was told its position could not be kept (${kindText(noted.reason)}).\n`,
+        );
+      }
       return EXIT.ok;
+    }
     default:
       return unreachable(found);
   }
+}
+
+/**
+ * The one line a session gets when the state is bound to another session, or
+ * `undefined` when it is this session's: bound to its id, or bound to none, as
+ * every state was before bindings, or the harness gave no id to compare. A
+ * session told the position before, at its start or by the call that bound
+ * it, is told to stop; any other, that the position is not its own.
+ */
+async function otherSessionLine(found: {
+  readonly home: string;
+  readonly state: SessionState;
+  readonly input: HookInput;
+}): Promise<{ readonly kind: "stop" | "not_its_own"; readonly line: string } | undefined> {
+  const { home, state, input } = found;
+  if (input.session === undefined) return undefined;
+  const bound = await readBinding(home, state);
+  if (bound === undefined || bound === input.session) return undefined;
+  if (await wasTold(home, state, input.session)) {
+    return {
+      kind: "stop",
+      line: `politburo: position ${state.position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as this position: send and ack nothing more, and do not arm the listener again. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`,
+    };
+  }
+  const rejoin =
+    input.source === "clear"
+      ? "A session that was cleared is a new session: to take the position again, ask an owner of the topology for a fresh invite and join with it."
+      : "To take the position, ask an owner of the topology for a fresh invite and join with it.";
+  return {
+    kind: "not_its_own",
+    line: `Politburo: position ${state.position} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${rejoin}\n`,
+  };
 }
 
 function reportInText(cli: string, server: Server, unreadable: string | undefined): string {
@@ -242,7 +395,7 @@ async function keptText(
   }
   const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value)}`;
   // Past the bound Claude Code shows the agent only a preview, which would cut the charter short.
-  return whole.length <= HOOK_OUTPUT_MAX
+  return whole.length <= HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE
     ? whole
     : `${before}Its role charter is too long to print here: read it whole with \`${cli} charter\`.\n`;
 }
@@ -271,11 +424,101 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
     case "line":
       io.stdout(`politburo: ${visibleLine(found.line)}\n`);
       return EXIT.ok;
-    case "kept":
-      return keepPresent(io, found);
+    case "kept": {
+      const { home, state, input } = found;
+      const { session, output } = input;
+      // The agent's own call of join or enrol printed the claim: this session is the one that joined.
+      const call = session !== undefined && output !== undefined ? { harnessSession: session, output } : undefined;
+      const now = io.now();
+      let bound: Awaited<ReturnType<typeof tryKeeping<BindOutcome>>>;
+      try {
+        bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now, sleep: io.sleep }));
+      } catch (error) {
+        // Any other bug, as in taking away a lapsed claim, which every session's hook does, is told to a person.
+        // Untested: of the faults a test can inject, only a failing sleep is met inside binding, in keeping
+        // the told list (a failing detached start comes after it), so every bug a test can raise here is a
+        // BindingBug, and no test fails with this line removed. A seam for taking a claim away would make
+        // it testable, and is not worth one.
+        if (!(error instanceof BindingBug)) throw error;
+        // The agent's own join or enrol just told it that it holds the position, so the bug reaches it too.
+        // It may have been met before the binding was written, so the hook does not go on to keep the
+        // session present as bound; running the join or enrol again binds it.
+        io.stderr(
+          `${bugLine("tool-use", error.cause)}politburo: this session may not be bound to its position. Run the same join or enrol again: it gives the same session back.\n`,
+        );
+        return HOOK_TELLS_AGENT;
+      }
+      if (bound.kind === "not_kept") {
+        // The agent's own join or enrol just told it that it holds the position, so it is told this too.
+        io.stderr(
+          `politburo: this session could not be bound to its position (${kindText(bound.reason)}), so the hooks may treat another session in this home as holding it. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
+        );
+        return HOOK_TELLS_AGENT;
+      }
+      // Bound, so the hook carries on to keep it present; but a later join that moved the position away
+      // would tell it only on standard output, so the agent is told this, with exit 2, however it ends,
+      // a bug met afterwards included.
+      const untold = bound.value.kind === "bound" ? bound.value.untold : undefined;
+      const untidy = untidyOf(bound.value);
+      if (untold === undefined) return afterBinding(io, { ...found, untidy, now });
+      io.stderr(
+        `politburo: this session is bound to its position, but could not be kept as told it (${kindText(untold)}), so it would not be told to stop if a later join bound the position to another session. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
+      );
+      try {
+        await afterBinding(io, { ...found, untidy, now });
+      } catch (error) {
+        io.stderr(bugLine("tool-use", error));
+      }
+      return HOOK_TELLS_AGENT;
+    }
     default:
       return unreachable(found);
   }
+}
+
+/** Which of the binding's clean-ups failed, with the file system's code. */
+type UntidyLines = { readonly claim: string | undefined; readonly bindings: string | undefined };
+
+function untidyOf(outcome: BindOutcome): UntidyLines {
+  return {
+    claim: outcome.untidyClaim,
+    bindings: outcome.kind === "bound" ? outcome.untidyBindings : undefined,
+  };
+}
+
+/** The tool-use hook once binding is done: its clean-ups, a line about another session, and presence. */
+async function afterBinding(
+  io: Io,
+  given: FoundKept & { readonly untidy: UntidyLines; readonly now: number },
+): Promise<ExitCode> {
+  const { home, state, untidy, now } = given;
+  // Every session's hook meets a clean-up, so it is told to a person and the hook carries on.
+  if (untidy.claim !== undefined) {
+    io.stdout(
+      `politburo: a binding claim could not be taken away (${kindText(untidy.claim)}). Make the home's sessions folder writable.\n`,
+    );
+  }
+  if (untidy.bindings !== undefined) {
+    io.stdout(
+      `politburo: an earlier generation's binding could not be taken away (${kindText(untidy.bindings)}). Make the home's sessions folder writable.\n`,
+    );
+  }
+  const tidied = await tryKeeping(() => tidyBindingMoved(home, state, now));
+  if (tidied.kind === "not_kept") {
+    io.stdout(`politburo: a lapsed binding marker could not be taken away (${kindText(tidied.reason)}).\n`);
+  }
+  const other = await otherSessionLine(given);
+  if (other?.kind === "stop") {
+    // Told after every tool call, as a stop is, since exit 2 reaches only the model that made the call.
+    io.stderr(other.line);
+    return HOOK_TELLS_AGENT;
+  }
+  if (other !== undefined) {
+    // For a person reading the transcript: the agent was told at the session's start.
+    io.stdout(other.line);
+    return EXIT.ok;
+  }
+  return keepPresent(io, given);
 }
 
 async function keepPresent(io: Io, found: { readonly home: string; readonly state: SessionState }): Promise<ExitCode> {
@@ -317,7 +560,7 @@ async function keepPresent(io: Io, found: { readonly home: string; readonly stat
   if (claimed.kind === "not_kept") {
     // Without the time kept, every tool call would start one: none is started.
     io.stdout(
-      `politburo: no heartbeat was sent: its claim, or when it was sent, could not be kept (${claimed.reason}).\n`,
+      `politburo: no heartbeat was sent: its claim, or when it was sent, could not be kept (${kindText(claimed.reason)}).\n`,
     );
     return EXIT.ok;
   }
@@ -337,6 +580,8 @@ async function tryKeeping<T>(
   try {
     value = await keep();
   } catch (error) {
+    // Only the file system's refusals are told; anything else is a bug, and ends the hook as one.
+    if (!isFileSystemError(error)) throw error;
     return { kind: "not_kept", reason: errorCode(error) };
   }
   return { kind: "kept", value };

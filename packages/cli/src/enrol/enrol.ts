@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { type ReportedInAnswer, reportedInAnswer, Secret, type TopologyName } from "@politburo/core";
 import type { z } from "zod";
@@ -8,6 +9,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { noticeLine } from "../notice/notice.ts";
+import { keepBindingClaim } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { forgetReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
@@ -65,7 +67,13 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
 
   const redeemed = await redeem(io, { server: server.value, code, json });
   if (redeemed.kind === "ended") return redeemed.exit;
-  const { answer, state, file } = redeemed;
+  const { answer, state, file, claim } = redeemed;
+  // In the command's output, so the tool-use hook after the agent's own call finds it: with --json, as
+  // JSON on standard error beside any warning, since standard output holds the answer alone.
+  if (claim !== undefined) {
+    if (json) io.stderr(`${JSON.stringify({ bindingClaim: claim })}\n`);
+    else io.stdout(`${claimLine(claim)}\n`);
+  }
   io.stdout(json ? `${visibleJson(withoutTokens(answer))}\n` : describe(answer, state, file));
   return EXIT.ok;
 }
@@ -80,8 +88,15 @@ export type Redeemed =
       readonly file: string;
       /** Whether this home had reported in with this credential before, so the answer is that report-in's session again. */
       readonly earlier: boolean;
+      /** The claim that lets the tool-use hook bind the state to the session that ran the command, when it was kept. */
+      readonly claim?: string;
     }
   | { readonly kind: "ended"; readonly exit: ExitCode };
+
+/** The line that prints a binding claim in a command's plain output. */
+export function claimLine(claim: string): string {
+  return `Politburo: binding claim ${claim}, which binds this position to the session that ran this command.`;
+}
 
 function ended(exit: ExitCode): Redeemed {
   return { kind: "ended", exit };
@@ -236,7 +251,35 @@ export async function redeem(
         : `politburo: an earlier session's stop could not be removed from ${stop} (${errorCode(error)}). Remove it, or every tool call starts the CLI.\n`,
     );
   }
-  return { kind: "enrolled", answer, state: keeping, home, file, earlier: command.earlier };
+  // The claim the next tool-use hook binds the state with, when the session
+  // that runs this command is an agent's and the kit's hooks run: they find
+  // its text in this command's output. Without it the state is unbound, every
+  // sharing session's, as states were before bindings (22 Dec 2026, #163).
+  let claim: string | undefined;
+  try {
+    claim = await keepBindingClaim({
+      home,
+      session: keeping,
+      claim: randomBytes(16).toString("hex"),
+      now: io.now(),
+    });
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+    io.stderr(
+      json
+        ? `${JSON.stringify({ warning: { code: "binding_claim_not_kept", reason: errorCode(error) } })}\n`
+        : `politburo: the claim that binds this position to this session could not be kept (${errorCode(error)}), so this session is not bound to it: a binding kept before is left as it was, so the position may still be another session's, and with none every session that shares this home can act as it.\n`,
+    );
+  }
+  return {
+    kind: "enrolled",
+    answer,
+    state: keeping,
+    home,
+    file,
+    earlier: command.earlier,
+    ...(claim === undefined ? {} : { claim }),
+  };
 }
 
 /** The whole answer, for a script, with neither token in it. */

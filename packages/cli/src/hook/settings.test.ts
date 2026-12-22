@@ -65,9 +65,10 @@ function shell(command: string, env: Readonly<Record<string, string>>): Promise<
       const exit = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
       resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
     });
-    // Claude Code gives a hook its input as JSON on standard input; the hooks
-    // never read it, and a guard ends the shell before it could, so the write
-    // may meet a closed pipe (EPIPE), which is no failure of the hook.
+    // Claude Code gives a hook its input as JSON on standard input. The CLI
+    // reads it (--hook-input) only once it has found a session, so either the
+    // guard or the CLI may end before anything reads it, and the write may meet
+    // a closed pipe (EPIPE), which is no failure of the hook.
     child.stdin?.on("error", () => {});
     child.stdin?.end('{"hook_event_name":"PostToolUse"}');
   });
@@ -101,6 +102,13 @@ describe("the repository's Claude Code settings", () => {
     expect(parsed.hooks.PostToolUse[0].hooks[0].command).toContain(
       'node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook tool-use',
     );
+  });
+
+  it("pass --hook-input from both lines, so each hook reads the session id Claude Code gives", () => {
+    const parsed = settings();
+    // Without it a hook reads no input, so it has no session to bind or compare.
+    expect(parsed.hooks.SessionStart[0].hooks[0].command).toMatch(/ hook session-start --hook-input$/);
+    expect(parsed.hooks.PostToolUse[0].hooks[0].command).toMatch(/ hook tool-use --hook-input$/);
   });
 
   it("allow exactly the two tools a session uses to read and set its own title, and nothing more", () => {
@@ -170,10 +178,24 @@ describe("the repository's Claude Code settings", () => {
     const noWindow = await shell(command, env);
     writeFileSync(join(workspace, "p-lead.heartbeat.window"), `${seconds - 1} ${seconds + 60}\n`);
     const inside = await shell(command, env);
+    // A claim kept by join or enrol waits for the tool call whose output holds it, so the line must start the CLI.
+    writeFileSync(join(workspace, "p-lead.binding-claim.json"), "{}\n");
+    const claimed = await shell(command, env);
+    rmSync(join(workspace, "p-lead.binding-claim.json"));
+    // A marker of a binding over a told session: that session's calls must reach the CLI that tells it to stop.
+    writeFileSync(join(workspace, "p-lead.binding-moved.json"), "{}\n");
+    const moved = await shell(command, env);
+    rmSync(join(workspace, "p-lead.binding-moved.json"));
     writeFileSync(join(workspace, "p-lead.stop.json"), "{}\n");
     const stopped = await shell(command, env);
 
-    expect([noWindow, inside, stopped]).toEqual([started, { exit: EXIT.ok, stdout: "", stderr: "" }, started]);
+    expect([noWindow, inside, claimed, moved, stopped]).toEqual([
+      started,
+      { exit: EXIT.ok, stdout: "", stderr: "" },
+      started,
+      started,
+      started,
+    ]);
   });
 
   it("start the CLI from the checkout with a server configured: session-start says how to report in", async () => {

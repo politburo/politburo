@@ -192,7 +192,7 @@ describe("enrol", () => {
       mailboxToken: { text: expect.any(String), validUntil: 10_000 + 3_600_000 },
       cursor: expect.any(Number),
     });
-    const lines = ran.stdout.split("\n");
+    const lines = withoutClaim(ran.stdout).split("\n");
     expect(lines[0]).toBe(
       `Enrolled as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1.`,
     );
@@ -386,6 +386,10 @@ describe("enrol", () => {
       mail: { notices: [], next: stateOf("acme", lead).cursor, more: false },
     });
     expect(ran.stdout.trimEnd().split("\n")).toHaveLength(1);
+    // The binding claim goes to standard error as JSON, one line, the kept claim's text, for the tool-use hook to find.
+    const kept = JSON.parse(readFileSync(join(home, "sessions", "acme", `${lead}.binding-claim.json`), "utf8")).claim;
+    expect(ran.stderr).toBe(`${JSON.stringify({ bindingClaim: kept })}\n`);
+    expect(kept).toMatch(/^[0-9a-f]{32}$/);
   });
 
   it("escapes every control in the server's text, plain and with --json, the JSON parsing back to the server's text", async () => {
@@ -467,7 +471,14 @@ describe("enrol", () => {
     expect(readFileSync(otherFile, "utf8")).toBe(otherBefore);
     // Written beside and renamed: nothing is left behind.
     expect(readdirSync(join(home, "sessions", "acme")).sort()).toEqual(
-      [`${lead}.json`, `${lead}.charter.json`, `${worker}.json`, `${worker}.charter.json`].sort(),
+      [
+        `${lead}.json`,
+        `${lead}.charter.json`,
+        `${lead}.binding-claim.json`,
+        `${worker}.json`,
+        `${worker}.charter.json`,
+        `${worker}.binding-claim.json`,
+      ].sort(),
     );
   });
 
@@ -770,3 +781,12 @@ afterAll(() => {
     }
   }
 });
+
+/** Enrol's and join's output without the binding claim's line, which they print first, once it is checked to be there. */
+function withoutClaim(stdout: string): string {
+  const [first, ...rest] = stdout.split("\n");
+  expect(first).toMatch(
+    /^Politburo: binding claim [0-9a-f]{32}, which binds this position to the session that ran this command\.$/,
+  );
+  return rest.join("\n");
+}

@@ -11,6 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
@@ -20,10 +21,17 @@ import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { run } from "../run/run.ts";
-import { withHeartbeatClaim } from "../state/kept-heartbeat.ts";
+import {
+  BINDING_CLAIM_LIFETIME_MS,
+  BINDING_MOVED_LIFETIME_MS,
+  BINDING_TOLD_MAX,
+  KEPT_AHEAD_TOLERANCE_MS,
+  NOTE_TOLD_CLAIM_STALE_MS,
+} from "../state/kept-binding.ts";
+import { isFileSystemError, withHeartbeatClaim } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
-import { HEARTBEAT_INTERVAL, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
+import { HEARTBEAT_INTERVAL, HOOK_KIND_MAX, HOOK_LINE_RESERVE, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
 import {
   listenerCommand,
   reportInMailLine,
@@ -60,11 +68,23 @@ let root: string;
 let now: number;
 let started: (readonly string[])[];
 let startsFail: boolean;
+/** A wait that throws an error with no code, as a bug would. */
+let sleepFails: boolean;
+// The error a failing sleep rejects with.
+let sleepError: () => Error;
+// Whether starting a detached process meets a bug.
+let startsThrow: boolean;
+// Run at the next wait, once: how a test acts while a hook waits.
+let atSleep: (() => void) | undefined;
 
 beforeEach(async () => {
   now = START;
   started = [];
   startsFail = false;
+  sleepFails = false;
+  sleepError = () => new TypeError("a bug");
+  startsThrow = false;
+  atSleep = undefined;
   server = await loopbackServer({ now: () => now });
   server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
   root = mkdtempSync(join(tmpdir(), "politburo-hook-"));
@@ -93,6 +113,7 @@ async function cli(
   home: string,
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>> = {},
+  ...input: readonly [unknown?]
 ): Promise<Ran> {
   let stdout = "";
   let stderr = "";
@@ -108,7 +129,11 @@ async function cli(
       ...env,
     },
     stdinIsTerminal: false,
-    stdin: () => Promise.reject(new Error("A hook never reads standard input")),
+    // Only a hook given --hook-input reads it, and only the input a test gives.
+    stdin: () =>
+      input.length === 0
+        ? Promise.reject(new Error("A hook never reads standard input without --hook-input"))
+        : Promise.resolve(new TextEncoder().encode(JSON.stringify(input[0]))),
     stdout: (text) => {
       stdout += text;
       written.push(text);
@@ -124,11 +149,17 @@ async function cli(
     },
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
-    sleep: () => Promise.resolve(),
+    sleep: () => {
+      const act = atSleep;
+      atSleep = undefined;
+      act?.();
+      return sleepFails ? Promise.reject(sleepError()) : Promise.resolve();
+    },
     now: () => now,
     interrupt: new AbortController().signal,
     cli: CLI,
     startDetached: (startArgv) => {
+      if (startsThrow) throw new TypeError("a bug");
       if (startsFail) return "not_started";
       started.push(startArgv);
       return "started";
@@ -143,6 +174,23 @@ const sessionStart = (home: string, env?: Readonly<Record<string, string | undef
   cli(home, ["hook", "session-start"], env);
 const toolUse = (home: string, env?: Readonly<Record<string, string | undefined>>): Promise<Ran> =>
   cli(home, ["hook", "tool-use"], env);
+
+/** The hooks as the kit's lines run them, with the harness's input for the hook on standard input. */
+const sessionStartAs = (home: string, input: unknown): Promise<Ran> =>
+  cli(home, ["hook", "session-start", "--hook-input"], {}, input);
+const toolUseAs = (home: string, input: unknown): Promise<Ran> =>
+  cli(home, ["hook", "tool-use", "--hook-input"], {}, input);
+
+/** Claude Code's input to a tool-use hook after a Bash call that printed `stdout`. */
+const bashCall = (session: string, stdout: string): Readonly<Record<string, unknown>> => ({
+  session_id: session,
+  transcript_path: "/transcripts/t.jsonl",
+  cwd: "/checkout",
+  hook_event_name: "PostToolUse",
+  tool_name: "Bash",
+  tool_input: { command: "politburo enrol" },
+  tool_response: { stdout, stderr: "", interrupted: false },
+});
 
 function resultOf(answer: { readonly status: number; readonly body: unknown }): unknown {
   const body = answer.body;
@@ -182,7 +230,10 @@ async function workspace() {
     secrets.add(issued.code);
     return issued.code;
   };
-  const enrol = async (key: string, home: string): Promise<{ readonly position: string; readonly charter: string }> => {
+  const enrol = async (
+    key: string,
+    home: string,
+  ): Promise<{ readonly position: string; readonly charter: string; readonly stdout: string }> => {
     const enrolled = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: await issue(key) });
     expect([enrolled.exit, enrolled.stderr]).toEqual([EXIT.ok, ""]);
     const position = positionOf(key);
@@ -192,7 +243,7 @@ async function workspace() {
       .parse(JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.charter.json`), "utf8")))
       .charters[0].text;
     printedCharters.add(charter);
-    return { position, charter };
+    return { position, charter, stdout: enrolled.stdout };
   };
   return { positionOf, issue, enrol };
 }
@@ -463,14 +514,16 @@ describe("hook session-start", () => {
     // The output's length with a charter of one character, a newline: the rest is fixed.
     const fixed = enrolledText("\n", position).length - 1;
 
-    const atBound = keepCharterOf(HOOK_OUTPUT_MAX - fixed);
+    // Room is kept for the one line session start may add after the charter.
+    const bound = HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE;
+    const atBound = keepCharterOf(bound - fixed);
     const whole = await sessionStart(home);
-    keepCharterOf(HOOK_OUTPUT_MAX - fixed + 1);
+    keepCharterOf(bound - fixed + 1);
     const pastBound = await sessionStart(home);
 
-    expect(HOOK_OUTPUT_MAX).toBe(10_000);
+    expect([HOOK_OUTPUT_MAX, HOOK_LINE_RESERVE]).toEqual([10_000, 300]);
     expect(whole.stdout).toBe(enrolledText(atBound, position));
-    expect(whole.stdout).toHaveLength(HOOK_OUTPUT_MAX);
+    expect(whole.stdout).toHaveLength(bound);
     expect(pastBound.stdout).toBe(
       `${beforeCharter(position)}Its role charter is too long to print here: read it whole with \`${CLI} charter\`.\n`,
     );
@@ -961,4 +1014,699 @@ afterAll(() => {
       expect(everything).not.toContain(mac.slice(start, start + 16));
     }
   }
+});
+
+describe("binding a session to its position", () => {
+  const otherLine = (position: string, cleared: boolean): string =>
+    `Politburo: position ${position} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${
+      cleared
+        ? "A session that was cleared is a new session: to take the position again, ask an owner of the topology for a fresh invite and join with it."
+        : "To take the position, ask an owner of the topology for a fresh invite and join with it."
+    }\n`;
+  // The binding of the generation the home keeps now.
+  const bindingIn = (home: string, position: string): string =>
+    join(home, "sessions", "acme", `${position}.binding-${generationIn(home, position)}.json`);
+  // Every generation's binding the home holds, so a test that expects none sees one under any generation.
+  const bindingsIn = (home: string, position: string): readonly string[] =>
+    readdirSync(join(home, "sessions", "acme")).filter((name) =>
+      new RegExp(`^${position}\\.binding-[0-9]+\\.json$`).test(name),
+    );
+  const claimIn = (home: string, position: string): string =>
+    join(home, "sessions", "acme", `${position}.binding-claim.json`);
+  const movedIn = (home: string, position: string): string =>
+    join(home, "sessions", "acme", `${position}.binding-moved.json`);
+  const stopLine = (position: string): string =>
+    `politburo: position ${position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as this position: send and ack nothing more, and do not arm the listener again. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`;
+
+  it("leaves a state with no binding, as 0.1.0 and 0.2.0 kept, working as before for every session", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, charter } = await enrol("payments/lead", home);
+    // A home an earlier version wrote holds the state and no binding or claim.
+    rmSync(claimIn(home, position));
+
+    const tool = await toolUseAs(home, bashCall("session-a", "anything"));
+    const start = await sessionStartAs(home, {
+      session_id: "session-b",
+      hook_event_name: "SessionStart",
+      source: "resume",
+    });
+
+    expect(tool).toEqual({
+      exit: EXIT.ok,
+      stdout: "",
+      stderr: "",
+      calls: 0,
+      started: [["heartbeat", "--position", position]],
+    });
+    expect([start.exit, start.stdout, start.stderr]).toEqual([EXIT.ok, enrolledText(charter, position), ""]);
+    expect(bindingsIn(home, position)).toEqual([]);
+  });
+
+  it("binds the state to the session whose own call of enrol printed the claim, once, and starts its heartbeat", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    const claim = /^Politburo: binding claim ([0-9a-f]{32}),/.exec(stdout)?.[1] ?? "";
+    expect(JSON.parse(readFileSync(claimIn(home, position), "utf8")).claim).toBe(claim);
+
+    // Another session's tool call, whose output does not hold the claim, binds nothing.
+    const other = await toolUseAs(home, bashCall("session-b", "ls"));
+    const own = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect(other.started).toEqual([["heartbeat", "--position", position]]);
+    expect(existsSync(claimIn(home, position))).toBe(false);
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8"))).toMatchObject({
+      position,
+      session: "session-a",
+    });
+    expect([own.exit, own.stdout, own.stderr]).toEqual([EXIT.ok, "", ""]);
+    // The heartbeat window session-b's call opened holds this one's off; the next due is session-a's.
+    now += HEARTBEAT_INTERVAL;
+    expect((await toolUseAs(home, bashCall("session-a", "ls"))).started).toEqual([
+      ["heartbeat", "--position", position],
+    ]);
+  });
+
+  it("gives a session with another id one line from each hook and nothing else: no heartbeat, no stop told", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout, charter } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", stdout));
+    // A later session of the position elsewhere, so this home's state holds a stop once a heartbeat learns it.
+    now += HEARTBEAT_INTERVAL;
+    await enrol("payments/lead", join(root, "later"));
+    expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.stop);
+
+    const tool = await toolUseAs(home, bashCall("session-b", "ls"));
+    const start = await sessionStartAs(home, { session_id: "session-b", source: "startup" });
+    const own = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
+
+    expect(tool).toEqual({ exit: EXIT.ok, stdout: otherLine(position, false), stderr: "", calls: 0, started: [] });
+    expect([start.exit, start.stdout, start.stderr, start.calls]).toEqual([EXIT.ok, otherLine(position, false), "", 0]);
+    // The bound session is still told it was replaced.
+    expect(own.stdout).not.toBe(enrolledText(charter, position));
+    expect((await toolUseAs(home, bashCall("session-a", "ls"))).exit).toBe(HOOK_TELLS_AGENT);
+  });
+
+  it("tells a cleared session that it is a new one, which takes the position again by a fresh invite", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", stdout));
+
+    const cleared = await sessionStartAs(home, {
+      session_id: "session-c",
+      hook_event_name: "SessionStart",
+      source: "clear",
+    });
+
+    expect([cleared.exit, cleared.stdout, cleared.stderr]).toEqual([EXIT.ok, otherLine(position, true), ""]);
+  });
+
+  it("acts for a subagent as for its parent, whose session id it is given", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", stdout));
+    now += HEARTBEAT_INTERVAL;
+
+    const subagent = await toolUseAs(home, { ...bashCall("session-a", "ls"), agent_id: "agent-1" });
+
+    expect(subagent).toEqual({
+      exit: EXIT.ok,
+      stdout: "",
+      stderr: "",
+      calls: 0,
+      started: [["heartbeat", "--position", position]],
+    });
+  });
+
+  it("reads a binding that does not read, or one kept for another server's state or generation of the position, as none", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", stdout));
+    const bound = readFileSync(bindingIn(home, position), "utf8");
+
+    writeFileSync(bindingIn(home, position), "{not json");
+    now += HEARTBEAT_INTERVAL;
+    const unreadable = await toolUseAs(home, bashCall("session-b", "ls"));
+    const other = { ...JSON.parse(bound), server: "https://other.example" };
+    writeFileSync(bindingIn(home, position), JSON.stringify(other));
+    now += HEARTBEAT_INTERVAL;
+    const otherServer = await toolUseAs(home, bashCall("session-b", "ls"));
+    // No hook writes another generation into this generation's file; the check stands behind the file's name.
+    const later = { ...JSON.parse(bound), generation: JSON.parse(bound).generation + 1 };
+    writeFileSync(bindingIn(home, position), JSON.stringify(later));
+    now += HEARTBEAT_INTERVAL;
+    const otherGeneration = await toolUseAs(home, bashCall("session-b", "ls"));
+
+    expect([unreadable.stdout, unreadable.started]).toEqual(["", [["heartbeat", "--position", position]]]);
+    expect([otherServer.stdout, otherServer.started]).toEqual(["", [["heartbeat", "--position", position]]]);
+    expect([otherGeneration.stdout, otherGeneration.started]).toEqual(["", [["heartbeat", "--position", position]]]);
+  });
+
+  it("takes away a claim past its lifetime without binding, so the shell's skip comes back for a home a person enrolled from a terminal", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    now += BINDING_CLAIM_LIFETIME_MS;
+    await toolUse(home);
+    expect(existsSync(claimIn(home, position))).toBe(true);
+
+    now += 1;
+    await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect(existsSync(claimIn(home, position))).toBe(false);
+    expect(bindingsIn(home, position)).toEqual([]);
+  });
+
+  it("leaves a claim kept for another session of the position, which a join may be writing, until it lapses", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    const claim = readFileSync(claimIn(home, position), "utf8");
+    writeFileSync(claimIn(home, position), claim.replace('"generation": 1', '"generation": 2'));
+
+    await toolUseAs(home, bashCall("session-a", stdout));
+    expect(bindingsIn(home, position)).toEqual([]);
+    expect(existsSync(claimIn(home, position))).toBe(true);
+
+    now += BINDING_CLAIM_LIFETIME_MS + 1;
+    await toolUseAs(home, bashCall("session-a", stdout));
+    expect(existsSync(claimIn(home, position))).toBe(false);
+  });
+
+  it("binds a claim kept up to the tolerance later than the hook's clock, as a join that read its clock after the hook did, and takes away one kept further ahead, without binding", async () => {
+    const { enrol } = await workspace();
+    const near = join(root, "near");
+    const first = await enrol("payments/lead", near);
+    const far = join(root, "far");
+    const second = await enrol("payments/worker", far);
+    const enrolledAt = now;
+
+    now = enrolledAt - KEPT_AHEAD_TOLERANCE_MS;
+    await toolUseAs(near, bashCall("session-a", first.stdout));
+    now = enrolledAt - KEPT_AHEAD_TOLERANCE_MS - 1;
+    await toolUseAs(far, bashCall("session-b", second.stdout));
+
+    expect(JSON.parse(readFileSync(bindingIn(near, first.position), "utf8")).session).toBe("session-a");
+    expect(existsSync(claimIn(far, second.position))).toBe(false);
+    expect(bindingsIn(far, second.position)).toEqual([]);
+  });
+
+  it("leaves a newer claim kept while it bound, which is another join's to bind", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    // A claim on the told list held, so binding waits, and a join keeps a claim of its own meanwhile.
+    writeFileSync(`${join(home, "sessions", "acme", `${position}.binding-told.json`)}.claim`, `${now}\n`);
+    const kept = readFileSync(claimIn(home, position), "utf8");
+    // A claim the schema reads, so the comparison of claim texts decides, not a failed read.
+    const newer = kept.replace(/"claim": "[^"]*"/, `"claim": "${"b".repeat(32)}"`);
+    expect(newer).not.toBe(kept);
+    atSleep = () => writeFileSync(claimIn(home, position), newer);
+
+    await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8")).session).toBe("session-a");
+    expect(readFileSync(claimIn(home, position), "utf8")).toBe(newer);
+  });
+
+  it("binds a session id of 200 characters and not one of 201", async () => {
+    const { enrol } = await workspace();
+    const longest = "s".repeat(200);
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall(longest, stdout));
+    const past = join(root, "past");
+    const second = await enrol("payments/worker", past);
+    await toolUseAs(past, bashCall(`${longest}s`, second.stdout));
+
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8")).session).toBe(longest);
+    expect(bindingsIn(past, second.position)).toEqual([]);
+  });
+
+  it("keeps a later generation's binding when a hook that read an earlier one writes late, and takes the earlier one away", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const first = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") });
+    const position = positionOf("payments/lead");
+    await toolUseAs(home, bashCall("session-a", first.stdout));
+    const earlier = bindingIn(home, position);
+    const bound = readFileSync(earlier, "utf8");
+    const later = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") });
+    await toolUseAs(home, bashCall("session-b", later.stdout));
+    const taken = existsSync(earlier);
+    // A hook that read the first generation, and paused before writing its binding, writes it now.
+    writeFileSync(earlier, bound);
+
+    const start = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
+
+    expect(generationIn(home, position)).toBe(2);
+    expect(taken).toBe(false);
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8")).session).toBe("session-b");
+    expect([start.exit, start.stdout, start.stderr]).toEqual([EXIT.ok, stopLine(position), ""]);
+  });
+
+  it("tells a bound session, with exit 2 after every tool call, that a later join bound its position to another", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    const first = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    const position = positionOf("payments/lead");
+    noteTokens(join(home, "sessions", "acme", `${position}.json`));
+    await toolUseAs(home, bashCall("session-a", first.stdout));
+    // The same code again from the same home gives the same session back, and a claim of its own.
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    await toolUseAs(home, bashCall("session-b", again.stdout));
+
+    const told = await toolUseAs(home, bashCall("session-a", "ls"));
+    const toldAgain = await toolUseAs(home, bashCall("session-a", "ls"));
+    const never = await toolUseAs(home, bashCall("session-c", "ls"));
+
+    const resumed = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
+
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8")).session).toBe("session-b");
+    expect(told).toEqual({ exit: HOOK_TELLS_AGENT, stdout: "", stderr: stopLine(position), calls: 0, started: [] });
+    expect(toldAgain.exit).toBe(HOOK_TELLS_AGENT);
+    expect([never.exit, never.stdout, never.stderr]).toEqual([EXIT.ok, otherLine(position, false), ""]);
+    expect([resumed.exit, resumed.stdout]).toEqual([EXIT.ok, stopLine(position)]);
+  });
+
+  it("tells a session told the position at its start, on a state with no binding, to stop once a later join binds it", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    // Enrolled by a person in a terminal: no hook binds the claim, which lapses.
+    await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    const position = positionOf("payments/lead");
+    noteTokens(join(home, "sessions", "acme", `${position}.json`));
+    now += BINDING_CLAIM_LIFETIME_MS + 1;
+    await toolUseAs(home, bashCall("session-a", "ls"));
+    const start = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    await toolUseAs(home, bashCall("session-b", again.stdout));
+
+    const told = await toolUseAs(home, bashCall("session-a", "ls"));
+    const never = await toolUseAs(home, bashCall("session-c", "ls"));
+
+    expect(start.stdout).toContain("Role charter");
+    expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, stopLine(position)]);
+    expect([never.exit, never.stdout]).toEqual([EXIT.ok, otherLine(position, false)]);
+  });
+
+  it("keeps the marker of a binding over a told session for its lifetime, and takes it away after", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    const first = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    const position = positionOf("payments/lead");
+    noteTokens(join(home, "sessions", "acme", `${position}.json`));
+    await toolUseAs(home, bashCall("session-a", first.stdout));
+    expect(existsSync(movedIn(home, position))).toBe(false);
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    await toolUseAs(home, bashCall("session-b", again.stdout));
+    expect(existsSync(movedIn(home, position))).toBe(true);
+
+    now += BINDING_MOVED_LIFETIME_MS;
+    await toolUseAs(home, bashCall("session-b", "ls"));
+    const atLifetime = existsSync(movedIn(home, position));
+    now += 1;
+    await toolUseAs(home, bashCall("session-b", "ls"));
+    const past = existsSync(movedIn(home, position));
+    const stillTold = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([atLifetime, past]).toEqual([true, false]);
+    expect(stillTold.exit).toBe(HOOK_TELLS_AGENT);
+  });
+
+  it("keeps a binding marker kept up to the tolerance later than the clock, and takes away one kept further ahead, since the clock went back", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    const first = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    const position = positionOf("payments/lead");
+    noteTokens(join(home, "sessions", "acme", `${position}.json`));
+    await toolUseAs(home, bashCall("session-a", first.stdout));
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    await toolUseAs(home, bashCall("session-b", again.stdout));
+    const keptAt = now;
+    now = keptAt - KEPT_AHEAD_TOLERANCE_MS;
+    await toolUseAs(home, bashCall("session-b", "ls"));
+    const atTolerance = existsSync(movedIn(home, position));
+    now = keptAt - KEPT_AHEAD_TOLERANCE_MS - 1;
+    await toolUseAs(home, bashCall("session-b", "ls"));
+
+    expect([atTolerance, existsSync(movedIn(home, position))]).toEqual([true, false]);
+  });
+
+  it("keeps every session told the position when their hooks start at the same moment", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const sessions = ["session-a", "session-b", "session-c"];
+
+    await Promise.all(sessions.map((session) => sessionStartAs(home, { session_id: session, source: "startup" })));
+
+    const told = JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.binding-told.json`), "utf8")).told;
+    expect([...told].sort()).toEqual(sessions);
+  });
+
+  it("keeps a session told the position though another hook's claim on the list is held throughout", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    // Made at this hook's clock: held for every try, and it waits it out.
+    writeFileSync(`${told}.claim`, `${now}\n`);
+
+    await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(existsSync(`${told}.claim`)).toBe(true);
+    expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a"]);
+  });
+
+  it("breaks a claim on the told list that turns stale while the hook waits for it", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    // Short of stale at the first try by less than the waits of the tries after it.
+    writeFileSync(`${told}.claim`, `${now - NOTE_TOLD_CLAIM_STALE_MS + 100}\n`);
+
+    await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(existsSync(`${told}.claim`)).toBe(false);
+    expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a"]);
+  });
+
+  it("tells the agent a bug while binding, on standard error with exit 2", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    // A claim on the told list held, so keeping the session as told waits, and the wait throws.
+    writeFileSync(`${join(home, "sessions", "acme", `${position}.binding-told.json`)}.claim`, `${now}\n`);
+    sleepFails = true;
+
+    const own = await toolUseAs(home, bashCall("session-a", stdout));
+
+    // Its join just told the agent it holds the position, so the bug must reach the agent too.
+    expect(own).toMatchObject({
+      exit: HOOK_TELLS_AGENT,
+      stdout: "",
+      stderr:
+        "politburo: the tool-use hook failed (TypeError). It is a bug: report it, with this line.\n" +
+        "politburo: this session may not be bound to its position. Run the same join or enrol again: it gives the same session back.\n",
+    });
+  });
+
+  it.each([
+    ["a kind at the bound whole", "N".repeat(HOOK_KIND_MAX), "N".repeat(HOOK_KIND_MAX)],
+    ["a kind one past the bound cut", "N".repeat(HOOK_KIND_MAX + 1), `${"N".repeat(HOOK_KIND_MAX - 1)}…`],
+    ["an escape whole across the cut", `${"N".repeat(HOOK_KIND_MAX - 4)}\u009bxy`, `${"N".repeat(HOOK_KIND_MAX - 4)}…`],
+    [
+      "an escape whole before the cut",
+      `${"N".repeat(HOOK_KIND_MAX - 7)}\u009bxy`,
+      `${"N".repeat(HOOK_KIND_MAX - 7)}\\u009b…`,
+    ],
+    [
+      "a character outside the basic plane whole across the cut",
+      `${"N".repeat(HOOK_KIND_MAX - 2)}😀xy`,
+      `${"N".repeat(HOOK_KIND_MAX - 2)}😀…`,
+    ],
+  ])("names %s in a hook's line", async (_, name, shown) => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    writeFileSync(`${join(home, "sessions", "acme", `${position}.binding-told.json`)}.claim`, `${now}\n`);
+    sleepFails = true;
+    sleepError = () => {
+      const error = new TypeError("a bug");
+      error.name = name;
+      return error;
+    };
+
+    const own = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect(own.stderr.split("\n")[0]).toBe(
+      `politburo: the tool-use hook failed (${shown}). It is a bug: report it, with this line.`,
+    );
+  });
+
+  it("prints the charter and standing instructions though keeping the session as told fails with a bug", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    writeFileSync(`${join(home, "sessions", "acme", `${position}.binding-told.json`)}.claim`, `${now}\n`);
+    sleepFails = true;
+
+    const start = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(start.exit).toBe(EXIT.ok);
+    expect(start.stdout).toContain("Role charter");
+    expect(start.stdout).toContain("Standing instructions");
+    const bugLine = "politburo: the session-start hook failed (TypeError). It is a bug: report it, with this line.\n";
+    expect(start.stdout.endsWith(bugLine)).toBe(true);
+    // The room kept after the charter holds the line.
+    expect(bugLine.length).toBeLessThanOrEqual(HOOK_LINE_RESERVE);
+  });
+
+  it("keeps the whole output within what the agent is shown whole, with the charter at its bound and a bug of a long name after it", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    const file = join(home, "sessions", "acme", `${position}.charter.json`);
+    const kept = JSON.parse(readFileSync(file, "utf8"));
+    const charterOf = (length: number): string => {
+      const text = `${"x".repeat(length - 1)}\n`;
+      writeFileSync(file, JSON.stringify({ ...kept, charters: [{ ...kept.charters[0], text }] }));
+      return text;
+    };
+    charterOf(1);
+    const fixed = (await sessionStartAs(home, { session_id: "session-a", source: "startup" })).stdout.length - 1;
+    const charter = charterOf(HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE - fixed);
+    writeFileSync(`${told}.claim`, `${now}\n`);
+    sleepFails = true;
+    sleepError = () => {
+      const error = new TypeError("a bug");
+      error.name = `\u009b${"N".repeat(2000)}`;
+      return error;
+    };
+
+    const start = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(start.stdout).toContain(charter);
+    expect(start.stdout.length).toBeLessThanOrEqual(HOOK_OUTPUT_MAX);
+    const named = /failed \((.*)\)\. It is a bug/.exec(start.stdout)?.[1];
+    expect(named).toBe(`\\u009b${"N".repeat(HOOK_KIND_MAX - 7)}…`);
+  });
+
+  it("tells a bug met after a session was bound but not kept as told on standard error, with exit 2", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    mkdirSync(join(home, "sessions", "acme", `${position}.binding-told.json`, "inside"), { recursive: true });
+    startsThrow = true;
+
+    const own = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect([own.exit, own.stdout]).toEqual([HOOK_TELLS_AGENT, ""]);
+    expect(own.stderr).toContain("could not be kept as told it");
+    expect(
+      own.stderr.endsWith("politburo: the tool-use hook failed (TypeError). It is a bug: report it, with this line.\n"),
+    ).toBe(true);
+  });
+
+  it("takes an error the operating system gave as the file system's, and one of Node's argument errors as a bug", async () => {
+    const refused = await readFile(join(root, "absent")).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    const misused = await readFile(join(root, "absent"), { flag: "not a flag" }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(isFileSystemError(refused)).toBe(true);
+    expect(misused).toMatchObject({ code: "ERR_INVALID_ARG_VALUE" });
+    expect(isFileSystemError(misused)).toBe(false);
+  });
+
+  it("breaks a claim on the told list left behind a stale time ago, and keeps the session under its own", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    writeFileSync(`${told}.claim`, `${now - NOTE_TOLD_CLAIM_STALE_MS}\n`);
+
+    await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(existsSync(`${told}.claim`)).toBe(false);
+    expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a"]);
+  });
+
+  it(`tells the last ${BINDING_TOLD_MAX} sessions told the position to stop, and not one told before them`, async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    const position = positionOf("payments/lead");
+    noteTokens(join(home, "sessions", "acme", `${position}.json`));
+    now += BINDING_CLAIM_LIFETIME_MS + 1;
+    for (let each = 0; each <= BINDING_TOLD_MAX; each += 1) {
+      await sessionStartAs(home, { session_id: `session-${each}`, source: "startup" });
+    }
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    await toolUseAs(home, bashCall("session-bound", again.stdout));
+
+    // The bound session is told too, so of those before it the first two are dropped.
+    const first = await toolUseAs(home, bashCall("session-0", "ls"));
+    const second = await toolUseAs(home, bashCall("session-1", "ls"));
+    const third = await toolUseAs(home, bashCall("session-2", "ls"));
+
+    expect([first.exit, second.exit, third.exit]).toEqual([EXIT.ok, EXIT.ok, HOOK_TELLS_AGENT]);
+  });
+
+  const notBoundLine =
+    /^politburo: this session could not be bound to its position \((EISDIR|ENOTEMPTY|EEXIST)\), so the hooks may treat another session in this home as holding it\. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back\.\n$/;
+
+  it("tells a session whose binding cannot be kept, with exit 2, and binds nothing", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    // A folder where the binding goes: the rename onto it fails.
+    mkdirSync(join(bindingIn(home, position), "inside"), { recursive: true });
+
+    const failed = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect([failed.exit, failed.stdout, failed.started]).toEqual([HOOK_TELLS_AGENT, "", []]);
+    expect(failed.stderr).toMatch(notBoundLine);
+  });
+
+  const untidyLine =
+    /^politburo: a binding claim could not be taken away \((ERR_FS_EISDIR|EISDIR|ENOTEMPTY|EEXIST|EPERM)\)\. Make the home's sessions folder writable\.\n$/;
+
+  const untidyBindingsLine =
+    /^politburo: an earlier generation's binding could not be taken away \((ERR_FS_EISDIR|EISDIR|ENOTEMPTY|EEXIST|EPERM)\)\. Make the home's sessions folder writable\.\n$/;
+
+  it("tells an earlier generation's binding it cannot take away on standard output, and still binds", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") });
+    const later = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") });
+    const position = positionOf("payments/lead");
+    // A folder where the first generation's binding would be, holding a file: the clean-up cannot remove it.
+    mkdirSync(join(home, "sessions", "acme", `${position}.binding-1.json`, "inside"), { recursive: true });
+
+    const own = await toolUseAs(home, bashCall("session-a", later.stdout));
+
+    expect(generationIn(home, position)).toBe(2);
+    expect([own.exit, own.stderr, own.started]).toEqual([EXIT.ok, "", [["heartbeat", "--position", position]]]);
+    expect(own.stdout).toMatch(untidyBindingsLine);
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8"))).toMatchObject({ session: "session-a" });
+    expect(existsSync(claimIn(home, position))).toBe(false);
+  });
+
+  it("tells a lapsed claim it cannot take away on standard output, and carries on for every session", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    // A folder where the claim was: it reads as no claim, and removing it fails.
+    rmSync(claimIn(home, position));
+    mkdirSync(join(claimIn(home, position), "inside"), { recursive: true });
+
+    const other = await toolUseAs(home, bashCall("session-b", "ls"));
+
+    expect([other.exit, other.stderr, other.started]).toEqual([EXIT.ok, "", [["heartbeat", "--position", position]]]);
+    expect(other.stdout).toMatch(untidyLine);
+  });
+
+  const untoldLine =
+    /^politburo: this session is bound to its position, but could not be kept as told it \((EISDIR|ENOTEMPTY|EEXIST)\), so it would not be told to stop if a later join bound the position to another session\. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back\.\n$/;
+
+  it("tells a session bound but not kept as told so, with exit 2, and keeps the claim for the run again", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    // A folder where the told list goes: the rename onto it fails after the binding is written.
+    mkdirSync(join(told, "inside"), { recursive: true });
+
+    const own = await toolUseAs(home, bashCall("session-a", stdout));
+
+    // Not kept as told, a later binding would tell it only on standard output, which the agent never sees.
+    // Bound, it is kept present as any bound session is.
+    expect([own.exit, own.stdout, own.started]).toEqual([
+      HOOK_TELLS_AGENT,
+      "",
+      [["heartbeat", "--position", position]],
+    ]);
+    expect(own.stderr).toMatch(untoldLine);
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8"))).toMatchObject({ session: "session-a" });
+    expect(existsSync(claimIn(home, position))).toBe(true);
+
+    // The same join run again, once the folder is writable, keeps it as told.
+    rmSync(told, { recursive: true });
+    const again = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a"]);
+    expect(existsSync(claimIn(home, position))).toBe(false);
+  });
+
+  it("does not tell a session whose binding failed to stop, as one bound away, after it joined again", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    const first = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    const position = positionOf("payments/lead");
+    noteTokens(join(home, "sessions", "acme", `${position}.json`));
+    await toolUseAs(home, bashCall("session-b", first.stdout));
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    // A folder where the marker goes: session-a's binding fails, and session-b's is left as it was.
+    mkdirSync(join(movedIn(home, position), "inside"), { recursive: true });
+
+    const failed = await toolUseAs(home, bashCall("session-a", again.stdout));
+    const next = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect(failed.stderr).toMatch(notBoundLine);
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8"))).toMatchObject({ session: "session-b" });
+    expect([next.exit, next.stderr]).toEqual([EXIT.ok, ""]);
+  });
+
+  it("reads nothing and binds nothing without --hook-input, as a hook run by hand", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", stdout));
+    now += HEARTBEAT_INTERVAL;
+
+    // The test's standard input throws when read without --hook-input.
+    const byHand = await toolUse(home);
+
+    expect(byHand).toEqual({
+      exit: EXIT.ok,
+      stdout: "",
+      stderr: "",
+      calls: 0,
+      started: [["heartbeat", "--position", position]],
+    });
+  });
+
+  it("acts as with no input when the input does not read or names no session", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", stdout));
+    now += HEARTBEAT_INTERVAL;
+
+    const noSession = await toolUseAs(home, { tool_response: { stdout: "ls" } });
+    const notAnId = await sessionStartAs(home, { session_id: "has a space", source: "startup" });
+
+    expect(noSession.started).toEqual([["heartbeat", "--position", position]]);
+    expect(notAnId.stdout).not.toContain("belongs to another session");
+  });
 });

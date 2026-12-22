@@ -132,7 +132,16 @@ const SESSION_SECTIONS: readonly Section[] = [
             replaced. Both do nothing when POLITBURO_URL is unset and
             no session joined here, and end with 0 whatever goes wrong,
             but tool-use telling of a stop, with 2, as Claude Code reads
-            a hook's exit.
+            a hook's exit. Given --hook-input whose input names the
+            session, a state bound to another session gets one line from
+            either in place of the charter, instructions and heartbeat
+            (tool-use may first say a binding claim or a lapsed marker
+            could not be taken away); without a session id a hook has
+            nothing to compare.
+              --hook-input         Read the harness's input for the hook,
+                                   as JSON, from standard input: the kit's
+                                   hook lines give it. Without it the hook
+                                   reads nothing and binds nothing.
 `,
   },
   {

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { keepFile, type SessionState, workspaceFolder } from "./state.ts";
+import { keepFile, readKeptJson, type SessionState, workspaceFolder } from "./state.ts";
 
 // What the session kit keeps beside a session's state between hooks: when
 // the tool-use hook last started a heartbeat, so it starts at most one a
@@ -80,7 +80,7 @@ export function stopFile(home: string, at: At): string {
  * heartbeat more.
  */
 export async function readHeartbeatStarted(home: string, session: Session): Promise<number | undefined> {
-  const read = await readKept(heartbeatFile(home, session), startedSchema);
+  const read = await readKeptJson(heartbeatFile(home, session), startedSchema);
   return read !== undefined && sameSession(read, session) ? read.startedAt : undefined;
 }
 
@@ -156,9 +156,27 @@ export async function withHeartbeatClaim<T>(given: {
   readonly decide: () => Promise<T>;
   /** How the claim is made from the file written beside it: `link` from `node:fs/promises`, but for a test. */
   readonly link: (made: string, claim: string) => Promise<void>;
-}): Promise<{ readonly kind: "decided"; readonly decision: T } | { readonly kind: "held" }> {
-  const { home, session, now, interval, decide, link } = given;
-  const claim = heartbeatClaimFile(home, session);
+}): Promise<Claimed<T>> {
+  const { home, session, ...rest } = given;
+  return withFileClaim({ claim: heartbeatClaimFile(home, session), ...rest });
+}
+
+/** What a claimed decision came to: decided under the claim, or held by another hook. */
+export type Claimed<T> = { readonly kind: "decided"; readonly decision: T } | { readonly kind: "held" };
+
+/**
+ * Runs `decide` while this process holds the claim at `claim`, by the rules
+ * `withHeartbeatClaim` gives: the heartbeat's claim and the told list's are two
+ * files claimed the same way.
+ */
+export async function withFileClaim<T>(given: {
+  readonly claim: string;
+  readonly now: number;
+  readonly interval: number;
+  readonly decide: () => Promise<T>;
+  readonly link: (made: string, claim: string) => Promise<void>;
+}): Promise<Claimed<T>> {
+  const { claim, now, interval, decide, link } = given;
   // Written whole beside the claim first, so a claim is never seen half made.
   const made = `${claim}.${randomUUID()}.tmp`;
   try {
@@ -212,14 +230,24 @@ function isCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
-/** An error the file system gave, which carries its code, as a bug does not. */
+/**
+ * An error the operating system gave, which carries its code and the call it
+ * refused. Node's own argument errors (`ERR_INVALID_ARG_TYPE`) carry a code
+ * too but name no call: they are bugs.
+ */
 export function isFileSystemError(error: unknown): boolean {
-  return error instanceof Error && "code" in error && typeof error.code === "string";
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    "syscall" in error &&
+    typeof error.syscall === "string"
+  );
 }
 
 /** The stop kept for this session, if a heartbeat learned one; one kept for another session is none. */
 export async function readStop(home: string, session: Session): Promise<KeptStop | undefined> {
-  const read = await readKept(stopFile(home, session), stopSchema);
+  const read = await readKeptJson(stopFile(home, session), stopSchema);
   return read !== undefined && sameSession(read, session) ? read : undefined;
 }
 
@@ -263,23 +291,4 @@ async function write<T extends Kept>(given: {
   // The store never writes what it could not read back.
   if (!schema.safeParse(value).success) throw new Error("The value does not read as what the file keeps");
   await keepFile({ home, workspace: value.workspace, file, text: `${JSON.stringify(value, null, 2)}\n` });
-}
-
-// A file that is absent, unreadable or not what it should be reads as nothing kept.
-async function readKept<T>(file: string, schema: z.ZodType<T>): Promise<T | undefined> {
-  let text: string;
-  try {
-    text = await readFile(file, "utf8");
-  } catch {
-    // Absent or not readable alike: nothing kept that can be used.
-    return undefined;
-  }
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-  const parsed = schema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
 }

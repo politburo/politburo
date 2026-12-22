@@ -100,7 +100,7 @@ describe("the entry point", () => {
     });
 
     expect([enrolled.exit, enrolled.stderr]).toEqual([EXIT.ok, ""]);
-    expect(enrolled.stdout).toMatch(/^Enrolled as position /);
+    expect(enrolled.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, [^\n]*\nEnrolled as position /);
     expect(enrolled.stdout).not.toContain(code);
     // Two processes, each starting Node and stripping the types: seconds under a full run's load.
   }, 30_000);
