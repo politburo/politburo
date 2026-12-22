@@ -88,7 +88,8 @@ export type ReportedIn = {
   readonly generation: number;
   /**
    * One charter per membership of the position, each built from the version
-   * of the topology its binding records. A position has one membership, so
+   * of the topology last handed over to its binding: the one the binding
+   * records, or a later `CharterHandedOver`'s on a retry. A position has one membership, so
    * this holds one charter; it holds none only for a retry of a report-in
    * whose binding was recorded before charters were given, which records no
    * charter version.
@@ -138,8 +139,10 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
  * Then the position's outstanding mail is handed over to the session by the
  * route `report_in`, first page only, and returned with whether more waits.
  *
- * A retry of the same command id with the same code returns the same binding,
- * charter and session token, and redeems and binds nothing again. If the
+ * A retry of the same command id with the same code returns the same binding
+ * and session token, and redeems and binds nothing again. Its charter is the
+ * one last handed over to that binding: the first one, unless the session
+ * fetched another since, at a later version. If the
  * position was bound again in between, that token no longer works. The
  * mailbox token is computed from the retry's time, and the mail is what is
  * outstanding at the retry, handed over again with new ids: a handover is
@@ -209,7 +212,8 @@ export async function reportInWithRoleInvite(
 
 /**
  * What a session just bound learns: its position as it stands, its charter
- * at the version the binding records, its tokens, computed from the binding
+ * at the version last handed over to the binding while it is the position's
+ * (the binding's own version until a `CharterHandedOver`), its tokens, computed from the binding
  * and the call's time, and the position's outstanding mail, handed over.
  */
 async function sessionFor(
@@ -229,16 +233,25 @@ async function sessionFor(
   },
 ): Promise<ReportedIn> {
   const { position, generation, charterVersion } = binding;
-  const { state, topology } = await host.storage.transaction(async (tx) => {
+  const { state, topology, version } = await host.storage.transaction(async (tx) => {
     const { model } = await load(tx, Position, position);
     // This binding, or a later one: either way the position was created and is bound.
     if (model.state.status !== "bound") {
       throw new Error(`Position ${position} is ${model.state.status} after a session was bound to it`);
     }
-    return { state: model.state, topology: (await load(tx, Topology, model.state.topology)).model };
+    // While this binding is the position's, a retry gives the charter last
+    // handed over to it, so the session holds the charter the position names
+    // (22 Dec 2026, #204); a replaced binding's token no longer works, and it
+    // keeps the version it recorded.
+    const current = model.state.session.generation === generation;
+    return {
+      state: model.state,
+      topology: (await load(tx, Topology, model.state.topology)).model,
+      version: current ? model.lastCharterVersion() : charterVersion,
+    };
   });
   const membership = { team: state.team, role: state.role };
-  const charters = charterVersion === undefined ? [] : [charterAt(topology, membership, charterVersion)];
+  const charters = version === undefined ? [] : [charterAt(topology, membership, version)];
   const token = await signSessionToken(credentialKey, { position, generation });
   const mailboxToken = await signMailboxToken(credentialKey, { session: { position, generation }, now: context.now });
   const mail = await handOverWaiting(host, {
@@ -259,9 +272,10 @@ async function sessionFor(
 }
 
 /**
- * The charter the binding recorded the version of, built from that version of
- * the topology, which keeps every version it applied: a report-in retried
- * after another version applied gets back the charter it was first given. A
+ * The charter at a version handed over to the binding, built from that
+ * version of the topology, which keeps every version it applied: a report-in
+ * retried after another version applied gets back the charter last handed
+ * over, not the latest. A
  * version the topology never applied is a bug: it throws.
  */
 function charterAt(topology: Topology, membership: RoleInTeam, version: number): Charter {

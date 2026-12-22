@@ -250,6 +250,61 @@ describe("the charter a report-in returns", () => {
     expect(again.value.charters.map((charter) => charter.text)).not.toEqual([latest.text]);
   });
 
+  /** A second version of the topology, with no grants so its charter differs, and position-1 carried to it. */
+  async function secondVersion(): Promise<void> {
+    const applied = topologyApplied();
+    await world.given(
+      { ...applied, commandId: command("again"), payload: { ...applied.payload, version: 2, grants: [] } },
+      {
+        type: "PositionVersionApplied",
+        v: 1,
+        stream: { kind: "position", id: "position-1" },
+        assertedBy: { kind: "control_plane" },
+        occurredAt: made(instant(6_500)),
+        commandId: command("again"),
+        payload: { topologyVersion: 2 },
+      },
+    );
+  }
+
+  it("is the charter last handed over to the binding when retried after a later one was handed over", async () => {
+    await reportIn(text, 6_000);
+    await secondVersion();
+    await world.given({
+      type: "CharterHandedOver",
+      v: 1,
+      stream: { kind: "position", id: "position-1" },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(6_600)),
+      commandId: command("charter"),
+      payload: { generation: 1, charterVersion: 2 },
+    });
+    const before = (await world.log()).length;
+
+    const again = await reportIn(text, 7_000);
+
+    if (!again.ok) throw new Error(`Expected the stored report-in, got ${again.error.code}`);
+    const latest = buildCharter({ ...topologyApplied().payload, version: 2, grants: [] }, membership);
+    expect(again.value.charters.map((charter) => [charter.version, charter.text])).toEqual([[2, latest.text]]);
+    // A replay: nothing more is written.
+    expect(await world.log()).toHaveLength(before);
+  });
+
+  it("is the binding's own charter when retried after a later binding, whatever that binding was given", async () => {
+    const first = await reportIn(text, 6_000);
+    await secondVersion();
+    const later = await reportIn(await issue("again"), 6_700, "later");
+
+    const again = await reportIn(text, 7_000);
+
+    if (!first.ok || !later.ok || !again.ok) throw new Error("Expected every report-in to give an answer");
+    expect(later.value.charters.map((charter) => charter.version)).toEqual([2]);
+    expect(again.value.generation).toBe(1);
+    expect(again.value.charters.map((charter) => [charter.version, charter.text])).toEqual(
+      first.value.charters.map((charter) => [charter.version, charter.text]),
+    );
+  });
+
   it("throws, after the binding is stored, when the binding records a version the topology never applied", async () => {
     // Only a bug or corruption puts a position past every version its
     // topology applied.
