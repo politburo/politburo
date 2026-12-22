@@ -97,9 +97,10 @@ export type TopologyPlanError =
  * The changes are the diff an apply decides from (see `topologyDiff`), in
  * its order, so an apply that is refused names the first of them that is not
  * a key added. Each is marked taken or refused by the same function the
- * apply refuses by, so an apply on the plan's base, by an owner, with the
- * plan's hash, refuses no change marked taken: the marks judge the changes
- * alone, and an apply judges its caller an owner before them. The consequences are read in the same transaction as the
+ * apply refuses by, so an apply on the plan's base by an owner, with the
+ * plan's hash, goes through exactly when every change is marked taken: the
+ * marks judge the changes alone, and an apply judges its caller an owner
+ * before them. The consequences are read in the same transaction as the
  * version: whether each position of the version applied has a session bound,
  * from the position list, and how much outstanding mail it holds, from its
  * mailbox. The hash covers the base version, the document applied at it and

@@ -69,12 +69,18 @@ function changeLine({ change, key }: ListedChange): string {
 // The core marks each change by the rule apply refuses by, so whether an
 // apply over the base goes through, and at which change it is refused, is
 // read from the marks alone: the first refused is the refusal's detail. A
-// server from before marks gives none, and then neither is known here.
+// server from before marks gives none, and then neither is known here; nor
+// is it when only some changes are marked, since a change with no mark may
+// be the one an apply refuses at.
 function verdict(planned: TopologyPlanAnswer): readonly string[] {
   if (planned.changes.length === 0) return [];
   const over = `An apply over version ${planned.baseVersion}`;
-  if (planned.changes.some(({ mark }) => mark === undefined)) {
+  const unmarked = planned.changes.filter(({ mark }) => mark === undefined).length;
+  if (unmarked === planned.changes.length) {
     return [`This server marks no change, so whether ${over.toLowerCase()} takes them is not known.`];
+  }
+  if (unmarked > 0) {
+    return [`This server leaves some changes unmarked, so whether ${over.toLowerCase()} takes them is not known.`];
   }
   const refused = planned.changes.find(({ mark }) => mark === "refused");
   return [

@@ -571,6 +571,36 @@ describe("plan", () => {
     );
   });
 
+  it("says the verdict is not known when only some changes are marked, though the marks given show", async () => {
+    await applied();
+    const changed = file("changed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: worker }\n");
+    const answer = topologyPlanAnswer.parse(JSON.parse((await cli(["plan", changed, "--json"])).stdout));
+    // The first change keeps its mark, the others lose theirs.
+    const partly = {
+      ...answer,
+      changes: answer.changes.map(({ mark, ...change }, index) => (index === 0 ? { ...change, mark } : change)),
+    };
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: partly }) }
+        : undefined,
+    );
+
+    const ran = await cli(["plan", changed]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(
+      [
+        "Changes:",
+        "  payments/lead role changed: refused",
+        "  payments/worker removed: not marked",
+        "  the roles held in a team change: not marked",
+        "This server leaves some changes unmarked, so whether an apply over version 1 takes them is not known.",
+        "Positions of that version:",
+      ].join("\n"),
+    );
+  });
+
   it("prints the whole answer as JSON with --json, the same hash a second run prints", async () => {
     await applied();
     const path = file("grown.yaml", GROWN);
