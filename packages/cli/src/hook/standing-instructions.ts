@@ -35,6 +35,7 @@ export function standingInstructions(cli: string, position?: string): string {
   return [
     "Standing instructions for this Politburo session:",
     `- Keep the listener armed: run \`${listenerCommand(cli, position)}\` under the Monitor tool, and arm it again each time that monitor ends, whatever ended it, but for a stop.`,
+    "- `listen --once` ends after each notice it prints, and a monitor may also end on its own after a time with none (30 minutes in Claude Code): arm it again after every notice and every such end.",
     "- Each line it prints is a notice: <delivery> <message> <cursor>.",
     `- For each notice, fetch the message with \`${command("read <delivery>")}\`, then ack receipt with \`${command("ack <delivery>")}\`.`,
     `- Mail waiting when this session reported in is listed by enrol or join, not by the listener: read and ack each of those deliveries the same way. \`${command("inbox --all")}\` lists them again.`,

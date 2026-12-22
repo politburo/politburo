@@ -10,7 +10,7 @@ Run a pinned version with `npx`, on the Node versions its `engines` admit (22.21
 npx -y @politburo/cli@<version> help
 ```
 
-`help` lists every command and its options. Every command that calls a server reads where it is from `POLITBURO_URL` and `POLITBURO_WORKSPACE`, or from `--url` and `--workspace`.
+`help` lists every command and its options, and `<command> --help` prints the part about one. Every command that calls a server reads where it is from `POLITBURO_URL` and `POLITBURO_WORKSPACE`, or from `--url` and `--workspace`.
 
 ## What is published
 

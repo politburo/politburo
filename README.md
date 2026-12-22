@@ -106,7 +106,7 @@ politburo enrol < code                       # prints the position, its charter 
 politburo positions                          # whom it may send to: a line each, with the id, ending "may direct" or "may message"
 politburo send --to <position id> --body "Ship the release notes."
 politburo send --to-owners --kind inform < note.txt
-politburo inbox                              # "<delivery> <message> <cursor>" per notice, without waiting
+politburo inbox                              # "<delivery> <message> <cursor>" per notice, without waiting; one line on standard error when none
 politburo read <delivery>                    # kind, sender and reference, then the body
 politburo ack <delivery>                     # receipt; add --finished, --declined or --blocked for processing
 politburo listen                             # a line per notice as mail arrives, until interrupted
@@ -117,7 +117,7 @@ politburo status                             # which position's session is kept 
 
 `positions` lists each position of the session's topology its grants let it send to, and its own, with the id `send --to` takes, whether a session holds it and is present, and whether it may direct it or only message it, with `send --kind inform`; a position its grants do not reach is not listed. `enrol` keeps the charter beside the state, so `charter` prints it again after a restart. `status` exits 0 when a session is kept for the configured server and workspace, 1 when none is, and 2 for a usage error such as no server configured, so a hook can branch on it. `heartbeat` makes one call and never retries it; it exits 3 when a later session holds the position.
 
-`listen` keeps its cursor after each line, so run again it carries on where it stopped; `--once` ends it after the first notices, for a monitor that arms it again. `--json` gives one JSON object per answer for scripts. Exit codes are 0 done, 1 refused, 2 a usage error, 3 this session must stop (a later session holds its position), and 4 a fault or a network failure.
+`politburo <command> --help`, or `-h`, prints what that command takes; `politburo help` prints every command. `listen` keeps its cursor after each line, so run again it carries on where it stopped; `--once` ends it after the first notices, for a monitor that arms it again. `--json` gives one JSON object per answer for scripts. Exit codes are 0 done, 1 refused, 2 a usage error, 3 this session must stop (a later session holds its position), and 4 a fault or a network failure.
 
 ### A Claude Code session: the session kit
 

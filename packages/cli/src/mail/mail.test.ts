@@ -224,7 +224,11 @@ async function sent(session: Session, argv: readonly string[], given?: Given): P
 /** The deliveries `session`'s inbox lists, from its saved cursor. */
 async function inboxOf(session: Session, ...argv: string[]): Promise<readonly string[]> {
   const ran = await session.as(["inbox", ...argv]);
-  expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+  // An empty inbox says so on standard error, and only then.
+  expect([ran.exit, ran.stderr === "" || (ran.stdout === "" && ran.stderr.startsWith("politburo: no mail"))]).toEqual([
+    EXIT.ok,
+    true,
+  ]);
   return ran.stdout
     .split("\n")
     .filter((line) => line !== "")
@@ -482,14 +486,51 @@ describe("inbox", () => {
     expect((await worker.as(["inbox"])).stdout).toBe(ran.stdout);
   });
 
-  it("prints nothing when no mail waits", async () => {
+  it("lists nothing when no mail waits, and says so in one line on standard error, naming --all", async () => {
     const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
 
-    const ran = await worker.as(["inbox"]);
+    const empty = await worker.as(["inbox"]);
+    const emptyJson = await worker.as(["inbox", "--json"]);
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    await worker.as(["inbox", "--advance"]);
+    const cursor = stateIn(worker.file).cursor;
+    const after = await worker.as(["inbox"]);
 
-    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([EXIT.ok, "", ""]);
-    expect(callsTo("receive")).toHaveLength(1);
+    expect([empty.exit, empty.stdout, empty.stderr]).toEqual([
+      EXIT.ok,
+      "",
+      "politburo: no mail after cursor 0. inbox --all lists every delivery from the start, those already acked too.\n",
+    ]);
+    expect([emptyJson.exit, emptyJson.stdout, emptyJson.stderr]).toEqual([
+      EXIT.ok,
+      `${JSON.stringify({ notices: [], next: 0, more: false })}\n`,
+      "",
+    ]);
+    expect(cursor).toBeGreaterThan(0);
+    expect([after.exit, after.stdout, after.stderr]).toEqual([
+      EXIT.ok,
+      "",
+      `politburo: no mail after cursor ${cursor}. inbox --all lists every delivery from the start, those already acked too.\n`,
+    ]);
+  });
+
+  it("says a mailbox has had no delivery when --all lists nothing, and says nothing when it lists mail", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+
+    const none = await worker.as(["inbox", "--all"]);
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const some = await worker.as(["inbox", "--all"]);
+
+    expect([none.exit, none.stdout, none.stderr]).toEqual([
+      EXIT.ok,
+      "",
+      "politburo: no mail: this mailbox has had no delivery.\n",
+    ]);
+    expect([some.exit, some.stdout.split("\n").length, some.stderr]).toEqual([EXIT.ok, 2, ""]);
   });
 
   it("keeps the cursor after what it listed with --advance, so the next lists only newer mail", async () => {
