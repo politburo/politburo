@@ -484,6 +484,28 @@ describe("plan", () => {
     expect(same.stdout).toContain("over version 1.\nNo change.\nPositions of that version:\n");
   });
 
+  it("names a change to the teams, the roles held in them and the roles, each once after the keys", async () => {
+    await applied();
+    const changed = file(
+      "teams.yaml",
+      `${YAML_TEAM}  review:\n    reviewer: { role: reviewer }\nroles:\n  reviewer: { grants: [] }\n`,
+    );
+
+    const ran = await cli(["plan", changed]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(
+      [
+        "Changes:",
+        "  review/reviewer added",
+        "  the teams change",
+        "  the roles held in a team change",
+        "  the roles or their grants change",
+        "Positions of that version:",
+      ].join("\n"),
+    );
+  });
+
   it("prints the whole answer as JSON with --json, the same hash a second run prints", async () => {
     await applied();
     const path = file("grown.yaml", GROWN);
