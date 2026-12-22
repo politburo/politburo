@@ -363,9 +363,9 @@ function reapplyDetail(before: NormalisedTopology, after: NormalisedTopology): R
     if (kept !== role) return { change: "position_role_changed", key };
   }
   if (JSON.stringify(before.teams) !== JSON.stringify(after.teams)) return { change: "teams" };
-  // Memberships before roles: the roles list holds each built-in role a
-  // position uses, so a role newly held in a team changes both, and its
-  // membership is the change to name.
+  // Memberships before roles: the roles list holds every role declared and
+  // each built-in role a position holds or a grant names, so a role newly
+  // held can change both, and its membership is the change to name.
   if (memberships(before) !== memberships(after)) return { change: "memberships" };
   if (JSON.stringify(before.roles) !== JSON.stringify(after.roles)) return { change: "roles" };
   return undefined;

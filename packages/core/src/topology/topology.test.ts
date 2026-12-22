@@ -584,7 +584,7 @@ describe("what a re-apply does not take yet", () => {
       detail: { change: "memberships" },
     },
     {
-      // The roles list changes too, since it holds the role now held: the
+      // The roles list changes too, since it holds every role declared: the
       // membership is the change named.
       name: "a role declared and held by a position added",
       document: {
@@ -610,6 +610,26 @@ describe("what a re-apply does not take yet", () => {
       expect(await world.log()).toEqual(before);
     });
   }
+
+  it("names a built-in role newly held as a change to the memberships, though the roles list changes too", async () => {
+    // The lead's grants name no worker, so the roles list of a topology of
+    // leads alone has no worker in it.
+    const leadsOnly = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
+    await world.when(apply({ document: leadsOnly }), at(5_000));
+    const before = await world.log();
+
+    const result = await world.when(
+      apply({
+        commandId: command("again"),
+        baseVersion: 1,
+        document: { topology: "build", teams: { payments: { ...leadsOnly.teams.payments, worker: { role: "worker" } } } },
+      }),
+      noNewIds(6_000),
+    );
+
+    expect(result).toEqual(err({ code: "topology_reapply_not_supported", detail: { change: "memberships" } }));
+    expect(await world.log()).toEqual(before);
+  });
 
   it("names a key removed or changed before a change to the teams", async () => {
     await world.when(apply(), at(5_000));
