@@ -191,7 +191,11 @@ describe("the charter a report-in returns", () => {
       const applied = topologyApplied();
       await later.given(
         applied,
-        { ...applied, commandId: command("again"), payload: { ...applied.payload, version: 2 } },
+        {
+          ...applied,
+          commandId: command("again"),
+          payload: { ...applied.payload, version: 2, added: [], kept: applied.payload.added },
+        },
         { ...positionCreated("position-1"), payload: { ...positionCreated("position-1").payload, topologyVersion: 2 } },
         firstOwnerBound("ada"),
       );
@@ -236,7 +240,7 @@ describe("the charter a report-in returns", () => {
     await world.given({
       ...applied,
       commandId: command("again"),
-      payload: { ...applied.payload, version: 2, grants: [] },
+      payload: { ...applied.payload, version: 2, grants: [], added: [], kept: applied.payload.added },
     });
 
     const again = await reportIn(text, 7_000);
@@ -254,7 +258,11 @@ describe("the charter a report-in returns", () => {
   async function secondVersion(): Promise<void> {
     const applied = topologyApplied();
     await world.given(
-      { ...applied, commandId: command("again"), payload: { ...applied.payload, version: 2, grants: [] } },
+      {
+        ...applied,
+        commandId: command("again"),
+        payload: { ...applied.payload, version: 2, grants: [], added: [], kept: applied.payload.added },
+      },
       {
         type: "PositionVersionApplied",
         v: 1,

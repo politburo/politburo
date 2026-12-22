@@ -80,6 +80,7 @@ function applied(
   const positions =
     payload.positions ??
     document.positions.map(({ key }, index) => ({ key, id: made(positionId(`earlier-${index + 1}`)) }));
+  const later = payload.version !== undefined && payload.version > 1;
   return {
     type: "TopologyApplied",
     v: 3,
@@ -92,10 +93,11 @@ function applied(
       document,
       grants: grantSet(document),
       positions,
-      // Every key added, as a first apply records, from the positions given,
-      // so a test that changes the positions reaches the fold's own checks.
-      added: positions.map(({ key }) => key),
-      kept: [],
+      // Every key added, as a first apply records, or every key kept, as a
+      // later one of the same document does, from the positions given, so a
+      // test that changes the positions reaches the fold's own checks.
+      added: later ? [] : positions.map(({ key }) => key),
+      kept: later ? positions.map(({ key }) => key) : [],
       retired: [],
       appliedBy: ADA,
       ...payload,
@@ -821,6 +823,7 @@ describe("replaying a topology's stream", () => {
     const keys = positions.map(({ key }) => key);
     const allButSecond = keys.filter((key) => key !== second.key);
     const keptSecond = { added: allButSecond, kept: [second.key] };
+    const keptAll = { added: [], kept: keys };
 
     const fromNothing = topologyWorld();
     const otherId = topologyWorld();
@@ -837,29 +840,54 @@ describe("replaying a topology's stream", () => {
 
       // Kept under an id the version before did not give it.
       const renamed = [first, { key: second.key, id: made(positionId("another-id")) }, ...rest];
-      await otherId.given(applied(), applied({ version: 2, positions: renamed, ...keptSecond }, command("later")));
+      await otherId.given(applied(), applied({ version: 2, positions: renamed, ...keptAll }, command("later")));
       await expect(otherId.load(BUILD)).rejects.toThrow(
         new RegExp(
           `TopologyApplied in topology/build at stream version 2 keeps ${second.key}, which the version before`,
         ),
       );
 
-      // Kept under an id an older version gave it, which the version before replaced.
+      // Kept under an id an older version gave it, which the version before retired.
+      const [reviewer, lead, firstWorker, secondWorker] = positions;
+      if (reviewer === undefined || lead === undefined || firstWorker === undefined || secondWorker === undefined) {
+        throw new Error("The document has fewer than four positions");
+      }
+      const shrunk = normalised({
+        topology: "build",
+        teams: { payments: { workers: { role: "worker", count: 1 }, lead: { role: "lead" } } },
+      });
       await olderId.given(
         applied(),
-        applied({ version: 2, positions: renamed, added: [second.key], kept: allButSecond }, command("renamed")),
-        applied({ version: 3, ...keptSecond }, command("later")),
+        applied(
+          {
+            version: 2,
+            document: shrunk,
+            grants: grantSet(shrunk),
+            positions: [lead, firstWorker],
+            retired: [reviewer, secondWorker],
+          },
+          command("shrunk"),
+        ),
+        applied(
+          {
+            version: 3,
+            positions: [{ key: reviewer.key, id: made(positionId("new-reviewer")) }, lead, firstWorker, secondWorker],
+            added: [reviewer.key],
+            kept: [lead.key, firstWorker.key, secondWorker.key],
+          },
+          command("later"),
+        ),
       );
       await expect(olderId.load(BUILD)).rejects.toThrow(
         new RegExp(
-          `TopologyApplied in topology/build at stream version 3 keeps ${second.key}, which the version before`,
+          `TopologyApplied in topology/build at stream version 3 keeps ${secondWorker.key}, which the version before`,
         ),
       );
 
       // Kept under the id it had: it loads.
-      await sameId.given(applied(), applied({ version: 2, ...keptSecond }, command("later")));
+      await sameId.given(applied(), applied({ version: 2, ...keptAll }, command("later")));
       const { state } = (await sameId.load(BUILD)).model;
-      expect(state.status === "applied" && [state.version, state.kept]).toEqual([2, [second.key]]);
+      expect(state.status === "applied" && [state.version, state.kept]).toEqual([2, keys]);
     } finally {
       for (const each of [fromNothing, otherId, olderId, sameId]) each.dispose();
     }
@@ -968,16 +996,17 @@ describe("replaying a topology's stream", () => {
       repeated.dispose();
     }
 
-    // The same split with some keys kept, in the map's order, loads after a
-    // version that holds them: the check refuses what is wrong with a split,
+    // A split with some keys kept, in the map's order, loads after a version
+    // that holds only those: the check refuses what is wrong with a split,
     // not a split that keeps keys.
     const kept = topologyWorld();
     try {
-      await kept.given(event, {
-        ...event,
-        commandId: command("later"),
-        payload: { ...event.payload, version: 2, added: [first, ...rest], kept: [second] },
-      });
+      const only = normalised({ topology: "build", teams: { payments: { lead: { role: "lead" } } } });
+      const held = event.payload.positions.filter(({ key }) => key === second);
+      await kept.given(
+        applied({ document: only, grants: grantSet(only), positions: held }),
+        applied({ version: 2, added: [first, ...rest], kept: [second] }, command("later")),
+      );
       const { state } = (await kept.load(BUILD)).model;
       expect(state.status === "applied" && [state.added, state.kept]).toEqual([[first, ...rest], [second]]);
     } finally {
@@ -1115,6 +1144,36 @@ describe("replaying a topology's stream", () => {
     } finally {
       dropped.dispose();
       read.dispose();
+    }
+  });
+
+  it("throws on a key added that the version before holds, under its id or a new one", async () => {
+    const shrunk = shrunkAgain([
+      { key: "payments/api/reviewer", id: "earlier-1" },
+      { key: "payments/workers-2", id: "earlier-4" },
+    ]);
+    const [lead, first] = shrunk.payload.positions;
+    if (lead === undefined || first === undefined) throw new Error("The shrunk version has fewer than two positions");
+    // The first worker, held by the version before as earlier-3, is called added.
+    const addedAgain = (id: string): TopologyApplied => ({
+      ...shrunk,
+      payload: {
+        ...shrunk.payload,
+        positions: [lead, { key: first.key, id: made(positionId(id)) }],
+        added: [first.key],
+        kept: [lead.key],
+      },
+    });
+    for (const id of [first.id, "new-worker"]) {
+      const each = topologyWorld();
+      try {
+        await each.given(applied(), addedAgain(id));
+        await expect(each.load(BUILD)).rejects.toThrow(
+          /TopologyApplied in topology\/build at stream version 2 adds payments\/workers-1, which the version before holds/,
+        );
+      } finally {
+        each.dispose();
+      }
     }
   });
 

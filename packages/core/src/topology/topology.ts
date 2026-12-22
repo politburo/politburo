@@ -441,6 +441,13 @@ export class Topology {
             `TopologyApplied in ${at} keeps ${strayKept}, which the version before does not hold under the same id`,
           );
         }
+        // A key added is new to the version before: one that version held is
+        // kept under its id or retired, or its id would leave the event
+        // unrecorded behind a new one, or the event would call it added.
+        const strayAdded = payload.added.find((key) => before.has(key));
+        if (strayAdded !== undefined) {
+          throw new Error(`TopologyApplied in ${at} adds ${strayAdded}, which the version before holds`);
+        }
         // A key retired is the version before's, under the id it had there,
         // in that version's order of keys, so a first apply can retire none.
         // The schema has already held it out of the new map.
