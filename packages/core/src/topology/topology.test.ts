@@ -377,14 +377,13 @@ describe("replaying a topology's stream", () => {
   it("keeps a version from the middle of the earlier ones, past the first, and gives it by its number", async () => {
     const first = applied();
     const second = applied({ version: 2, grants: [] }, command("second"));
-    const third = applied({ version: 3 }, command("third"));
+    const third = applied({ version: 3, appliedBy: { kind: "person", id: "bo" } }, command("third"));
     await world.given(first, second, third);
 
     const { model } = await world.load(BUILD);
 
     expect(model.state).toEqual({ status: "applied", ...third.payload, earlier: [first.payload, second.payload] });
     expect([1, 2, 3].map((version) => model.at(version))).toEqual([first.payload, second.payload, third.payload]);
-    for (const version of [0, 4]) expect(model.at(version)).toBeUndefined();
   });
 
   it("gives no version it never applied: none before the first, none past the latest, none that is not a whole number", async () => {
