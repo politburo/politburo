@@ -33,6 +33,7 @@ import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
 import { HEARTBEAT_INTERVAL, HOOK_KIND_MAX, HOOK_LINE_RESERVE, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
 import {
+  boundHomeLine,
   listenerCommand,
   reportInMailLine,
   STANDING_INSTRUCTIONS_LINES_MAX,
@@ -1086,6 +1087,36 @@ describe("binding a session to its position", () => {
     expect((await toolUseAs(home, bashCall("session-a", "ls"))).started).toEqual([
       ["heartbeat", "--position", position],
     ]);
+  });
+
+  it("tells a bound session its charter without the shared-home line, which an unbound state still prints and a start with no session id gives as whose the binding is", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout, charter } = await enrol("payments/lead", home);
+    const unbound = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+    await toolUseAs(home, bashCall("session-a", stdout));
+    expect(existsSync(bindingIn(home, position))).toBe(true);
+
+    const bound = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
+    const noId = await sessionStartAs(home, { source: "resume" });
+    const byHand = await sessionStart(home);
+    const named = await sessionStart(home, { POLITBURO_POSITION: position });
+
+    const line = sharedHomeLine(position);
+    expect([unbound.exit, unbound.stdout]).toEqual([EXIT.ok, enrolledText(charter, position)]);
+    expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
+    expect(bound.stdout).toBe(enrolledText(charter, position).replace(`${line}\n`, ""));
+    expect(bound.stdout).not.toContain("is used by every session that shares this home");
+    // With no session id to compare, the hook cannot tell this session from another, but the binding still
+    // says the position is one session's: it is told whose, as the kit's own step after enrol runs it by hand.
+    const toldWhose = enrolledText(charter, position).replace(line, boundHomeLine(position));
+    expect(toldWhose).not.toBe(enrolledText(charter, position));
+    expect(noId.stdout).toBe(toldWhose);
+    expect(byHand.stdout).toBe(toldWhose);
+    // A start that names its position is told nothing of the home.
+    expect(named.stdout).not.toContain(boundHomeLine(position));
+    expect(named.stdout).not.toContain(line);
+    expect(named.stdout).toContain("Politburo: this session is enrolled");
   });
 
   it("gives a session with another id one line from each hook and nothing else: no heartbeat, no stop told", async () => {

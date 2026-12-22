@@ -7,6 +7,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { charterText, HOOK_OUTPUT_MAX } from "../hook/hook.ts";
 import {
+  claimedHomeLine,
   listenerCommand,
   reportInMailLine,
   sessionCommand,
@@ -16,7 +17,7 @@ import {
 import { type Invite, parseInvite } from "../invite/invite.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { openSession } from "../mail/session.ts";
-import { dropBindingClaim } from "../state/kept-binding.ts";
+import { dropBindingClaim, readBinding } from "../state/kept-binding.ts";
 import { readCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, readStop } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
@@ -100,10 +101,24 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
   // Said once, as join writes into a home that already held this session (its
   // server and position) and still holds it alone; a home of several
   // positions, or a session that names its own, is not shared this way
-  // (22 Dec 2026, #163).
-  const shared = held.ok && held.value.server === state.server && held.value.position === state.position && !named(io);
-  if (shared) io.stdout(`Politburo: ${sharedHomeLine(state.position)}\n`);
-  if (redeemed.earlier || shared) io.stdout("\n");
+  // (22 Dec 2026, #163). Nor is one bound to a session: a binding kept for this
+  // generation is a session's already. A claim kept binds the session that ran
+  // join, as the call ends, only where the kit's hooks run, which join cannot
+  // tell, so it is told both. A session told it was replaced is told nothing
+  // of the home, as a session start is not (22 Dec 2026, #192).
+  const homeLine =
+    held.ok &&
+    held.value.server === state.server &&
+    held.value.position === state.position &&
+    !named(io) &&
+    (await readBinding(home, state)) === undefined &&
+    (await readStop(home, state)) === undefined
+      ? redeemed.claim === undefined
+        ? sharedHomeLine(state.position)
+        : claimedHomeLine(state.position)
+      : undefined;
+  if (homeLine !== undefined) io.stdout(`Politburo: ${homeLine}\n`);
+  if (redeemed.earlier || homeLine !== undefined) io.stdout("\n");
   io.stdout(
     await joinedText(io.cli, {
       server: invite.value.server,

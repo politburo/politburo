@@ -29,6 +29,7 @@ import { readJoined } from "../state/kept-join.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 import {
+  boundHomeLine,
   listenerCommand,
   reportInMailLine,
   sessionCommand,
@@ -259,7 +260,7 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   // Kept for another server: no session for this one, and its token is never sent here.
   if (found.value.server !== server.value.base) return { kind: "none", server: server.value };
   const input = await readHookInput(io, options.value["hook-input"] === true ? "read" : "skip");
-  // With no position named, the one the home holds is every sharing session's.
+  // With no position named, the one the home holds is every sharing session's while no session is bound to it.
   return {
     kind: "kept",
     server: server.value,
@@ -288,13 +289,24 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
       io.stdout(reportInText(io.cli, found.server, found.unreadable));
       return EXIT.ok;
     case "kept": {
-      const other = await otherSessionLine(found);
+      // Read once, so whose session this is and whether the home is shared are decided from the same binding.
+      const bound = await readBinding(found.home, found.state);
+      const other = await otherSessionLine({ ...found, bound });
       if (other !== undefined) {
         io.stdout(other.line);
         return EXIT.ok;
       }
+      // The home's one position is every sharing session's only while no session is bound to it; once one is,
+      // a start with no id to tell this session from another is told whose it is (22 Dec 2026, #192).
+      const homeLine = found.named
+        ? undefined
+        : bound === undefined
+          ? sharedHomeLine(found.state.position)
+          : found.input.session === undefined
+            ? boundHomeLine(found.state.position)
+            : undefined;
       // Printed first, so a bug in keeping the session as told costs it no more than the told list.
-      io.stdout(await keptText(io.cli, found));
+      io.stdout(await keptText(io.cli, { ...found, homeLine }));
       const { session } = found.input;
       // Kept so that, if a later join binds the state to another session, this one is told to stop.
       const noted =
@@ -332,10 +344,11 @@ async function otherSessionLine(found: {
   readonly home: string;
   readonly state: SessionState;
   readonly input: HookInput;
+  /** The harness session the state's binding of its generation names, as `readBinding` read it. */
+  readonly bound: string | undefined;
 }): Promise<{ readonly kind: "stop" | "not_its_own"; readonly line: string } | undefined> {
-  const { home, state, input } = found;
+  const { home, state, input, bound } = found;
   if (input.session === undefined) return undefined;
-  const bound = await readBinding(home, state);
   if (bound === undefined || bound === input.session) return undefined;
   if (await wasTold(home, state, input.session)) {
     return {
@@ -367,9 +380,14 @@ function reportInText(cli: string, server: Server, unreadable: string | undefine
 
 async function keptText(
   cli: string,
-  found: { readonly server: Server; readonly home: string; readonly state: SessionState; readonly named: boolean },
+  found: {
+    readonly server: Server;
+    readonly home: string;
+    readonly state: SessionState;
+    readonly homeLine: string | undefined;
+  },
 ): Promise<string> {
-  const { server, home, state, named } = found;
+  const { server, home, state, homeLine } = found;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
     return [
@@ -382,7 +400,7 @@ async function keptText(
   // What the agent must see whatever the charter's length comes first.
   const before = [
     `Politburo: this session is enrolled in workspace ${server.workspace} at ${visibleLine(server.base)}.`,
-    ...(named ? [] : [sharedHomeLine(state.position)]),
+    ...(homeLine === undefined ? [] : [homeLine]),
     `Now arm the listener: run \`${listenerCommand(cli)}\` under the Monitor tool.`,
     "",
     // After the standing instructions, in the order join prints the same state.
@@ -507,7 +525,7 @@ async function afterBinding(
   if (tidied.kind === "not_kept") {
     io.stdout(`politburo: a lapsed binding marker could not be taken away (${kindText(tidied.reason)}).\n`);
   }
-  const other = await otherSessionLine(given);
+  const other = await otherSessionLine({ ...given, bound: await readBinding(home, state) });
   if (other?.kind === "stop") {
     // Told after every tool call, as a stop is, since exit 2 reaches only the model that made the call.
     io.stderr(other.line);
