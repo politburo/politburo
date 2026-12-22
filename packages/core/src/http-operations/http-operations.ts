@@ -948,11 +948,12 @@ export type TopologyPlanAnswer = {
     readonly olderCharters: readonly { readonly key: string; readonly generation: number }[];
     /**
      * The directives that no grant of the new version covers, which still
-     * stand, by message id and the positions' keys, never the body. The file
-     * may remove a grant or only move the sender or the recipient, so a
-     * listed directive is no proof that a grant is removed. A server from
-     * before #206 gives none, so a client reads the list as not known when
-     * it is absent; this server always gives one.
+     * stand, by message id and the positions' keys, never the body. The
+     * sender is judged in the role it sent under and the recipient where the
+     * new version places it, and the file may remove a grant or only move
+     * the recipient, so a listed directive is no proof that a grant is
+     * removed. A server from before #206 gives none, so a client reads the
+     * list as not known when it is absent; this server always gives one.
      */
     readonly standingDirectives?: readonly {
       readonly message: string;

@@ -302,8 +302,8 @@ Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 send, which may then send the message twice, and apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
 applied). listen ends with 0 when interrupted, its cursor kept, and waits
-out faults and network failures instead of ending. status ends with 1 when no session is kept, and a
-heartbeat that is told to stop ends with 3.
+out faults and network failures instead of ending. status ends with 1 when
+no session is kept, and a heartbeat that is told to stop ends with 3.
 `;
 
 const texts = (sections: readonly Section[]): string => sections.map((section) => section.text).join("");

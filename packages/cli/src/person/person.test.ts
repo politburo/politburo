@@ -279,7 +279,7 @@ describe("apply", () => {
     expect(lost.exit).toBe(EXIT.fault);
     expect(lost.stderr).not.toContain("Running the command again is safe.");
     expect(lost.stderr).toContain(
-      "The apply may have been applied: running apply --fresh again is a new command, refused as a version conflict if the first was applied. Such a conflict means the file is applied already: run politburo plan before passing the version it shows, since applying the same file at that version applies it again.",
+      "The apply may have been applied: running apply --fresh again is a new command, refused as a version conflict if the first was applied. Such a conflict can mean the first was applied, or that another apply moved the version: run politburo plan, which says 'No change.' when this file is applied already, and apply again only if it lists a change, since applying the same file at the version shown applies it again.",
     );
   });
 
@@ -363,7 +363,7 @@ describe("apply", () => {
     // plan refuses a topology never applied, so the sentence must not send a
     // first apply there alone.
     expect(REFUSAL_SENTENCES.topology_version_conflict).toContain(
-      "Shown as current 0, the topology was never applied, and a first apply needs no plan: pass --base-version 0.",
+      "Shown as current 0, the topology had not been applied when that answer was made, and a first apply needs no plan: pass --base-version 0.",
     );
   });
 
@@ -832,7 +832,7 @@ describe("plan", () => {
       `politburo: refused: topology_version_conflict {"current":2}\n${REFUSAL_SENTENCES.topology_version_conflict}\n`,
     ]);
     expect(REFUSAL_SENTENCES.topology_version_conflict).toContain(
-      "If you sent --plan-hash, check that this command calls the server and workspace you planned in, then run politburo plan again and apply with the base version and the hash it prints.",
+      "If you sent --plan-hash, check that this command calls the server and workspace you planned in, then run politburo plan again and, if it lists a change, apply with the base version and the hash it prints.",
     );
     const replanned = await cli(["plan", further]);
     const again = await cli(["apply", further, "--base-version", "2", "--plan-hash", hashIn(replanned.stdout)]);

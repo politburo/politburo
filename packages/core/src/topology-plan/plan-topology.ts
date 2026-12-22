@@ -64,9 +64,11 @@ export type OlderCharter = { readonly key: PositionKey; readonly generation: num
  * A directive that no grant of the new version covers, which the apply
  * would leave standing: a delivery of a directive with no processing ack, to
  * a position the document keeps, whose stamp names a grant that no grant of
- * the new version matches for its sender and its recipient as the new
- * version places them. The file may remove the grant or only move one of
- * them, so a listed directive is no proof that a grant is removed. It still
+ * the new version matches for its sender in the role it sent under and its
+ * recipient as the new version places it. The file may remove the grant or
+ * only move the recipient, so a listed directive is no proof that a grant is
+ * removed; moving only the sender lists it just when the move takes the
+ * grant with it. It still
  * stands (rule 3), so the plan lists it for a person to see; recalling one is
  * still to come. It names the message, its sender and its recipient, and
  * never carries the body. Its sender is a position: a person's directive
@@ -192,8 +194,9 @@ export function planTopology(
 
 /**
  * The directives to `position`, which the new document keeps as `recipient`,
- * whose grant `grants` lacks. Each is judged by `grantStands` against the
- * recipient's membership in the new document. A person's directive is never
+ * that no grant in `grants` covers. Each is judged by `grantStands` with the
+ * sender's membership stamped when it was sent and the recipient's membership
+ * in the new document. A person's directive is never
  * judged, since its grant is built in, and one whose sender is a position the
  * document removes is left to the rule for removing positions.
  */
