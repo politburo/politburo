@@ -287,9 +287,16 @@ describe("running the published version", () => {
   const step = steps("run-published")[index];
   const script = String(at(step, "run"));
 
-  it("waits for the version for ten minutes, trying every twenty seconds", () => {
+  it("waits for the version for ten minutes, trying every twenty seconds, each try for two minutes at most", () => {
     expect(index).toBeGreaterThan(-1);
-    expect(at(step, "env")).toEqual({ TAG: `$\{{ github.ref_name }}`, WAIT_SECONDS: "600", PAUSE_SECONDS: "20" });
+    expect(at(step, "env")).toEqual({
+      TAG: `$\{{ github.ref_name }}`,
+      WAIT_SECONDS: "600",
+      PAUSE_SECONDS: "20",
+      TRY_SECONDS: "120",
+    });
+    // Past the wait, one try and a pause, so it ends only a try that left a process holding its output.
+    expect(at(WORKFLOW, "jobs", "run-published", "timeout-minutes")).toBe(20);
   });
 
   const scratch = mkdtempSync(join(tmpdir(), "run-published-"));
@@ -314,7 +321,13 @@ describe("running the published version", () => {
     return readFileSync(join(folder, `politburo-cli-${version}.tgz`));
   }
 
-  type Served = { readonly version: string; readonly tarball: Buffer; readonly dependencies?: Record<string, string> };
+  type Served = {
+    readonly version: string;
+    readonly tarball: Buffer;
+    readonly dependencies?: Record<string, string>;
+    /** Whether the first ask for the tarball is answered 404, as a registry that lists a version before it serves it. */
+    readonly tarballLate?: boolean;
+  };
 
   /** Runs the step against a registry that serves, for its nth ask for the packument, what `serve` gives. */
   async function runStep(given: {
@@ -324,10 +337,16 @@ describe("running the published version", () => {
   }): Promise<{ readonly status: number; readonly stdout: string; readonly asks: number; readonly seconds: number }> {
     let asks = 0;
     const tarballs = new Map<string, Buffer>();
+    const late = new Set<string>();
     const server = http.createServer((request, response) => {
       const url = decodeURIComponent(request.url ?? "");
       const file = tarballs.get(url);
       if (file !== undefined) {
+        if (late.delete(url)) {
+          response.statusCode = 404;
+          response.end("{}");
+          return;
+        }
         response.end(file);
         return;
       }
@@ -352,6 +371,7 @@ describe("running the published version", () => {
       const versions: Record<string, unknown> = {};
       if (served !== "absent") {
         const path = `/politburo-cli-${served.version}.tgz`;
+        if (served.tarballLate === true && !tarballs.has(path)) late.add(path);
         tarballs.set(path, served.tarball);
         versions[served.version] = {
           name: "@politburo/cli",
@@ -386,6 +406,7 @@ describe("running the published version", () => {
             TAG: `cli-v${given.version}`,
             WAIT_SECONDS: String(given.wait),
             PAUSE_SECONDS: "1",
+            TRY_SECONDS: "50",
             npm_config_registry: `http://127.0.0.1:${port}/`,
             npm_config_update_notifier: "false",
             npm_config_audit: "false",
@@ -448,18 +469,32 @@ describe("running the published version", () => {
     expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.2 ran from the registry, /m);
   }, 60_000);
 
-  it("fails, saying the release is unchecked, when the version never appears within the wait", async () => {
-    const ended = await runStep({ version: "0.9.0", wait: 3, serve: () => undefined });
+  it("reads npm's own words for a version not in the registry as one not there yet", async () => {
+    // No wait, so the first try ends it: this shows how the miss is read, and the test of the wait below shows the tries.
+    const ended = await runStep({ version: "0.9.0", wait: 0, serve: () => undefined });
 
     expect(ended.status).toBe(1);
     expect(ended.stdout).toMatch(/'@politburo\/cli@0\.9\.0' is not in this registry\./);
-    expect(ended.stdout).toMatch(waiting);
     expect(ended.stdout).toMatch(unchecked);
-    expect(ended.asks).toBeGreaterThanOrEqual(3);
-    // Bounded by the wait, not by a count of tries. Bash counts `SECONDS` in whole seconds of the clock, so the
-    // third can come up to a second early.
-    expect(ended.seconds).toBeGreaterThanOrEqual(2);
-    expect(ended.seconds).toBeLessThan(20);
+    expect(ended.stdout).not.toMatch(broken("0.9.0"));
+  }, 60_000);
+
+  it("waits out a registry that lists the version before it serves its tarball", async () => {
+    const good = tarball("0.9.4", true);
+    const ended = await runStep({
+      version: "0.9.4",
+      wait: 30,
+      serve: () => ({ version: "0.9.4", tarball: good, tarballLate: true }),
+    });
+
+    expect(ended.status).toBe(0);
+    expect(ended.stdout).toMatch(
+      /'@politburo\/cli@http:\/\/127\.0\.0\.1:\d+\/politburo-cli-0\.9\.4\.tgz' is not in this registry\./,
+    );
+    expect(ended.stdout).toMatch(
+      /^@politburo\/cli@0\.9\.4 is not on the registry yet, \d+ seconds after this step started; trying again in 1 seconds\.$/m,
+    );
+    expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.4 ran from the registry, /m);
   }, 60_000);
 
   it("fails at once, as a possibly broken release, when the version is there and does not run", async () => {
@@ -484,4 +519,135 @@ describe("running the published version", () => {
     expect(ended.stdout).not.toMatch(/trying again/);
     expect(ended.stdout).toMatch(broken("0.9.3"));
   }, 60_000);
+
+  /** One answer of a fake `npx`: what it prints, its exit code, and how long it takes first. */
+  type Answer = { readonly out: string; readonly code: number; readonly sleep?: number };
+
+  /**
+   * Runs the step with a fake `npx` ahead of the `PATH`, which gives the nth answer on its nth run and the last
+   * answer on every run after: npm's error lines, without npm or a registry, and fast enough to count tries.
+   */
+  async function runFake(given: {
+    readonly answers: readonly Answer[];
+    readonly wait: number;
+    readonly trySeconds?: number;
+  }): Promise<{ readonly status: number; readonly stdout: string; readonly seconds: number }> {
+    const home = mkdtempSync(join(scratch, "fake-"));
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    given.answers.forEach((answer, i) => {
+      writeFileSync(join(bin, `answer-${i + 1}.out`), answer.out);
+      writeFileSync(join(bin, `answer-${i + 1}.code`), String(answer.code));
+      writeFileSync(join(bin, `answer-${i + 1}.sleep`), String(answer.sleep ?? 0));
+    });
+    writeFileSync(
+      join(bin, "npx"),
+      [
+        "#!/usr/bin/env bash",
+        'here=$(dirname "$0")',
+        'n=$(( $(cat "$here/count" 2>/dev/null || echo 0) + 1 ))',
+        'echo "$n" > "$here/count"',
+        `[ -e "$here/answer-$n.out" ] || n=${given.answers.length}`,
+        'sleep "$(cat "$here/answer-$n.sleep")"',
+        'cat "$here/answer-$n.out"',
+        'exit "$(cat "$here/answer-$n.code")"',
+        "",
+      ].join("\n"),
+    );
+    chmodSync(join(bin, "npx"), 0o755);
+    const started = performance.now();
+    const ended = await new Promise<{ readonly status: number; readonly stdout: string }>((resolve) => {
+      execFile(
+        "bash",
+        ["-e", "-c", script],
+        {
+          cwd: home,
+          env: {
+            PATH: `${bin}:${process.env.PATH ?? ""}`,
+            HOME: home,
+            TAG: "cli-v0.9.0",
+            WAIT_SECONDS: String(given.wait),
+            PAUSE_SECONDS: "1",
+            TRY_SECONDS: String(given.trySeconds ?? 30),
+          },
+          timeout: 60_000,
+        },
+        (error, stdout) =>
+          resolve({ status: error === null ? 0 : typeof error.code === "number" ? error.code : -1, stdout }),
+      );
+    });
+    return { ...ended, seconds: (performance.now() - started) / 1000 };
+  }
+
+  const ran: Answer = { out: "0.9.0\n", code: 0 };
+  const notAnswering =
+    /^@politburo\/cli@0\.9\.0 could not be fetched, as the registry did not answer, \d+ seconds after this step started; trying again in 1 seconds\.$/m;
+
+  it("fails, saying the release is unchecked, when the version never appears within the wait, trying until then", async () => {
+    const missing: Answer = { out: "npm error 404  '@politburo/cli@0.9.0' is not in this registry.\n", code: 1 };
+    const ended = await runFake({ answers: [missing], wait: 4 });
+
+    expect(ended.status).toBe(1);
+    expect(ended.stdout).toMatch(unchecked);
+    // A try a second, as the pause allows, until the wait: bounded by time, not by a count of tries.
+    expect(ended.stdout.match(new RegExp(waiting.source, "gm"))?.length ?? 0).toBeGreaterThanOrEqual(3);
+    // Bash counts `SECONDS` in whole seconds of the clock, so the wait can end up to a second early.
+    expect(ended.seconds).toBeGreaterThanOrEqual(3);
+    expect(ended.seconds).toBeLessThan(20);
+  }, 60_000);
+
+  for (const code of [
+    "E500",
+    "E503",
+    "E429",
+    "FETCH_ERROR",
+    "ECONNRESET",
+    "ETIMEDOUT",
+    "EAI_AGAIN",
+    "ENOTFOUND",
+    "ECONNREFUSED",
+    "ECONNECTIONTIMEOUT",
+    "EIDLETIMEOUT",
+    "ERESPONSETIMEOUT",
+    "ETRANSFERTIMEOUT",
+  ])
+    it(`waits out a registry that does not answer, as npm's ${code} says`, async () => {
+      const ended = await runFake({
+        answers: [{ out: `npm error code ${code}\nnpm error request failed\n`, code: 1 }, ran],
+        wait: 30,
+      });
+
+      expect(ended.status).toBe(0);
+      expect(ended.stdout).toMatch(notAnswering);
+      expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.0 ran from the registry, /m);
+    }, 60_000);
+
+  it("waits out a try that runs past its bound, as a registry that does not answer", async () => {
+    const ended = await runFake({ answers: [{ out: "", code: 0, sleep: 5 }, ran], wait: 30, trySeconds: 1 });
+
+    expect(ended.status).toBe(0);
+    expect(ended.stdout).toMatch(
+      /^@politburo\/cli@0\.9\.0 could not be fetched, as the registry did not answer within 1 seconds, \d+ seconds after this step started; trying again in 1 seconds\.$/m,
+    );
+    expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.0 ran from the registry, /m);
+  }, 60_000);
+
+  for (const [what, out] of [
+    [
+      "another package's tarball",
+      "npm error 404  '@politburo/absent@http://registry.test/absent-0.9.0.tgz' is not in this registry.\n",
+    ],
+    [
+      "another version's tarball",
+      "npm error 404  '@politburo/cli@http://registry.test/cli-0.8.0.tgz' is not in this registry.\n",
+    ],
+    ["an error code npm gives for something else", "npm error code EINTEGRITY\n"],
+  ] as const)
+    it(`fails at once, as a possibly broken release, when npm reports ${what} missing or failing`, async () => {
+      const ended = await runFake({ answers: [{ out, code: 1 }, ran], wait: 30 });
+
+      expect(ended.status).toBe(1);
+      expect(ended.stdout).not.toMatch(/trying again/);
+      expect(ended.stdout).toMatch(broken("0.9.0"));
+    }, 60_000);
 });
