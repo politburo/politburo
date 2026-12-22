@@ -170,7 +170,12 @@ type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: st
 /** Runs the CLI in-process with no server or workspace in its environment unless the test names one. */
 async function cli(
   argv: readonly string[],
-  given: { readonly env?: Readonly<Record<string, string>>; readonly stdin?: string | Uint8Array } = {},
+  given: {
+    readonly env?: Readonly<Record<string, string>>;
+    readonly stdin?: string | Uint8Array;
+    readonly now?: number;
+    readonly started?: (readonly string[])[];
+  } = {},
 ): Promise<Ran> {
   let stdout = "";
   let stderr = "";
@@ -200,11 +205,13 @@ async function cli(
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
     sleep: () => Promise.resolve(),
-    now: () => 10_000,
+    now: () => given.now ?? 10_000,
     interrupt: new AbortController().signal,
     cli: CLI,
-    startDetached: () => {
-      throw new Error("Only a hook starts a process of its own");
+    startDetached: (started) => {
+      if (given.started === undefined) throw new Error("Only a hook starts a process of its own");
+      given.started.push(started);
+      return "started";
     },
     newCommandId: () => commandId("cli"),
   };
@@ -447,6 +454,106 @@ describe("join", () => {
     expect(status.stdout).toContain(lead);
   });
 
+  it("says what is still to happen, and status tells that no hook bound it, before and after the claim lapses, and once a hook bound it", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const joinedAt = 100_000;
+
+    const joined = await cli(["join", await invite("payments/lead")], { now: joinedAt });
+
+    expect(joined.exit).toBe(EXIT.ok);
+    const claim = /^Politburo: binding claim ([0-9a-f]{32}),/.exec(joined.stdout)?.[1] ?? "";
+    expect(joined.stdout.split("\n")[0]).toBe(
+      `Politburo: binding claim ${claim}, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. \`${CLI} status --position ${lead}\` says whether it is bound to a session.`,
+    );
+    const head = `Enrolled as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.`;
+    const causes = `Either the folder the session runs in has none of the kit's hooks, since a harness runs the hooks of that folder, not of the repository it works on: give it them with init --write, adding --here unless that folder is a repository's top. Without them nothing tells the session its charter or to arm its listener after a restart or a compaction: run \`${CLI} join --again --position ${lead}\` then. Or its hooks are the ones init 0.1.0 or 0.2.0 wrote, which read no tool call's output and so bind no session: put today's in their place with init --replace --write, adding --here unless that folder is a repository's top. Or the claim was not in the tool call's own output, as when that output was redirected or cut, and the hook reads only that output. Whichever it was, once it is put right, run the same join or enrol again as a tool call of this session, its output neither redirected nor cut: it gives the same session back and keeps a new claim.`;
+    const waiting = `${head}\nIt is not bound to a session yet: a binding claim waits for the kit's tool-use hook, which binds the session whose tool call printed it as that call ends. If that call has ended, the hook did not bind it. ${causes}\n`;
+    const lapsed = `${head}\nIt is not bound to a session: the binding claim enrol or join printed has lapsed with no hook binding it, kept more than 5 minutes ago or more than 1 minute ahead of this clock. ${causes}\n`;
+    const status = (now: number, json?: "--json") => cli(json === undefined ? ["status"] : ["status", json], { now });
+    // The claim waits up to its lifetime, and lapses one past it.
+    const before = await status(joinedAt);
+    const atBound = await status(joinedAt + 5 * 60_000);
+    const past = await status(joinedAt + 5 * 60_000 + 1);
+    // A claim kept further ahead of the clock than a hook can run lapsed too: the clock went back since.
+    const ahead = await status(joinedAt - 60_000);
+    const pastAhead = await status(joinedAt - 60_001);
+    const json = await status(joinedAt, "--json");
+    const pastJson = await status(joinedAt + 5 * 60_000 + 1, "--json");
+
+    for (const [ran, expected] of [
+      [before, waiting],
+      [atBound, waiting],
+      [past, lapsed],
+      [ahead, waiting],
+      [pastAhead, lapsed],
+    ] as const) {
+      expect(ran).toEqual({ exit: EXIT.ok, stdout: expected, stderr: "", stdinRead: false });
+    }
+    expect(JSON.parse(json.stdout)).toMatchObject({ kept: true, position: lead, binding: "claimed" });
+    expect(JSON.parse(pastJson.stdout)).toMatchObject({ kept: true, position: lead, binding: "claim_lapsed" });
+
+    const started: (readonly string[])[] = [];
+    const hookAfter = (stdout: string) =>
+      cli(["hook", "tool-use", "--hook-input"], {
+        now: joinedAt + 1,
+        started,
+        stdin: JSON.stringify({
+          session_id: "session-a",
+          hook_event_name: "PostToolUse",
+          tool_name: "Bash",
+          tool_input: { command: "join" },
+          tool_response: { stdout, stderr: "", interrupted: false },
+        }),
+      });
+    // A hook that runs after a call whose output did not hold the claim, as with join's output redirected, binds
+    // nothing and leaves the claim waiting: a claim waiting does not show that no hook ran.
+    const blind = await hookAfter("");
+    expect([blind.exit, blind.stderr]).toEqual([EXIT.ok, ""]);
+    expect((await status(joinedAt + 1)).stdout).toBe(waiting);
+
+    // The hook after the call that printed the claim binds it.
+    const claimFile = join(home, "sessions", "acme", `${lead}.binding-claim.json`);
+    const claimKept = readFileSync(claimFile, "utf8");
+    const hook = await hookAfter(joined.stdout);
+    expect([hook.exit, hook.stderr]).toEqual([EXIT.ok, ""]);
+    const bound = await status(joinedAt + 5 * 60_000 + 1);
+    const boundJson = await status(joinedAt + 5 * 60_000 + 1, "--json");
+    expect(bound.stdout).toBe(
+      `${head}\nIt is bound to the session whose enrol or join the kit's tool-use hook found in that session's own tool call. A session that enrolled or joined as it later and was not bound by that hook must not act as it, and should tell its person.\n`,
+    );
+    expect(JSON.parse(boundJson.stdout)).toMatchObject({ binding: "bound" });
+
+    // A claim beside the binding, one the binding could not take away or a later join's, leaves the same line: a
+    // binding records no time to tell them apart, and the line never says which session asks.
+    writeFileSync(claimFile, claimKept);
+    expect((await status(joinedAt + 1)).stdout).toBe(bound.stdout);
+    // A claim kept for another generation beside the binding is none of this session's.
+    writeFileSync(claimFile, JSON.stringify({ ...JSON.parse(claimKept), generation: 2 }));
+    expect((await status(joinedAt + 1)).stdout).toBe(bound.stdout);
+  });
+
+  it("has status say a position is bound to no session when no claim is kept for its session", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    await cli(["join", await invite("payments/lead")]);
+    const folder = join(home, "sessions", "acme");
+    const claimFile = join(folder, `${lead}.binding-claim.json`);
+    const claim = JSON.parse(readFileSync(claimFile, "utf8"));
+    const unbound = `Enrolled as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.\nIt is bound to no session, so every session that shares this home can act as it. A tool-use hook takes away a binding claim that lapsed, so this is also what a session sees whose enrol or join no hook bound: if this session's was not bound, run the same join or enrol again as a tool call of this session, its output neither redirected nor cut, and run status again to see what is to happen.\n`;
+
+    // A claim kept for another generation of the position is none of this session's.
+    writeFileSync(claimFile, JSON.stringify({ ...claim, generation: 2 }));
+    const otherGeneration = await cli(["status"]);
+    const otherJson = await cli(["status", "--json"]);
+    rmSync(claimFile);
+    const none = await cli(["status"]);
+
+    expect([otherGeneration.exit, otherGeneration.stdout]).toEqual([EXIT.ok, unbound]);
+    expect(JSON.parse(otherJson.stdout)).toMatchObject({ binding: "unbound" });
+    expect([none.exit, none.stdout]).toEqual([EXIT.ok, unbound]);
+  });
+
   it("prints commands that name its position, so two positions joined into one home each act as their own session", async () => {
     const { world, positionOf, invite } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");
@@ -478,6 +585,7 @@ describe("join", () => {
       const commands = [...new Set(printed)].map((command) => command.slice(CLI.length + 1));
       // Every command printed is run below; one added to what join prints must be added here too.
       expect(commands).toEqual([
+        `status --position ${position}`,
         `listen --once --position ${position}`,
         `read <delivery> --position ${position}`,
         `ack <delivery> --position ${position}`,
@@ -870,9 +978,12 @@ describe("join with a role invite", () => {
     expect(withoutClaim(again.stdout).split("\n").slice(0, 4)).toEqual([
       "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
       "That is what running join again is for. But if another session joined by this invite from this home, both are now one session.",
-      `Politburo: ${claimedHomeLine(position)}`,
+      `Politburo: ${claimedHomeLine(CLI, position)}`,
       "",
     ]);
+    expect(claimedHomeLine(CLI, position)).toBe(
+      `This home's position, ${position}, is bound to this session as this call ends, if the kit's hooks run in the folder this session runs in and find the claim in this call's own output; if not, it is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person. \`${CLI} status --position ${position}\` says which.`,
+    );
     expect(again.stdout).not.toContain(sharedHomeLine(position));
     expect(again.stdout).not.toContain("POLITBURO_HOME");
     expect(withoutClaim(again.stdout).split("\n").slice(4).join("\n")).toBe(withoutClaim(ran.stdout));
@@ -912,7 +1023,7 @@ describe("join with a role invite", () => {
     const boundClaimed = await cli(["join", text]);
 
     const line = `Politburo: ${sharedHomeLine(position)}`;
-    const claimedLine = `Politburo: ${claimedHomeLine(position)}`;
+    const claimedLine = `Politburo: ${claimedHomeLine(CLI, position)}`;
     const linesOf = (ran: { readonly stdout: string }): readonly string[] =>
       ran.stdout.split("\n").filter((each) => each === line || each === claimedLine);
     expect([first.exit, claimed.exit, unclaimed.exit, named.exit, empty.exit, bound.exit]).toEqual([
@@ -1156,7 +1267,7 @@ afterAll(() => {
 function withoutClaim(stdout: string): string {
   const [first, ...rest] = stdout.split("\n");
   expect(first).toMatch(
-    /^Politburo: binding claim [0-9a-f]{32}, which binds this position to the session that ran this command\.$/,
+    /^Politburo: binding claim [0-9a-f]{32}, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on\. `[^`]+ status --position [A-Za-z0-9_-]+` says whether it is bound to a session\.$/,
   );
   return rest.join("\n");
 }

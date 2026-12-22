@@ -679,12 +679,15 @@ describe("status", () => {
     const ran = await lead.as(["status"]);
     const json = await lead.as(["status", "--json"]);
 
-    expect(ran).toEqual({
-      exit: EXIT.ok,
-      stdout: `Enrolled as position ${lead.position} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.\n`,
-      stderr: "",
-      calls: 0,
-    });
+    expect([ran.exit, ran.stderr, ran.calls]).toEqual([EXIT.ok, "", 0]);
+    const [first, second, ...rest] = ran.stdout.split("\n");
+    expect(first).toBe(
+      `Enrolled as position ${lead.position} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.`,
+    );
+    // Enrolled from a terminal, the claim waits for a hook that does not run here; join's tests pin each line.
+    expect(second).toMatch(/^It is not bound to a session yet: a binding claim waits for the kit's tool-use hook, /);
+    expect(second).toContain(`\`politburo join --again --position ${lead.position}\``);
+    expect(rest).toEqual([""]);
     expect([json.exit, json.calls]).toEqual([EXIT.ok, 0]);
     expect(JSON.parse(json.stdout)).toEqual({
       kept: true,
@@ -696,6 +699,7 @@ describe("status", () => {
       team: "payments",
       role: "lead",
       generation: 1,
+      binding: "claimed",
     });
   });
 

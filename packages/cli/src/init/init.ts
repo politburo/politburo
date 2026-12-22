@@ -26,10 +26,17 @@ import { visibleJson, visibleLine } from "../visible/visible.ts";
 // the pinned version takes one command. It writes nothing else: not a person's own
 // settings in their home folder, not the local settings file beside it, and
 // nothing through a link that could lead outside the repository.
+//
+// A harness runs the hooks of the folder a session runs in, not of the
+// repository it works on, so a session that runs in a folder that is no
+// repository needs them there: with `--here`, `init` writes into the folder it
+// runs in, whether or not it is a repository, and refuses there all it
+// refuses at a repository's top (22 Dec 2026, #227).
 
 const OPTIONS = {
   write: { type: "boolean" },
   replace: { type: "boolean" },
+  here: { type: "boolean" },
   "cli-version": { type: "string" },
 } as const;
 
@@ -258,21 +265,36 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     return failUsage(io, { json: false, message: "--cli-version takes an exact published version, such as 1.2.3." });
   }
 
-  const top = await repositoryTop(io.cwd);
+  const here = options.value.here === true;
+  // The options that chose what to write, named again in every command init says to run.
+  const flags = `${options.value.replace === true ? " --replace" : ""}${here ? " --here" : ""}`;
+  const top = here ? io.cwd : await repositoryTop(io.cwd);
   if (top === undefined) {
     return failUsage(io, {
       json: false,
-      message: "No repository here: run init inside the repository whose sessions are to run the hooks.",
+      message:
+        "No repository here: run init inside the repository whose sessions are to run the hooks, or give --here to write into this folder, for the sessions that run in it.",
     });
   }
   // A repository at the top of the home folder would have init write the person's own settings.
   // Compared as real paths: a home reached through a link, or named with a trailing separator, is still the home.
-  if ((await realOrAsGiven(top)) === (await realOrAsGiven(io.home))) {
+  const realTop = await realOrAsGiven(top);
+  const realHome = await realOrAsGiven(io.home);
+  // Without --here, a folder below the top runs none of the hooks written at the top: every ending that reports on
+  // the hooks there, previewed, written, already in place or to be replaced, names the command that serves this folder.
+  const below = !here && (await realOrAsGiven(io.cwd)) !== realTop;
+  if (realTop === realHome) {
+    // A home that is a repository, as for dotfiles, still has folders of its own below it that --here can serve.
+    const orHere = below ? ", or give --here to write into this folder, for the sessions that run in it" : "";
     return failUsage(io, {
       json: false,
-      message: `The repository here is the home folder, whose ${SETTINGS_FOLDER}/${SETTINGS_FILE} holds the person's own settings for every project: init writes only a project's. Run it in a repository of its own.`,
+      message: `${here ? "This folder" : "The repository here"} is the home folder, whose ${SETTINGS_FOLDER}/${SETTINGS_FILE} holds the person's own settings for every project: init writes only a project's. Run it in ${here ? "a folder" : "a repository"} of its own${orHere}.`,
     });
   }
+  // The whole command, version and all, as every command init names: a checkout's init has no version of its own to fall back on.
+  const belowTop = below
+    ? ` A session that runs in this folder, below the repository's top, runs none of them: for it, also run init --write --here --cli-version ${named} in this folder.`
+    : "";
   const folder = join(top, SETTINGS_FOLDER);
   const file = join(folder, SETTINGS_FILE);
   const where = visibleLine(file);
@@ -282,6 +304,8 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     file,
     mode: options.value.replace === true ? "replace" : "add",
     named,
+    place: here ? "here" : "repository",
+    belowTop,
   });
   if (existing.kind === "refused") return failUsage(io, { json: false, message: existing.message });
   const hooks = kitHooks(named);
@@ -290,7 +314,7 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     existing.kind === "absent" ? { hooks } : { ...existing.settings, hooks: { ...existing.hooks, ...hooks } };
   // A preview of hooks already in place prints the settings as they stand, as any preview prints what it would write; --write reports on standard output, as every write does.
   if (existing.kind === "current") {
-    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}. Nothing was written.\n`;
+    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}. Nothing was written.${belowTop}\n`;
     if (options.value.write === true) {
       io.stdout(current);
     } else {
@@ -311,7 +335,7 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   if (options.value.write !== true) {
     io.stdout(text);
     io.stderr(
-      `politburo: this is what init --write${options.value.replace === true ? " --replace" : ""} would write to ${where}${from}. Nothing was written.\n`,
+      `politburo: this is what init --write${flags} would write to ${where}${from}. Nothing was written.${belowTop}\n`,
     );
     return EXIT.ok;
   }
@@ -322,7 +346,7 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     replacing: existing.kind === "found" ? { mode: existing.mode, bytes: existing.bytes } : undefined,
   });
   // The command to run again is the one that ran: without --replace it would be refused over the file's own hooks.
-  const again = `init --write${options.value.replace === true ? " --replace" : ""} --cli-version ${named}`;
+  const again = `init --write${flags} --cli-version ${named}`;
   if (written === "changed") {
     return failUsage(io, {
       json: false,
@@ -335,8 +359,11 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
       message: `${where} could not be written (${written}). Nothing was changed: put it right and run ${again} again.`,
     });
   }
+  const review = here
+    ? "Review it: a harness runs the hooks of the folder a session runs in, so every session that runs in this folder runs them."
+    : "Review it, and commit it so every session that runs at the repository's top runs them.";
   io.stdout(
-    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}. Review it, and commit it so every session in the repository runs them.\n`,
+    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}. ${review}${belowTop}\n`,
   );
   return EXIT.ok;
 }
@@ -392,8 +419,12 @@ async function readExisting(given: {
   /** Whether hooks exactly as an `init` wrote them may be replaced, or only a file without the kit's events is taken. */
   readonly mode: "add" | "replace";
   readonly named: string;
+  /** Where init writes: the repository's top, or with `--here` the folder it runs in, which the commands it names say again. */
+  readonly place: "repository" | "here";
+  /** The sentence that names --here, when init runs below the repository's top, for the refusal that leaves the top's hooks as they are; else empty. */
+  readonly belowTop: string;
 }): Promise<Existing> {
-  const { folder, file, mode: taking, named } = given;
+  const { folder, file, mode: taking, named, place, belowTop } = given;
   const where = visibleLine(file);
   // A link could lead anywhere, the person's own settings included: init writes only through plain folders and files.
   const folderKind = await kindOf(folder);
@@ -401,7 +432,7 @@ async function readExisting(given: {
   if (folderKind !== "folder") {
     return {
       kind: "refused",
-      message: `${visibleLine(folder)} is not a plain folder (it is ${folderKind}): init writes only into a folder of the repository's own.`,
+      message: `${visibleLine(folder)} is not a plain folder (it is ${folderKind}): ${place === "here" ? "init writes only through plain folders in the folder it runs in" : "init writes only into a folder of the repository's own"}.`,
     };
   }
   const fileKind = await kindOf(file);
@@ -409,7 +440,7 @@ async function readExisting(given: {
   if (fileKind !== "file") {
     return {
       kind: "refused",
-      message: `${where} is not a plain file (it is ${fileKind}): init writes only a file of the repository's own.`,
+      message: `${where} is not a plain file (it is ${fileKind}): ${place === "here" ? "init writes only plain files in the folder it runs in" : "init writes only a file of the repository's own"}.`,
     };
   }
   const bytes = new Uint8Array(await readFile(file));
@@ -443,7 +474,7 @@ async function readExisting(given: {
         : `hooks for ${taken.join(" and ")}, and init never merges into them`;
     return {
       kind: "refused",
-      message: `${where} already has ${what}. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.`,
+      message: `${where} already has ${what}. To join them by hand, see the hooks init would write by running it in a new folder${place === "here" ? " with --here" : " after git init there"}; or remove them and run init again.`,
     };
   }
   // Every event already holds what this init would write: there is nothing to replace, with --replace or without.
@@ -452,7 +483,7 @@ async function readExisting(given: {
   if (taken.length > 0 && taking === "add") {
     return {
       kind: "refused",
-      message: `${where} already has the hooks init writes, to run @politburo/cli@${versions.join(" and @politburo/cli@")}. Run init --replace --cli-version ${named} to see the hooks for @politburo/cli@${named} it would put in their place, keeping every other setting, then the same with --write to write them.`,
+      message: `${where} already has the hooks init writes, to run @politburo/cli@${versions.join(" and @politburo/cli@")}. Run init --replace${place === "here" ? " --here" : ""} --cli-version ${named} to see the hooks for @politburo/cli@${named} it would put in their place, keeping every other setting, then the same with --write to write them.${belowTop}`,
     };
   }
   // An event that already holds what this init writes is kept, not replaced, so its version is not one moved from.

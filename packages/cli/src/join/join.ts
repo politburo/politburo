@@ -96,7 +96,9 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     }
     return EXIT.fault;
   }
-  if (redeemed.claim !== undefined) io.stdout(`${claimLine(redeemed.claim)}\n`);
+  if (redeemed.claim !== undefined) {
+    io.stdout(`${claimLine(redeemed.claim, { cli: io.cli, position: state.position })}\n`);
+  }
   if (redeemed.earlier) io.stdout(`${EARLIER}\n`);
   // Said once, as join writes into a home that already held this session (its
   // server and position) and still holds it alone; a home of several
@@ -115,7 +117,7 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     (await readStop(home, state)) === undefined
       ? redeemed.claim === undefined
         ? sharedHomeLine(state.position)
-        : claimedHomeLine(state.position)
+        : claimedHomeLine(io.cli, state.position)
       : undefined;
   if (homeLine !== undefined) io.stdout(`Politburo: ${homeLine}\n`);
   if (redeemed.earlier || homeLine !== undefined) io.stdout("\n");

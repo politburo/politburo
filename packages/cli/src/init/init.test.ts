@@ -86,6 +86,9 @@ async function cli(argv: readonly string[], given: { readonly cwd?: string; read
 }
 
 const settingsFile = (): string => join(repository, ".claude", "settings.json");
+/** The sentence every ending that reports on the top's hooks adds, run below the repository's top. */
+const belowTopSentence = (version: string): string =>
+  ` A session that runs in this folder, below the repository's top, runs none of them: for it, also run init --write --here --cli-version ${version} in this folder.`;
 const kitText = (version = VERSION): string => `${JSON.stringify({ hooks: kitHooks(version) }, null, 2)}\n`;
 
 describe("init", () => {
@@ -104,11 +107,19 @@ describe("init", () => {
     const inside = join(repository, "packages", "app");
     mkdirSync(inside, { recursive: true });
 
+    const previewed = await cli(["init"], { cwd: inside });
     const ran = await cli(["init", "--write"], { cwd: inside });
 
+    // A session in that folder runs none of the hooks at the top, so both lines name the whole command that serves it.
+    const belowTop = belowTopSentence(VERSION);
+    expect(previewed).toEqual({
+      exit: EXIT.ok,
+      stdout: kitText(),
+      stderr: `politburo: this is what init --write would write to ${settingsFile()}. Nothing was written.${belowTop}\n`,
+    });
     expect(ran).toEqual({
       exit: EXIT.ok,
-      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session in the repository runs them.\n`,
+      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session that runs at the repository's top runs them.${belowTop}\n`,
       stderr: "",
     });
     expect(readFileSync(settingsFile(), "utf8")).toBe(kitText());
@@ -229,7 +240,9 @@ describe("init", () => {
     const folderLink = await cli(["init", "--write"]);
 
     expect([folderLink.exit, folderLink.stdout]).toEqual([EXIT.usage, ""]);
-    expect(folderLink.stderr).toContain("is not a plain folder (it is a link)");
+    expect(folderLink.stderr).toContain(
+      "is not a plain folder (it is a link): init writes only into a folder of the repository's own.",
+    );
     expect(existsSync(join(elsewhere, "settings.json"))).toBe(false);
 
     rmSync(join(repository, ".claude"));
@@ -240,7 +253,9 @@ describe("init", () => {
     const fileLink = await cli(["init", "--write"]);
 
     expect([fileLink.exit, fileLink.stdout]).toEqual([EXIT.usage, ""]);
-    expect(fileLink.stderr).toContain("is not a plain file (it is a link)");
+    expect(fileLink.stderr).toContain(
+      "is not a plain file (it is a link): init writes only a file of the repository's own.",
+    );
     expect(readFileSync(join(elsewhere, "settings.json"), "utf8")).toBe("{}");
   });
 
@@ -265,11 +280,98 @@ describe("init", () => {
     expect(noRepository).toEqual({
       exit: EXIT.usage,
       stdout: "",
-      stderr: "politburo: No repository here: run init inside the repository whose sessions are to run the hooks.\n",
+      stderr:
+        "politburo: No repository here: run init inside the repository whose sessions are to run the hooks, or give --here to write into this folder, for the sessions that run in it.\n",
     });
-    expect([atHome.exit, atHome.stdout]).toEqual([EXIT.usage, ""]);
-    expect(atHome.stderr).toContain("is the home folder");
+    // A folder below a home that is a repository, as for dotfiles, is one --here serves; the home's own top is not.
+    const atHomeTop = await cli(["init", "--write"], { cwd: home });
+    const refusal =
+      "politburo: The repository here is the home folder, whose .claude/settings.json holds the person's own settings for every project: init writes only a project's. Run it in a repository of its own";
+    expect(atHome).toEqual({
+      exit: EXIT.usage,
+      stdout: "",
+      stderr: `${refusal}, or give --here to write into this folder, for the sessions that run in it.\n`,
+    });
+    expect(atHomeTop).toEqual({ exit: EXIT.usage, stdout: "", stderr: `${refusal}.\n` });
     expect(existsSync(join(home, ".claude"))).toBe(false);
+
+    const here = await cli(["init", "--write", "--here"], { cwd: join(home, "project") });
+    expect(here.exit).toBe(EXIT.ok);
+    expect(readFileSync(join(home, "project", ".claude", "settings.json"), "utf8")).toBe(kitText());
+  });
+
+  it("writes into the folder it runs in with --here, which need not be a repository, and says what it wrote for", async () => {
+    const outside = join(root, "outside");
+    mkdirSync(outside);
+    const file = join(outside, ".claude", "settings.json");
+
+    const preview = await cli(["init", "--here"], { cwd: outside });
+    const written = await cli(["init", "--write", "--here"], { cwd: outside });
+
+    expect(preview).toEqual({
+      exit: EXIT.ok,
+      stdout: kitText(),
+      stderr: `politburo: this is what init --write --here would write to ${file}. Nothing was written.\n`,
+    });
+    expect(written).toEqual({
+      exit: EXIT.ok,
+      stdout: `politburo: wrote the session kit's hooks to ${file}, to run @politburo/cli@${VERSION}. Review it: a harness runs the hooks of the folder a session runs in, so every session that runs in this folder runs them.\n`,
+      stderr: "",
+    });
+    expect(readFileSync(file, "utf8")).toBe(kitText());
+    // In a repository, --here writes into the folder it runs in, not at the repository's top.
+    const inside = join(repository, "packages", "app");
+    mkdirSync(inside, { recursive: true });
+    expect((await cli(["init", "--write", "--here"], { cwd: inside })).exit).toBe(EXIT.ok);
+    expect(readFileSync(join(inside, ".claude", "settings.json"), "utf8")).toBe(kitText());
+    expect(existsSync(join(repository, ".claude"))).toBe(false);
+  });
+
+  it("refuses with --here what it refuses without it, and names --here in the commands it gives", async () => {
+    const outside = join(root, "outside");
+    mkdirSync(join(outside, ".claude"), { recursive: true });
+    const file = join(outside, ".claude", "settings.json");
+    const own = { hooks: { SessionStart: [{ hooks: [{ type: "command", command: "true" }] }] } };
+    writeFileSync(file, JSON.stringify(own));
+
+    const person = await cli(["init", "--write", "--here"], { cwd: outside });
+    expect(readFileSync(file, "utf8")).toBe(JSON.stringify(own));
+    writeFileSync(file, kitText("1.0.0"));
+    const older = await cli(["init", "--write", "--here"], { cwd: outside });
+    const atHome = await cli(["init", "--write", "--here"], { cwd: home });
+
+    expect([person.exit, person.stdout]).toEqual([EXIT.usage, ""]);
+    expect(person.stderr).toContain("already has hooks for SessionStart, and init never merges into them");
+    expect(person.stderr).toContain("by running it in a new folder with --here; or remove them");
+    expect(person.stderr).not.toContain("git init");
+    expect([older.exit, older.stdout]).toEqual([EXIT.usage, ""]);
+    expect(older.stderr).toContain(
+      `Run init --replace --here --cli-version ${VERSION} to see the hooks for @politburo/cli@${VERSION}`,
+    );
+    expect(readFileSync(file, "utf8")).toBe(kitText("1.0.0"));
+    expect([atHome.exit, atHome.stdout]).toEqual([EXIT.usage, ""]);
+    expect(atHome.stderr).toBe(
+      "politburo: This folder is the home folder, whose .claude/settings.json holds the person's own settings for every project: init writes only a project's. Run it in a folder of its own.\n",
+    );
+    expect(existsSync(join(home, ".claude"))).toBe(false);
+
+    // A link is refused as it is in a repository, in words of the folder init runs in.
+    const linked = join(root, "linked");
+    mkdirSync(linked);
+    symlinkSync(join(outside, ".claude"), join(linked, ".claude"));
+    const folderLink = await cli(["init", "--write", "--here"], { cwd: linked });
+    rmSync(join(linked, ".claude"));
+    mkdirSync(join(linked, ".claude"));
+    symlinkSync(file, join(linked, ".claude", "settings.json"));
+    const fileLink = await cli(["init", "--write", "--here"], { cwd: linked });
+    expect([folderLink.exit, folderLink.stdout]).toEqual([EXIT.usage, ""]);
+    expect(folderLink.stderr).toContain(
+      "is not a plain folder (it is a link): init writes only through plain folders in the folder it runs in.",
+    );
+    expect([fileLink.exit, fileLink.stdout]).toEqual([EXIT.usage, ""]);
+    expect(fileLink.stderr).toContain(
+      "is not a plain file (it is a link): init writes only plain files in the folder it runs in.",
+    );
   });
 
   it("refuses the home folder's top when the home is named through a link or with a trailing separator", async () => {
@@ -374,7 +476,7 @@ describe("init --replace", () => {
 
       expect(ran).toEqual({
         exit: EXIT.ok,
-        stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}, ${replaced(published)}. Review it, and commit it so every session in the repository runs them.\n`,
+        stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}, ${replaced(published)}. Review it, and commit it so every session that runs at the repository's top runs them.\n`,
         stderr: "",
       });
       const after = z.record(z.string(), z.unknown()).parse(JSON.parse(readFileSync(settingsFile(), "utf8")));
@@ -531,6 +633,45 @@ describe("init --replace", () => {
     }
   });
 
+  it("below the repository's top, names --here when the top's hooks are already in place or are another version's", async () => {
+    const inside = join(repository, "packages", "app");
+    mkdirSync(inside, { recursive: true });
+    expect((await cli(["init", "--write"])).exit).toBe(EXIT.ok);
+    const text = readFileSync(settingsFile(), "utf8");
+
+    const current = `politburo: ${settingsFile()} already has the hooks init writes to run @politburo/cli@${VERSION}. Nothing was written.${belowTopSentence(VERSION)}\n`;
+    expect(await cli(["init", "--write"], { cwd: inside })).toEqual({ exit: EXIT.ok, stdout: current, stderr: "" });
+    expect(await cli(["init"], { cwd: inside })).toEqual({ exit: EXIT.ok, stdout: text, stderr: current });
+
+    // Another version's hooks at the top: --replace changes only the top, so the refusal names --here too.
+    for (const args of [
+      ["init", "--cli-version", "0.4.1"],
+      ["init", "--write", "--cli-version", "0.4.1"],
+    ]) {
+      const ran = await cli(args, { cwd: inside });
+
+      expect(ran).toEqual({
+        exit: EXIT.usage,
+        stdout: "",
+        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@${VERSION}. Run init --replace --cli-version 0.4.1 to see the hooks for @politburo/cli@0.4.1 it would put in their place, keeping every other setting, then the same with --write to write them.${belowTopSentence("0.4.1")}\n`,
+      });
+    }
+    expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+  });
+
+  it("below the repository's top, names a command that serves the folder as told, with the version given", async () => {
+    const inside = join(repository, "packages", "app");
+    mkdirSync(inside, { recursive: true });
+
+    const ran = await cli(["init", "--write", "--cli-version", "0.4.1"], { cwd: inside, version: "0.0.0" });
+    expect(ran.stdout).toContain(belowTopSentence("0.4.1"));
+
+    // Run as the sentence says, from a checkout, it writes the folder's own hooks for that version.
+    const told = await cli(["init", "--write", "--here", "--cli-version", "0.4.1"], { cwd: inside, version: "0.0.0" });
+    expect(told.exit).toBe(EXIT.ok);
+    expect(hooksIn(readFileSync(join(inside, ".claude", "settings.json"), "utf8"))).toEqual(kitHooks("0.4.1"));
+  });
+
   it("replaces the hooks today's init wrote with another version's", async () => {
     expect((await cli(["init", "--write"])).exit).toBe(EXIT.ok);
 
@@ -554,7 +695,7 @@ describe("init --replace", () => {
 
     expect(ran).toEqual({
       exit: EXIT.ok,
-      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session in the repository runs them.\n`,
+      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session that runs at the repository's top runs them.\n`,
       stderr: "",
     });
     expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(kitHooks(VERSION));

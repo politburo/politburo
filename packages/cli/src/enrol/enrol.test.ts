@@ -192,6 +192,12 @@ describe("enrol", () => {
       mailboxToken: { text: expect.any(String), validUntil: 10_000 + 3_600_000 },
       cursor: expect.any(Number),
     });
+    // The claim's line says what is still to happen, and the command that shows it happened.
+    expect(ran.stdout.split("\n")[0]).toMatch(
+      new RegExp(
+        `^Politburo: binding claim [0-9a-f]{32}, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on\\. \`politburo status --position ${lead}\` says whether it is bound to a session\\.$`,
+      ),
+    );
     const lines = withoutClaim(ran.stdout).split("\n");
     expect(lines[0]).toBe(
       `Enrolled as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1.`,
@@ -786,7 +792,7 @@ afterAll(() => {
 function withoutClaim(stdout: string): string {
   const [first, ...rest] = stdout.split("\n");
   expect(first).toMatch(
-    /^Politburo: binding claim [0-9a-f]{32}, which binds this position to the session that ran this command\.$/,
+    /^Politburo: binding claim [0-9a-f]{32}, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on\. `[^`]+ status --position [A-Za-z0-9_-]+` says whether it is bound to a session\.$/,
   );
   return rest.join("\n");
 }
