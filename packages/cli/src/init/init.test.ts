@@ -206,7 +206,7 @@ describe("init", () => {
         expect(ran).toEqual({
           exit: EXIT.usage,
           stdout: "",
-          stderr: `politburo: ${settingsFile()} already has hooks for ${named}, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.\n`,
+          stderr: `politburo: ${settingsFile()} already has hooks for ${named}, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init --cli-version ${VERSION} again.\n`,
         });
         expect(readFileSync(settingsFile(), "utf8")).toBe(text);
       }
@@ -574,7 +574,7 @@ describe("init --replace", () => {
         ran: {
           exit: EXIT.usage,
           stdout: "",
-          stderr: `politburo: ${settingsFile()} already has hooks for PostToolUse that are not exactly the ones init writes, so init --replace leaves them alone and writes nothing. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.\n`,
+          stderr: `politburo: ${settingsFile()} already has hooks for PostToolUse that are not exactly the ones init writes, so init --replace leaves them alone and writes nothing. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init --cli-version ${VERSION} again.\n`,
         },
       });
       expect(readFileSync(settingsFile(), "utf8")).toBe(text);
@@ -594,7 +594,7 @@ describe("init --replace", () => {
     expect(ran).toEqual({
       exit: EXIT.usage,
       stdout: "",
-      stderr: `politburo: ${settingsFile()} already has hooks for SessionStart and PostToolUse, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.\n`,
+      stderr: `politburo: ${settingsFile()} already has hooks for SessionStart and PostToolUse, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init --cli-version ${VERSION} again.\n`,
     });
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);
   });
@@ -671,7 +671,7 @@ describe("init --replace", () => {
       expect(await cli(args, { cwd: inside })).toEqual({
         exit: EXIT.usage,
         stdout: "",
-        stderr: `politburo: ${settingsFile()} already has hooks for SessionStart, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.${belowTopSentence(VERSION)}\n`,
+        stderr: `politburo: ${settingsFile()} already has hooks for SessionStart, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init --cli-version ${VERSION} again. A session that runs in this folder, below the repository's top, runs none of them: to serve it alone, leave those hooks as they are and run init --write --here --cli-version ${VERSION} in this folder instead.\n`,
       });
     }
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);

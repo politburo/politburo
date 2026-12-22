@@ -56,14 +56,9 @@ export async function openSession(
   });
   if (!state.ok) {
     // The environment named another server or workspace than the one this home joined, which has no session here.
-    if (
-      state.error.code === "state_absent" &&
-      joined !== undefined &&
-      (joined.server !== server.base || joined.workspace !== server.workspace)
-    ) {
-      return usage(
-        `No session is kept here for workspace ${server.workspace} at ${server.base}, which ${ENV.url}, ${ENV.workspace} or a flag names; the session here joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}. Unset them to act as that session, or join or enrol for the one they name from a state folder of its own.`,
-      );
+    if (state.error.code === "state_absent") {
+      const elsewhere = await joinedElsewhere({ home, server, joined });
+      if (elsewhere !== undefined) return usage(elsewhere);
     }
     return usage(stateMessage(state.error, server));
   }
@@ -86,6 +81,31 @@ export async function openSession(
  * which is used only when the first two leave the URL or the workspace unset,
  * and returned whenever it reads, for a command to say where this home joined.
  */
+/**
+ * What to tell a home that joined one server and workspace when the flags or
+ * the environment name another with no session kept here, or undefined when
+ * they name the one it joined or it joined none. While the joined session is
+ * kept, `join` refuses another from this home, so the advice is a state folder
+ * of its own; once its state is gone, a join here works, and unsetting the
+ * variables would find no session (22 Dec 2026, #226).
+ */
+export async function joinedElsewhere(given: {
+  readonly home: string;
+  readonly server: Server;
+  readonly joined: Joined | undefined;
+}): Promise<string | undefined> {
+  const { home, server, joined } = given;
+  if (joined === undefined || (joined.server === server.base && joined.workspace === server.workspace))
+    return undefined;
+  const named = `No session is kept here for workspace ${server.workspace} at ${server.base}, which ${ENV.url}, ${ENV.workspace} or a flag names`;
+  const where = `workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}`;
+  const kept = await findState({ home, workspace: joined.workspace, position: undefined });
+  if (!kept.ok && kept.error.code === "state_absent") {
+    return `${named}; this home joined ${where}, and no session of it is kept here now. Join with an invite or enrol with a code for the one they name, or unset them and join that workspace again with its invite.`;
+  }
+  return `${named}; the session here joined ${where}. Unset them to act as that session, or join or enrol for the one they name from a state folder of its own.`;
+}
+
 export async function sessionServer(
   io: Io,
   given: { readonly url?: string | undefined; readonly workspace?: string | undefined },

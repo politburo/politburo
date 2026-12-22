@@ -279,7 +279,7 @@ describe("apply", () => {
     expect(lost.exit).toBe(EXIT.fault);
     expect(lost.stderr).not.toContain("Running the command again is safe.");
     expect(lost.stderr).toContain(
-      "The apply may have been applied: running apply --fresh again is a new command, refused as a version conflict if the first was applied. Such a conflict can mean the first was applied, or that another apply moved the version: run politburo plan, which says 'No change.' when this file is applied already, and apply again only if it lists a change, since applying the same file at the version shown applies it again. After a first apply, plan is refused as topology_plan_not_owner while the topology is still not applied, since it plans only over an applied one: a first apply needs no plan, so run apply again.",
+      "The apply may have been applied: running apply --fresh again is a new command, refused as a version conflict if the first was applied. Such a conflict can mean the first was applied, or that another apply moved the version: run politburo plan, which says 'No change.' when this file is applied already, and apply again only if it lists a change, since applying the same file at the version shown applies it again. After a first apply, plan is refused as topology_plan_not_owner while the topology is still not applied, since it plans only over an applied one: a first apply needs no plan, so run apply --fresh again.",
     );
   });
 
@@ -294,7 +294,7 @@ describe("apply", () => {
 
     expect(lost.exit).toBe(EXIT.fault);
     expect(lost.stderr).toContain(
-      "After a first apply, plan is refused as topology_plan_not_owner while the topology is still not applied, since it plans only over an applied one: a first apply needs no plan, so run apply again.",
+      "After a first apply, plan is refused as topology_plan_not_owner while the topology is still not applied, since it plans only over an applied one: a first apply needs no plan, so run apply --fresh again.",
     );
     expect([planned.exit, planned.stdout, planned.stderr]).toEqual([
       EXIT.refused,

@@ -474,7 +474,8 @@ async function readExisting(given: {
         : `hooks for ${taken.join(" and ")}, and init never merges into them`;
     return {
       kind: "refused",
-      message: `${where} already has ${what}. To join them by hand, see the hooks init would write by running it in a new folder${place === "here" ? " with --here" : " after git init there"}; or remove them and run init again.${belowTop}`,
+      // Below the top the --here command is the other way, not a second step: it leaves the top's hooks alone.
+      message: `${where} already has ${what}. To join them by hand, see the hooks init would write by running it in a new folder${place === "here" ? " with --here" : " after git init there"}; or remove them and run init${place === "here" ? " --here" : ""} --cli-version ${named} again.${belowTop === "" ? "" : ` A session that runs in this folder, below the repository's top, runs none of them: to serve it alone, leave those hooks as they are and run init --write --here --cli-version ${named} in this folder instead.`}`,
     };
   }
   // Every event already holds what this init would write: there is nothing to replace, with --replace or without.

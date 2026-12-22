@@ -5,7 +5,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { sessionCommand } from "../hook/standing-instructions.ts";
 import type { Io } from "../io/io.ts";
-import { SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
+import { joinedElsewhere, SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
 import {
   BINDING_CLAIM_LIFETIME_MS,
   type BindingStanding,
@@ -41,20 +41,23 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
   const values = options.value;
   const opened = await sessionServer(io, values);
   if (!opened.ok) return failUsage(io, { json, message: opened.error.message });
-  const { server, home } = opened.value;
+  const { server, home, joined } = opened.value;
   const { base, workspace } = server;
   const named = values.position ?? io.env[ENV.position];
   const found = await findState({ home, workspace, position: named === undefined || named === "" ? undefined : named });
 
   if (!found.ok) {
     switch (found.error.code) {
-      case "state_absent":
+      case "state_absent": {
+        // A home that joined elsewhere is told what the session commands tell it, not to join here (#226).
+        const elsewhere = json ? undefined : await joinedElsewhere({ home, server, joined });
         io.stdout(
           json
             ? `${visibleJson({ kept: false, server: base, workspace })}\n`
-            : `No session is kept here for workspace ${workspace} at ${base}: run politburo join with an invite, or politburo enrol with a code, first.\n`,
+            : `${elsewhere ?? `No session is kept here for workspace ${workspace} at ${base}: run politburo join with an invite, or politburo enrol with a code, first.`}\n`,
         );
         return STATUS_NONE_KEPT;
+      }
       case "state_ambiguous":
       case "state_position_invalid":
       case "state_unreadable":
