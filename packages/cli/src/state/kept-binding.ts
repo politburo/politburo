@@ -311,10 +311,13 @@ export async function keepBindingClaim(given: {
  * It throws when this call's claim matched and the marker or the binding
  * could not be written, which is this session's own failure to be bound; as
  * a `BindingBug` for a bug met while binding; and as itself for a bug met
- * taking a claim away, which the hook tells to a person alone. Taking a claim
- * away runs in every session's hook, so its failure is returned as
- * `untidyClaim`, with its code, for the hook to tell without stopping, and a
- * failure to take an earlier generation's binding away as `untidyBindings`.
+ * taking a claim or an earlier generation's binding away, which the hook tells
+ * to a person alone; such a bug ends the clean-up there, so a step after it
+ * does not run. Once bound, the earlier generations' bindings are taken away
+ * first and the claim second, each a step of its own. Taking a claim away
+ * runs in every session's hook, so its failure is returned as `untidyClaim`,
+ * with its code, for the hook to tell without stopping, and a failure to take
+ * an earlier generation's binding away as `untidyBindings`.
  */
 export async function bindIfClaimed(given: {
   readonly home: string;
@@ -330,12 +333,7 @@ export async function bindIfClaimed(given: {
   const gone = (read: KeptBindingClaim | undefined): boolean =>
     read === undefined || lapsed(read.keptAt, now, BINDING_CLAIM_LIFETIME_MS);
   if (claim === undefined || gone(claim)) {
-    return withUntidy(
-      { kind: "not_claimed" },
-      {
-        untidyClaim: await tidyStep(() => removeIfStill(file, claimSchema, gone)),
-      },
-    );
+    return notClaimed(await tidyStep(() => removeIfStill(file, claimSchema, gone)));
   }
   if (!sameSession(claim, session)) return { kind: "not_claimed" };
   if (call === undefined || !call.output.includes(claim.claim)) return { kind: "not_claimed" };
@@ -351,14 +349,16 @@ export async function bindIfClaimed(given: {
   // The claim is kept, so the same join or enrol run again keeps it as told.
   if (untold !== undefined) return { kind: "bound", untold };
   const taken = (read: KeptBindingClaim | undefined): boolean => read?.claim === claim.claim;
-  // Two steps, so a claim that cannot be taken away still lets the earlier bindings go, and each is told apart.
-  return withUntidy(
-    { kind: "bound" },
-    {
-      untidyClaim: await tidyStep(() => removeIfStill(file, claimSchema, taken)),
-      untidyBindings: await tidyStep(() => removeEarlierBindings(home, session)),
-    },
-  );
+  // Two steps, so a failure in one still lets the other run, and each is told apart. The bindings go first
+  // because a test can make that step fail (a folder where a binding was) and show the claim still goes,
+  // which fails if the steps are merged; the claim's removal cannot be made to fail in a test without a seam.
+  const untidyBindings = await tidyStep(() => removeEarlierBindings(home, session));
+  const untidyClaim = await tidyStep(() => removeIfStill(file, claimSchema, taken));
+  return {
+    kind: "bound",
+    ...(untidyClaim === undefined ? {} : { untidyClaim }),
+    ...(untidyBindings === undefined ? {} : { untidyBindings }),
+  };
 }
 
 /** Takes away the bindings of the position's earlier generations, which no hook reads again. */
@@ -431,14 +431,11 @@ export type BindOutcome =
     }
   | { readonly kind: "not_claimed"; readonly untidyClaim?: string };
 
-type Untidy = { readonly untidyClaim?: string | undefined; readonly untidyBindings?: string | undefined };
-
-function withUntidy(outcome: BindOutcome, untidy: Untidy): BindOutcome {
-  return {
-    ...outcome,
-    ...(untidy.untidyClaim === undefined ? {} : { untidyClaim: untidy.untidyClaim }),
-    ...(untidy.untidyBindings === undefined ? {} : { untidyBindings: untidy.untidyBindings }),
-  };
+/** A claim not this call's, with the code of its removal if that failed: never an earlier binding's, which only a bind takes away. */
+function notClaimed(untidyClaim: string | undefined): BindOutcome {
+  // Written out, not spread: the compiler refuses a key a spread would let through.
+  if (untidyClaim === undefined) return { kind: "not_claimed" };
+  return { kind: "not_claimed", untidyClaim };
 }
 
 /** Runs a clean-up: `undefined` when it worked, or the file system's code; anything else is a bug and throws. */

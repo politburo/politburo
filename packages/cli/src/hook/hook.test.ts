@@ -1592,13 +1592,14 @@ describe("binding a session to its position", () => {
   const untidyBindingsLine =
     /^politburo: an earlier generation's binding could not be taken away \((ERR_FS_EISDIR|EISDIR|ENOTEMPTY|EEXIST|EPERM)\)\. Make the home's sessions folder writable\.\n$/;
 
-  it("tells an earlier generation's binding it cannot take away on standard output, and still binds", async () => {
+  it("tells an earlier generation's binding it cannot take away on standard output, and still binds and takes the claim away", async () => {
     const { issue, positionOf } = await workspace();
     const home = join(root, "lead");
     await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") });
     const later = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") });
     const position = positionOf("payments/lead");
     // A folder where the first generation's binding would be, holding a file: the clean-up cannot remove it.
+    // The claim is taken away all the same: merging the two clean-up steps into one, bindings first, fails here.
     mkdirSync(join(home, "sessions", "acme", `${position}.binding-1.json`, "inside"), { recursive: true });
 
     const own = await toolUseAs(home, bashCall("session-a", later.stdout));
