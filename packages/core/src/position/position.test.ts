@@ -380,24 +380,42 @@ describe("where a session of a position stands", () => {
 });
 
 describe("one bound session at a time", () => {
-  // Over any sequence of bindings, each decided by the model and folded back
-  // in: the position holds the latest session alone, its generation counts
-  // the bindings, and only that generation's token is admitted.
-  it("holds the latest binding alone, numbered by how many came before it", () => {
+  // Over any sequence of bindings and of applies that carry the position to
+  // a new version, each decided by the model and folded back in: the position
+  // holds the latest session alone, its generation counts the bindings,
+  // whatever versions came between, each binding records the version the
+  // position was at, and only the latest generation's token is admitted.
+  it("holds the latest binding alone, numbered by how many came before it, each at the version it was made at", () => {
+    const step = fc.oneof(
+      fc.record({ kind: fc.constant("bind" as const), code: fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,11}$/) }),
+      fc.record({ kind: fc.constant("apply" as const) }),
+    );
     fc.assert(
-      fc.property(fc.array(fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,11}$/), { maxLength: 25 }), (codes) => {
+      fc.property(fc.array(step, { maxLength: 25 }), (steps) => {
         let events: readonly PositionEvent[] = [created("position-1")];
-        codes.forEach((code, index) => {
-          const decided = Position.fromEvents(stored(events)).bind(bind(code, `report-${index}`), at(6_000 + index));
-          if (!decided.ok) throw new Error(`A binding was refused: ${decided.error.code}`);
+        let version = 1;
+        const versionsBound: number[] = [];
+        steps.forEach((each, index) => {
+          const position = Position.fromEvents(stored(events));
+          if (each.kind === "apply") version += 1;
+          else versionsBound.push(version);
+          const decided =
+            each.kind === "bind"
+              ? position.bind(bind(each.code, `report-${index}`), at(6_000 + index))
+              : position.applyVersion(
+                  { commandId: command(`reapply-${index}`), position: id("position-1"), topologyVersion: version },
+                  at(6_000 + index),
+                );
+          if (!decided.ok) throw new Error(`A ${each.kind} was refused: ${decided.error.code}`);
           events = [...events, ...decided.value];
         });
         const position = Position.fromEvents(stored(events));
-        const generations = events.flatMap((event) =>
-          event.type === "SessionBound" ? [event.payload.generation] : [],
-        );
+        const bindings = events.flatMap((event) => (event.type === "SessionBound" ? [event.payload] : []));
+        const codes = steps.flatMap((each) => (each.kind === "bind" ? [each.code] : []));
 
-        expect(generations).toEqual(codes.map((_code, index) => index + 1));
+        expect(bindings.map((binding) => binding.generation)).toEqual(codes.map((_code, index) => index + 1));
+        expect(bindings.map((binding) => binding.charterVersion)).toEqual(versionsBound);
+        expect(position.state.status !== "absent" && position.state.topologyVersion).toBe(version);
         const last = codes.at(-1);
         if (last === undefined) {
           expect(position.state.status).toBe("created");
@@ -405,7 +423,7 @@ describe("one bound session at a time", () => {
           expect(position.state.status === "bound" && position.state.session).toEqual({
             generation: codes.length,
             boundBy: { kind: "enrolment_code", id: last },
-            charterVersion: 1,
+            charterVersion: versionsBound.at(-1),
           });
         }
         const admitted = Array.from({ length: codes.length + 2 }, (_unused, generation) => generation).filter(
