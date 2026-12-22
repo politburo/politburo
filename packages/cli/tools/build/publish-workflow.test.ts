@@ -567,8 +567,10 @@ describe("running the published version", () => {
           'n=$(( $(cat "$here/count" 2>/dev/null || echo 0) + 1 ))',
           'echo "$n" > "$here/count"',
           `[ -e "$here/answer-$n.out" ] || n=${given.answers.length}`,
-          // An ignored signal stays ignored in the child, so the sleep ignores SIGTERM too.
-          'trap "$(cat "$here/answer-$n.term")" TERM',
+          // An answer that ignores SIGTERM becomes its sleep, which keeps the ignore across exec: some builds of
+          // `timeout` send the kill to the command alone, not its process group, and a sleep left as a child
+          // would hold the output open past it, which npm, downloading in its own process, does not.
+          'if [ -z "$(cat "$here/answer-$n.term")" ]; then trap "" TERM; exec sleep "$(cat "$here/answer-$n.sleep")"; fi',
           'sleep "$(cat "$here/answer-$n.sleep")"',
           'cat "$here/answer-$n.out"',
           'exit "$(cat "$here/answer-$n.code")"',
