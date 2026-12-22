@@ -1599,7 +1599,7 @@ describe("binding a session to its position", () => {
     const later = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") });
     const position = positionOf("payments/lead");
     // A folder where the first generation's binding would be, holding a file: the clean-up cannot remove it.
-    // The claim is taken away all the same: merging the two clean-up steps into one fails here.
+    // The claim is taken away all the same: merging the two clean-up steps into one, bindings first, fails here.
     mkdirSync(join(home, "sessions", "acme", `${position}.binding-1.json`, "inside"), { recursive: true });
 
     const own = await toolUseAs(home, bashCall("session-a", later.stdout));
