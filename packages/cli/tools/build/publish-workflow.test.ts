@@ -449,11 +449,14 @@ describe("running the published version", () => {
     }
 
     /**
-     * How the npm on the PATH says a package or tarball is missing, after its quoted name: npm 10 and npm 11
-     * word it differently, and the release runs another npm than the check workflow (issue #212), so the tests
-     * that run the real npm take either, and the fake npx's below pin each.
+     * How the npm on the PATH says the package or tarball `spec` (a pattern) is missing: npm 10 and npm 11 word it
+     * differently, and the release runs another npm than the check workflow (issue #212), so the tests that run
+     * the real npm take either, in the words the step reads, and the fake npx's below pin each.
      */
-    const missingWords = String.raw`(?:is not in this registry\.|could not be found or you do not have permission to access it\.)`;
+    const missing = (spec: string): RegExp =>
+      new RegExp(
+        `(?:'${spec}' is not in this registry\\.|The requested resource '${spec}' could not be found or you do not have permission to access it\\.)`,
+      );
 
     const waiting =
       /^@politburo\/cli@0\.9\.0 is not on the registry yet, \d+ seconds after this step started; trying again in 1 seconds\.$/m;
@@ -503,7 +506,7 @@ describe("running the published version", () => {
       const ended = await runStep({ version: "0.9.0", wait: 0, serve: () => undefined });
 
       expect(ended.status).toBe(1);
-      expect(ended.stdout).toMatch(new RegExp(`'@politburo/cli@0\\.9\\.0' ${missingWords}`));
+      expect(ended.stdout).toMatch(missing(String.raw`@politburo/cli@0\.9\.0`));
       expect(ended.stdout).toMatch(unchecked);
       expect(ended.stdout).not.toMatch(broken("0.9.0"));
     }, 60_000);
@@ -518,7 +521,7 @@ describe("running the published version", () => {
 
       expect(ended.status).toBe(0);
       expect(ended.stdout).toMatch(
-        new RegExp(`'@politburo/cli@http://127\\.0\\.0\\.1:\\d+/politburo-cli-0\\.9\\.4\\.tgz' ${missingWords}`),
+        missing(String.raw`@politburo/cli@http://127\.0\.0\.1:\d+/politburo-cli-0\.9\.4\.tgz`),
       );
       expect(ended.stdout).toMatch(
         /^@politburo\/cli@0\.9\.4 is not on the registry yet, \d+ seconds after this step started; trying again in 1 seconds\.$/m,
