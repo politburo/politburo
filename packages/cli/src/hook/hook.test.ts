@@ -11,6 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
@@ -26,7 +27,7 @@ import {
   BINDING_TOLD_MAX,
   NOTE_TOLD_CLAIM_STALE_MS,
 } from "../state/kept-binding.ts";
-import { withHeartbeatClaim } from "../state/kept-heartbeat.ts";
+import { isFileSystemError, withHeartbeatClaim } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
 import { HEARTBEAT_INTERVAL, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
@@ -1321,7 +1322,7 @@ describe("binding a session to its position", () => {
     expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a"]);
   });
 
-  it("ends as a bug, not as a session it could not bind, when binding throws an error with no code", async () => {
+  it("tells the agent a bug while binding, on standard error with exit 2, and binds nothing", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position, stdout } = await enrol("payments/lead", home);
@@ -1331,11 +1332,47 @@ describe("binding a session to its position", () => {
 
     const own = await toolUseAs(home, bashCall("session-a", stdout));
 
+    // Its join just told the agent it holds the position, so the bug must reach the agent too.
     expect(own).toMatchObject({
-      exit: EXIT.ok,
-      stderr: "",
-      stdout: "politburo: the tool-use hook failed (TypeError). It is a bug: report it, with this line.\n",
+      exit: HOOK_TELLS_AGENT,
+      stdout: "",
+      stderr: "politburo: the tool-use hook failed (TypeError). It is a bug: report it, with this line.\n",
     });
+    expect(existsSync(bindingIn(home, position))).toBe(false);
+  });
+
+  it("prints the charter and standing instructions though keeping the session as told fails with a bug", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    writeFileSync(`${join(home, "sessions", "acme", `${position}.binding-told.json`)}.claim`, `${now}\n`);
+    sleepFails = true;
+
+    const start = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(start.exit).toBe(EXIT.ok);
+    expect(start.stdout).toContain("Role charter");
+    expect(start.stdout).toContain("Standing instructions");
+    expect(
+      start.stdout.endsWith(
+        "politburo: the session-start hook failed (TypeError). It is a bug: report it, with this line.\n",
+      ),
+    ).toBe(true);
+  });
+
+  it("takes an error the operating system gave as the file system's, and one of Node's argument errors as a bug", async () => {
+    const refused = await readFile(join(root, "absent")).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    const misused = await readFile(join(root, "absent"), { flag: "not a flag" }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(isFileSystemError(refused)).toBe(true);
+    expect(misused).toMatchObject({ code: "ERR_INVALID_ARG_VALUE" });
+    expect(isFileSystemError(misused)).toBe(false);
   });
 
   it("breaks a claim on the told list left behind a stale time ago, and keeps the session under its own", async () => {
@@ -1419,6 +1456,8 @@ describe("binding a session to its position", () => {
     expect([own.exit, own.stdout, own.started]).toEqual([HOOK_TELLS_AGENT, "", []]);
     expect(own.stderr).toMatch(notBoundLine);
     expect(existsSync(claimIn(home, position))).toBe(true);
+    // Kept as told first, so the line that it could not be bound is true.
+    expect(existsSync(bindingIn(home, position))).toBe(false);
   });
 
   it("reads nothing and binds nothing without --hook-input, as a hook run by hand", async () => {

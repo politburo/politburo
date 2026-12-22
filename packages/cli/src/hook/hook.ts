@@ -6,7 +6,15 @@ import { ENV, type Server, serverFrom, stateHome } from "../configuration/config
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
-import { bindIfClaimed, isSessionId, noteTold, readBinding, tidyBindingMoved, wasTold } from "../state/kept-binding.ts";
+import {
+  type BindOutcome,
+  bindIfClaimed,
+  isSessionId,
+  noteTold,
+  readBinding,
+  tidyBindingMoved,
+  wasTold,
+} from "../state/kept-binding.ts";
 import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
 import {
   isFileSystemError,
@@ -31,10 +39,11 @@ import {
 // kit's two hooks, which a project's Claude Code settings run at every
 // session start and after every tool call. They take part for the session
 // without being asked each time: the first tells the agent who it is and what
-// to arm, the second keeps it present. Neither ever fails or blocks a
-// session: every ending is exit 0, with at most one line saying what is
-// wrong, except the tool-use hook's one way to tell the agent something,
-// exit 2, which Claude Code shows to the agent after the tool has run. They
+// to arm, the second keeps it present. Neither ever blocks a session: every
+// ending is exit 0, with a line for each thing that is wrong, or one line
+// naming a bug that ended the hook, except the tool-use hook's one way to
+// tell the agent something, exit 2, which Claude Code shows to the agent
+// after the tool has run. They
 // print nothing secret, and nothing from the server but the charter: the
 // server, workspace and topology come from the environment, never from the
 // repository, or from where a `join` kept that the session joined, and with
@@ -97,10 +106,15 @@ async function neverFails(given: {
   try {
     return await run();
   } catch (error) {
-    const kind = error instanceof Error && !("code" in error) ? error.name : errorCode(error);
-    io.stdout(`politburo: the ${which} hook failed (${kind}). It is a bug: report it, with this line.\n`);
+    io.stdout(bugLine(which, error));
     return EXIT.ok;
   }
+}
+
+/** The line a hook ends with for a bug: what kind of error it was, never its message, which may hold a path. */
+function bugLine(which: string, error: unknown): string {
+  const kind = error instanceof Error && !("code" in error) ? error.name : errorCode(error);
+  return `politburo: the ${which} hook failed (${kind}). It is a bug: report it, with this line.\n`;
 }
 
 /** The session a hook acts for: its server, state folder and state, or what to say instead. */
@@ -251,7 +265,8 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
         io.stdout(other.line);
         return EXIT.ok;
       }
-      const text = await keptText(io.cli, found);
+      // Printed first, so a bug in keeping the session as told costs it no more than the told list.
+      io.stdout(await keptText(io.cli, found));
       const { session } = found.input;
       // Kept so that, if a later join binds the state to another session, this one is told to stop.
       const noted =
@@ -266,7 +281,6 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
                 sleep: io.sleep,
               }),
             );
-      io.stdout(text);
       if (noted?.kind === "not_kept") {
         io.stdout(`politburo: that this session was told its position could not be kept (${noted.reason}).\n`);
       }
@@ -386,7 +400,14 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       // The agent's own call of join or enrol printed the claim: this session is the one that joined.
       const call = session !== undefined && output !== undefined ? { harnessSession: session, output } : undefined;
       const now = io.now();
-      const bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now, sleep: io.sleep }));
+      let bound: Awaited<ReturnType<typeof tryKeeping<BindOutcome>>>;
+      try {
+        bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now, sleep: io.sleep }));
+      } catch (error) {
+        // The agent's own join or enrol may have told it that it holds the position: a bug here reaches it too.
+        io.stderr(bugLine("tool-use", error));
+        return HOOK_TELLS_AGENT;
+      }
       if (bound.kind === "not_kept") {
         // The agent's own join or enrol just told it that it holds the position, so it is told this too.
         io.stderr(

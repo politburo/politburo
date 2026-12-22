@@ -257,10 +257,10 @@ export async function keepBindingClaim(given: {
  * the position appears in `output`, the tool call's output as the hook was
  * given it, and then takes the claim away, so it binds once. Returns whether
  * it bound. A binding of an earlier session of the position is replaced,
- * and so is one of this session bound to another harness session. When a
+ * and so is one of this session bound to another harness session. The bound
+ * session is kept as told first, so a failure leaves nothing bound. When a
  * session told the position before is not the one bound, the marker is kept
- * first, so the tool-use line starts the CLI that tells it; the bound session
- * is then kept as told.
+ * next, before the binding, so the tool-use line starts the CLI that tells it.
  * A claim that does not read, is past its lifetime or was kept in the future
  * (the clock went back since) is taken away without binding, whatever the call
  * gave. One kept for another session of the position is left as it is: the
@@ -290,20 +290,22 @@ export async function bindIfClaimed(given: {
   if (!sameSession(claim, session)) return { kind: "not_claimed" };
   if (call === undefined || !call.output.includes(claim.claim)) return { kind: "not_claimed" };
   const { harnessSession } = call;
-  if ((await readTold(home, session)).some((each) => each !== harnessSession)) {
-    const moved: KeptBindingMoved = { format: KEPT_BINDING_FORMAT, keptAt: now };
+  const moved = (await readTold(home, session)).some((each) => each !== harnessSession);
+  // Part of binding it, and first, so a failure leaves nothing bound: a session not kept as told is never told
+  // a later binding moved the position away.
+  await noteTold({ home, session, harnessSession, now, sleep });
+  if (moved) {
+    const marker: KeptBindingMoved = { format: KEPT_BINDING_FORMAT, keptAt: now };
     await write({
       workspace: session.workspace,
       home,
       file: bindingMovedFile(home, session),
       schema: movedSchema,
-      value: moved,
+      value: marker,
     });
   }
   const value: KeptBinding = { ...keptOf(session), session: harnessSession };
   await write({ workspace: session.workspace, home, file: bindingFile(home, session), schema: bindingSchema, value });
-  // Part of binding it: a session not kept as told is never told a later binding moved the position away.
-  await noteTold({ home, session, harnessSession, now, sleep });
   return withUntidy({ kind: "bound" }, await tidyStep(() => rm(file, { force: true })));
 }
 

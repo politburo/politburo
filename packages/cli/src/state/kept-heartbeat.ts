@@ -230,9 +230,19 @@ function isCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
-/** An error the file system gave, which carries its code, as a bug does not. */
+/**
+ * An error the operating system gave, which carries its code and the call it
+ * refused. Node's own argument errors (`ERR_INVALID_ARG_TYPE`) carry a code
+ * too but name no call: they are bugs.
+ */
 export function isFileSystemError(error: unknown): boolean {
-  return error instanceof Error && "code" in error && typeof error.code === "string";
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    "syscall" in error &&
+    typeof error.syscall === "string"
+  );
 }
 
 /** The stop kept for this session, if a heartbeat learned one; one kept for another session is none. */
