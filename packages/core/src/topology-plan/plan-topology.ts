@@ -93,8 +93,8 @@ export type TopologyPlanError =
  * a key added. The consequences are read in the same transaction as the
  * version: whether each position of the version applied has a session bound,
  * from the position list, and how much outstanding mail it holds, from its
- * mailbox. The hash covers the base version and the normalised document
- * alone (see `planHash`).
+ * mailbox. The hash covers the base version, the document applied at it and
+ * the new document alone (see `planHash`).
  */
 export function planTopology(
   host: Pick<Host, "storage">,
@@ -126,7 +126,7 @@ export function planTopology(
     return ok({
       topology,
       baseVersion: applied.version,
-      hash: await planHash(applied.version, document.value),
+      hash: await planHash({ baseVersion: applied.version, applied: before.document, document: document.value }),
       changes: topologyDiff(before.document, document.value),
       consequences: { positions, olderCharters: [] },
     });
