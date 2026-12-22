@@ -1,5 +1,5 @@
 import { heartbeatAnswer } from "@politburo/core";
-import { parseOptions } from "../arguments/arguments.ts";
+import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { call } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
@@ -7,6 +7,11 @@ import type { Io } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
 import { keepStop } from "../state/kept-heartbeat.ts";
 import { errorCode } from "../state/state.ts";
+
+const OPTIONS = SESSION_OPTIONS;
+
+/** The options the command parses, which its help is made from. */
+export const HEARTBEAT_OPTIONS: Options = OPTIONS;
 
 // `politburo heartbeat`: tells the control plane the enrolled session is
 // alive, for a hook to send while the agent works without a model turn. It
@@ -18,7 +23,7 @@ import { errorCode } from "../state/state.ts";
 // tells the agent from what is kept, at the next tool call.
 
 export async function heartbeat(io: Io, args: readonly string[]): Promise<ExitCode> {
-  const options = parseOptions(args, SESSION_OPTIONS);
+  const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const session = await openSession(io, options.value);

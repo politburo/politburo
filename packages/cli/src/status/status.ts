@@ -1,5 +1,5 @@
 import { unreachable } from "@politburo/core";
-import { parseOptions } from "../arguments/arguments.ts";
+import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
@@ -7,6 +7,11 @@ import type { Io } from "../io/io.ts";
 import { SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
 import { findState } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
+
+const OPTIONS = SESSION_OPTIONS;
+
+/** The options the command parses, which its help is made from. */
+export const STATUS_OPTIONS: Options = OPTIONS;
 
 // `politburo status`: says, without a call, whether this home holds a session
 // for the configured server and workspace, and for which position, so a hook
@@ -19,7 +24,7 @@ import { visibleJson, visibleLine } from "../visible/visible.ts";
 export const STATUS_NONE_KEPT: ExitCode = EXIT.refused;
 
 export async function status(io: Io, args: readonly string[]): Promise<ExitCode> {
-  const options = parseOptions(args, SESSION_OPTIONS);
+  const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const values = options.value;

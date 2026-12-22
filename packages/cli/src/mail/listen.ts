@@ -7,7 +7,7 @@ import {
   Secret,
   unreachable,
 } from "@politburo/core";
-import { parseOptions } from "../arguments/arguments.ts";
+import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { CALL_TIMEOUT_DEFAULT, type CallResult, call } from "../client/client.ts";
 import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -34,6 +34,9 @@ const OPTIONS = {
   // Taken only to be refused with a sentence of its own: a person is never notified.
   "as-person": { type: "boolean" },
 } as const;
+
+/** The options the command parses, which its help is made from. */
+export const LISTEN_OPTIONS: Options = OPTIONS;
 
 /**
  * The wait each receive asks for, in milliseconds, unless `--wait` or

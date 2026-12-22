@@ -1,5 +1,5 @@
 import { ok, type ReceivedAnswer, type Result, receivedAnswer, unreachable } from "@politburo/core";
-import { parseOptions } from "../arguments/arguments.ts";
+import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -20,6 +20,9 @@ const OPTIONS = {
   all: { type: "boolean" },
   after: { type: "string" },
 } as const;
+
+/** The options the command parses, which its help is made from. */
+export const INBOX_OPTIONS: Options = OPTIONS;
 
 /**
  * The most receives one inbox makes: ten pages of at most 100 notices. It
@@ -84,30 +87,38 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
     return EXIT.ok;
   }
   const { home, state } = mailbox.value.session;
-  if (notices.length === 0 && !json) {
-    // On standard error, so a script that reads the notice lines from standard output still reads none.
-    io.stderr(
-      values.all === true
-        ? "politburo: no mail: this mailbox has had no delivery.\n"
-        : `politburo: no mail after cursor ${from}. inbox --all lists every delivery from the start, those already acked too.\n`,
-    );
+  // The lines on standard error come after the cursor is kept, so a session
+  // replaced meanwhile is told only to stop, never first that no mail waits.
+  const hints = (): void => {
+    if (notices.length === 0 && !json) {
+      // On standard error, so a script that reads the notice lines from standard output still reads none.
+      io.stderr(
+        values.all === true
+          ? "politburo: no mail: this mailbox has had no delivery.\n"
+          : `politburo: no mail after cursor ${from}. inbox --all lists every delivery from the start, those already acked too.\n`,
+      );
+    }
+    if (more && !json) {
+      // `--all` reads from 0 whatever the saved cursor, so neither reading on nor keeping the cursor follows from it.
+      const then =
+        values.all === true
+          ? "Run inbox without --all to read from the saved cursor."
+          : values.advance === true
+            ? "Run inbox again to read on."
+            : "Run inbox --advance to keep the cursor past them, then run it again.";
+      io.stderr(
+        `politburo: more mail may wait after cursor ${next}: inbox stops after ${INBOX_RECEIVES_MAX} pages. ${then}\n`,
+      );
+    }
+  };
+  if (values.advance !== true) {
+    hints();
+    return EXIT.ok;
   }
-  if (more && !json) {
-    // `--all` reads from 0 whatever the saved cursor, so neither reading on nor keeping the cursor follows from it.
-    const then =
-      values.all === true
-        ? "Run inbox without --all to read from the saved cursor."
-        : values.advance === true
-          ? "Run inbox again to read on."
-          : "Run inbox --advance to keep the cursor past them, then run it again.";
-    io.stderr(
-      `politburo: more mail may wait after cursor ${next}: inbox stops after ${INBOX_RECEIVES_MAX} pages. ${then}\n`,
-    );
-  }
-  if (values.advance !== true) return EXIT.ok;
   const kept = await keepCursor({ home, state, cursor: next });
   switch (kept.kind) {
     case "kept":
+      hints();
       return EXIT.ok;
     case "replaced":
       return failCall(io, { json, failure: { kind: "stop", code: "session_replaced" }, caller: "session" });

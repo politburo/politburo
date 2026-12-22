@@ -1,11 +1,16 @@
 import { unreachable } from "@politburo/core";
-import { parseOptions } from "../arguments/arguments.ts";
+import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
 import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
 import { visibleJson } from "../visible/visible.ts";
+
+const OPTIONS = SESSION_OPTIONS;
+
+/** The options the command parses, which its help is made from. */
+export const CHARTER_OPTIONS: Options = OPTIONS;
 
 // `politburo charter`: prints the charter enrol kept for the session, without
 // a call, so a session can read its charter again after a restart. The text
@@ -14,7 +19,7 @@ import { visibleJson } from "../visible/visible.ts";
 // which is a usage error that says how to get it.
 
 export async function charter(io: Io, args: readonly string[]): Promise<ExitCode> {
-  const options = parseOptions(args, SESSION_OPTIONS);
+  const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const session = await openSession(io, options.value);

@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { type ReportedInAnswer, reportedInAnswer, Secret, type TopologyName } from "@politburo/core";
 import type { z } from "zod";
-import { parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
+import { type Options, parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -21,6 +21,11 @@ import {
   writeState,
 } from "../state/state.ts";
 import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
+
+const OPTIONS = SERVER_OPTIONS;
+
+/** The options the command parses, which its help is made from. */
+export const ENROL_OPTIONS: Options = OPTIONS;
 
 // `politburo enrol`: redeems an enrolment code at report-in and keeps what
 // the session needs for every later command, and its charters beside it. The code comes from the
@@ -42,7 +47,7 @@ const sessionAnswer: z.ZodType<SessionAnswer, unknown> = reportedInAnswer.transf
 );
 
 export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> {
-  const options = parseOptions(args, SERVER_OPTIONS);
+  const options = parseOptions(args, OPTIONS);
   // `--json` is read from the arguments as given, so even a usage error is written as JSON when asked.
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });

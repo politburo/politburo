@@ -1,5 +1,5 @@
 import { type Addressing, type ListedPositionsAnswer, listedPositionsAnswer, unreachable } from "@politburo/core";
-import { parseOptions } from "../arguments/arguments.ts";
+import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
@@ -7,6 +7,11 @@ import type { Io } from "../io/io.ts";
 import { MAIL_OPTIONS, openMailbox } from "../mail/mailbox.ts";
 import { when } from "../person/issue-code.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
+
+const OPTIONS = MAIL_OPTIONS;
+
+/** The options the command parses, which its help is made from. */
+export const POSITIONS_OPTIONS: Options = OPTIONS;
 
 // `politburo positions`: the positions of a topology, each with its binding,
 // when its session was last heard from and whether it is present, as the
@@ -25,7 +30,7 @@ export const POSITIONS_PAGES_MAX = 10;
 type Position = ListedPositionsAnswer["positions"][number];
 
 export async function positions(io: Io, args: readonly string[]): Promise<ExitCode> {
-  const options = parseOptions(args, MAIL_OPTIONS);
+  const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const acting = await openMailbox(io, options.value);

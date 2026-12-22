@@ -1,5 +1,5 @@
 import { ackedAnswer, deliveryId, type ProcessingOutcome } from "@politburo/core";
-import { parseOptionsAndOne } from "../arguments/arguments.ts";
+import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
@@ -17,6 +17,9 @@ const OPTIONS = {
   declined: { type: "boolean" },
   blocked: { type: "boolean" },
 } as const;
+
+/** The options the command parses, which its help is made from. */
+export const ACK_OPTIONS: Options = OPTIONS;
 
 const OUTCOMES: readonly ProcessingOutcome[] = ["finished", "declined", "blocked"];
 
