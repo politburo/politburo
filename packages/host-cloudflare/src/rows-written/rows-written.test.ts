@@ -188,6 +188,9 @@ describe("the rows a call writes", () => {
     // its first contact, so none writes `last_heard` again: a contact moves
     // the time kept only by a minute or more (`CONTACT_GRANULARITY`). The
     // first contact a minute later writes one row, as the core's tests show.
+    // The calls take about a second, well inside that minute. Setting the
+    // time kept ahead instead would let the forward-only rule, not the
+    // granularity, keep them from writing.
     expect(measured).toEqual({
       "apply a topology": 16,
       "issue an enrolment code": 4,

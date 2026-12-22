@@ -11,8 +11,10 @@ import { type Duration, duration, type Instant, instant } from "../time/time.ts"
 // query model: no projector writes it, and a rebuild does not touch it.
 
 /**
- * How long after its last contact a position's session counts as present:
- * 15 minutes. A listener asks at least every five minutes and the heartbeat
+ * How long a position's session counts as present after its last contact:
+ * 15 minutes. Presence counts it from the time kept plus
+ * {@link CONTACT_GRANULARITY}, since the time kept may lag the last contact
+ * by up to that much. A listener asks at least every five minutes and the heartbeat
  * hook fires as tools are used, so fifteen covers one long tool call. A
  * constant until wake (package 12) needs it to be a setting.
  */

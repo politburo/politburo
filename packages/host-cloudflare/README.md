@@ -70,7 +70,7 @@ The smoke run is tested without an account: its steps in the Workers runtime thr
 
 ## The platform's daily limits
 
-A deployment on the platform's free plan meets the daily allowance of SQLite rows written first. On 22 Dec 2026 one wrote its allowance of 100 000 rows in nine hours, with two workspaces of 14 sessions, and then answered every call 500 until the allowance came back the next day. The rows each kind of call writes are measured in the design, under "Deploying the Cloudflare host"; since then a listener's held receives write about one row a minute, and the calls of sessions that are working write about five each, more for a send or an apply.
+A deployment on the platform's free plan meets the daily allowance of SQLite rows written first. On 22 Dec 2026 one wrote its allowance of 100 000 rows in nine hours, with two workspaces of 14 sessions, and then answered every call 500 until the allowance came back the next day. The rows each kind of call writes are measured in the design, under "Deploying the Cloudflare host"; since then a listener's held receives write at most one row a minute, and the calls of sessions that are working write about five each, more for a send or an apply.
 
 A workspace with a listener is active all the time: a held receive keeps its Durable Object running for the whole hold, and the listener asks again as soon as one ends. So a workspace with a session in it uses the plan's allowance of the object's running time whatever it writes, and a deployment's sessions together are what to size that allowance by. The limits are the platform's and change with its plans: read its pricing and limits pages for the numbers that apply to your account.
 

@@ -284,14 +284,15 @@ describe("a waiting receive through the Worker", () => {
     expect(await holdsOf(workspace)).toBe(0);
   }, 20_000);
 
-  it("records a contact from the listener's session at each ask, the last one at the hold's end", async () => {
+  it("records the contact of the ask at the hold's end, once it moves the time kept by a minute", async () => {
     const workspace = "held-gamma-heard";
     const { listen, worker, workerPosition } = await world(workspace);
     // The platform's clock moves only across I/O, so this is read after the report-in.
     const started = Date.now();
     // A contact writes only once it moves the time kept by a minute, so the
     // time kept is set back to a minute before the hold's end: the asks at
-    // its start are too early to write, and only the ask after the wait can.
+    // its start, which come at once, are too early to write, and the ask
+    // after the wait is the first that can.
     await runInDurableObject(stubOf(workspace), ({ storage }: WorkspaceObject) =>
       storage.transaction((tx) =>
         tx.exec("UPDATE last_heard SET heard_at = ? WHERE position_id = ?", [
