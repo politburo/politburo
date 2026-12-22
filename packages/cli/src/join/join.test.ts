@@ -454,7 +454,7 @@ describe("join", () => {
     expect(status.stdout).toContain(lead);
   });
 
-  it("says what is still to happen, and status tells that no hook ran after it, before and after the claim lapses, and once a hook bound it", async () => {
+  it("says what is still to happen, and status tells that no hook bound it, before and after the claim lapses, and once a hook bound it", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");
     const joinedAt = 100_000;
@@ -469,7 +469,7 @@ describe("join", () => {
     const head = `Enrolled as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.`;
     const causes = `Either the folder the session runs in has none of the kit's hooks, since a harness runs the hooks of that folder, not of the repository it works on: give it them with init, adding --here where the folder is no repository. Without them nothing tells the session its charter or to arm its listener after a restart or a compaction: run \`${CLI} join --again --position ${lead}\` then. Or the claim was not in the tool call's own output, as when that output was redirected or cut, and the hook reads only that output. Either way, then run the same join or enrol again as a tool call of this session, its output neither redirected nor cut: it gives the same session back and keeps a new claim.`;
     const waiting = `${head}\nIt is not bound to a session yet: a binding claim waits for the kit's tool-use hook, which binds the session whose tool call printed it as that call ends. If that call has ended, the hook did not bind it. ${causes}\n`;
-    const lapsed = `${head}\nIt is not bound to a session: the binding claim enrol or join printed has lapsed with no hook binding it, kept more than 5 minutes ago or further ahead of this clock than a hook can run. ${causes}\n`;
+    const lapsed = `${head}\nIt is not bound to a session: the binding claim enrol or join printed has lapsed with no hook binding it, kept more than 5 minutes ago or more than 1 minute ahead of this clock. ${causes}\n`;
     const status = (now: number, json?: "--json") => cli(json === undefined ? ["status"] : ["status", json], { now });
     // The claim waits up to its lifetime, and lapses one past it.
     const before = await status(joinedAt);
@@ -519,18 +519,15 @@ describe("join", () => {
     expect([hook.exit, hook.stderr]).toEqual([EXIT.ok, ""]);
     const bound = await status(joinedAt + 5 * 60_000 + 1);
     const boundJson = await status(joinedAt + 5 * 60_000 + 1, "--json");
-    expect(bound.stdout).toBe(`${head}\nIt is bound to one session, by the tool call that enrolled or joined as it.\n`);
+    expect(bound.stdout).toBe(
+      `${head}\nIt is bound to the session whose enrol or join the kit's tool-use hook found in that session's own tool call. A session that enrolled or joined as it later and was not bound by that hook must not act as it, and should tell its person.\n`,
+    );
     expect(JSON.parse(boundJson.stdout)).toMatchObject({ binding: "bound" });
 
-    // A later join of the same session keeps a claim beside the binding, which no hook has bound yet: the session that
-    // joined last is not told the position is its own.
+    // A claim beside the binding, one the binding could not take away or a later join's, leaves the same line: a
+    // binding records no time to tell them apart, and the line never says which session asks.
     writeFileSync(claimFile, claimKept);
-    const boundWaiting = await status(joinedAt + 1);
-    const boundWaitingJson = await status(joinedAt + 1, "--json");
-    expect(boundWaiting.stdout).toBe(
-      `${head}\nIt is bound to one session, but the binding claim the latest enrol or join printed has not bound its session: if that was another session than the one bound, the hooks act for the one bound, not for it. ${causes}\n`,
-    );
-    expect(JSON.parse(boundWaitingJson.stdout)).toMatchObject({ binding: "bound_claim_waiting" });
+    expect((await status(joinedAt + 1)).stdout).toBe(bound.stdout);
     // A claim kept for another generation beside the binding is none of this session's.
     writeFileSync(claimFile, JSON.stringify({ ...JSON.parse(claimKept), generation: 2 }));
     expect((await status(joinedAt + 1)).stdout).toBe(bound.stdout);

@@ -414,7 +414,7 @@ async function readExisting(given: {
   if (folderKind !== "folder") {
     return {
       kind: "refused",
-      message: `${visibleLine(folder)} is not a plain folder (it is ${folderKind}): init writes only into a folder of ${place === "here" ? "the folder it runs in" : "the repository's own"}.`,
+      message: `${visibleLine(folder)} is not a plain folder (it is ${folderKind}): ${place === "here" ? "init writes only through plain folders in the folder it runs in" : "init writes only into a folder of the repository's own"}.`,
     };
   }
   const fileKind = await kindOf(file);
@@ -422,7 +422,7 @@ async function readExisting(given: {
   if (fileKind !== "file") {
     return {
       kind: "refused",
-      message: `${where} is not a plain file (it is ${fileKind}): init writes only a file of ${place === "here" ? "the folder it runs in" : "the repository's own"}.`,
+      message: `${where} is not a plain file (it is ${fileKind}): ${place === "here" ? "init writes only plain files in the folder it runs in" : "init writes only a file of the repository's own"}.`,
     };
   }
   const bytes = new Uint8Array(await readFile(file));

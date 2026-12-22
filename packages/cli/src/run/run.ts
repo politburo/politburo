@@ -128,8 +128,8 @@ const SESSION_SECTIONS: readonly Section[] = [
     commands: ["status"],
     text: `  status    Say, without a call, whether a session is kept here for the
             server and workspace, for which position, and whether it is
-            bound to a session; for a binding claim no hook bound, that
-            no hook ran and what to do. Exits 0 when one is kept, 1 when
+            bound to a session; for a binding claim no hook bound, why
+            that may be and what to do. Exits 0 when one is kept, 1 when
             none is, 2 for a usage error, which includes no server
             configured.
 `,

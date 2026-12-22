@@ -343,11 +343,11 @@ describe("init", () => {
     const fileLink = await cli(["init", "--write", "--here"], { cwd: linked });
     expect([folderLink.exit, folderLink.stdout]).toEqual([EXIT.usage, ""]);
     expect(folderLink.stderr).toContain(
-      "is not a plain folder (it is a link): init writes only into a folder of the folder it runs in.",
+      "is not a plain folder (it is a link): init writes only through plain folders in the folder it runs in.",
     );
     expect([fileLink.exit, fileLink.stdout]).toEqual([EXIT.usage, ""]);
     expect(fileLink.stderr).toContain(
-      "is not a plain file (it is a link): init writes only a file of the folder it runs in.",
+      "is not a plain file (it is a link): init writes only plain files in the folder it runs in.",
     );
   });
 

@@ -6,7 +6,12 @@ import { failUsage } from "../failure/failure.ts";
 import { sessionCommand } from "../hook/standing-instructions.ts";
 import type { Io } from "../io/io.ts";
 import { SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
-import { BINDING_CLAIM_LIFETIME_MS, type BindingStanding, bindingStanding } from "../state/kept-binding.ts";
+import {
+  BINDING_CLAIM_LIFETIME_MS,
+  type BindingStanding,
+  bindingStanding,
+  KEPT_AHEAD_TOLERANCE_MS,
+} from "../state/kept-binding.ts";
 import { findState } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 
@@ -22,7 +27,7 @@ export const STATUS_OPTIONS: Options = OPTIONS;
 // Several positions kept and none named is a usage error, as for a session's
 // other commands. It never prints a token. For a session kept it also says
 // whether the position is bound to a session, and for a claim no hook bound,
-// that no hook ran after the command that printed it and what to do, since a
+// the two reasons a hook may not have bound it and what to do, since a
 // session that joined where no hooks run is told nothing else (22 Dec 2026,
 // #227).
 
@@ -95,14 +100,14 @@ function bindingLine(binding: BindingStanding, again: string): string {
   // A hook that ran and found no claim in its call's own output binds nothing either, so both causes are named.
   const causes = `Either the folder the session runs in has none of the kit's hooks, since a harness runs the hooks of that folder, not of the repository it works on: give it them with init, adding --here where the folder is no repository. Without them nothing tells the session its charter or to arm its listener after a restart or a compaction: run \`${again}\` then. Or the claim was not in the tool call's own output, as when that output was redirected or cut, and the hook reads only that output. Either way, then run the same join or enrol again as a tool call of this session, its output neither redirected nor cut: it gives the same session back and keeps a new claim.`;
   switch (binding) {
+    // A binding records no time, so a claim beside it may be one the binding took and could not take away, or a
+    // later one; and a hook takes a lapsed claim away. So the line never says which session asks.
     case "bound":
-      return "It is bound to one session, by the tool call that enrolled or joined as it.";
-    case "bound_claim_waiting":
-      return `It is bound to one session, but the binding claim the latest enrol or join printed has not bound its session: if that was another session than the one bound, the hooks act for the one bound, not for it. ${causes}`;
+      return "It is bound to the session whose enrol or join the kit's tool-use hook found in that session's own tool call. A session that enrolled or joined as it later and was not bound by that hook must not act as it, and should tell its person.";
     case "claimed":
       return `It is not bound to a session yet: a binding claim waits for the kit's tool-use hook, which binds the session whose tool call printed it as that call ends. If that call has ended, the hook did not bind it. ${causes}`;
     case "claim_lapsed":
-      return `It is not bound to a session: the binding claim enrol or join printed has lapsed with no hook binding it, kept more than ${BINDING_CLAIM_LIFETIME_MS / 60_000} minutes ago or further ahead of this clock than a hook can run. ${causes}`;
+      return `It is not bound to a session: the binding claim enrol or join printed has lapsed with no hook binding it, kept more than ${BINDING_CLAIM_LIFETIME_MS / 60_000} minutes ago or more than ${KEPT_AHEAD_TOLERANCE_MS / 60_000} minute ahead of this clock. ${causes}`;
     case "unbound":
       return "It is bound to no session, so every session that shares this home can act as it.";
     default:
