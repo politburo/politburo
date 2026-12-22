@@ -34,7 +34,7 @@ function appliedWith(order: readonly number[], version = 1): StoredEvent<Topolog
   });
   return {
     type: "TopologyApplied",
-    v: 1,
+    v: 2,
     stream: { kind: "topology", id: "build" },
     streamVersion: 1,
     sequence: 1,
@@ -42,7 +42,15 @@ function appliedWith(order: readonly number[], version = 1): StoredEvent<Topolog
     occurredAt: made(instant(500)),
     recordedAt: made(instant(500)),
     commandId: command("apply"),
-    payload: { version, document, grants: grantSet(document), positions, appliedBy: { kind: "person", id: "ada" } },
+    payload: {
+      version,
+      document,
+      grants: grantSet(document),
+      positions,
+      added: positions.map(({ key }) => key),
+      kept: [],
+      appliedBy: { kind: "person", id: "ada" },
+    },
   };
 }
 

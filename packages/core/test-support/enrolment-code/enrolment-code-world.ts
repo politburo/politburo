@@ -196,7 +196,7 @@ export function topologyApplied(): TopologyApplied {
   if (!document.ok) throw new Error("The given topology does not normalise");
   return {
     type: "TopologyApplied",
-    v: 1,
+    v: 2,
     stream: { kind: "topology", id: "build" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(500)),
@@ -206,6 +206,8 @@ export function topologyApplied(): TopologyApplied {
       document: document.value,
       grants: grantSet(document.value),
       positions: [{ key: made(parsePositionKey("payments/lead")), id: made(positionId("position-1")) }],
+      added: [made(parsePositionKey("payments/lead"))],
+      kept: [],
       appliedBy: { kind: "person", id: "ada" },
     },
   };
