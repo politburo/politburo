@@ -33,6 +33,7 @@ import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
 import { HEARTBEAT_INTERVAL, HOOK_KIND_MAX, HOOK_LINE_RESERVE, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
 import {
+  boundHomeLine,
   listenerCommand,
   reportInMailLine,
   STANDING_INSTRUCTIONS_LINES_MAX,
@@ -1088,7 +1089,7 @@ describe("binding a session to its position", () => {
     ]);
   });
 
-  it("tells a bound session its charter without the shared-home line, which an unbound state and a start with no session id still print", async () => {
+  it("tells a bound session its charter without the shared-home line, which an unbound state still prints and a start with no session id gives as whose the binding is", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position, stdout, charter } = await enrol("payments/lead", home);
@@ -1105,9 +1106,12 @@ describe("binding a session to its position", () => {
     expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
     expect(bound.stdout).toBe(enrolledText(charter, position).replace(`${line}\n`, ""));
     expect(bound.stdout).not.toContain("is used by every session that shares this home");
-    // With no session id to compare, the hook cannot tell this session from another sharing the home.
-    expect(noId.stdout).toBe(enrolledText(charter, position));
-    expect(byHand.stdout).toBe(enrolledText(charter, position));
+    // With no session id to compare, the hook cannot tell this session from another, but the binding still
+    // says the position is one session's: it is told whose, as the kit's own step after enrol runs it by hand.
+    const toldWhose = enrolledText(charter, position).replace(line, boundHomeLine(position));
+    expect(toldWhose).not.toBe(enrolledText(charter, position));
+    expect(noId.stdout).toBe(toldWhose);
+    expect(byHand.stdout).toBe(toldWhose);
   });
 
   it("gives a session with another id one line from each hook and nothing else: no heartbeat, no stop told", async () => {

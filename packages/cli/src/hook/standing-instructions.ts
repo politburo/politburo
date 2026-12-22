@@ -21,13 +21,35 @@ export function listenerCommand(cli: string, position?: string): string {
 }
 
 /**
- * What is true of a home that holds one session: every session sharing the
- * home runs as it, and nothing in the home tells them apart. Sessions on a
- * person's machine often share one environment, so no variable is offered as
- * the remedy; telling the person is (22 Dec 2026, #163).
+ * What is true of a home's one position while no session is bound to it:
+ * every session sharing the home runs as it, and nothing in the home tells
+ * them apart. Sessions on a person's machine often share one environment, so
+ * no variable is offered as the remedy; telling the person is (22 Dec 2026,
+ * #163). Once a binding is kept it does tell them apart, so this line is not
+ * for a bound state: `boundHomeLine` and `claimedHomeLine` say what is true
+ * there (22 Dec 2026, #192).
  */
 export function sharedHomeLine(position: string): string {
   return `This home's position, ${position}, is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person.`;
+}
+
+/**
+ * What is true of a home's one position once a session is bound to it, told
+ * to a start that gave no session id: the binding says the position is one
+ * session's, but not whether it is this one's (22 Dec 2026, #192).
+ */
+export function boundHomeLine(position: string): string {
+  return `This home's position, ${position}, is bound to the session that last enrolled or joined as it in this home: any other session must not act as it, and should tell its person.`;
+}
+
+/**
+ * What is true of a home's one position when join kept a claim on it: the
+ * kit's tool-use hook binds the session that ran join at its next tool call,
+ * and a home without the hooks never binds it, which join cannot tell apart
+ * (22 Dec 2026, #192).
+ */
+export function claimedHomeLine(position: string): string {
+  return `This home's position, ${position}, is bound to this session at its next tool call if the kit's hooks run here; until then, or if they do not, it is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person.`;
 }
 
 /**

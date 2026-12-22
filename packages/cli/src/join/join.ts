@@ -7,6 +7,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { charterText, HOOK_OUTPUT_MAX } from "../hook/hook.ts";
 import {
+  claimedHomeLine,
   listenerCommand,
   reportInMailLine,
   sessionCommand,
@@ -100,18 +101,22 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
   // Said once, as join writes into a home that already held this session (its
   // server and position) and still holds it alone; a home of several
   // positions, or a session that names its own, is not shared this way
-  // (22 Dec 2026, #163). Nor is one bound to a session: a claim kept binds the
-  // session that ran join at its next tool call, and a binding kept for this
-  // generation is a session's already (22 Dec 2026, #192).
-  const shared =
+  // (22 Dec 2026, #163). Nor is one bound to a session: a binding kept for this
+  // generation is a session's already. A claim kept binds the session that ran
+  // join only where the kit's hooks run, which join cannot tell, so it is told
+  // both (22 Dec 2026, #192).
+  const homeLine =
     held.ok &&
     held.value.server === state.server &&
     held.value.position === state.position &&
     !named(io) &&
-    redeemed.claim === undefined &&
-    (await readBinding(home, state)) === undefined;
-  if (shared) io.stdout(`Politburo: ${sharedHomeLine(state.position)}\n`);
-  if (redeemed.earlier || shared) io.stdout("\n");
+    (await readBinding(home, state)) === undefined
+      ? redeemed.claim === undefined
+        ? sharedHomeLine(state.position)
+        : claimedHomeLine(state.position)
+      : undefined;
+  if (homeLine !== undefined) io.stdout(`Politburo: ${homeLine}\n`);
+  if (redeemed.earlier || homeLine !== undefined) io.stdout("\n");
   io.stdout(
     await joinedText(io.cli, {
       server: invite.value.server,
