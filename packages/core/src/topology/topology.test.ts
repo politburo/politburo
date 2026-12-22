@@ -20,7 +20,7 @@ import { err } from "../result/result.ts";
 import { instant } from "../time/time.ts";
 import { type NormalisedTopology, normaliseTopology } from "../topology-document/topology-document.ts";
 import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
-import type { Applier, ApplyTopology, ReapplyDetail, TopologyApplied, TopologyAppliedPayload } from "./topology.ts";
+import type { Applier, ApplyTopology, TopologyApplied, TopologyAppliedPayload } from "./topology.ts";
 
 // Given events, when ApplyTopology, then events or an error.
 
@@ -59,7 +59,7 @@ function apply(overrides: Partial<ApplyTopology> = {}): ApplyTopology {
   };
 }
 
-/** A call context at a time whose new ids are `<prefix>-1`, `<prefix>-2` and so on, apart from those `at` makes. */
+/** A document as the topology records it. */
 function normalised(value: unknown): NormalisedTopology {
   return made(normaliseTopology(value));
 }
@@ -580,6 +580,17 @@ describe("what a re-apply does not take yet", () => {
             teams: { api: { reviewer: { role: "worker" }, lead: { role: "lead" } } },
           },
         },
+      },
+      detail: { change: "memberships" },
+    },
+    {
+      // The roles list changes too, since it holds the role now held: the
+      // membership is the change named.
+      name: "a role declared and held by a position added",
+      document: {
+        ...DOCUMENT,
+        roles: { auditor: { grants: [] } },
+        teams: { payments: { ...DOCUMENT.teams.payments, auditor: { role: "auditor" } } },
       },
       detail: { change: "memberships" },
     },

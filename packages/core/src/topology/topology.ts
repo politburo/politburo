@@ -172,10 +172,10 @@ export type ReapplyDetail =
   | { readonly change: "position_role_changed"; readonly key: PositionKey }
   /** The teams differ, which can change the teams a grant's scope reaches. */
   | { readonly change: "teams" }
-  /** The roles differ, a role's grants included. */
-  | { readonly change: "roles" }
   /** A role is held in a team where it was not, or no longer is, which changes the roles a charter names. */
-  | { readonly change: "memberships" };
+  | { readonly change: "memberships" }
+  /** With the memberships unchanged, the roles differ: a role's grants, or a role declared and held by no one. */
+  | { readonly change: "roles" };
 
 export const topologyError: z.ZodType<TopologyError> = z.union([
   storedTopologyInvalid,
@@ -363,8 +363,11 @@ function reapplyDetail(before: NormalisedTopology, after: NormalisedTopology): R
     if (kept !== role) return { change: "position_role_changed", key };
   }
   if (JSON.stringify(before.teams) !== JSON.stringify(after.teams)) return { change: "teams" };
-  if (JSON.stringify(before.roles) !== JSON.stringify(after.roles)) return { change: "roles" };
+  // Memberships before roles: the roles list holds each built-in role a
+  // position uses, so a role newly held in a team changes both, and its
+  // membership is the change to name.
   if (memberships(before) !== memberships(after)) return { change: "memberships" };
+  if (JSON.stringify(before.roles) !== JSON.stringify(after.roles)) return { change: "roles" };
   return undefined;
 }
 
