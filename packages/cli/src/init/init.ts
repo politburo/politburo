@@ -99,7 +99,51 @@ function commandParts(version: string): { readonly cli: string; readonly passOn:
 }
 
 /**
- * The command lines `init` in CLI 0.1.0 wrote: the same as now, but with no
+ * The heartbeat's shell test as CLI 0.2.0 wrote it, before a kept binding
+ * claim or marker started the CLI inside the window (#163). A released line
+ * is never rebuilt from a constant that may change: this is its own text.
+ */
+const HEARTBEAT_SKIP_TEST_OF_0_2_0 = [
+  `d="$\{${ENV.home}:-$HOME/.politburo}/sessions"`,
+  `if [ -n "$${ENV.position}" ]; then set -- "$d"/*/"$${ENV.position}".json; else set -- "$d"/*/*.json; fi`,
+  "n=0",
+  "k=",
+  `for f in "$@"; do case "$\{f##*/}" in *.*.json) ;; *) if [ -f "$f" ]; then n=$((n+1)); k="$\{f%.json}"; fi ;; esac; done`,
+  'if [ "$n" = 1 ] && [ ! -e "$k.stop.json" ] && [ -f "$k.heartbeat.window" ] && [ ! "$k.json" -nt "$k.heartbeat.window" ] && read a b < "$k.heartbeat.window" && t=$(date +%s) && [ "$a" -le "$t" ] 2>/dev/null && [ "$t" -lt "$b" ] 2>/dev/null; then exit 0; fi',
+].join("; ");
+
+/**
+ * The command lines `init` in CLI 0.2.0 wrote: before the hooks read the
+ * harness's input (`--hook-input`, #163), and with 0.2.0's heartbeat test.
+ * Kept so that `--replace` knows them as its own; the tests hold them to the
+ * lines 0.2.0 itself wrote.
+ */
+function hookCommandsOf020(version: string): { readonly sessionStart: string; readonly toolUse: string } {
+  const { cli, passOn } = commandParts(version);
+  return {
+    sessionStart: [
+      KEPT_TEST,
+      `command -v npx >/dev/null 2>&1 || { echo "politburo: the session kit cannot run: it needs Node, with npx, on the PATH."; exit 0; }`,
+      `${cli} hook session-start`,
+      "s=$?",
+      passOn,
+      'echo "politburo: the session kit could not start the CLI through npx (exit $s)."',
+      "exit 0",
+    ].join("; "),
+    toolUse: [
+      KEPT_TEST,
+      HEARTBEAT_SKIP_TEST_OF_0_2_0,
+      "command -v npx >/dev/null 2>&1 || exit 0",
+      `${cli} hook tool-use`,
+      "s=$?",
+      passOn,
+      "exit 0",
+    ].join("; "),
+  };
+}
+
+/**
+ * The command lines `init` in CLI 0.1.0 wrote: 0.2.0's, but with no
  * heartbeat's shell test in the tool-use hook, which came in 0.2.0. Kept so
  * that `--replace` knows them as its own; the tests hold them to the lines
  * 0.1.0 itself wrote.
@@ -107,7 +151,7 @@ function commandParts(version: string): { readonly cli: string; readonly passOn:
 function hookCommandsOf010(version: string): { readonly sessionStart: string; readonly toolUse: string } {
   const { cli, passOn } = commandParts(version);
   return {
-    sessionStart: hookCommands(version).sessionStart,
+    sessionStart: hookCommandsOf020(version).sessionStart,
     toolUse: [
       KEPT_TEST,
       "command -v npx >/dev/null 2>&1 || exit 0",
@@ -147,6 +191,7 @@ type KitEvent = (typeof KIT_EVENTS)[number];
 /** Every set of command lines an `init` has written, the current one first. */
 const WRITTEN_LINES: readonly ((version: string) => { readonly sessionStart: string; readonly toolUse: string })[] = [
   hookCommands,
+  hookCommandsOf020,
   hookCommandsOf010,
 ];
 
