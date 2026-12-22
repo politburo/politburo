@@ -60,9 +60,9 @@ const CHANGE_WORDS: Readonly<Record<TopologyPlanAnswer["changes"][number]["chang
   roles: "the roles or their grants change",
 };
 
-type PlannedChange = TopologyPlanAnswer["changes"][number];
+type ListedChange = TopologyPlanAnswer["changes"][number];
 
-function changeLine({ change, key }: PlannedChange): string {
+function changeLine({ change, key }: ListedChange): string {
   return key === undefined ? CHANGE_WORDS[change] : `${visibleLine(key)} ${CHANGE_WORDS[change]}`;
 }
 
