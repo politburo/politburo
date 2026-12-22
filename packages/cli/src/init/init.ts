@@ -414,7 +414,7 @@ async function readExisting(given: {
   if (folderKind !== "folder") {
     return {
       kind: "refused",
-      message: `${visibleLine(folder)} is not a plain folder (it is ${folderKind}): init writes only into a folder of the repository's own.`,
+      message: `${visibleLine(folder)} is not a plain folder (it is ${folderKind}): init writes only into a folder of ${place === "here" ? "the folder it runs in" : "the repository's own"}.`,
     };
   }
   const fileKind = await kindOf(file);
@@ -422,7 +422,7 @@ async function readExisting(given: {
   if (fileKind !== "file") {
     return {
       kind: "refused",
-      message: `${where} is not a plain file (it is ${fileKind}): init writes only a file of the repository's own.`,
+      message: `${where} is not a plain file (it is ${fileKind}): init writes only a file of ${place === "here" ? "the folder it runs in" : "the repository's own"}.`,
     };
   }
   const bytes = new Uint8Array(await readFile(file));
@@ -456,7 +456,7 @@ async function readExisting(given: {
         : `hooks for ${taken.join(" and ")}, and init never merges into them`;
     return {
       kind: "refused",
-      message: `${where} already has ${what}. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.`,
+      message: `${where} already has ${what}. To join them by hand, see the hooks init would write by running it in a new folder${place === "here" ? " with --here" : " after git init there"}; or remove them and run init again.`,
     };
   }
   // Every event already holds what this init would write: there is nothing to replace, with --replace or without.

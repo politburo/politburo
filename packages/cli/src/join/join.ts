@@ -117,7 +117,7 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     (await readStop(home, state)) === undefined
       ? redeemed.claim === undefined
         ? sharedHomeLine(state.position)
-        : claimedHomeLine(state.position)
+        : claimedHomeLine(io.cli, state.position)
       : undefined;
   if (homeLine !== undefined) io.stdout(`Politburo: ${homeLine}\n`);
   if (redeemed.earlier || homeLine !== undefined) io.stdout("\n");

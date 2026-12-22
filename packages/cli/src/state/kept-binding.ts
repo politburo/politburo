@@ -150,19 +150,23 @@ export async function readBinding(home: string, session: Session): Promise<strin
 
 /**
  * Where a session's binding stands, as `status` tells it: bound to a harness
- * session; not yet bound, with a claim waiting for the tool-use hook after the
- * call that printed it; not bound, with a claim that lapsed, which only a
- * hook takes away, so none ran since; or bound to none, with no claim kept
- * for this session. A binding comes first: a claim kept beside one waits to
- * bind the session again.
+ * session; bound, with a claim kept since that no hook has bound, which a
+ * later enrol or join of the same session kept, since the hook that binds
+ * takes its claim away; not yet bound, with a claim waiting for the tool-use
+ * hook after the call that printed it; not bound, with a claim that lapsed,
+ * which a hook takes away only at the next tool call; or bound to none, with
+ * no claim kept for this session. A hook can run and still not bind, when
+ * the claim was not in its call's own output, so none of these says whether
+ * hooks run (22 Dec 2026, #227).
  */
-export type BindingStanding = "bound" | "claimed" | "claim_lapsed" | "unbound";
+export type BindingStanding = "bound" | "bound_claim_waiting" | "claimed" | "claim_lapsed" | "unbound";
 
 /** Reads where the binding of this session of the position stands at `now`, as `BindingStanding` says. */
 export async function bindingStanding(home: string, session: Session, now: number): Promise<BindingStanding> {
-  if ((await readBinding(home, session)) !== undefined) return "bound";
-  const claim = await readKeptJson(bindingClaimFile(home, session), claimSchema);
-  if (claim === undefined || !sameSession(claim, session)) return "unbound";
+  const read = await readKeptJson(bindingClaimFile(home, session), claimSchema);
+  const claim = read !== undefined && sameSession(read, session) ? read : undefined;
+  if ((await readBinding(home, session)) !== undefined) return claim === undefined ? "bound" : "bound_claim_waiting";
+  if (claim === undefined) return "unbound";
   return lapsed(claim.keptAt, now, BINDING_CLAIM_LIFETIME_MS) ? "claim_lapsed" : "claimed";
 }
 

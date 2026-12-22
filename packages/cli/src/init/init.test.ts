@@ -229,7 +229,9 @@ describe("init", () => {
     const folderLink = await cli(["init", "--write"]);
 
     expect([folderLink.exit, folderLink.stdout]).toEqual([EXIT.usage, ""]);
-    expect(folderLink.stderr).toContain("is not a plain folder (it is a link)");
+    expect(folderLink.stderr).toContain(
+      "is not a plain folder (it is a link): init writes only into a folder of the repository's own.",
+    );
     expect(existsSync(join(elsewhere, "settings.json"))).toBe(false);
 
     rmSync(join(repository, ".claude"));
@@ -240,7 +242,9 @@ describe("init", () => {
     const fileLink = await cli(["init", "--write"]);
 
     expect([fileLink.exit, fileLink.stdout]).toEqual([EXIT.usage, ""]);
-    expect(fileLink.stderr).toContain("is not a plain file (it is a link)");
+    expect(fileLink.stderr).toContain(
+      "is not a plain file (it is a link): init writes only a file of the repository's own.",
+    );
     expect(readFileSync(join(elsewhere, "settings.json"), "utf8")).toBe("{}");
   });
 
@@ -315,6 +319,8 @@ describe("init", () => {
 
     expect([person.exit, person.stdout]).toEqual([EXIT.usage, ""]);
     expect(person.stderr).toContain("already has hooks for SessionStart, and init never merges into them");
+    expect(person.stderr).toContain("by running it in a new folder with --here; or remove them");
+    expect(person.stderr).not.toContain("git init");
     expect([older.exit, older.stdout]).toEqual([EXIT.usage, ""]);
     expect(older.stderr).toContain(
       `Run init --replace --here --cli-version ${VERSION} to see the hooks for @politburo/cli@${VERSION}`,
@@ -325,6 +331,24 @@ describe("init", () => {
       "politburo: This folder is the home folder, whose .claude/settings.json holds the person's own settings for every project: init writes only a project's. Run it in a folder of its own.\n",
     );
     expect(existsSync(join(home, ".claude"))).toBe(false);
+
+    // A link is refused as it is in a repository, in words of the folder init runs in.
+    const linked = join(root, "linked");
+    mkdirSync(linked);
+    symlinkSync(join(outside, ".claude"), join(linked, ".claude"));
+    const folderLink = await cli(["init", "--write", "--here"], { cwd: linked });
+    rmSync(join(linked, ".claude"));
+    mkdirSync(join(linked, ".claude"));
+    symlinkSync(file, join(linked, ".claude", "settings.json"));
+    const fileLink = await cli(["init", "--write", "--here"], { cwd: linked });
+    expect([folderLink.exit, folderLink.stdout]).toEqual([EXIT.usage, ""]);
+    expect(folderLink.stderr).toContain(
+      "is not a plain folder (it is a link): init writes only into a folder of the folder it runs in.",
+    );
+    expect([fileLink.exit, fileLink.stdout]).toEqual([EXIT.usage, ""]);
+    expect(fileLink.stderr).toContain(
+      "is not a plain file (it is a link): init writes only a file of the folder it runs in.",
+    );
   });
 
   it("refuses the home folder's top when the home is named through a link or with a trailing separator", async () => {

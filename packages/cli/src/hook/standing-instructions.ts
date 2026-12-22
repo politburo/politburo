@@ -59,8 +59,8 @@ export function boundHomeLine(position: string): string {
  * call ends, and a home without the hooks never binds it, which join cannot
  * tell apart (22 Dec 2026, #192).
  */
-export function claimedHomeLine(position: string): string {
-  return `This home's position, ${position}, is bound to this session as this call ends, if the kit's hooks run here; if they do not, it is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person.`;
+export function claimedHomeLine(cli: string, position: string): string {
+  return `This home's position, ${position}, is bound to this session as this call ends, if the kit's hooks run in the folder this session runs in and find the claim in this call's own output; if not, it is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person. \`${sessionCommand(cli, "status", position)}\` says which.`;
 }
 
 /**

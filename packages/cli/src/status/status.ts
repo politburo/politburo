@@ -92,14 +92,17 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
 
 /** What `status` says of where the binding stands; `again` prints what join printed, from the state kept. */
 function bindingLine(binding: BindingStanding, again: string): string {
-  const noHooks = `A harness runs the hooks of the folder a session runs in, not of the repository it works on, and that folder has none of the kit's. Until it has, nothing binds the session, and after a restart or a compaction nothing tells it its charter or to arm its listener: run \`${again}\` then. To bind it, give that folder the kit's hooks with init, adding --here where the folder is no repository, then run the same join or enrol again as a tool call of this session: it gives the same session back and keeps a new claim.`;
+  // A hook that ran and found no claim in its call's own output binds nothing either, so both causes are named.
+  const causes = `Either the folder the session runs in has none of the kit's hooks, since a harness runs the hooks of that folder, not of the repository it works on: give it them with init, adding --here where the folder is no repository. Without them nothing tells the session its charter or to arm its listener after a restart or a compaction: run \`${again}\` then. Or the claim was not in the tool call's own output, as when that output was redirected or cut, and the hook reads only that output. Either way, then run the same join or enrol again as a tool call of this session, its output neither redirected nor cut: it gives the same session back and keeps a new claim.`;
   switch (binding) {
     case "bound":
       return "It is bound to one session, by the tool call that enrolled or joined as it.";
+    case "bound_claim_waiting":
+      return `It is bound to one session, but the binding claim the latest enrol or join printed has not bound its session: if that was another session than the one bound, the hooks act for the one bound, not for it. ${causes}`;
     case "claimed":
-      return `It is not bound to a session yet: a binding claim waits for the kit's tool-use hook, which binds the session whose tool call printed it as that call ends. If that call has ended, no hook ran after it. ${noHooks}`;
+      return `It is not bound to a session yet: a binding claim waits for the kit's tool-use hook, which binds the session whose tool call printed it as that call ends. If that call has ended, the hook did not bind it. ${causes}`;
     case "claim_lapsed":
-      return `It is not bound to a session: the binding claim enrol or join printed lapsed after ${BINDING_CLAIM_LIFETIME_MS / 60_000} minutes with no hook to bind it, so no hook ran after the command that printed it. ${noHooks}`;
+      return `It is not bound to a session: the binding claim enrol or join printed has lapsed with no hook binding it, kept more than ${BINDING_CLAIM_LIFETIME_MS / 60_000} minutes ago or further ahead of this clock than a hook can run. ${causes}`;
     case "unbound":
       return "It is bound to no session, so every session that shares this home can act as it.";
     default:
