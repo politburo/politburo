@@ -36,20 +36,22 @@ export function sharedHomeLine(position: string): string {
 /**
  * What is true of a home's one position once a session is bound to it, told
  * to a start that gave no session id: the binding says the position is one
- * session's, but not whether it is this one's (22 Dec 2026, #192).
+ * session's, but not whether it is this one's, nor that it is the session
+ * that last enrolled or joined, since a run no hook saw leaves the earlier
+ * binding (22 Dec 2026, #192).
  */
 export function boundHomeLine(position: string): string {
-  return `This home's position, ${position}, is bound to the session that last enrolled or joined as it in this home: any other session must not act as it, and should tell its person.`;
+  return `This home's position, ${position}, is bound to one session, by the tool call that enrolled or joined as it: a session that did not make that call must not act as it, and should tell its person.`;
 }
 
 /**
  * What is true of a home's one position when join kept a claim on it: the
- * kit's tool-use hook binds the session that ran join at its next tool call,
- * and a home without the hooks never binds it, which join cannot tell apart
- * (22 Dec 2026, #192).
+ * kit's tool-use hook binds the session whose call printed the claim, as that
+ * call ends, and a home without the hooks never binds it, which join cannot
+ * tell apart (22 Dec 2026, #192).
  */
 export function claimedHomeLine(position: string): string {
-  return `This home's position, ${position}, is bound to this session at its next tool call if the kit's hooks run here; until then, or if they do not, it is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person.`;
+  return `This home's position, ${position}, is bound to this session as this call ends, if the kit's hooks run here; if they do not, it is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person.`;
 }
 
 /**

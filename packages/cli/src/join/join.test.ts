@@ -865,7 +865,7 @@ describe("join with a role invite", () => {
     const [, againCall] = server.seen;
     expect(JSON.parse(againCall?.body ?? "")).toEqual(body);
     // The first join was new; the second says it gave the same session back. Its claim binds the session that
-    // ran it where the kit's hooks run, so the home is said to be every sharing session's only until then.
+    // ran it as the call ends where the kit's hooks run, and without them the home is every sharing session's.
     expect(ran.stdout).not.toContain("joined with this invite before");
     expect(withoutClaim(again.stdout).split("\n").slice(0, 4)).toEqual([
       "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
@@ -892,8 +892,8 @@ describe("join with a role invite", () => {
     // The binding keeps what the claim keeps of the state, with the session in place of the claim's own text and time.
     const kept = Object.fromEntries(Object.entries(claim).filter(([key]) => key !== "claim" && key !== "keptAt"));
     expect(Object.keys(kept).sort()).toEqual(["format", "generation", "position", "server", "workspace"]);
-    // A claim kept binds the session that ran join at its next tool call where the kit's hooks run, which join
-    // cannot tell: it is told both.
+    // A claim kept binds the session that ran join as the call ends where the kit's hooks run, which join cannot
+    // tell: it is told both.
     const claimed = await cli(["join", text]);
     // A claim that cannot be kept leaves the state as it was: with no binding, every sharing session's.
     rmSync(claimFile, { force: true });
@@ -907,6 +907,9 @@ describe("join with a role invite", () => {
       JSON.stringify({ ...kept, session: "session-a" }),
     );
     const bound = await cli(["join", text]);
+    // A claim kept beside a binding of the generation: the position is a session's already.
+    rmSync(claimFile, { recursive: true, force: true });
+    const boundClaimed = await cli(["join", text]);
 
     const line = `Politburo: ${sharedHomeLine(position)}`;
     const claimedLine = `Politburo: ${claimedHomeLine(position)}`;
@@ -932,6 +935,26 @@ describe("join with a role invite", () => {
     expect(linesOf(empty)).toEqual([line]);
     expect(bound.stdout).not.toContain("Politburo: binding claim ");
     expect(bound.stdout).not.toContain("is used by every session that shares this home");
+    expect([boundClaimed.exit, boundClaimed.stdout.includes("Politburo: binding claim ")]).toEqual([EXIT.ok, true]);
+    expect(linesOf(boundClaimed)).toEqual([]);
+  });
+
+  it("says nothing of sharing to a replaced session that joins again, which is told to stop", async () => {
+    const { invite } = await workspaceWithTopology();
+    const text = await invite("payments/lead");
+    await cli(["join", text]);
+    const first = home;
+    home = join(root, "later");
+    await cli(["join", await invite("payments/lead")]);
+    home = first;
+    expect((await cli(["heartbeat"])).exit).toBe(EXIT.stop);
+
+    const again = await cli(["join", text]);
+
+    expect(again.exit).toBe(EXIT.ok);
+    expect(again.stdout).toContain("Politburo: this session was replaced (session_replaced)");
+    expect(again.stdout).toContain("Politburo: binding claim ");
+    expect(again.stdout).not.toContain("is used by every session that shares this home");
   });
 
   it("says nothing of sharing when the home held that position for another server", async () => {

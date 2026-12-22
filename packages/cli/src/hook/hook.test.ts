@@ -1100,6 +1100,7 @@ describe("binding a session to its position", () => {
     const bound = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
     const noId = await sessionStartAs(home, { source: "resume" });
     const byHand = await sessionStart(home);
+    const named = await sessionStart(home, { POLITBURO_POSITION: position });
 
     const line = sharedHomeLine(position);
     expect([unbound.exit, unbound.stdout]).toEqual([EXIT.ok, enrolledText(charter, position)]);
@@ -1112,6 +1113,10 @@ describe("binding a session to its position", () => {
     expect(toldWhose).not.toBe(enrolledText(charter, position));
     expect(noId.stdout).toBe(toldWhose);
     expect(byHand.stdout).toBe(toldWhose);
+    // A start that names its position is told nothing of the home.
+    expect(named.stdout).not.toContain(boundHomeLine(position));
+    expect(named.stdout).not.toContain(line);
+    expect(named.stdout).toContain("Politburo: this session is enrolled");
   });
 
   it("gives a session with another id one line from each hook and nothing else: no heartbeat, no stop told", async () => {

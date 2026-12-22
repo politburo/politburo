@@ -103,14 +103,16 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
   // positions, or a session that names its own, is not shared this way
   // (22 Dec 2026, #163). Nor is one bound to a session: a binding kept for this
   // generation is a session's already. A claim kept binds the session that ran
-  // join only where the kit's hooks run, which join cannot tell, so it is told
-  // both (22 Dec 2026, #192).
+  // join, as the call ends, only where the kit's hooks run, which join cannot
+  // tell, so it is told both. A session told it was replaced is told nothing
+  // of the home, as a session start is not (22 Dec 2026, #192).
   const homeLine =
     held.ok &&
     held.value.server === state.server &&
     held.value.position === state.position &&
     !named(io) &&
-    (await readBinding(home, state)) === undefined
+    (await readBinding(home, state)) === undefined &&
+    (await readStop(home, state)) === undefined
       ? redeemed.claim === undefined
         ? sharedHomeLine(state.position)
         : claimedHomeLine(state.position)
