@@ -65,7 +65,7 @@ export type OlderCharter = { readonly key: PositionKey; readonly generation: num
  * lacks: a delivery of a directive with no processing ack, to a position the
  * document keeps, whose stamp names a grant that no grant of the new version
  * matches. It still stands (rule 3), so the plan lists it for a person to
- * recall. It names the message, its sender and its recipient, and never
+ * see; recalling one is still to come. It names the message, its sender and its recipient, and never
  * carries the body. Its sender is a position: a person's directive rests on
  * the built-in grants of people's roles, which no document removes.
  */
@@ -190,9 +190,9 @@ export function planTopology(
 /**
  * The directives to `position`, which the new document keeps as `recipient`,
  * whose grant `grants` lacks. Each is judged by `grantStands` against the
- * recipient's membership in the new document, a person's directive as well
- * as a position's. One whose sender is a position the document removes is
- * left to the rule for removing positions.
+ * recipient's membership in the new document. A person's directive is never
+ * judged, since its grant is built in, and one whose sender is a position the
+ * document removes is left to the rule for removing positions.
  */
 async function standingTo(
   tx: StorageTransaction,

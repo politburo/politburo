@@ -100,10 +100,10 @@ export type AuthorityStamp =
       readonly grantKind: GrantKind;
     };
 
-/** A stamp as the message's and the delivery's events record it, strict all the way down. */
 /** A membership as stamps and relied grants store it, one schema so the two cannot drift apart. */
 const storedMembership = z.strictObject({ role: storedRoleName, team: storedTeamPath });
 
+/** A stamp as the message's and the delivery's events record it, strict all the way down. */
 export const storedAuthorityStamp: z.ZodType<AuthorityStamp> = z.discriminatedUnion("actedAs", [
   z.strictObject({
     actedAs: z.literal("position"),
@@ -212,9 +212,11 @@ export function reliedGrant(stamp: AuthorityStamp): ReliedGrant {
  * holding `recipient`'s memberships: some grant of its kind, recorded or
  * built in, held by the membership or person role it names, reaches one of
  * them. It reads the grants by the one rule the send was decided by, so a
- * stamp stands under the grant set it was given under, and a plan that lists
- * a directive whose grant goes never disagrees with the check a later send
- * meets. A person role's grants are built in, and no version removes them.
+ * stamp stands under the grant set it was given under. It judges the
+ * membership the stamp names, not the one its sender holds in `grants`' own
+ * version: a sender moved to another role while the grant it relied on stays
+ * is not listed, though a later send of its own would be judged by its new
+ * role. A person role's grants are built in, and no version removes them.
  */
 export function grantStands(
   grants: GrantSet,

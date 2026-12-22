@@ -93,14 +93,15 @@ function verdict(planned: TopologyPlanAnswer): readonly string[] {
 
 type ListedDirective = NonNullable<TopologyPlanAnswer["consequences"]["standingDirectives"]>[number];
 
-// A directive standing on a grant the new version lacks is named by its
+// A directive no grant of the new version covers, which may be because the
+// file moves its recipient rather than removes a grant, is named by its
 // message, its sender and its recipient, never by its body, which a plan does
 // not carry. A server from before #206 gives no list, and then it is not known.
 function standingLines(directives: readonly ListedDirective[] | undefined): readonly string[] {
-  if (directives === undefined) return ["Directives left on a grant the file removes: not known from this server."];
-  if (directives.length === 0) return ["Directives left on a grant the file removes: none."];
+  if (directives === undefined) return ["Directives that no grant in the file covers: not known from this server."];
+  if (directives.length === 0) return ["Directives that no grant in the file covers: none."];
   return [
-    "Directives left on a grant the file removes, which still stand:",
+    "Directives that no grant in the file covers, which still stand:",
     ...directives.map(
       ({ message, sender, recipient, sentAt }) =>
         `  ${visibleLine(message)} from ${visibleLine(sender.key)} to ${visibleLine(recipient.key)}, sent ${when(sentAt)}`,

@@ -428,6 +428,7 @@ export {
   type PlannedPosition,
   type PlanTopology,
   planTopology,
+  type StandingDirective,
   type TopologyPlan,
   type TopologyPlanError,
 } from "./topology-plan/plan-topology.ts";

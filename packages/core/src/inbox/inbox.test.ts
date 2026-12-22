@@ -627,13 +627,18 @@ function sameMailbox(mailbox: Mailbox, recipient: MessageRecipient): boolean {
 describe("the inbox's projector", () => {
   it("gives every mailbox the same answer for the same events in two arrival orders that keep each delivery's own, the answer the events give", async () => {
     await world.inTransaction(async (core, tx) => {
-      async function projectAndRead(events: readonly StoredEvent[]): Promise<readonly InboxPage[]> {
+      async function projectAndRead(
+        events: readonly StoredEvent[],
+      ): Promise<{ readonly pages: readonly InboxPage[]; readonly directives: readonly OutstandingDirective[][] }> {
         await tx.exec("DELETE FROM inbox", []);
         await core.projectEvents(tx, { projectors: [core.inboxProjector], events });
         const pages: InboxPage[] = [];
         for (const mailbox of MAILBOXES) pages.push(await core.readInbox(tx, { mailbox, after: 0, limit: 100 }));
         for (const mailbox of MAILBOXES) pages.push(await core.readOutstanding(tx, { mailbox, after: 0, limit: 100 }));
-        return pages;
+        // The relied grant is in no inbox answer, so the directives a plan reads are compared too.
+        const directives: OutstandingDirective[][] = [];
+        for (const position of [LEAD, WORKER]) directives.push([...(await readOutstandingDirectives(tx, position))]);
+        return { pages, directives };
       }
       await fc.assert(
         fc.asyncProperty(
@@ -646,7 +651,21 @@ describe("the inbox's projector", () => {
             const second = await projectAndRead(interleaved(events, another));
             expect(second).toEqual(first);
             const inbox = expected(events);
-            expect(first).toEqual([...inbox, ...inbox.map(outstandingOf)]);
+            expect(first.pages).toEqual([...inbox, ...inbox.map(outstandingOf)]);
+            expect(first.directives).toEqual(
+              [LEADS, WORKERS].map((mailbox) =>
+                outstandingOf(inbox[MAILBOXES.indexOf(mailbox)] ?? fail()).entries.map((entry) => ({
+                  delivery: entry.delivery,
+                  message: entry.message,
+                  sender: entry.sender,
+                  createdAt: entry.createdAt,
+                  relied: {
+                    holder: { kind: "membership", membership: { team: "payments", role: "lead" } },
+                    grantKind: "direct",
+                  },
+                })),
+              ),
+            );
           },
         ),
       );
@@ -670,6 +689,14 @@ async function everyMailbox(): Promise<readonly InboxPage[]> {
   return pages;
 }
 
+/** The directives a plan reads for each position, which hold the relied grant no inbox answer gives. */
+async function everyPositionsDirectives(): Promise<readonly (readonly OutstandingDirective[])[]> {
+  return world.inTransaction(async (_core, tx) => [
+    await readOutstandingDirectives(tx, LEAD),
+    await readOutstandingDirectives(tx, WORKER),
+  ]);
+}
+
 describe("rebuilding the inbox", () => {
   beforeEach(async () => {
     await world.given(ownerBound("grace"));
@@ -682,19 +709,24 @@ describe("rebuilding the inbox", () => {
   it("gives the same answer over its rows, and after they are deleted", async () => {
     const before = await everyMailbox();
     expect(before.map((page) => page.entries.length)).toEqual([1, 2, 1, 1]);
+    const directivesBefore = await everyPositionsDirectives();
+    expect(directivesBefore.map((listed) => listed.length)).toEqual([0, 2]);
 
     await world.inTransaction((core, tx) =>
       core.rebuildProjector(tx, { projector: core.inboxProjector, at: made(instant(9_000)) }),
     );
     expect(await everyMailbox()).toEqual(before);
+    expect(await everyPositionsDirectives()).toEqual(directivesBefore);
 
     await world.exec("DELETE FROM inbox", []);
     expect((await everyMailbox()).every((page) => page.entries.length === 0)).toBe(true);
+    expect(await everyPositionsDirectives()).toEqual([[], []]);
 
     await world.inTransaction((core, tx) =>
       core.rebuildProjector(tx, { projector: core.inboxProjector, at: made(instant(9_000)) }),
     );
     expect(await everyMailbox()).toEqual(before);
+    expect(await everyPositionsDirectives()).toEqual(directivesBefore);
   });
 
   it("is done when the workspace is opened and no version is recorded, from deliveries appended without a projection", async () => {
