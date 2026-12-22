@@ -382,25 +382,51 @@ describe("where a session of a position stands", () => {
 });
 
 describe("one bound session at a time", () => {
-  // Over any sequence of bindings and of applies that carry the position to
-  // a new version, each decided by the model and folded back in: the position
-  // holds the latest session alone, its generation counts the bindings,
-  // whatever versions came between, each binding records the version the
-  // position was at, and only the latest generation's token is admitted.
+  // Over any sequence of bindings, of applies that carry the position to a
+  // new version and of charters handed over, each decided by the model and
+  // folded back in: the position holds the latest session alone, its
+  // generation counts the bindings, whatever versions came between, each
+  // binding records the version the position was at, a handover is refused
+  // before any binding and records the version the position is at after one,
+  // the last charter is that of the latest handover since the latest binding,
+  // else the binding's, and only the latest generation's token is admitted.
   it("holds the latest binding alone, numbered by how many came before it, each at the version it was made at", () => {
     const step = fc.oneof(
       fc.record({ kind: fc.constant("bind" as const), code: fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,11}$/) }),
       fc.record({ kind: fc.constant("apply" as const) }),
+      fc.record({ kind: fc.constant("handOver" as const) }),
     );
     fc.assert(
       fc.property(fc.array(step, { maxLength: 25 }), (steps) => {
         let events: readonly PositionEvent[] = [created("position-1")];
         let version = 1;
         const versionsBound: number[] = [];
+        const versionsHandedOver: number[] = [];
+        // The version of the latest handover since the latest binding.
+        let handedOver: number | undefined;
         steps.forEach((each, index) => {
           const position = Position.fromEvents(stored(events));
+          if (each.kind === "handOver") {
+            const generation = versionsBound.length;
+            const decided = position.handOverCharter(
+              { commandId: command(`charter-${index}`), position: id("position-1"), generation },
+              at(6_000 + index),
+            );
+            if (generation === 0) {
+              expect(decided).toEqual({ ok: false, error: { code: "charter_session_not_current" } });
+              return;
+            }
+            if (!decided.ok) throw new Error(`A handover was refused: ${decided.error.code}`);
+            versionsHandedOver.push(version);
+            handedOver = version;
+            events = [...events, ...decided.value];
+            return;
+          }
           if (each.kind === "apply") version += 1;
-          else versionsBound.push(version);
+          else {
+            versionsBound.push(version);
+            handedOver = undefined;
+          }
           const decided =
             each.kind === "bind"
               ? position.bind(bind(each.code, `report-${index}`), at(6_000 + index))
@@ -417,6 +443,10 @@ describe("one bound session at a time", () => {
 
         expect(bindings.map((binding) => binding.generation)).toEqual(codes.map((_code, index) => index + 1));
         expect(bindings.map((binding) => binding.charterVersion)).toEqual(versionsBound);
+        expect(
+          events.flatMap((event) => (event.type === "CharterHandedOver" ? [event.payload.charterVersion] : [])),
+        ).toEqual(versionsHandedOver);
+        expect(position.lastCharterVersion()).toBe(handedOver ?? versionsBound.at(-1));
         expect(position.state.status !== "absent" && position.state.topologyVersion).toBe(version);
         const last = codes.at(-1);
         if (last === undefined) {
@@ -426,6 +456,7 @@ describe("one bound session at a time", () => {
             generation: codes.length,
             boundBy: { kind: "enrolment_code", id: last },
             charterVersion: versionsBound.at(-1),
+            ...(handedOver === undefined ? {} : { charterHandedOver: handedOver }),
           });
         }
         const admitted = Array.from({ length: codes.length + 2 }, (_unused, generation) => generation).filter(
