@@ -54,7 +54,7 @@ A deployment sets these in the cloud environment that runs the sessions. The rep
 
 Leave `POLITBURO_ENROLMENT_CODE` unset in the environment: a code is used once, and each session gets its own in its first prompt. Leave `POLITBURO_OWNER_TOKEN` unset too: an owner token is a person's, and a session never needs it.
 
-One home holds one session of a position. Two live sessions of one position must not share a home; a later session replaces the earlier, which the earlier learns at its next call.
+One home holds one session of a position. Sessions that share a home are one session: each acts as the position the home holds, under the same tokens, and the control plane cannot tell them apart. While a home holds one position and no session names its own, `hook session-start` says so in a line of its own before the charter, and `join` says it once when it writes into a home that already held that session: a session that did not join as that position must not act as it, and should tell its person. A later report-in replaces the earlier session, which the earlier learns at its next call.
 
 ### The first prompt
 
@@ -70,7 +70,7 @@ The session-start hook has already told the agent how to report in; the agent ru
 
 A session that joined from a pasted invite runs in a repository with no checkout of Politburo, so the hooks above are not there. `npx -y @politburo/cli@<version> init`, run inside that repository, prints the `.claude/settings.json` that gives it the same two hooks, and `init --write` writes it, for a person to review and commit. Its hooks run the published CLI at that exact version through `npx`, with timeouts of 120 and 30 seconds, room for the first fetch, and `--prefer-offline`, so later runs take it from npm's cache. When `npx` itself fails, as without a network, the hook ends with 0, and session-start says so in one line. Each starts with a shell test that the state folder (`$POLITBURO_HOME`, else `~/.politburo`) holds sessions, so where no session has joined under that home, no Node starts at all. They find the server and workspace where `join` kept them, so nothing need be set in the environment.
 
-The state is kept per home folder, not per session. Every Claude Code session that runs in the repository under a home where a session joined runs the hooks as that joined session: each is told its charter at start and keeps it present. Run only the session that staffs the position in such a repository, or give the others a `POLITBURO_HOME` of their own.
+The state is kept per home folder, not per session. Every Claude Code session that runs in the repository under a home where a session joined runs the hooks as that joined session: each is told its charter at start and keeps it present. So every session there is the joined session, and the line `hook session-start` prints before the charter says so: a session that did not join must not act as the position, and should tell its person.
 
 `init` adds the hooks to a settings file already there and keeps everything else in it, but refuses one that already has `SessionStart` or `PostToolUse` hooks. To join the two by hand, run `init` without `--write` in a new folder after `git init` there, which prints the hooks alone, and copy them across. It writes nothing but that one file, never `settings.local.json`, nothing through a link, and nothing at the top of a home folder, where `.claude/settings.json` is a person's own settings.
 

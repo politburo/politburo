@@ -27,7 +27,12 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { workspaceId } from "../configuration/configuration.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import { HOOK_OUTPUT_MAX } from "../hook/hook.ts";
-import { reportInMailLine, sessionCommand, standingInstructions } from "../hook/standing-instructions.ts";
+import {
+  reportInMailLine,
+  sessionCommand,
+  sharedHomeLine,
+  standingInstructions,
+} from "../hook/standing-instructions.ts";
 import { inviteText } from "../invite/invite.ts";
 import type { Io } from "../io/io.ts";
 import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
@@ -849,13 +854,72 @@ describe("join with a role invite", () => {
     expect([again.exit, again.stderr, keyIn(again.stdout)]).toEqual([EXIT.ok, "", took]);
     const [, againCall] = server.seen;
     expect(JSON.parse(againCall?.body ?? "")).toEqual(body);
-    // The first join was new; the second says it gave the same session back, and how a second session takes its own.
+    // The first join was new; the second says it gave the same session back, and that sessions sharing this home are one.
     expect(ran.stdout).not.toContain("joined with this invite before");
-    expect(again.stdout.split("\n").slice(0, 2)).toEqual([
+    const position = /^It is position (\S+) /m.exec(ran.stdout)?.[1] ?? "";
+    expect(again.stdout.split("\n").slice(0, 3)).toEqual([
       "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
-      "That is what running join again is for. But if another session joined by this invite from this home, both are now one session: a session that is to take a position of its own sets POLITBURO_HOME to a new folder and joins from there.",
+      "That is what running join again is for. But if another session joined by this invite from this home, both are now one session.",
+      `Politburo: ${sharedHomeLine(position)}`,
     ]);
-    expect(again.stdout.split("\n").slice(3).join("\n")).toBe(ran.stdout);
+    expect(again.stdout).not.toContain("POLITBURO_HOME");
+    expect(again.stdout.split("\n").slice(4).join("\n")).toBe(ran.stdout);
+  });
+
+  it("says once that the home's position is every sharing session's, when it joins into a home that held that session alone", async () => {
+    const { invite } = await workspaceWithTopology(BUILDERS);
+    const text = await invite("payments/lead");
+
+    const first = await cli(["join", text]);
+    const position = /^It is position (\S+) /m.exec(first.stdout)?.[1] ?? "";
+    expect(position).not.toBe("");
+    const again = await cli(["join", text]);
+    const named = await cli(["join", text], { env: { POLITBURO_POSITION: position } });
+    const empty = await cli(["join", text], { env: { POLITBURO_POSITION: "" } });
+
+    const line = `Politburo: ${sharedHomeLine(position)}`;
+    expect([first.exit, again.exit, named.exit]).toEqual([EXIT.ok, EXIT.ok, EXIT.ok]);
+    // A new home held nothing, so no session shared it.
+    expect(first.stdout).not.toContain(line);
+    expect(again.stdout.split("\n").filter((each) => each === line)).toHaveLength(1);
+    // A session that names its position is told nothing of sharing.
+    expect(named.stdout).not.toContain("is used by every session that shares this home");
+    // An empty variable names no position.
+    expect(empty.stdout.split("\n").filter((each) => each === line)).toHaveLength(1);
+  });
+
+  it("says nothing of sharing when the home held that position for another server", async () => {
+    const { invite } = await workspaceWithTopology(BUILDERS);
+    const text = await invite("payments/lead");
+    const first = await cli(["join", text]);
+    const position = /^It is position (\S+) /m.exec(first.stdout)?.[1] ?? "";
+    expect(position).not.toBe("");
+    // As enrol against another server would leave it: the same workspace and position, and no join kept.
+    const file = join(home, "sessions", "acme", `${position}.json`);
+    const kept = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...kept, server: "https://politburo.example.org" }));
+    rmSync(join(home, "joined.json"));
+
+    const again = await cli(["join", text]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).not.toContain("is used by every session that shares this home");
+  });
+
+  it("says nothing of sharing when the home holds several positions", async () => {
+    const { invite, roleInvite } = await workspaceWithTopology(BUILDERS);
+    const lead = await invite("payments/lead");
+    expect((await cli(["join", await roleInvite("payments", "worker", 2)])).exit).toBe(EXIT.ok);
+    // The home held another position alone, which this session does not share.
+    const second = await cli(["join", lead]);
+    expect(second.exit).toBe(EXIT.ok);
+    expect(second.stdout).not.toContain("is used by every session that shares this home");
+
+    const again = await cli(["join", lead]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain("joined with this invite before");
+    expect(again.stdout).not.toContain("is used by every session that shares this home");
   });
 
   it("keeps a command id for each invite joined from one home, so a second invite does not take the first's", async () => {
