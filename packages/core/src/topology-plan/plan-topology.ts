@@ -61,13 +61,18 @@ export type PlannedPosition = {
 export type OlderCharter = { readonly key: PositionKey; readonly generation: number };
 
 /**
- * A directive the apply would leave standing on a grant the new version
- * lacks: a delivery of a directive with no processing ack, to a position the
- * document keeps, whose stamp names a grant that no grant of the new version
- * matches. It still stands (rule 3), so the plan lists it for a person to
- * see; recalling one is still to come. It names the message, its sender and its recipient, and never
- * carries the body. Its sender is a position: a person's directive rests on
- * the built-in grants of people's roles, which no document removes.
+ * A directive that no grant of the new version covers, which the apply
+ * would leave standing: a delivery of a directive with no processing ack, to
+ * a position the document keeps, whose stamp names a grant that no grant of
+ * the new version matches for its sender in the role it sent under and its
+ * recipient as the new version places it. The file may remove the grant or
+ * only move the recipient, so a listed directive is no proof that a grant is
+ * removed; moving only the sender lists it just when the move takes the
+ * grant with it. It still
+ * stands (rule 3), so the plan lists it for a person to see; recalling one is
+ * still to come. It names the message, its sender and its recipient, and
+ * never carries the body. Its sender is a position: a person's directive
+ * rests on the built-in grants of people's roles, which no document removes.
  */
 export type StandingDirective = {
   readonly message: MessageId;
@@ -134,8 +139,8 @@ export type TopologyPlanError =
  * each position of the version applied has a session bound, from the
  * position list; how much outstanding mail it holds, from its mailbox; and,
  * for each position the document keeps, every directive to it with no
- * processing ack whose grant the new version lacks, judged by the rule its
- * send was authorised by (see `grantStands`). A directive from or to a
+ * processing ack that no grant of the new version covers, judged by the rule
+ * its send was authorised by (see `grantStands`). A directive from or to a
  * position the document removes is not judged here: a removed position's mail
  * is the rule for removing positions. The hash covers the base version, the
  * document applied at it and the new document alone (see `planHash`).
@@ -189,8 +194,9 @@ export function planTopology(
 
 /**
  * The directives to `position`, which the new document keeps as `recipient`,
- * whose grant `grants` lacks. Each is judged by `grantStands` against the
- * recipient's membership in the new document. A person's directive is never
+ * that no grant in `grants` covers. Each is judged by `grantStands` with the
+ * sender's membership stamped when it was sent and the recipient's membership
+ * in the new document. A person's directive is never
  * judged, since its grant is built in, and one whose sender is a position the
  * document removes is left to the rule for removing positions.
  */

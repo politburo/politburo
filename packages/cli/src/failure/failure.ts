@@ -60,9 +60,12 @@ export function failUsage(io: Io, given: { readonly json: boolean; readonly mess
  * Whether running a command again after a fault or a network failure is
  * safe: `safe` when a re-run changes nothing twice, as for a read or a call
  * whose id is the same on every run; `may_repeat` for a send, whose new
- * command id on a re-run makes it a new message if the first was stored.
+ * command id on a re-run makes it a new message if the first was stored;
+ * `fresh_apply` for `apply --fresh`, whose new command id on a re-run is
+ * refused as a version conflict, not answered as the first, if the first was
+ * applied.
  */
-export type Rerun = "safe" | "may_repeat";
+export type Rerun = "safe" | "may_repeat" | "fresh_apply";
 
 /**
  * Writes how a call failed and gives its exit code. A refusal or a stop is
@@ -127,6 +130,8 @@ const RERUN: Readonly<Record<Rerun, string>> = {
   safe: "Running the command again is safe.",
   may_repeat:
     "The message may have been stored: running send again sends it under a new command id, so check with the recipient first.",
+  fresh_apply:
+    "The apply may have been applied: running apply --fresh again is a new command, refused as a version conflict if the first was applied. Such a conflict can mean the first was applied, or that another apply moved the version: run politburo plan, which says 'No change.' when this file is applied already, and apply again only if it lists a change, since applying the same file at the version shown applies it again.",
 };
 
 function sentenceLine(code: string, caller: Caller): string {

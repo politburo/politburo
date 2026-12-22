@@ -197,7 +197,8 @@ const PERSON_SECTIONS: readonly Section[] = [
             taken or refused as an apply over that version would judge it,
             whether that apply goes through, each position of that version
             with whether it is kept, whether a session is bound and its
-            outstanding mail, and the plan's hash to give apply. A read:
+            outstanding mail, the directives no grant in the file covers,
+            which still stand, and the plan's hash to give apply. A read:
             nothing is stored.
 `,
   },
@@ -298,10 +299,11 @@ const ENDING = `State is kept in POLITBURO_HOME, else ~/.politburo.
 
 Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
-send, which may then send the message twice). listen ends with 0 when
-interrupted, its cursor kept, and waits out faults and network failures
-instead of ending. status ends with 1 when no session is kept, and a
-heartbeat that is told to stop ends with 3.
+send, which may then send the message twice, and apply --fresh, a new
+command each run, which is refused as a version conflict if the first was
+applied). listen ends with 0 when interrupted, its cursor kept, and waits
+out faults and network failures instead of ending. status ends with 1 when
+no session is kept, and a heartbeat that is told to stop ends with 3.
 `;
 
 const texts = (sections: readonly Section[]): string => sections.map((section) => section.text).join("");
