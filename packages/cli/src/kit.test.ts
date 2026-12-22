@@ -719,7 +719,10 @@ describe("fetch-charter", () => {
 
   it.each([
     ["does not read", (state: string) => state.slice(0, 10)],
-    ["names another position", (state: string) => JSON.stringify({ ...JSON.parse(state), position: "another-position" })],
+    [
+      "names another position",
+      (state: string) => JSON.stringify({ ...JSON.parse(state), position: "another-position" }),
+    ],
     ["names another workspace", (state: string) => JSON.stringify({ ...JSON.parse(state), workspace: "elsewhere" })],
   ])("prints the charter and says the state can no longer be read when it %s after the call", async (_, change) => {
     const { enrol } = await workspace();
@@ -741,7 +744,10 @@ describe("fetch-charter", () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const kept = JSON.parse(readFileSync(lead.charterFile, "utf8"));
-    const later = JSON.stringify({ ...kept, charters: [{ topology: "build", version: 2, text: "The later charter." }] });
+    const later = JSON.stringify({
+      ...kept,
+      charters: [{ topology: "build", version: 2, text: "The later charter." }],
+    });
     const change = whileFetching(() => {
       writeFileSync(lead.charterFile, later);
       unlinkSync(lead.file);
