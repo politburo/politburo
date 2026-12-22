@@ -2,6 +2,7 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
   appliedTopologyAnswer,
+  CONTACT_GRANULARITY,
   issuedEnrolmentCodeAnswer,
   type LastHeard,
   lastHeardFrom,
@@ -286,9 +287,20 @@ describe("a waiting receive through the Worker", () => {
   it("records a contact from the listener's session at each ask, the last one at the hold's end", async () => {
     const workspace = "held-gamma-heard";
     const { listen, worker, workerPosition } = await world(workspace);
-    const reported = await lastHeard(workspace, workerPosition);
     // The platform's clock moves only across I/O, so this is read after the report-in.
     const started = Date.now();
+    // A contact writes only once it moves the time kept by a minute, so the
+    // time kept is set back to a minute before the hold's end: the asks at
+    // its start are too early to write, and only the ask after the wait can.
+    await runInDurableObject(stubOf(workspace), ({ storage }: WorkspaceObject) =>
+      storage.transaction((tx) =>
+        tx.exec("UPDATE last_heard SET heard_at = ? WHERE position_id = ?", [
+          started + 1_000 - CONTACT_GRANULARITY,
+          workerPosition,
+        ]),
+      ),
+    );
+    const reported = await lastHeard(workspace, workerPosition);
 
     const answer = await listen({ wait: 1_000 });
 
