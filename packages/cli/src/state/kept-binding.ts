@@ -33,6 +33,9 @@ export type KeptBinding = Kept & { readonly session: string };
 /** A claim waiting for the tool call that printed it: its one-time text, and when it was kept, in milliseconds since the epoch. */
 export type KeptBindingClaim = Kept & { readonly claim: string; readonly keptAt: number };
 
+/** The harness session a binding was taken from, when a later join of the same session of the position bound it to another. */
+export type KeptBindingMoved = Kept & { readonly from: string };
+
 /**
  * How long a claim waits for the tool call that printed it. The kit's
  * tool-use hook runs as soon as that call ends, so a claim still kept after
@@ -63,6 +66,7 @@ const claimSchema: z.ZodType<KeptBindingClaim> = z.strictObject({
   claim: z.string().regex(/^[0-9a-f]{32}$/),
   keptAt: z.int().min(0),
 });
+const movedSchema: z.ZodType<KeptBindingMoved> = z.strictObject({ ...kept, from: sessionId });
 
 type At = Pick<SessionState, "workspace" | "position">;
 type Session = Pick<SessionState, "server" | "workspace" | "position" | "generation">;
@@ -78,6 +82,14 @@ export function bindingClaimFile(home: string, at: At): string {
 }
 
 /**
+ * The file that keeps whom a binding was taken from: `<position>.binding-moved.json`.
+ * The tool-use line's shell test does not look for it, so it may stay.
+ */
+export function bindingMovedFile(home: string, at: At): string {
+  return join(workspaceFolder(home, at.workspace), `${at.position}.binding-moved.json`);
+}
+
+/**
  * The harness session the state is bound to, or `undefined` when it is bound
  * to none: no file, one that does not read, or one kept for another session
  * of the position, such as an earlier generation's. Unbound is what every
@@ -86,6 +98,21 @@ export function bindingClaimFile(home: string, at: At): string {
 export async function readBinding(home: string, session: Session): Promise<string | undefined> {
   const read = await readKeptJson(bindingFile(home, session), bindingSchema);
   return read !== undefined && sameSession(read, session) ? read.session : undefined;
+}
+
+/**
+ * The harness session this session of the position was bound to before a
+ * later join bound it to another, or `undefined`. That earlier session was
+ * told the position at its start, so it is told it no longer holds it.
+ */
+export async function readBindingMovedFrom(home: string, session: Session): Promise<string | undefined> {
+  const read = await readKeptJson(bindingMovedFile(home, session), movedSchema);
+  return read !== undefined && sameSession(read, session) ? read.from : undefined;
+}
+
+/** Takes a claim away: for a command that kept one and then failed before printing it. */
+export async function dropBindingClaim(home: string, at: At): Promise<void> {
+  await rm(bindingClaimFile(home, at), { force: true });
 }
 
 /** Whether a text reads as a harness's session id, which a binding keeps. */
@@ -114,9 +141,14 @@ export async function keepBindingClaim(given: {
  * Binds the state to `harnessSession` when a claim kept for this session of
  * the position appears in `output`, the tool call's output as the hook was
  * given it, and then takes the claim away, so it binds once. Returns whether
- * it bound. A binding of an earlier session of the position is replaced.
- * A claim past its lifetime, or one that does not read as this session's,
- * is taken away without binding, whatever the call gave.
+ * it bound. A binding of an earlier session of the position is replaced;
+ * one of this session bound to another harness session is replaced too, and
+ * which that was is kept, so its next hook tells it.
+ * A claim that does not read, is past its lifetime or was kept in the future
+ * (the clock went back since) is taken away without binding, whatever the call
+ * gave. One kept for another session of the position is left as it is: the
+ * hook read the state before a join that is writing a newer one, and the
+ * join's own hook binds it.
  */
 export async function bindIfClaimed(given: {
   readonly home: string;
@@ -127,12 +159,18 @@ export async function bindIfClaimed(given: {
   const { home, session, call, now } = given;
   const file = bindingClaimFile(home, session);
   const claim = await readKeptJson(file, claimSchema);
-  if (claim === undefined || !sameSession(claim, session) || now - claim.keptAt > BINDING_CLAIM_LIFETIME_MS) {
+  if (claim === undefined || now < claim.keptAt || now - claim.keptAt > BINDING_CLAIM_LIFETIME_MS) {
     await rm(file, { force: true });
     return "not_claimed";
   }
+  if (!sameSession(claim, session)) return "not_claimed";
   if (call === undefined || !call.output.includes(claim.claim)) return "not_claimed";
   const { harnessSession } = call;
+  const before = await readBinding(home, session);
+  if (before !== undefined && before !== harnessSession) {
+    const moved: KeptBindingMoved = { ...keptOf(session), from: before };
+    await write({ home, file: bindingMovedFile(home, session), schema: movedSchema, value: moved });
+  }
   const value: KeptBinding = { ...keptOf(session), session: harnessSession };
   await write({ home, file: bindingFile(home, session), schema: bindingSchema, value });
   await rm(file, { force: true });

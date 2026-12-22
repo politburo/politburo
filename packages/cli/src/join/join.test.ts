@@ -407,6 +407,10 @@ describe("join", () => {
     expect(failed.stderr).toMatch(
       /^politburo: the session reported in, but where it joined could not be kept in .*\((EISDIR|ENOTEMPTY|EEXIST)\)\. Make the folder writable and run join again with the same invite: it gives the same session back\.\n$/,
     );
+    // Its line was not printed, so nothing could bind with its claim: kept, the claim would start the CLI on every tool call.
+    expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.endsWith(".binding-claim.json"))).toEqual(
+      [],
+    );
     rmSync(join(home, "joined.json"), { recursive: true });
 
     const again = await cli(["join", text]);

@@ -6,7 +6,7 @@ import { ENV, type Server, serverFrom, stateHome } from "../configuration/config
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
-import { bindIfClaimed, isSessionId, readBinding } from "../state/kept-binding.ts";
+import { bindIfClaimed, isSessionId, readBinding, readBindingMovedFrom } from "../state/kept-binding.ts";
 import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
 import {
   keepHeartbeatStarted,
@@ -131,8 +131,8 @@ const hookInputSchema = z.looseObject({
   tool_response: z.unknown().exactOptional(),
 });
 
-async function readHookInput(io: Io, wanted: boolean): Promise<HookInput> {
-  if (!wanted || io.stdinIsTerminal) return {};
+async function readHookInput(io: Io, read: "read" | "skip"): Promise<HookInput> {
+  if (read === "skip" || io.stdinIsTerminal) return {};
   const text = utf8Text(await io.stdin());
   if (text === undefined) return {};
   let value: unknown;
@@ -215,7 +215,7 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   }
   // Kept for another server: no session for this one, and its token is never sent here.
   if (found.value.server !== server.value.base) return { kind: "none", server: server.value };
-  const input = await readHookInput(io, options.value["hook-input"] === true);
+  const input = await readHookInput(io, options.value["hook-input"] === true ? "read" : "skip");
   // With no position named, the one the home holds is every sharing session's.
   return {
     kind: "kept",
@@ -357,6 +357,14 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       }
       const other = await otherSessionLine(found);
       if (other !== undefined) {
+        if (session !== undefined && (await readBindingMovedFrom(home, state)) === session) {
+          // This session held the position when it started and was told so; a later join bound it to
+          // another. Told after every tool call, as a stop is, since exit 2 reaches only the model that made the call.
+          io.stderr(
+            `politburo: position ${state.position} in this home is now bound to another session, which joined as it after this one. Stop working as this position: send and ack nothing more, and do not arm the listener again. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`,
+          );
+          return HOOK_TELLS_AGENT;
+        }
         // For a person reading the transcript: the agent was told at the session's start.
         io.stdout(other);
         return EXIT.ok;

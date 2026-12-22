@@ -16,6 +16,7 @@ import {
 import { type Invite, parseInvite } from "../invite/invite.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { openSession } from "../mail/session.ts";
+import { dropBindingClaim } from "../state/kept-binding.ts";
 import { readCharters } from "../state/kept-charter.ts";
 import { readStop } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
@@ -84,6 +85,8 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     io.stderr(
       `politburo: the session reported in, but where it joined could not be kept in ${home} (${errorCode(error)}). Make the folder writable and run join again with the same invite: it gives the same session back.\n`,
     );
+    // Its line is not printed, so nothing could bind with it; kept, it would start the CLI on every tool call until it lapsed.
+    await dropBindingClaim(home, state);
     return EXIT.fault;
   }
   if (redeemed.claimLine !== undefined) io.stdout(`${redeemed.claimLine}\n`);

@@ -1138,7 +1138,7 @@ describe("binding a session to its position", () => {
     expect(existsSync(bindingIn(home, position))).toBe(false);
   });
 
-  it("binds nothing by a claim kept for another session of the position, and takes it away", async () => {
+  it("leaves a claim kept for another session of the position, which a join may be writing, until it lapses", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position, stdout } = await enrol("payments/lead", home);
@@ -1146,9 +1146,61 @@ describe("binding a session to its position", () => {
     writeFileSync(claimIn(home, position), claim.replace('"generation": 1', '"generation": 2'));
 
     await toolUseAs(home, bashCall("session-a", stdout));
-
     expect(existsSync(bindingIn(home, position))).toBe(false);
+    expect(existsSync(claimIn(home, position))).toBe(true);
+
+    now += BINDING_CLAIM_LIFETIME_MS + 1;
+    await toolUseAs(home, bashCall("session-a", stdout));
     expect(existsSync(claimIn(home, position))).toBe(false);
+  });
+
+  it("takes away a claim kept later than the clock, which went back, without binding", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    now -= 1;
+
+    await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect(existsSync(claimIn(home, position))).toBe(false);
+    expect(existsSync(bindingIn(home, position))).toBe(false);
+  });
+
+  it("binds a session id of 200 characters and not one of 201", async () => {
+    const { enrol } = await workspace();
+    const longest = "s".repeat(200);
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall(longest, stdout));
+    const past = join(root, "past");
+    const second = await enrol("payments/worker", past);
+    await toolUseAs(past, bashCall(`${longest}s`, second.stdout));
+
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8")).session).toBe(longest);
+    expect(existsSync(bindingIn(past, second.position))).toBe(false);
+  });
+
+  it("tells a bound session, with exit 2 after every tool call, that a later join bound its position to another", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    const first = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    const position = positionOf("payments/lead");
+    noteTokens(join(home, "sessions", "acme", `${position}.json`));
+    await toolUseAs(home, bashCall("session-a", first.stdout));
+    // The same code again from the same home gives the same session back, and a claim of its own.
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    await toolUseAs(home, bashCall("session-b", again.stdout));
+
+    const told = await toolUseAs(home, bashCall("session-a", "ls"));
+    const toldAgain = await toolUseAs(home, bashCall("session-a", "ls"));
+    const never = await toolUseAs(home, bashCall("session-c", "ls"));
+
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8")).session).toBe("session-b");
+    const line = `politburo: position ${position} in this home is now bound to another session, which joined as it after this one. Stop working as this position: send and ack nothing more, and do not arm the listener again. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`;
+    expect(told).toEqual({ exit: HOOK_TELLS_AGENT, stdout: "", stderr: line, calls: 0, started: [] });
+    expect(toldAgain.exit).toBe(HOOK_TELLS_AGENT);
+    expect([never.exit, never.stdout, never.stderr]).toEqual([EXIT.ok, otherLine(position, false), ""]);
   });
 
   it("reads nothing and binds nothing without --hook-input, as a hook run by hand", async () => {
