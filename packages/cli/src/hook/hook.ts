@@ -293,8 +293,13 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
         io.stdout(other.line);
         return EXIT.ok;
       }
+      // The home's one position is every sharing session's only while no session is bound to it, or when the
+      // harness gave no id to tell this session from another (22 Dec 2026, #192).
+      const shared =
+        !found.named &&
+        (found.input.session === undefined || (await readBinding(found.home, found.state)) === undefined);
       // Printed first, so a bug in keeping the session as told costs it no more than the told list.
-      io.stdout(await keptText(io.cli, found));
+      io.stdout(await keptText(io.cli, { ...found, shared }));
       const { session } = found.input;
       // Kept so that, if a later join binds the state to another session, this one is told to stop.
       const noted =
@@ -367,9 +372,9 @@ function reportInText(cli: string, server: Server, unreadable: string | undefine
 
 async function keptText(
   cli: string,
-  found: { readonly server: Server; readonly home: string; readonly state: SessionState; readonly named: boolean },
+  found: { readonly server: Server; readonly home: string; readonly state: SessionState; readonly shared: boolean },
 ): Promise<string> {
-  const { server, home, state, named } = found;
+  const { server, home, state, shared } = found;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
     return [
@@ -382,7 +387,7 @@ async function keptText(
   // What the agent must see whatever the charter's length comes first.
   const before = [
     `Politburo: this session is enrolled in workspace ${server.workspace} at ${visibleLine(server.base)}.`,
-    ...(named ? [] : [sharedHomeLine(state.position)]),
+    ...(shared ? [sharedHomeLine(state.position)] : []),
     `Now arm the listener: run \`${listenerCommand(cli)}\` under the Monitor tool.`,
     "",
     // After the standing instructions, in the order join prints the same state.

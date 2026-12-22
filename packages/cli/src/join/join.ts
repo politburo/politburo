@@ -16,7 +16,7 @@ import {
 import { type Invite, parseInvite } from "../invite/invite.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { openSession } from "../mail/session.ts";
-import { dropBindingClaim } from "../state/kept-binding.ts";
+import { dropBindingClaim, readBinding } from "../state/kept-binding.ts";
 import { readCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, readStop } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
@@ -100,8 +100,16 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
   // Said once, as join writes into a home that already held this session (its
   // server and position) and still holds it alone; a home of several
   // positions, or a session that names its own, is not shared this way
-  // (22 Dec 2026, #163).
-  const shared = held.ok && held.value.server === state.server && held.value.position === state.position && !named(io);
+  // (22 Dec 2026, #163). Nor is one bound to a session: a claim kept binds the
+  // session that ran join at its next tool call, and a binding kept for this
+  // generation is a session's already (22 Dec 2026, #192).
+  const shared =
+    held.ok &&
+    held.value.server === state.server &&
+    held.value.position === state.position &&
+    !named(io) &&
+    redeemed.claim === undefined &&
+    (await readBinding(home, state)) === undefined;
   if (shared) io.stdout(`Politburo: ${sharedHomeLine(state.position)}\n`);
   if (redeemed.earlier || shared) io.stdout("\n");
   io.stdout(

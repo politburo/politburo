@@ -1088,6 +1088,28 @@ describe("binding a session to its position", () => {
     ]);
   });
 
+  it("tells a bound session its charter without the shared-home line, which an unbound state and a start with no session id still print", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout, charter } = await enrol("payments/lead", home);
+    const unbound = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+    await toolUseAs(home, bashCall("session-a", stdout));
+    expect(existsSync(bindingIn(home, position))).toBe(true);
+
+    const bound = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
+    const noId = await sessionStartAs(home, { source: "resume" });
+    const byHand = await sessionStart(home);
+
+    const line = sharedHomeLine(position);
+    expect([unbound.exit, unbound.stdout]).toEqual([EXIT.ok, enrolledText(charter, position)]);
+    expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
+    expect(bound.stdout).toBe(enrolledText(charter, position).replace(`${line}\n`, ""));
+    expect(bound.stdout).not.toContain("is used by every session that shares this home");
+    // With no session id to compare, the hook cannot tell this session from another sharing the home.
+    expect(noId.stdout).toBe(enrolledText(charter, position));
+    expect(byHand.stdout).toBe(enrolledText(charter, position));
+  });
+
   it("gives a session with another id one line from each hook and nothing else: no heartbeat, no stop told", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");

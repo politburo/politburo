@@ -861,38 +861,66 @@ describe("join with a role invite", () => {
     expect([again.exit, again.stderr, keyIn(again.stdout)]).toEqual([EXIT.ok, "", took]);
     const [, againCall] = server.seen;
     expect(JSON.parse(againCall?.body ?? "")).toEqual(body);
-    // The first join was new; the second says it gave the same session back, and that sessions sharing this home are one.
+    // The first join was new; the second says it gave the same session back. Its claim binds the session that
+    // ran it, so the home is not said to be every sharing session's.
     expect(ran.stdout).not.toContain("joined with this invite before");
-    const position = /^It is position (\S+) /m.exec(ran.stdout)?.[1] ?? "";
     expect(withoutClaim(again.stdout).split("\n").slice(0, 3)).toEqual([
       "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
       "That is what running join again is for. But if another session joined by this invite from this home, both are now one session.",
-      `Politburo: ${sharedHomeLine(position)}`,
+      "",
     ]);
+    expect(again.stdout).not.toContain("is used by every session that shares this home");
     expect(again.stdout).not.toContain("POLITBURO_HOME");
-    expect(withoutClaim(again.stdout).split("\n").slice(4).join("\n")).toBe(withoutClaim(ran.stdout));
+    expect(withoutClaim(again.stdout).split("\n").slice(3).join("\n")).toBe(withoutClaim(ran.stdout));
   });
 
-  it("says once that the home's position is every sharing session's, when it joins into a home that held that session alone", async () => {
+  it("says once that the home's position is every sharing session's, when it joins into a home that held that session alone and binds it to none", async () => {
     const { invite } = await workspaceWithTopology(BUILDERS);
     const text = await invite("payments/lead");
 
     const first = await cli(["join", text]);
     const position = /^It is position (\S+) /m.exec(first.stdout)?.[1] ?? "";
     expect(position).not.toBe("");
-    const again = await cli(["join", text]);
+    const folder = join(home, "sessions", "acme");
+    const claimFile = join(folder, `${position}.binding-claim.json`);
+    const claim = JSON.parse(readFileSync(claimFile, "utf8"));
+    // A claim kept binds the session that ran join at its next tool call, so the home is not every session's.
+    const claimed = await cli(["join", text]);
+    // A claim that cannot be kept leaves the state as it was: with no binding, every sharing session's.
+    rmSync(claimFile, { force: true });
+    mkdirSync(join(claimFile, "blocked"), { recursive: true });
+    const unclaimed = await cli(["join", text]);
     const named = await cli(["join", text], { env: { POLITBURO_POSITION: position } });
     const empty = await cli(["join", text], { env: { POLITBURO_POSITION: "" } });
+    // A binding kept for this generation is another session's, or this one's: not every sharing session's.
+    const { claim: _claim, keptAt: _keptAt, ...kept } = claim;
+    writeFileSync(
+      join(folder, `${position}.binding-${kept.generation}.json`),
+      JSON.stringify({ ...kept, session: "session-a" }),
+    );
+    const bound = await cli(["join", text]);
 
     const line = `Politburo: ${sharedHomeLine(position)}`;
-    expect([first.exit, again.exit, named.exit]).toEqual([EXIT.ok, EXIT.ok, EXIT.ok]);
+    expect([first.exit, claimed.exit, unclaimed.exit, named.exit, empty.exit, bound.exit]).toEqual([
+      EXIT.ok,
+      EXIT.ok,
+      EXIT.ok,
+      EXIT.ok,
+      EXIT.ok,
+      EXIT.ok,
+    ]);
     // A new home held nothing, so no session shared it.
     expect(first.stdout).not.toContain(line);
-    expect(again.stdout.split("\n").filter((each) => each === line)).toHaveLength(1);
+    expect(claimed.stdout).toContain("Politburo: binding claim ");
+    expect(claimed.stdout).not.toContain("is used by every session that shares this home");
+    expect(unclaimed.stdout).not.toContain("Politburo: binding claim ");
+    expect(unclaimed.stdout.split("\n").filter((each) => each === line)).toHaveLength(1);
     // A session that names its position is told nothing of sharing.
     expect(named.stdout).not.toContain("is used by every session that shares this home");
     // An empty variable names no position.
     expect(empty.stdout.split("\n").filter((each) => each === line)).toHaveLength(1);
+    expect(bound.stdout).not.toContain("Politburo: binding claim ");
+    expect(bound.stdout).not.toContain("is used by every session that shares this home");
   });
 
   it("says nothing of sharing when the home held that position for another server", async () => {
