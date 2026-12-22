@@ -65,9 +65,12 @@ function applied(
   commandId: CommandId = command("earlier"),
 ): TopologyApplied {
   const document = normalised(DOCUMENT);
+  const positions =
+    payload.positions ??
+    document.positions.map(({ key }, index) => ({ key, id: made(positionId(`earlier-${index + 1}`)) }));
   return {
     type: "TopologyApplied",
-    v: 1,
+    v: 2,
     stream: { kind: "topology", id: "build" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(500)),
@@ -76,7 +79,11 @@ function applied(
       version: 1,
       document,
       grants: grantSet(document),
-      positions: document.positions.map(({ key }, index) => ({ key, id: made(positionId(`earlier-${index + 1}`)) })),
+      positions,
+      // Every key added, as a first apply records, from the positions given,
+      // so a test that changes the positions reaches the fold's own checks.
+      added: positions.map(({ key }) => key),
+      kept: [],
       appliedBy: ADA,
       ...payload,
     },
@@ -84,14 +91,22 @@ function applied(
 }
 
 describe("applying a topology for the first time", () => {
-  it("records version 1, the normalised document, its grant set and one new id per position key, in key order", async () => {
+  it("records version 1, the normalised document, its grant set, one new id per position key in key order, and every key added", async () => {
     const result = await world.when(apply(), at(5_000));
 
     const document = normalised(DOCUMENT);
-    const payload = { version: 1, document, grants: grantSet(document), positions: IDS, appliedBy: ADA };
+    const payload = {
+      version: 1,
+      document,
+      grants: grantSet(document),
+      positions: IDS,
+      added: KEYS,
+      kept: [],
+      appliedBy: ADA,
+    };
     expect(result.ok && result.value[0]).toEqual({
       type: "TopologyApplied",
-      v: 1,
+      v: 2,
       stream: { kind: "topology", id: "build" },
       streamVersion: 1,
       sequence: 1,
@@ -421,6 +436,57 @@ describe("replaying a topology's stream", () => {
     await expect(world.load(BUILD)).rejects.toThrow(/TopologyApplied version 1 cannot follow version 1/);
   });
 
+  it("throws on a key kept that the version before does not hold under the same id", async () => {
+    const { positions } = applied().payload;
+    const [first, second, ...rest] = positions;
+    if (first === undefined || second === undefined) throw new Error("The document has fewer than two positions");
+    const keys = positions.map(({ key }) => key);
+    const allButSecond = keys.filter((key) => key !== second.key);
+    const keptSecond = { added: allButSecond, kept: [second.key] };
+
+    const fromNothing = topologyWorld();
+    const otherId = topologyWorld();
+    const olderId = topologyWorld();
+    const sameId = topologyWorld();
+    try {
+      // A first apply has no version before it, so it can keep nothing.
+      await fromNothing.given(applied(keptSecond));
+      await expect(fromNothing.load(BUILD)).rejects.toThrow(
+        new RegExp(
+          `TopologyApplied in topology/build at stream version 1 keeps ${second.key}, which the version before`,
+        ),
+      );
+
+      // Kept under an id the version before did not give it.
+      const renamed = [first, { key: second.key, id: made(positionId("another-id")) }, ...rest];
+      await otherId.given(applied(), applied({ version: 2, positions: renamed, ...keptSecond }, command("later")));
+      await expect(otherId.load(BUILD)).rejects.toThrow(
+        new RegExp(
+          `TopologyApplied in topology/build at stream version 2 keeps ${second.key}, which the version before`,
+        ),
+      );
+
+      // Kept under an id an older version gave it, which the version before replaced.
+      await olderId.given(
+        applied(),
+        applied({ version: 2, positions: renamed, added: [second.key], kept: allButSecond }, command("renamed")),
+        applied({ version: 3, ...keptSecond }, command("later")),
+      );
+      await expect(olderId.load(BUILD)).rejects.toThrow(
+        new RegExp(
+          `TopologyApplied in topology/build at stream version 3 keeps ${second.key}, which the version before`,
+        ),
+      );
+
+      // Kept under the id it had: it loads.
+      await sameId.given(applied(), applied({ version: 2, ...keptSecond }, command("later")));
+      const { state } = (await sameId.load(BUILD)).model;
+      expect(state.status === "applied" && [state.version, state.kept]).toEqual([2, [second.key]]);
+    } finally {
+      for (const each of [fromNothing, otherId, olderId, sameId]) each.dispose();
+    }
+  });
+
   it("throws when the ids do not cover every position key, in key order", async () => {
     const { positions } = applied().payload;
     const [first, second, ...rest] = positions;
@@ -434,9 +500,12 @@ describe("replaying a topology's stream", () => {
       await swapped.given(applied({ positions: [second, first, ...rest] }));
       await extra.given(applied({ positions: [...positions, first] }));
 
-      for (const each of [missing, swapped, extra]) {
+      for (const each of [missing, swapped]) {
         await expect(each.load(BUILD)).rejects.toThrow(/does not give one id per position key, in key order/);
       }
+      // A key the map holds twice cannot be split into added and kept once
+      // each, so the schema refuses it before the fold sees it.
+      await expect(extra.load(BUILD)).rejects.toThrow(/Event TopologyApplied v2 in topology\/build .* does not parse/);
     } finally {
       for (const each of [missing, swapped, extra]) each.dispose();
     }
@@ -448,20 +517,93 @@ describe("replaying a topology's stream", () => {
       { ...event, payload: { ...event.payload, hash: "abc" } },
       { ...event, payload: { ...event.payload, appliedBy: { ...ADA, via: "token" } } },
       { ...event, payload: { ...event.payload, appliedBy: { kind: "none" } } },
-      { ...event, payload: { ...event.payload, positions: [{ key: "payments/lead", id: "not an id" }] } },
+      // The whole map with one id malformed, so only the id's own check refuses it.
+      {
+        ...event,
+        payload: {
+          ...event.payload,
+          positions: event.payload.positions.map((entry, index) =>
+            index === 0 ? { ...entry, id: "not an id" } : entry,
+          ),
+        },
+      },
       { ...event, payload: { ...event.payload, document: { ...event.payload.document, teams: [{ path: "a//b" }] } } },
-      { ...event, v: 2 },
+      { ...event, v: 3 },
     ];
     for (const raw of refused) {
       const each = topologyWorld();
       try {
         await each.given(raw);
         await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v[12] in topology\/build at stream version 1 does not parse/,
+          /Event TopologyApplied v[123] in topology\/build at stream version 1 does not parse/,
         );
       } finally {
         each.dispose();
       }
+    }
+  });
+
+  it("throws unless added and kept split the map's keys, each key in one of them once, in the map's order", async () => {
+    const event = applied();
+    const keys = event.payload.positions.map(({ key }) => key);
+    const [first, second, ...rest] = keys;
+    if (first === undefined || second === undefined) throw new Error("The document has fewer than two positions");
+    const refused = [
+      // A key in neither.
+      { added: keys.slice(1), kept: [] },
+      // A key in both.
+      { added: keys, kept: [first] },
+      // A key in both and another in neither, so the sizes still add up to the map's.
+      { added: [first, ...rest], kept: [first] },
+      // A key twice in one.
+      { added: [...keys, first], kept: [] },
+      // A key the map does not hold.
+      { added: [...keys, "payments/nobody"], kept: [] },
+      // Out of the map's order, in added and in kept.
+      { added: [second, first, ...rest], kept: [] },
+      { added: rest, kept: [second, first] },
+    ];
+    for (const split of refused) {
+      const each = topologyWorld();
+      try {
+        await each.given({ ...event, payload: { ...event.payload, ...split } });
+        await expect(each.load(BUILD)).rejects.toThrow(
+          /Event TopologyApplied v2 in topology\/build at stream version 1 does not parse/,
+        );
+      } finally {
+        each.dispose();
+      }
+    }
+
+    // A version 1 event, read as version 2, is held to the same split: a
+    // map that repeats a key upcasts to an added list that repeats it too.
+    const { added: _added, kept: _kept, ...older } = event.payload;
+    const repeated = topologyWorld();
+    try {
+      const [entry] = older.positions;
+      if (entry === undefined) throw new Error("The document has no positions");
+      await repeated.given({ ...event, v: 1, payload: { ...older, positions: [...older.positions, entry] } });
+      await expect(repeated.load(BUILD)).rejects.toThrow(
+        /Event TopologyApplied v1 in topology\/build at stream version 1 does not parse/,
+      );
+    } finally {
+      repeated.dispose();
+    }
+
+    // The same split with some keys kept, in the map's order, loads after a
+    // version that holds them: the check refuses what is wrong with a split,
+    // not a split that keeps keys.
+    const kept = topologyWorld();
+    try {
+      await kept.given(event, {
+        ...event,
+        commandId: command("later"),
+        payload: { ...event.payload, version: 2, added: [first, ...rest], kept: [second] },
+      });
+      const { state } = (await kept.load(BUILD)).model;
+      expect(state.status === "applied" && [state.added, state.kept]).toEqual([[first, ...rest], [second]]);
+    } finally {
+      kept.dispose();
     }
   });
 });

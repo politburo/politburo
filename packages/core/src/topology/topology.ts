@@ -18,13 +18,15 @@ import {
 } from "../topology-document/topology-document.ts";
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
+import { upcastTopologyAppliedV1 } from "./topology-upcasters.ts";
 
 // The structure of one topology, as applied versions in its own stream. Each
 // apply records what it decided and what it computed: the normalised
-// document, the grant set worked out from it and a new id for every position
-// key. Replay reads all three from the event and never works them out again.
-// It keeps every version it applied, not only the latest, since a session
-// bound at one version is given that version's charter after another applies.
+// document, the grant set worked out from it, the id of every position key
+// and which keys the apply added and which it kept. Replay reads them all from
+// the event and never works them out again. It keeps every version it
+// applied, not only the latest, since a session bound at one version is given
+// that version's charter after another applies.
 
 /** Who applied a topology: a person the host identified. */
 export type Applier = Extract<Caller, { readonly kind: "person" }>;
@@ -39,36 +41,95 @@ export type TopologyAppliedPayload = {
   readonly grants: GrantSet;
   /** One entry per position of the document, in the document's order of keys. */
   readonly positions: readonly PositionIdEntry[];
+  /** The keys this apply gave a new id, in the document's order of keys. */
+  readonly added: readonly PositionKey[];
+  /** The keys this apply gave the id the version before gave them, in the document's order of keys. */
+  readonly kept: readonly PositionKey[];
   readonly appliedBy: Applier;
 };
 
 /** Asserted by the control plane: applying is its own decision about its own records. */
-export type TopologyApplied = NewEvent<"TopologyApplied", 1, TopologyAppliedPayload>;
+export type TopologyApplied = NewEvent<"TopologyApplied", 2, TopologyAppliedPayload>;
 export type TopologyEvent = TopologyApplied;
 
-const topologyEvents = z.discriminatedUnion("type", [
+const storedPositionIdEntries = z.array(
   z.strictObject({
-    type: z.literal("TopologyApplied"),
-    v: z.literal(1),
-    payload: z.strictObject({
-      version: z.int().min(1),
-      document: storedNormalisedTopology,
-      grants: storedGrantSet,
-      positions: z.array(
-        z.strictObject({
-          key: storedPositionKey,
-          id: z.string().transform((input, context) => {
-            const made = positionId(input);
-            if (made.ok) return made.value;
-            context.issues.push({ code: "custom", input, message: made.error.code });
-            return z.NEVER;
-          }),
-        }),
-      ),
-      appliedBy: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("person"), id: z.string().min(1) })]),
+    key: storedPositionKey,
+    id: z.string().transform((input, context) => {
+      const made = positionId(input);
+      if (made.ok) return made.value;
+      context.issues.push({ code: "custom", input, message: made.error.code });
+      return z.NEVER;
     }),
   }),
+);
+
+const SPLIT_REFUSED = "added and kept are not exactly the map's keys, each once, in its order";
+
+const storedApplier = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("person"), id: z.string().min(1) }),
 ]);
+
+const topologyEvents = z.discriminatedUnion("type", [
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({
+        type: z.literal("TopologyApplied"),
+        v: z.literal(1),
+        payload: z.strictObject({
+          version: z.int().min(1),
+          document: storedNormalisedTopology,
+          grants: storedGrantSet,
+          positions: storedPositionIdEntries,
+          appliedBy: storedApplier,
+        }),
+      })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastTopologyAppliedV1(body.payload) }))
+      // The upcast event is held to the split a version 2 event must make,
+      // so a version 1 map that repeats a key is refused as version 2's is.
+      .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
+    z.strictObject({
+      type: z.literal("TopologyApplied"),
+      v: z.literal(2),
+      payload: z
+        .strictObject({
+          version: z.int().min(1),
+          document: storedNormalisedTopology,
+          grants: storedGrantSet,
+          positions: storedPositionIdEntries,
+          added: z.array(storedPositionKey),
+          kept: z.array(storedPositionKey),
+          appliedBy: storedApplier,
+        })
+        .refine(splitsTheMap, { message: SPLIT_REFUSED }),
+    }),
+  ]),
+]);
+
+/**
+ * Whether `added` and `kept` split the map's keys: every key of the map in
+ * exactly one of them, nothing else in either, each in the map's order.
+ */
+function splitsTheMap(payload: {
+  readonly positions: readonly { readonly key: string }[];
+  readonly added: readonly string[];
+  readonly kept: readonly string[];
+}): boolean {
+  const keys = payload.positions.map((entry) => entry.key);
+  const added = new Set(payload.added);
+  const kept = new Set(payload.kept);
+  const inOrder = (list: readonly string[], set: ReadonlySet<string>) => {
+    const expected = keys.filter((key) => set.has(key));
+    return list.length === expected.length && list.every((key, index) => key === expected[index]);
+  };
+  // The sizes refuse a map that holds one key twice, which the sets below would hide.
+  return (
+    added.size + kept.size === keys.length &&
+    keys.every((key) => added.has(key) !== kept.has(key)) &&
+    inOrder(payload.added, added) &&
+    inOrder(payload.kept, kept)
+  );
+}
 
 /**
  * Each status carries only what exists in it: a topology never applied has no
@@ -177,25 +238,29 @@ export class Topology {
     const document = normaliseTopology(command.document);
     if (!document.ok) return document;
     if (document.value.topology !== command.topology) return err({ code: "topology_name_mismatch" });
+    const positions = document.value.positions.map(({ key }) => ({ key, id: newPositionId(context) }));
     const payload: TopologyAppliedPayload = {
       version: current + 1,
       document: document.value,
       grants: grantSet(document.value),
-      positions: document.value.positions.map(({ key }) => ({ key, id: newPositionId(context) })),
+      positions,
+      // A first apply: every key is new, so every key is added and none kept.
+      added: positions.map(({ key }) => key),
+      kept: [],
       // Copied field by field: the event's schema is strict, and a key the
       // caller's object happened to carry would make the stream unloadable.
       appliedBy: { kind: "person", id: command.appliedBy.id },
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 1, payload });
+    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 2, payload });
     if (!readBack.success) {
       throw new Error(`ApplyTopology decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "TopologyApplied",
-        v: 1,
+        v: 2,
         stream: Topology.stream(command.topology),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,
@@ -220,6 +285,17 @@ export class Topology {
           payload.positions.length === keys.length &&
           payload.positions.every((entry, index) => entry.key === keys[index]);
         if (!covered) throw new Error(`TopologyApplied in ${at} does not give one id per position key, in key order`);
+        // A key kept is kept from the version before, under the id it had
+        // there, so a first apply can keep none.
+        const before = new Map(this.state.status === "applied" ? this.state.positions.map((e) => [e.key, e.id]) : []);
+        const ids = new Map(payload.positions.map((entry) => [entry.key, entry.id]));
+        // A key the version before lacks gives undefined there, never an id.
+        const strayKept = payload.kept.find((key) => before.get(key) !== ids.get(key));
+        if (strayKept !== undefined) {
+          throw new Error(
+            `TopologyApplied in ${at} keeps ${strayKept}, which the version before does not hold under the same id`,
+          );
+        }
         if (this.state.status === "not_applied") return new Topology({ status: "applied", ...payload, earlier: [] });
         const { status: _status, earlier, ...latest } = this.state;
         return new Topology({ status: "applied", ...payload, earlier: [...earlier, latest] });
