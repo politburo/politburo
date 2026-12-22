@@ -1096,6 +1096,28 @@ describe("replaying a topology's stream", () => {
     }
   });
 
+  it("throws on a key of the version before that is neither in the map nor retired", async () => {
+    const dropped = topologyWorld();
+    const read = topologyWorld();
+    try {
+      // The second worker is retired and the reviewer is lost.
+      await dropped.given(applied(), shrunkAgain([{ key: "payments/workers-2", id: "earlier-4" }]));
+      await expect(dropped.load(BUILD)).rejects.toThrow(
+        /TopologyApplied in topology\/build at stream version 2 drops payments\/api\/reviewer, which it neither keeps/,
+      );
+
+      // A version 2 event read as retiring nothing is held to it too.
+      const { retired: _retired, ...older } = shrunkAgain([]).payload;
+      await read.given(applied(), { ...shrunkAgain([]), v: 2, payload: older });
+      await expect(read.load(BUILD)).rejects.toThrow(
+        /TopologyApplied in topology\/build at stream version 2 drops payments\/api\/reviewer, which it neither keeps/,
+      );
+    } finally {
+      dropped.dispose();
+      read.dispose();
+    }
+  });
+
   it("throws unless retired holds each key once and none of the map's", async () => {
     const event = applied();
     const [entry] = event.payload.positions;

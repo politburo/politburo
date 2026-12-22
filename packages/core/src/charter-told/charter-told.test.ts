@@ -49,7 +49,7 @@ const WITH_WORKER: Teams = { payments: { lead: { role: "lead" }, worker: { role:
 /** A team of its own beside `payments`, which adds positions and changes no payments charter. */
 const WITH_OPS: Teams = { payments: { lead: { role: "lead" } }, ops: { lead: { role: "lead" } } };
 
-/** Version `version` of `build`, holding `teams`, keeping every key the version before held. */
+/** Version `version` of `build`, holding `teams`, keeping every key of `before` it holds and retiring the rest. */
 function appliedAt(version: number, teams: Teams, before: Teams): TopologyApplied {
   const document = normaliseTopology({ topology: "build", teams });
   if (!document.ok) throw new Error("The given topology does not normalise");
@@ -68,7 +68,9 @@ function appliedAt(version: number, teams: Teams, before: Teams): TopologyApplie
       positions: keys.map((key) => ({ key, id: made(positionId(IDS[key] ?? key.replace("/", "-"))) })),
       added: keys.filter((key) => !earlier.has(key)),
       kept: keys.filter((key) => earlier.has(key)),
-      retired: [],
+      retired: normaliseKeys(before)
+        .filter((key) => !keys.some((each) => each === key))
+        .map((key) => ({ key: made(parsePositionKey(key)), id: made(positionId(IDS[key] ?? key.replace("/", "-"))) })),
     },
   };
 }

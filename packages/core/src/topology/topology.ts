@@ -456,6 +456,12 @@ export class Topology {
             `TopologyApplied in ${at} retires keys that are not the version before's, under their ids, in its order`,
           );
         }
+        // Every key of the version before is in the new map or retired, so no
+        // key's id leaves the event unrecorded.
+        const lost = [...before.keys()].find((key) => !ids.has(key) && !retiredKeys.has(key));
+        if (lost !== undefined) {
+          throw new Error(`TopologyApplied in ${at} drops ${lost}, which it neither keeps in its map nor retires`);
+        }
         if (this.state.status === "not_applied") return new Topology({ status: "applied", ...payload, earlier: [] });
         const { status: _status, earlier, ...latest } = this.state;
         return new Topology({ status: "applied", ...payload, earlier: [...earlier, latest] });
