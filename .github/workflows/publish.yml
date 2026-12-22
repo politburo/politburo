@@ -147,8 +147,11 @@ jobs:
         # appears fails the job, and so does one that does not run, each with a line of its own.
         run: |
           version="${TAG#cli-v}"
+          # Set once any try passes its bound, so a later try that meets another wait does not hide it.
+          hung=no
           while :; do
             status=0
+            started=$SECONDS
             out=$(timeout --kill-after="$KILL_SECONDS" "$TRY_SECONDS" npx -y "@politburo/cli@$version" --version 2>&1) || status=$?
             printf '%s\n' "$out"
             if [ "$status" -eq 0 ]; then
@@ -158,11 +161,15 @@ jobs:
             # Waited out: this version or its own tarball not found, or the registry not answering. Anything
             # else, such as a dependency not found or the command exiting with an error, ends the job at once.
             # A try past its bound may be the registry not answering or the command itself hanging, which
-            # no line of the try's output tells apart: it is waited out, and the last line names both.
-            hung=no
-            if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+            # no line of the try's output tells apart: it is waited out, and the last line names both. Its
+            # exit is the bound's (124) or the kill's (137) only once the bound has passed: `npx` killed by
+            # anything else, such as the out-of-memory killer, also gives 137, and ends the job below.
+            if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ $((SECONDS - started)) -ge "$TRY_SECONDS" ]; then
               hung=yes
               reason="did not finish within $TRY_SECONDS seconds, as the registry did not answer or the command itself hung"
+              # A kill can stop npm between unpacking the CLI and linking its command, which it then never
+              # rolls back: the next `npx` would find the folder, skip the install and fail to find the command.
+              rm -rf "$(npm config get cache)/_npx"
             else
               case "$out" in
                 *"No matching version found for @politburo/cli@$version."* | *"'@politburo/cli@$version' is not in this registry."* | *"'@politburo/cli@http"*"-$version.tgz' is not in this registry."*)
@@ -179,7 +186,7 @@ jobs:
             fi
             if [ "$SECONDS" -ge "$WAIT_SECONDS" ]; then
               if [ "$hung" = yes ]; then
-                echo "::error::@politburo/cli@$version was still not run after $SECONDS seconds, and its last try did not finish within $TRY_SECONDS seconds: the registry may not have answered, or the command itself may hang, so the release may be broken."
+                echo "::error::@politburo/cli@$version was still not run after $SECONDS seconds, and a try did not finish within $TRY_SECONDS seconds: the registry may not have answered, or the command itself may hang, so the release may be broken."
                 exit 1
               fi
               echo "::error::@politburo/cli@$version was still not run after $SECONDS seconds, as the registry did not serve it or did not answer: the release is unchecked, not known to be broken."

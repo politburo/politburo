@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 // The publish workflow is read as GitHub reads it, and as text: it publishes
@@ -300,12 +300,18 @@ describe("running the published version", () => {
     expect(at(WORKFLOW, "jobs", "run-published", "timeout-minutes")).toBe(20);
   });
 
-  // The step bounds each try with GNU `timeout`, which a stock macOS lacks: there every run would fail as a
-  // possibly broken release, so the runs are skipped, and CI, on Linux, runs them.
-  const hasTimeout = spawnSync("sh", ["-c", "command -v timeout"]).status === 0;
+  // The step bounds each try with a `timeout` that takes `--kill-after`, as GNU's and uutils' do and a stock
+  // macOS has none: there every run would fail as a possibly broken release, so the runs are skipped, and CI, on
+  // Linux, runs them. The probe runs the option itself, so a `timeout` without it skips them too.
+  const hasTimeout = spawnSync("timeout", ["--kill-after=1", "1", "true"]).status === 0;
 
-  describe.skipIf(!hasTimeout)("the step, run where GNU timeout is on the PATH", () => {
-    const scratch = mkdtempSync(join(tmpdir(), "run-published-"));
+  describe.skipIf(!hasTimeout)("the step, run where a timeout that takes --kill-after is on the PATH", () => {
+    // Made before the tests and not while they are collected, which a skipped block still does without its
+    // `afterAll`, so a skip leaves no folder behind.
+    let scratch = "";
+    beforeAll(() => {
+      scratch = mkdtempSync(join(tmpdir(), "run-published-"));
+    });
     afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
     /** A tarball of `@politburo/cli` whose command prints the version, or fails when `runs` is false. */
@@ -538,6 +544,13 @@ describe("running the published version", () => {
       readonly sleep?: number;
       /** Whether it ignores SIGTERM while it sleeps, as npm does partway through a download. */
       readonly ignoresTerm?: boolean;
+      /**
+       * Whether it leaves a folder in npx's cache before it sleeps, as npm killed between unpacking the CLI and
+       * linking its command does. While the folder is there, every run fails as npx then does.
+       */
+      readonly leavesPartialInstall?: boolean;
+      /** Whether it kills itself with SIGKILL at once, as the out-of-memory killer would. */
+      readonly killsItself?: boolean;
     };
 
     /**
@@ -558,6 +571,8 @@ describe("running the published version", () => {
         writeFileSync(join(bin, `answer-${i + 1}.code`), String(answer.code));
         writeFileSync(join(bin, `answer-${i + 1}.sleep`), String(answer.sleep ?? 0));
         writeFileSync(join(bin, `answer-${i + 1}.term`), answer.ignoresTerm === true ? "" : "-");
+        writeFileSync(join(bin, `answer-${i + 1}.partial`), answer.leavesPartialInstall === true ? "yes" : "");
+        writeFileSync(join(bin, `answer-${i + 1}.kill`), answer.killsItself === true ? "yes" : "");
       });
       writeFileSync(
         join(bin, "npx"),
@@ -567,6 +582,10 @@ describe("running the published version", () => {
           'n=$(( $(cat "$here/count" 2>/dev/null || echo 0) + 1 ))',
           'echo "$n" > "$here/count"',
           `[ -e "$here/answer-$n.out" ] || n=${given.answers.length}`,
+          'partial="$HOME/.npm/_npx/partial"',
+          'if [ -e "$partial" ]; then echo "sh: 1: politburo: not found"; exit 127; fi',
+          'if [ -n "$(cat "$here/answer-$n.kill")" ]; then kill -KILL $$; fi',
+          'if [ -n "$(cat "$here/answer-$n.partial")" ]; then mkdir -p "$partial"; fi',
           // An answer that ignores SIGTERM becomes its sleep, which keeps the ignore across exec: some builds of
           // `timeout` send the kill to the command alone, not its process group, and a sleep left as a child
           // would hold the output open past it, which npm, downloading in its own process, does not.
@@ -616,7 +635,7 @@ describe("running the published version", () => {
       // A try a second, as the pause allows, until the wait: bounded by time, not by a count of tries.
       expect(ended.stdout.match(new RegExp(waiting.source, "gm"))?.length ?? 0).toBeGreaterThanOrEqual(3);
       // Bash counts `SECONDS` in whole seconds of the clock, so the wait can end up to a second early.
-      expect(ended.seconds).toBeGreaterThanOrEqual(3);
+      expect(ended.seconds).toBeGreaterThanOrEqual(7);
       expect(ended.seconds).toBeLessThan(20);
     }, 60_000);
 
@@ -650,6 +669,8 @@ describe("running the published version", () => {
         expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.0 ran from the registry, /m);
       }, 60_000);
 
+    const hungAtEnd =
+      /^::error::@politburo\/cli@0\.9\.0 was still not run after \d+ seconds, and a try did not finish within 1 seconds: the registry may not have answered, or the command itself may hang, so the release may be broken\.$/m;
     const pastBound =
       /^@politburo\/cli@0\.9\.0 did not finish within 1 seconds, as the registry did not answer or the command itself hung, \d+ seconds after this step started; trying again in 1 seconds\.$/m;
 
@@ -681,10 +702,45 @@ describe("running the published version", () => {
 
       expect(ended.status).toBe(1);
       expect(ended.stdout).toMatch(pastBound);
-      expect(ended.stdout).toMatch(
-        /^::error::@politburo\/cli@0\.9\.0 was still not run after \d+ seconds, and its last try did not finish within 1 seconds: the registry may not have answered, or the command itself may hang, so the release may be broken\.$/m,
-      );
+      expect(ended.stdout).toMatch(hungAtEnd);
       expect(ended.stdout).not.toMatch(unchecked);
+    }, 60_000);
+
+    it("still says the release may be broken when a try ran past its bound and a later one met another wait", async () => {
+      const past: Answer = { out: "", code: 0, sleep: 5 };
+      const notAnswered: Answer = { out: "npm error code E503\nnpm error request failed\n", code: 1 };
+      const ended = await runFake({ answers: [past, past, notAnswered], wait: 6, trySeconds: 1 });
+
+      expect(ended.status).toBe(1);
+      expect(ended.stdout).toMatch(notAnswering);
+      expect(ended.stdout).toMatch(hungAtEnd);
+      expect(ended.stdout).not.toMatch(unchecked);
+    }, 60_000);
+
+    it("clears what a killed try left in npx's cache, so the next try installs again", async () => {
+      const ended = await runFake({
+        answers: [{ out: "", code: 0, sleep: 20, ignoresTerm: true, leavesPartialInstall: true }, ran],
+        wait: 30,
+        trySeconds: 1,
+        killSeconds: 1,
+      });
+
+      expect(ended.stdout).toMatch(pastBound);
+      expect(ended.stdout).not.toMatch(/politburo: not found/);
+      expect(ended.status).toBe(0);
+    }, 60_000);
+
+    it("fails at once, as a possibly broken release, when npx is killed before its bound", async () => {
+      const ended = await runFake({
+        answers: [{ out: "", code: 0, killsItself: true }, ran],
+        wait: 30,
+        trySeconds: 30,
+      });
+
+      expect(ended.status).toBe(1);
+      expect(ended.stdout).not.toMatch(/trying again/);
+      expect(ended.stdout).toMatch(broken("0.9.0"));
+      expect(ended.seconds).toBeLessThan(10);
     }, 60_000);
 
     for (const [what, out] of [
