@@ -166,6 +166,9 @@ const PERSON_SECTIONS: readonly Section[] = [
     text: `  apply <file>
             Apply a topology file, YAML or JSON, to the topology it names,
             and print the version and a line per position: id, key.
+            Over an applied topology, give its version as the base: the
+            apply may add positions, keeping every one there and its id,
+            and is refused for any other change, which is not built yet.
               --base-version <n>   The version it replaces. Default: 0.
               --fresh              Send a new command id, for a re-run
                                    after a refusal whose cause is put

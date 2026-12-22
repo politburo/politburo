@@ -1,7 +1,7 @@
 import type { StoredEvent } from "../event/event.ts";
 import type { DeclaredStreams, Policy } from "../handler/handler.ts";
 import type { EventBody } from "../model/model.ts";
-import { type CreatePosition, Position, type PositionEvent } from "../position/position.ts";
+import { type ApplyPositionVersion, type CreatePosition, Position, type PositionEvent } from "../position/position.ts";
 import { ok } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -13,14 +13,14 @@ import { Topology, type TopologyApplied, type TopologyEvent } from "./topology.t
 // they read, so neither the position nor the role bindings depend on the
 // topology.
 
-/** Opens a stream for each position an apply names, with one PositionCreated each. */
+/** Opens a stream for each position an apply adds, with one PositionCreated each, in key order. */
 export const createPositions: Policy<EventBody<TopologyEvent>> = {
   name: "CreatePositions",
   source: Topology,
   streams(event) {
     switch (event.type) {
       case "TopologyApplied": {
-        const streams = event.payload.positions.map(({ id }) => Position.stream(id));
+        const streams = creations(event).map(({ position }) => Position.stream(position));
         return { reads: streams, writes: streams } satisfies DeclaredStreams;
       }
       default:
@@ -79,16 +79,66 @@ export const bindFirstOwner: Policy<EventBody<TopologyEvent>> = {
   },
 };
 
-/** One CreatePosition per position the apply names, in its order of keys, under the apply's command id. */
+/**
+ * Carries each position an apply keeps to the apply's version, with one
+ * PositionVersionApplied each, in key order, so every position of the topology
+ * is at its latest version once the apply's transaction commits. A first
+ * apply keeps none. It follows the other policies, so the sequence of no event
+ * they write moves.
+ */
+export const applyPositionVersions: Policy<EventBody<TopologyEvent>> = {
+  name: "ApplyPositionVersions",
+  source: Topology,
+  streams(event) {
+    switch (event.type) {
+      case "TopologyApplied": {
+        const streams = versionsApplied(event).map(({ position }) => Position.stream(position));
+        return { reads: streams, writes: streams } satisfies DeclaredStreams;
+      }
+      default:
+        return unreachable(event.type);
+    }
+  },
+  async decide(models, event, context) {
+    switch (event.type) {
+      case "TopologyApplied": {
+        const applied: PositionEvent[] = [];
+        // One after another: calls on one storage transaction are never made together.
+        for (const command of versionsApplied(event)) {
+          const { model: position } = await models.load(Position, command.position);
+          const decided = position.applyVersion(command, context);
+          if (!decided.ok) return decided;
+          applied.push(...decided.value);
+        }
+        return ok(applied);
+      }
+      default:
+        return unreachable(event.type);
+    }
+  },
+};
+
+/** One ApplyPositionVersion per key the apply keeps, in its order of keys, under the apply's command id. */
+function versionsApplied(event: StoredEvent<TopologyApplied>): readonly ApplyPositionVersion[] {
+  const { payload } = event;
+  const kept = new Set(payload.kept);
+  return payload.positions
+    .filter(({ key }) => kept.has(key))
+    .map(({ id }) => ({ commandId: event.commandId, position: id, topologyVersion: payload.version }));
+}
+
+/** One CreatePosition per position the apply adds, in its order of keys, under the apply's command id. */
 function creations(event: StoredEvent<TopologyApplied>): readonly CreatePosition[] {
   const { payload } = event;
-  return payload.positions.map(({ key, id }, index) => {
+  const added = new Set(payload.added);
+  return payload.positions.flatMap(({ key, id }, index) => {
     // The apply records one id per position of its document, in the same
     // order, and the topology's fold throws on any other: this cannot differ.
     const placed = payload.document.positions[index];
     if (placed?.key !== key) {
       throw new Error(`TopologyApplied in topology/${event.stream.id} gives id ${id} to ${key} out of key order`);
     }
+    if (!added.has(key)) return [];
     return {
       commandId: event.commandId,
       position: id,
@@ -97,6 +147,6 @@ function creations(event: StoredEvent<TopologyApplied>): readonly CreatePosition
       key,
       team: placed.team,
       role: placed.role,
-    };
+    } satisfies CreatePosition;
   });
 }

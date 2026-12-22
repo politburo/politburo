@@ -441,9 +441,10 @@ describe("refusals", () => {
   it("passes an operation's refusal through with its status and its own fields", async () => {
     await apply();
 
-    expect(refusal(await apply(ADA, { commandId: "again", baseVersion: 1 }))).toEqual({
+    const removed = { topology: "build", teams: { payments: { boss: { role: "lead" } } } };
+    expect(refusal(await apply(ADA, { commandId: "again", baseVersion: 1, document: removed }))).toEqual({
       status: 409,
-      error: { code: "topology_reapply_not_supported" },
+      error: { code: "topology_reapply_not_supported", detail: { change: "position_removed", key: "payments/lead" } },
     });
     expect(refusal(await apply(ADA, { commandId: "conflict", baseVersion: 3 }))).toEqual({
       status: 409,
@@ -453,6 +454,59 @@ describe("refusals", () => {
       status: 403,
       error: { code: "topology_not_owner" },
     });
+  });
+
+  // A lead at the root team and a builder below it, so each kind of change can be made alone.
+  const base = { payments: { lead: { role: "lead" }, teams: { api: { builder: { role: "worker" } } } } };
+  const api = { builder: { role: "worker" } };
+  it.each([
+    [
+      "a key removed",
+      { payments: { lead: { role: "lead" }, teams: { api: {} } } },
+      {},
+      { change: "position_removed", key: "payments/api/builder" },
+    ],
+    [
+      "a kept key whose role changed",
+      { payments: { lead: { role: "worker" }, teams: { api } } },
+      {},
+      { change: "position_role_changed", key: "payments/lead" },
+    ],
+    ["a team added", { payments: { lead: { role: "lead" }, teams: { api, web: {} } } }, {}, { change: "teams" }],
+    ["a role's grants changed", base, { roles: { lead: { grants: [] } } }, { change: "roles" }],
+    [
+      "a role held in a team where it was not",
+      { payments: { lead: { role: "lead" }, teams: { api: { ...api, deputy: { role: "lead" } } } } },
+      {},
+      { change: "memberships" },
+    ],
+  ])(
+    "answers a re-apply with %s as 409 topology_reapply_not_supported, with its detail",
+    async (_name, teams, rest, detail) => {
+      await apply(ADA, { document: { topology: "build", teams: base } });
+      const before = await world.log();
+
+      const answer = await apply(ADA, {
+        commandId: "again",
+        baseVersion: 1,
+        document: { topology: "build", teams, ...rest },
+      });
+
+      expect(refusal(answer)).toEqual({ status: 409, error: { code: "topology_reapply_not_supported", detail } });
+      expect(await world.log()).toEqual(before);
+    },
+  );
+
+  it("answers a re-apply that only adds a position with its events", async () => {
+    await apply();
+    const document = { topology: "build", teams: { payments: { lead: { role: "lead" }, deputy: { role: "lead" } } } };
+
+    const answer = await apply(ADA, { commandId: "again", baseVersion: 1, document });
+
+    expect(answer.status).toBe(200);
+    const events = (await world.log()).slice(-3);
+    expect(events.map((event) => event.type)).toEqual(["TopologyApplied", "PositionCreated", "PositionVersionApplied"]);
+    expect(new Set(events.map((event) => event.commandId)).size).toBe(1);
   });
 
   it("answers a document the core refuses with its issues", async () => {

@@ -245,7 +245,7 @@ describe("apply", () => {
     expect(applies).toHaveLength(1);
   });
 
-  it("is a new command for a changed file or base, refused with the code, its fields and a sentence", async () => {
+  it("is a new command for a changed file or base, and applies one that only adds a position over the applied version", async () => {
     await applied();
     const changed = file("changed.yaml", `${YAML_TEAM}    reviewer: { role: worker }\n`);
 
@@ -257,12 +257,25 @@ describe("apply", () => {
       "",
       `politburo: refused: topology_version_conflict {"current":1}\n${REFUSAL_SENTENCES.topology_version_conflict}\n`,
     ]);
-    expect([current.exit, current.stderr]).toEqual([
-      EXIT.refused,
-      `politburo: refused: topology_reapply_not_supported\n${REFUSAL_SENTENCES.topology_reapply_not_supported}\n`,
-    ]);
+    expect([current.exit, current.stderr]).toEqual([EXIT.ok, ""]);
+    expect(current.stdout).toMatch(
+      /^Applied topology build at version 2\.\n\S+ payments\/lead\n\S+ payments\/reviewer\n\S+ payments\/worker\n$/,
+    );
     const ids = callsTo("apply_topology").map((call) => bodyOf(call).commandId);
     expect(new Set(ids).size).toBe(3);
+  });
+
+  it("refuses a re-apply that removes a position, with the change it names and a sentence", async () => {
+    await applied();
+    const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+
+    const ran = await cli(["apply", removed, "--base-version", "1"]);
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.refused,
+      "",
+      `politburo: refused: topology_reapply_not_supported {"detail":{"change":"position_removed","key":"payments/worker"}}\n${REFUSAL_SENTENCES.topology_reapply_not_supported}\n`,
+    ]);
   });
 
   it("sends the base --base-version names", async () => {
@@ -290,7 +303,8 @@ describe("apply", () => {
       "politburo: refused: topology_not_owner",
       "politburo: refused: topology_not_owner",
     ]);
-    expect(fresh.stderr.split("\n")[0]).toBe("politburo: refused: topology_reapply_not_supported");
+    expect([fresh.exit, fresh.stderr]).toEqual([EXIT.ok, ""]);
+    expect(fresh.stdout).toMatch(/^Applied topology build at version 2\.\n/);
     expect(bodyOf(callsTo("apply_topology").at(-1)).commandId).toBe(fresh.made[0]);
     expect(fresh.made).toHaveLength(1);
   });

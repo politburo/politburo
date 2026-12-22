@@ -9,6 +9,7 @@ import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
 import {
+  compareText,
   type NormalisedTopology,
   normaliseTopology,
   storedNormalisedTopology,
@@ -149,16 +150,49 @@ export type TopologyError =
   | { readonly code: "topology_not_owner" }
   /** The base the command names is not the topology's current version, which this carries. */
   | { readonly code: "topology_version_conflict"; readonly current: number }
-  /** The base is current, but the topology has been applied already; re-apply comes with plan and diff. */
-  | { readonly code: "topology_reapply_not_supported" }
+  /**
+   * The base is current, but the apply changes what a re-apply cannot take yet:
+   * only an apply that adds positions and changes no charter is taken. The
+   * detail names the first change found. It is absent only from a refusal
+   * stored before re-apply was built, when every re-apply was refused.
+   */
+  | { readonly code: "topology_reapply_not_supported"; readonly detail?: ReapplyDetail }
   /** The document names another topology than the one being applied. */
   | { readonly code: "topology_name_mismatch" };
+
+/**
+ * What a re-apply holds that is not taken yet. A key is named by the first
+ * one found in the version applied, in key order. A key names its team, so a
+ * position moved to another team is a key removed and another added.
+ */
+export type ReapplyDetail =
+  /** A key of the version applied that the document does not hold: retiring a position comes later. */
+  | { readonly change: "position_removed"; readonly key: PositionKey }
+  /** A key the document keeps with another role, which would change its charter. */
+  | { readonly change: "position_role_changed"; readonly key: PositionKey }
+  /** The teams differ, which can change the teams a grant's scope reaches. */
+  | { readonly change: "teams" }
+  /** A role is held in a team where it was not, or no longer is, which changes the roles a charter names. */
+  | { readonly change: "memberships" }
+  /** With the memberships unchanged, the roles differ: a role's grants, or a role declared and held by no one. */
+  | { readonly change: "roles" };
 
 export const topologyError: z.ZodType<TopologyError> = z.union([
   storedTopologyInvalid,
   z.strictObject({ code: z.literal("topology_not_owner") }),
   z.strictObject({ code: z.literal("topology_version_conflict"), current: z.int().min(0) }),
-  z.strictObject({ code: z.literal("topology_reapply_not_supported") }),
+  z.strictObject({
+    code: z.literal("topology_reapply_not_supported"),
+    detail: z
+      .discriminatedUnion("change", [
+        z.strictObject({ change: z.literal("position_removed"), key: storedPositionKey }),
+        z.strictObject({ change: z.literal("position_role_changed"), key: storedPositionKey }),
+        z.strictObject({ change: z.literal("teams") }),
+        z.strictObject({ change: z.literal("roles") }),
+        z.strictObject({ change: z.literal("memberships") }),
+      ])
+      .exactOptional(),
+  }),
   z.strictObject({ code: z.literal("topology_name_mismatch") }),
 ]);
 
@@ -234,19 +268,26 @@ export class Topology {
     const current = this.version;
     if (current > 0 && !bindings.holds(command.appliedBy.id, "owner")) return err({ code: "topology_not_owner" });
     if (command.baseVersion !== current) return err({ code: "topology_version_conflict", current });
-    if (current > 0) return err({ code: "topology_reapply_not_supported" });
     const document = normaliseTopology(command.document);
     if (!document.ok) return document;
     if (document.value.topology !== command.topology) return err({ code: "topology_name_mismatch" });
-    const positions = document.value.positions.map(({ key }) => ({ key, id: newPositionId(context) }));
+    const before = this.at(current);
+    if (before !== undefined) {
+      const detail = reapplyDetail(before.document, document.value);
+      if (detail !== undefined) return err({ code: "topology_reapply_not_supported", detail });
+    }
+    // A key the version before holds keeps its id; only a new key gets one.
+    // Ids are taken in key order, so the ids an apply makes follow from its document.
+    const held = new Map(before?.positions.map((entry) => [entry.key, entry.id]));
+    const positions = document.value.positions.map(({ key }) => ({ key, id: held.get(key) ?? newPositionId(context) }));
     const payload: TopologyAppliedPayload = {
       version: current + 1,
       document: document.value,
       grants: grantSet(document.value),
       positions,
-      // A first apply: every key is new, so every key is added and none kept.
-      added: positions.map(({ key }) => key),
-      kept: [],
+      // Every key the version before holds is kept, since none may be removed.
+      added: positions.filter(({ key }) => !held.has(key)).map(({ key }) => key),
+      kept: positions.filter(({ key }) => held.has(key)).map(({ key }) => key),
       // Copied field by field: the event's schema is strict, and a key the
       // caller's object happened to carry would make the stream unloadable.
       appliedBy: { kind: "person", id: command.appliedBy.id },
@@ -304,6 +345,36 @@ export class Topology {
         return unreachable(event.type);
     }
   }
+}
+
+/**
+ * What re-applying `after` over `before` would change that an add-only apply
+ * may not, or undefined when it only adds positions. The charter of a
+ * membership is made from the grant set and the roles held in teams, and the
+ * grant set from the teams, the roles and the roles held, so a document that
+ * keeps these three keeps every charter but for its version. Both documents
+ * are normalised, so each part is in one order and compares as JSON text.
+ */
+function reapplyDetail(before: NormalisedTopology, after: NormalisedTopology): ReapplyDetail | undefined {
+  const roles = new Map(after.positions.map((position) => [position.key, position.role]));
+  for (const { key, role } of before.positions) {
+    const kept = roles.get(key);
+    if (kept === undefined) return { change: "position_removed", key };
+    if (kept !== role) return { change: "position_role_changed", key };
+  }
+  if (JSON.stringify(before.teams) !== JSON.stringify(after.teams)) return { change: "teams" };
+  // Memberships before roles: the roles list holds every role declared and
+  // each built-in role a position holds or a grant names, so a role newly
+  // held can change both, and its membership is the change to name.
+  if (memberships(before) !== memberships(after)) return { change: "memberships" };
+  if (JSON.stringify(before.roles) !== JSON.stringify(after.roles)) return { change: "roles" };
+  return undefined;
+}
+
+/** The roles held in each team, as one text: sorted, without repeats. */
+function memberships(document: NormalisedTopology): string {
+  const held = new Set(document.positions.map(({ team, role }) => JSON.stringify([team, role])));
+  return JSON.stringify([...held].sort(compareText));
 }
 
 function newPositionId(context: CallContext): PositionId {
