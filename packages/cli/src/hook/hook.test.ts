@@ -10,7 +10,13 @@ import type { Io } from "../io/io.ts";
 import { run } from "../run/run.ts";
 import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import { HEARTBEAT_INTERVAL, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
-import { listenerCommand, STANDING_INSTRUCTIONS_LINES_MAX, standingInstructions } from "./standing-instructions.ts";
+import {
+  listenerCommand,
+  reportInMailLine,
+  STANDING_INSTRUCTIONS_LINES_MAX,
+  sessionCommand,
+  standingInstructions,
+} from "./standing-instructions.ts";
 
 // The session kit's hooks, `hook session-start` and `hook tool-use`, run
 // in-process against the core over real HTTP on the loopback, with the fake
@@ -199,7 +205,8 @@ const reportIn = (server: string): string =>
 const beforeCharter = (): string =>
   [
     `Politburo: this session is enrolled in workspace acme at ${server.url}.`,
-    `Now arm the listener: run \`${CLI} listen --once\` under the Monitor tool. Then check for mail waiting with \`${CLI} inbox\`.`,
+    `Now arm the listener: run \`${CLI} listen --once\` under the Monitor tool.`,
+    reportInMailLine((text) => sessionCommand(CLI, text)),
     "",
     standingInstructions(CLI),
   ].join("\n");

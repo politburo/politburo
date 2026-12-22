@@ -259,9 +259,49 @@ describe("enrol", () => {
     const ran = await enrolWith(await issue("payments/lead"));
 
     expect(ran.exit).toBe(EXIT.ok);
-    expect(ran.stdout).toContain("2 deliveries are waiting.");
+    const all = await cli(["inbox", "--all"]);
+    const notices = all.stdout.trimEnd().split("\n");
+    expect(notices).toHaveLength(2);
+    // The count, then each delivery report-in handed over, as the listener prints a notice.
+    expect(ran.stdout).toContain(
+      `\n2 deliveries are waiting. Report-in handed them over, so the listener will not print them; one line each, as the listener prints a notice (<delivery> <message> <cursor>):\n${notices.join("\n")}\nState kept in `,
+    );
     // The cursor kept is the one report-in gave, past the mail it handed over.
-    expect(stateOf("acme", lead).cursor).toBeGreaterThan(0);
+    expect(stateOf("acme", lead).cursor).toBe(Number(notices.at(-1)?.split(" ")[2]));
+
+    const json = await enrolWith(await issue("payments/lead"), "--json");
+    const printed: unknown = JSON.parse(json.stdout);
+    expect(printed).toMatchObject({
+      mail: {
+        notices: notices.map((line) => {
+          const [delivery, message, cursor] = line.split(" ");
+          return { delivery, message, cursor: Number(cursor) };
+        }),
+        more: false,
+      },
+    });
+  });
+
+  it("says one delivery is waiting in the singular", async () => {
+    const { world, positionOf, issue } = await workspaceWithTopology();
+    const sent = await world.post(
+      "send",
+      {
+        commandId: commandId("send"),
+        topology: "build",
+        to: { kind: "position", position: positionOf("payments/lead") },
+        kind: "direct",
+        body: "One.",
+      },
+      ADA,
+    );
+    expect(sent.status).toBe(200);
+
+    const ran = await enrolWith(await issue("payments/lead"));
+
+    expect(ran.stdout).toContain(
+      "\n1 delivery is waiting. Report-in handed it over, so the listener will not print it; one line each, as the listener prints a notice (<delivery> <message> <cursor>):\n",
+    );
   });
 
   it("prints the whole answer as JSON with --json, with neither token", async () => {

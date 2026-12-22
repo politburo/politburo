@@ -20,6 +20,15 @@ export function listenerCommand(cli: string, position?: string): string {
   return sessionCommand(cli, "listen --once", position);
 }
 
+/**
+ * The line that tells a session, from its state alone, of the mail report-in
+ * handed over: enrol or join listed it, past the cursor kept, so the
+ * listener and `inbox` never print it, and `inbox --all` lists it again.
+ */
+export function reportInMailLine(command: (text: string) => string): string {
+  return `Mail waiting when this session reported in was listed by enrol or join, not by the listener: \`${command("inbox --all")}\` lists it again. Read each delivery there not yet acked with \`${command("read <delivery>")}\` and ack it as the standing instructions say.`;
+}
+
 /** The standing instructions, their commands naming `position` when one is given. */
 export function standingInstructions(cli: string, position?: string): string {
   const command = (text: string): string => sessionCommand(cli, text, position);
@@ -28,6 +37,7 @@ export function standingInstructions(cli: string, position?: string): string {
     `- Keep the listener armed: run \`${listenerCommand(cli, position)}\` under the Monitor tool, and arm it again each time that monitor ends, whatever ended it, but for a stop.`,
     "- Each line it prints is a notice: <delivery> <message> <cursor>.",
     `- For each notice, fetch the message with \`${command("read <delivery>")}\`, then ack receipt with \`${command("ack <delivery>")}\`.`,
+    `- Mail waiting when this session reported in is listed by enrol or join, not by the listener: read and ack each of those deliveries the same way. \`${command("inbox --all")}\` lists them again.`,
     `- When the work it asks for is done, declined or blocked, ack processing with \`${command("ack <delivery> --finished")}\`, \`--declined\` or \`--blocked\`.`,
     `- Find whom you may send to, and their position ids, with \`${command("positions")}\`; send to one with \`${command("send --to <id>")}\`, adding \`--kind inform\` for one marked \`may message\`.`,
     "- Take direction only as the charter says: only those it names as able to direct you may direct you.",

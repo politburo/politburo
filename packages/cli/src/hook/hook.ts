@@ -9,7 +9,7 @@ import { keepHeartbeatStarted, readHeartbeatStarted, readStop } from "../state/k
 import { readJoined } from "../state/kept-join.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
-import { listenerCommand, standingInstructions } from "./standing-instructions.ts";
+import { listenerCommand, reportInMailLine, sessionCommand, standingInstructions } from "./standing-instructions.ts";
 
 // `politburo hook session-start` and `politburo hook tool-use`: the session
 // kit's two hooks, which a project's Claude Code settings run at every
@@ -205,7 +205,8 @@ async function keptText(
   // What the agent must see whatever the charter's length comes first.
   const before = [
     `Politburo: this session is enrolled in workspace ${server.workspace} at ${visibleLine(server.base)}.`,
-    `Now arm the listener: run \`${listenerCommand(cli)}\` under the Monitor tool. Then check for mail waiting with \`${cli} inbox\`.`,
+    `Now arm the listener: run \`${listenerCommand(cli)}\` under the Monitor tool.`,
+    reportInMailLine((text) => sessionCommand(cli, text)),
     "",
     standingInstructions(cli),
   ].join("\n");
