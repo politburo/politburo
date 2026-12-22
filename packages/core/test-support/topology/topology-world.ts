@@ -1,5 +1,7 @@
 import { type CommandId, commandId, type NewEvent, type StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
+import { recordOutcome } from "../../src/handler/command-outcome.ts";
+import type { JsonObject } from "../../src/json/json.ts";
 import type { Loaded } from "../../src/model/model.ts";
 import type { Position } from "../../src/position/position.ts";
 import type { PositionId } from "../../src/position-id/position-id.ts";
@@ -43,6 +45,16 @@ export interface TopologyWorld {
   loadPosition(id: PositionId): Promise<Loaded<Position>>;
   /** The whole log, in log order. */
   log(): Promise<readonly StoredEvent[]>;
+  /**
+   * Stores a refusal against a command id, at `GIVEN_AT`, as the core stored
+   * one before a change of what it refuses, so a test can show a retry
+   * replays it.
+   */
+  recordRefusal(record: {
+    readonly commandId: string;
+    readonly commandName: string;
+    readonly error: JsonObject;
+  }): Promise<void>;
   dispose(): void;
 }
 
@@ -101,6 +113,19 @@ export function topologyWorld(): TopologyWorld {
             all.push(...page);
           }
         }),
+      ),
+    recordRefusal: ({ commandId, commandName, error }) =>
+      call((_loaded, storage) =>
+        // Through the core's own writer, so a refusal its reader would not
+        // take fails here rather than on the replay.
+        storage.transaction((tx) =>
+          recordOutcome(tx, {
+            commandId: command(commandId),
+            commandName,
+            outcome: { kind: "error", error },
+            recordedAt: GIVEN_AT,
+          }),
+        ),
       ),
     dispose: () => harness.dispose(),
   };

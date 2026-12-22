@@ -194,7 +194,8 @@ const PERSON_SECTIONS: readonly Section[] = [
             and print the version and a line per position: id, key.
             Over an applied topology, give its version as the base: the
             apply may add positions, keeping every one there and its id,
-            and is refused for any other change, which is not built yet.
+            and change the teams, memberships and roles; removing a
+            position or changing its role is refused, not built yet.
               --base-version <n>   The version it replaces. Default: 0.
               --plan-hash <hash>   The hash plan printed: the apply is
                                    refused if the topology or the file

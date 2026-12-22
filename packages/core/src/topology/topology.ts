@@ -153,11 +153,12 @@ export type TopologyError =
   | { readonly code: "topology_version_conflict"; readonly current: number }
   /**
    * The base is current, but the apply changes what a re-apply cannot take yet:
-   * only an apply that adds positions and changes no charter is taken. The
-   * detail names the first change of the diff a plan lists (see
-   * {@link topologyDiff}) that is not a position added, so a plan and the
-   * refusal never disagree. It is absent only from a refusal stored before
-   * re-apply was built, when every re-apply was refused.
+   * a key removed, or a kept key's role. The detail names the first change of
+   * the diff a plan lists (see {@link topologyDiff}) that a re-apply refuses
+   * (see {@link reapplyRefuses}), so a plan and the refusal never disagree. It
+   * is absent only from a refusal stored before re-apply was built, when every
+   * re-apply was refused, and names the teams, the memberships or the roles
+   * only in one stored before those were taken (#207).
    */
   | { readonly code: "topology_reapply_not_supported"; readonly detail?: ReapplyDetail }
   /**
@@ -170,15 +171,21 @@ export type TopologyError =
   | { readonly code: "topology_name_mismatch" };
 
 /**
- * What a re-apply holds that is not taken yet: every change of
- * {@link TopologyChange} but a position added. A key names its team, so a
+ * What a re-apply holds that is not taken yet. A key names its team, so a
  * position moved to another team is a key removed and another added.
  */
-export type ReapplyDetail =
+export type RefusedChange =
   /** A key of the version applied that the document does not hold: retiring a position comes later. */
   | { readonly change: "position_removed"; readonly key: PositionKey }
-  /** A key the document keeps with another role, which would change its charter. */
-  | { readonly change: "position_role_changed"; readonly key: PositionKey }
+  /** A key the document keeps with another role: moving a kept key to another role comes later. */
+  | { readonly change: "position_role_changed"; readonly key: PositionKey };
+
+/**
+ * A change to a charter's sources that a re-apply takes (#207): the teams,
+ * the memberships and the roles are lifted together with the grants, since
+ * all four feed a charter, and a session whose charter's text changes is told.
+ */
+export type CharterSourceChange =
   /** The teams differ, which can change the teams a grant's scope reaches. */
   | { readonly change: "teams" }
   /** A role is held in a team where it was not, or no longer is, which changes the roles a charter names. */
@@ -191,10 +198,21 @@ export type ReapplyDetail =
   | { readonly change: "roles" };
 
 /**
- * One change a document makes to the version applied, as a plan lists it:
- * a key added, which a re-apply takes, or one of what it does not take yet.
+ * The detail of a refused re-apply: a change a re-apply refuses, or, in a
+ * refusal stored before #207, one of a charter's sources, which were refused
+ * then. A refusal is stored against its command id and replays as stored.
  */
-export type TopologyChange = { readonly change: "position_added"; readonly key: PositionKey } | ReapplyDetail;
+export type ReapplyDetail = RefusedChange | CharterSourceChange;
+
+/**
+ * One change a document makes to the version applied, as a plan lists it:
+ * a key added or a charter's source, which a re-apply takes, or one it
+ * refuses.
+ */
+export type TopologyChange =
+  | { readonly change: "position_added"; readonly key: PositionKey }
+  | RefusedChange
+  | CharterSourceChange;
 
 export const topologyError: z.ZodType<TopologyError> = z.union([
   storedTopologyInvalid,
@@ -331,6 +349,8 @@ export class Topology {
       grants: grantSet(document.value),
       positions,
       // Every key the version before holds is kept, since none may be removed.
+      // Teams, memberships and roles may change (#207): each is in the
+      // document and the grant set, and a charter is made from those alone.
       added: positions.filter(({ key }) => !held.has(key)).map(({ key }) => key),
       kept: positions.filter(({ key }) => held.has(key)).map(({ key }) => key),
       // Copied field by field: the event's schema is strict, and a key the
@@ -426,12 +446,23 @@ export function topologyDiff(before: NormalisedTopology, after: NormalisedTopolo
 }
 
 /**
- * Whether a re-apply refuses a change: every change but a key added, for
- * now. The one rule an apply refuses by, which a plan reads to mark each
- * change, so the two cannot disagree.
+ * Whether a re-apply refuses a change: a key removed or a kept key's role
+ * changed, for now. The one rule an apply refuses by, which a plan reads to
+ * mark each change, so the two cannot disagree.
  */
-export function reapplyRefuses(change: TopologyChange): change is ReapplyDetail {
-  return change.change !== "position_added";
+export function reapplyRefuses(change: TopologyChange): change is RefusedChange {
+  switch (change.change) {
+    case "position_removed":
+    case "position_role_changed":
+      return true;
+    case "position_added":
+    case "teams":
+    case "memberships":
+    case "roles":
+      return false;
+    default:
+      return unreachable(change);
+  }
 }
 
 /** The roles held in each team, as one text: sorted, without repeats. */

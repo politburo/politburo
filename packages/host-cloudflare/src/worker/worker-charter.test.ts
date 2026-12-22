@@ -18,9 +18,10 @@ import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 // Given a lead's session bound through the Worker, and a later version of its
 // topology its position is carried to, when the session sends a heartbeat or
 // receives through the Worker, then the core's charter header reaches it: the
-// Worker and the object pass on the header of the response the core made. No
-// apply can yet carry a bound position to a later version (#207), so the
-// later version and the move are appended inside the object.
+// Worker and the object pass on the header of the response the core made. The
+// later version and the move are appended inside the object, so the test
+// makes the version it needs; a re-apply that changes a bound session's
+// charter is tested end to end in the CLI's `listen` tests (#207).
 
 const ORIGIN = "https://politburo.invalid";
 const LEAD_ONLY = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };

@@ -25,9 +25,9 @@ import {
 // Given a lead's session bound over HTTP, and a later version of its topology
 // that its position is carried to, when the session receives or sends a
 // heartbeat, then the answer's header says whether its charter changed, and
-// its body is one the released CLI reads. No apply can yet carry a bound
-// position to a later version (#207), so the later version and the move are
-// given as events.
+// its body is one the released CLI reads. The later version and the move
+// are given as events, so each test makes the version it needs; a session
+// told after a real re-apply is tested in the CLI's listen tests (#207).
 
 let world: HttpWorld;
 beforeEach(() => {

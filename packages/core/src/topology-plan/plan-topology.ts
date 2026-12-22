@@ -57,9 +57,9 @@ export type PlannedPosition = {
 /**
  * A session the apply would leave holding a charter whose words differ from
  * its position's: the session each contact would then tell its charter
- * changed, judged by the same function (see `sessionHoldingOlder`). An apply
- * that goes through changes no charter until changed grants are allowed, so
- * a plan of one lists none; a log written otherwise can.
+ * changed, judged by the same function (see `sessionHoldingOlder`). Since an
+ * apply may change the teams, memberships and roles (#207), a plan that goes
+ * through lists the sessions it would tell.
  */
 export type OlderCharter = { readonly key: PositionKey; readonly generation: number };
 

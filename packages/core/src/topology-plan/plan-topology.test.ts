@@ -137,9 +137,9 @@ describe("an owner plans an apply", () => {
 
     expect(result.changes).toEqual([
       { change: "position_added", key: "review/reviewer", mark: "taken" },
-      { change: "teams", mark: "refused" },
-      { change: "memberships", mark: "refused" },
-      { change: "roles", mark: "refused" },
+      { change: "teams", mark: "taken" },
+      { change: "memberships", mark: "taken" },
+      { change: "roles", mark: "taken" },
     ]);
   });
 
@@ -522,7 +522,7 @@ describe("the plan's marks", () => {
     );
   }, 60_000);
 
-  it("marks a key added taken, and every other kind of change refused", async () => {
+  it("marks a key added and a charter's sources taken, and a key removed or its role changed refused", async () => {
     await applied();
     const changed = {
       topology: "build",
@@ -540,9 +540,9 @@ describe("the plan's marks", () => {
       ["position_added", "taken"],
       ["position_role_changed", "refused"],
       ["position_removed", "refused"],
-      ["teams", "refused"],
-      ["memberships", "refused"],
-      ["roles", "refused"],
+      ["teams", "taken"],
+      ["memberships", "taken"],
+      ["roles", "taken"],
     ]);
   });
 });
