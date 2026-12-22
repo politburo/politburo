@@ -83,8 +83,8 @@ describe("sends in this project's topology, topology/build.yaml", () => {
     ["the lead's direct grant over its team", "lead", "builder", "direct"],
     ["the lead's message grant over its team", "lead", "builder", "inform"],
     ["a builder's message grant to the lead", "builder", "lead", "inform"],
-    ["the lead's direct grant over its team, to the reviewer", "lead", "reviewer", "direct"],
-    ["the reviewer's message grant to the lead, the worker role's", "reviewer", "lead", "inform"],
+    ["the lead's direct grant over its team, sent to the reviewer", "lead", "reviewer", "direct"],
+    ["the worker role's message grant to the lead, sent by the reviewer", "reviewer", "lead", "inform"],
   ];
 
   it.each(sends)("allows a send by %s, and refuses it once that grant is removed", async (_, from, to, kind) => {
