@@ -9,7 +9,7 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { noticeLine } from "../notice/notice.ts";
 import { CHARTER_FORMAT, writeCharters } from "../state/kept-charter.ts";
-import { readStop, stopFile } from "../state/kept-heartbeat.ts";
+import { isFileSystemError, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { forgetReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
 import {
   errorCode,
@@ -224,6 +224,7 @@ export async function redeem(
   try {
     if ((await readStop(home, keeping)) === undefined) await rm(stop, { force: true });
   } catch (error) {
+    if (!isFileSystemError(error)) throw error;
     io.stderr(
       json
         ? `${JSON.stringify({ warning: { code: "stop_not_removed", reason: errorCode(error) } })}\n`

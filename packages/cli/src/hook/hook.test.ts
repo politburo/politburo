@@ -554,7 +554,8 @@ describe("hook tool-use", () => {
     const { position } = await enrol("payments/lead", home);
     const claim = join(home, "sessions", "acme", `${position}.heartbeat.claim`);
 
-    // A link to nothing reads as no file, as a claim its holder removed does, and a link to a claim reads as one.
+    // A link is broken wherever it leads: to nothing, which a read through it would take for a claim its holder removed,
+    // or to a claim, since a hook makes only plain files.
     for (const make of [
       () => symlinkSync(join(root, "gone"), claim),
       () => {

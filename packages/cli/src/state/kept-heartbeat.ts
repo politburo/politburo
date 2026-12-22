@@ -213,7 +213,7 @@ function isCode(error: unknown, code: string): boolean {
 }
 
 /** An error the file system gave, which carries its code, as a bug does not. */
-function isFileSystemError(error: unknown): boolean {
+export function isFileSystemError(error: unknown): boolean {
   return error instanceof Error && "code" in error && typeof error.code === "string";
 }
 
