@@ -2,6 +2,7 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from "no
 // Default imports: the lint rule against type assertions reads `import { a as b }` as one.
 import https from "node:https";
 import type { AddressInfo } from "node:net";
+import { CHARTER_HEADER } from "../../src/http-route/http-route.ts";
 import { personAuthorization } from "../fake-identity.ts";
 import { holdReceive } from "../waiting-receive.ts";
 import { type Answer, type HttpWorld, httpWorld, ORIGIN } from "./http-world.ts";
@@ -225,7 +226,16 @@ function asPerson(headers: Readonly<Record<string, string>>): Readonly<Record<st
   return credential === undefined ? headers : { ...headers, authorization: personAuthorization(credential) };
 }
 
-function write(response: ServerResponse, answer: { readonly status: number; readonly body: unknown }): void {
-  response.writeHead(answer.status, { "content-type": "application/json" });
+// The core's own headers on an answer reach the client as a host passes
+// them; the server's own, such as its length, are the server's to write.
+function write(
+  response: ServerResponse,
+  answer: { readonly status: number; readonly body: unknown; readonly headers?: Headers },
+): void {
+  const charter = answer.headers?.get(CHARTER_HEADER);
+  response.writeHead(answer.status, {
+    "content-type": "application/json",
+    ...(charter === null || charter === undefined ? {} : { [CHARTER_HEADER]: charter }),
+  });
   response.end(JSON.stringify(answer.body));
 }

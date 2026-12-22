@@ -45,8 +45,22 @@ export type RouteRefusal =
  */
 export type MailWait = { readonly position: PositionId; readonly longest: Duration };
 
-/** What a route answers: the `result` to send, and the wait to hold first when there is one. */
-export type RouteAnswer = { readonly result: JsonObject; readonly wait?: MailWait };
+/**
+ * The response header that tells a session its charter changed, with the
+ * value {@link CHARTER_CHANGED}. A header, not a key of the result: a CLI
+ * published before it reads every answer with strict schemas and no header,
+ * so a key it does not know would end its every receive.
+ */
+export const CHARTER_HEADER = "politburo-charter";
+
+/** The value of {@link CHARTER_HEADER} on an answer to a session whose charter changed. */
+export const CHARTER_CHANGED = "changed";
+
+/**
+ * What a route answers: the `result` to send, the wait to hold first when
+ * there is one, and whether the calling session is told its charter changed.
+ */
+export type RouteAnswer = { readonly result: JsonObject; readonly wait?: MailWait; readonly charterChanged?: true };
 
 /**
  * One operation, as the boundary serves it. Its refusals are the caller
@@ -86,6 +100,8 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
   readonly answer: (value: O) => JsonObject;
   /** The wait the host is to hold before answering, when the value calls for one. */
   readonly wait?: (value: O) => MailWait | undefined;
+  /** Whether the value tells the calling session its charter changed. */
+  readonly charterChanged?: (value: O) => boolean;
 }): Route<R | E> {
   return {
     caller: definition.caller.name,
@@ -100,7 +116,8 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       if (!done.ok) return done;
       const wait = definition.wait?.(done.value);
       const result = definition.answer(done.value);
-      return ok(wait === undefined ? { result } : { result, wait });
+      const told = definition.charterChanged?.(done.value) === true ? { charterChanged: true as const } : {};
+      return ok(wait === undefined ? { result, ...told } : { result, wait, ...told });
     },
   };
 }

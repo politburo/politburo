@@ -1,5 +1,11 @@
 import { createServer } from "node:http";
-import { appliedTopologyAnswer, issuedMailboxTokenAnswer, Secret } from "@politburo/core";
+import {
+  appliedTopologyAnswer,
+  CHARTER_CHANGED,
+  CHARTER_HEADER,
+  issuedMailboxTokenAnswer,
+  Secret,
+} from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -188,6 +194,74 @@ describe("the client", () => {
       const status = answer.kind === "answer" ? answer.status : 0;
       expect(await apply(`c-${reason.length}`)).toEqual({ kind: "fault", status, reason });
     }
+  });
+
+  it("passes over a key it does not know in an answer, at the envelope and in the result, so a server's new field needs no new CLI", async () => {
+    intercept = () =>
+      answerWith(
+        200,
+        JSON.stringify({
+          result: {
+            topology: "build",
+            version: 1,
+            positions: [{ id: "p-1", key: "payments/lead", since: 4 }],
+            told: true,
+          },
+          served: "later",
+        }),
+      );
+
+    expect(await apply("c-unknown")).toEqual({
+      kind: "ok",
+      value: { topology: "build", version: 1, positions: [{ id: "p-1", key: "payments/lead" }] },
+    });
+  });
+
+  it("passes over a key it does not know in a refusal, beside the error and in it", async () => {
+    intercept = () =>
+      answerWith(409, JSON.stringify({ error: { code: "version_conflict", current: 2 }, hint: "later" }));
+
+    expect(await apply("c-refusal")).toEqual({
+      kind: "refused",
+      status: 409,
+      code: "version_conflict",
+      fields: { current: 2 },
+    });
+  });
+
+  it("still gives a fault for an answer that lacks a key it needs or holds one of the wrong kind, whatever else it holds", async () => {
+    const answers = [
+      { result: { topology: "build", positions: [], told: true } },
+      { result: { topology: "build", version: "1", positions: [] } },
+      { result: { topology: "build", version: 1, positions: [{ key: "payments/lead" }] } },
+      { told: true },
+    ];
+    for (const [index, body] of answers.entries()) {
+      intercept = () => answerWith(200, JSON.stringify(body));
+      expect(await apply(`c-needed-${index}`)).toEqual({
+        kind: "fault",
+        status: 200,
+        reason: "the server's answer is not one this command reads",
+      });
+    }
+  });
+
+  it("says a session's charter changed when the answer carries the charter header, and nothing when it does not", async () => {
+    const body = JSON.stringify({ result: { topology: "build", version: 1, positions: [] } });
+    intercept = (_seen, count) =>
+      count === 1
+        ? { kind: "answer", status: 200, body, headers: { [CHARTER_HEADER]: CHARTER_CHANGED } }
+        : count === 2
+          ? { kind: "answer", status: 200, body, headers: { [CHARTER_HEADER]: "other" } }
+          : answerWith(200, body);
+
+    const results = [await apply("c-told"), await apply("c-other"), await apply("c-none")];
+
+    expect(results.map((result) => result.kind === "ok" && result.charterChanged)).toEqual([
+      true,
+      undefined,
+      undefined,
+    ]);
   });
 
   it("reads a code of the core's shape, up to the bound, and of digits too", async () => {

@@ -12,3 +12,13 @@ export type Notice = ReceivedAnswer["notices"][number];
 export function noticeLine(notice: Notice): string {
   return visibleLine(`${notice.delivery} ${notice.message} ${notice.cursor}`);
 }
+
+/**
+ * The line the listener prints when the server told the session its role
+ * charter changed and the listener has fetched and kept the new one. It
+ * begins with a word, never a delivery id's shape, so no reader takes it
+ * for a notice.
+ */
+export function charterChangedLine(version: number): string {
+  return `charter changed: the charter at topology version ${version} is kept; read it with the charter command`;
+}

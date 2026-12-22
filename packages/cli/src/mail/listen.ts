@@ -13,7 +13,8 @@ import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
-import { type Notice, noticeLine } from "../notice/notice.ts";
+import { charterChangedLine, type Notice, noticeLine } from "../notice/notice.ts";
+import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { keepStopTold } from "../state/kept-heartbeat.ts";
 import { keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
@@ -220,6 +221,10 @@ class Listener {
     }
     const kept = await this.#keepCursor(next);
     if (kept.kind === "end") return kept;
+    if (result.charterChanged === true) {
+      const told = await this.#charterChanged();
+      if (told.kind === "end" || this.#once) return told.kind === "end" ? told : { kind: "end", exit: EXIT.ok };
+    }
     if (notices.length > 0) {
       this.#failures = 0;
       return this.#once ? { kind: "end", exit: EXIT.ok } : AGAIN;
@@ -233,6 +238,21 @@ class Listener {
       line: "the server answered at once with no mail, which a busy host does",
       timing,
     });
+  }
+
+  // The server told the session its charter changed: fetch and keep the new
+  // one, as fetch-charter does, and print a line that says so. A charter
+  // that was handed over is told even when it could not be kept, since the
+  // server will not tell it again; a fetch that failed ends listen, so it
+  // is not asked for again and again.
+  async #charterChanged(): Promise<Turn> {
+    const obtained = await obtainCharter(this.#io, { session: this.#session, json: this.#json });
+    if (obtained.charters !== undefined) {
+      const { version } = obtained;
+      const line = this.#json ? visibleJson({ charter: { changed: true, version } }) : charterChangedLine(version);
+      if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
+    }
+    return obtained.exit === EXIT.ok ? AGAIN : { kind: "end", exit: obtained.exit };
   }
 
   // When a call that began at `started` ended, by this machine's clock, and how long it ran.

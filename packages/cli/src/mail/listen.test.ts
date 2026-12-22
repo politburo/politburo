@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
+import { appliedTopologyAnswer, CHARTER_CHANGED, CHARTER_HEADER, issuedEnrolmentCodeAnswer } from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -275,6 +275,21 @@ const answering =
     return { kind: "answer", status, body: JSON.stringify({ error }) };
   };
 
+/** Answers the first receive with no mail and the header that says the session's charter changed. */
+function toldOnce(): (seen: SeenRequest) => Interception | undefined {
+  let told = false;
+  return (seen) => {
+    if (!seen.path.endsWith("/receive") || told) return undefined;
+    told = true;
+    return {
+      kind: "answer",
+      status: 200,
+      body: JSON.stringify({ result: { notices: [], next: 0 } }),
+      headers: { [CHARTER_HEADER]: CHARTER_CHANGED },
+    };
+  };
+}
+
 describe("listen", () => {
   it("prints a line for a notice as mail arrives, with a held receive and the mailbox token", async () => {
     const { lead, worker } = await team();
@@ -347,6 +362,45 @@ describe("listen", () => {
     expect(heard.exit).toBe(EXIT.fault);
     expect(JSON.parse(heard.stderr)).toEqual({ error: { code: "output_closed" } });
     expect(stateIn(worker.file).cursor).toBe(JSON.parse(heard.stdout).cursor);
+  });
+
+  it("fetches and keeps the charter the server says changed, and prints a line that says so", async () => {
+    const { worker } = await team();
+    const charterFile = join(worker.home, "sessions", "acme", `${worker.position}.charter.json`);
+    unlinkSync(charterFile);
+    interceptions.push(toldOnce());
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+    expect(heard.stdout).toBe(
+      "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+    expect(callsTo("fetch_charter")).toHaveLength(1);
+    expect(JSON.parse(readFileSync(charterFile, "utf8"))).toMatchObject({
+      charters: [{ topology: "build", version: 1, text: expect.stringContaining("Take direction only from") }],
+    });
+  });
+
+  it("says the charter changed in a JSON object of its own with --json", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+
+    const heard = await worker.as(["listen", "--once", "--json"]);
+
+    expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(heard.stdout)).toEqual({ charter: { changed: true, version: 1 } });
+  });
+
+  it("fetches no charter when the server does not say it changed", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).not.toContain("charter changed");
+    expect(callsTo("fetch_charter")).toEqual([]);
   });
 
   it("prints one JSON object a line with --json", async () => {

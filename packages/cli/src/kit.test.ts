@@ -537,7 +537,7 @@ describe("fetch-charter", () => {
     const ran = await lead.as(["fetch-charter"]);
 
     expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.fault, printed.stdout, 1]);
-    expect(ran.stderr).toContain("the charter was fetched and is printed above, but it could not be kept in");
+    expect(ran.stderr).toContain("the charter was fetched and is printed, but it could not be kept in");
   });
 
   // Changes a file while the server answers the fetch, as another command in the same home could.

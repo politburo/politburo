@@ -588,6 +588,7 @@ describe("join", () => {
       expect(commands).toEqual([
         `status --position ${position}`,
         `listen --once --position ${position}`,
+        `charter --position ${position}`,
         `read <delivery> --position ${position}`,
         `ack <delivery> --position ${position}`,
         `inbox --all --position ${position}`,

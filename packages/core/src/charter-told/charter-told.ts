@@ -1,0 +1,77 @@
+import { buildCharter, type CharterSource } from "../charter/charter.ts";
+import type { RoleInTeam } from "../grant-set/grant-set.ts";
+import { load } from "../model/model.ts";
+import { Position } from "../position/position.ts";
+import type { PositionId } from "../position-id/position-id.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
+import { Topology } from "../topology/topology.ts";
+
+// Whether a session is told its charter changed is read at each contact,
+// never stored: the charter it was last given, against the one its position
+// has now. A session that fetched the new charter, and one whose charter
+// changed and changed back, is told nothing, with no event to retract.
+
+/** A membership's charter as a session was given it, and as the charter it would be given now. */
+export type HeldCharter = {
+  readonly given: CharterSource;
+  readonly current: CharterSource;
+  readonly membership: RoleInTeam;
+};
+
+/**
+ * Whether the charter given says other words than the current one. Its text
+ * names the version it was built from, so both are built at one version: a
+ * version that moved under words that did not tells no one. The plan's list
+ * of sessions holding an older charter comes from this function too.
+ */
+export function holdsOlderCharter(held: HeldCharter): boolean {
+  const { given, current, membership } = held;
+  return (
+    buildCharter({ ...given, version: current.version }, membership).text !== buildCharter(current, membership).text
+  );
+}
+
+/**
+ * Whether `session` is to be told its charter changed: it is the session
+ * bound to its position, and the charter it was last given (its binding's,
+ * or a later handover's) says other words than its position's charter at the
+ * version it is at. A session given no charter, as a binding recorded as
+ * version 1 was, has nothing to compare and is not told.
+ */
+export async function charterChanged(
+  tx: StorageTransaction,
+  session: { readonly position: PositionId; readonly generation: number },
+): Promise<boolean> {
+  const older = await sessionHoldingOlder(tx, { position: session.position });
+  return older?.generation === session.generation;
+}
+
+/**
+ * The generation of the session bound to `position` when the charter it was
+ * last given says other words than `current`, or by default than its
+ * position's charter at the version it is at; none when no session is bound
+ * or it says the same. The set told and a plan's list of sessions holding an
+ * older charter both come from here, the plan's with the charter the
+ * document planned would give.
+ */
+export async function sessionHoldingOlder(
+  tx: StorageTransaction,
+  asked: { readonly position: PositionId; readonly current?: CharterSource },
+): Promise<{ readonly generation: number } | undefined> {
+  const { model: position } = await load(tx, Position, asked.position);
+  if (position.state.status !== "bound") return undefined;
+  const last = position.lastCharterVersion();
+  if (last === undefined) return undefined;
+  const { model: topology } = await load(tx, Topology, position.state.topology);
+  const given = topology.at(last);
+  const current = asked.current ?? topology.at(position.state.topologyVersion);
+  if (given === undefined || current === undefined) {
+    throw new Error(
+      `Topology ${position.state.topology} lacks a version position ${asked.position} was given or is at`,
+    );
+  }
+  const membership = { team: position.state.team, role: position.state.role };
+  return holdsOlderCharter({ given, current, membership })
+    ? { generation: position.state.session.generation }
+    : undefined;
+}

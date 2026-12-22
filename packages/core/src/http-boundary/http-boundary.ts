@@ -1,7 +1,7 @@
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import { OPERATIONS, type OperationRefusal } from "../http-operations/http-operations.ts";
-import type { MailWait, Route } from "../http-route/http-route.ts";
+import { CHARTER_CHANGED, CHARTER_HEADER, type MailWait, type Route } from "../http-route/http-route.ts";
 import type { DomainError } from "../result/result.ts";
 
 // The way in over HTTP. A host routes a request to its workspace, opens the
@@ -167,7 +167,9 @@ export async function serveRoutes(
   if (!isJson(request.headers.get("content-type"))) return refused({ code: "request_content_type_unsupported" });
   const done = await found.serve({ operation, request, host, context });
   if (!done.ok) return refused(done.error);
-  const response = answer({ status: 200, body: { result: done.value.result } });
+  const headers: Readonly<Record<string, string>> =
+    done.value.charterChanged === true ? { [CHARTER_HEADER]: CHARTER_CHANGED } : {};
+  const response = answer({ status: 200, body: { result: done.value.result }, headers });
   return done.value.wait === undefined ? { response } : { response, wait: done.value.wait };
 }
 

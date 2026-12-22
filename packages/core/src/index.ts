@@ -191,6 +191,8 @@ export {
   unbindRoleRequest,
 } from "./http-operations/http-operations.ts";
 export {
+  CHARTER_CHANGED,
+  CHARTER_HEADER,
   type InputPath,
   type MailWait,
   REQUEST_BODY_MAX_BYTES,

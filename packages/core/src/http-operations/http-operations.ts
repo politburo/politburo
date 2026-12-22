@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { type CharterRefusal, fetchCharter, type HandedOverCharter } from "../charter-handover/charter-handover.ts";
+import { charterChanged } from "../charter-told/charter-told.ts";
 import {
   type HandOverError,
   PROCESSING_OUTCOMES,
@@ -12,6 +13,7 @@ import type { EnrolmentCodeError, IssuedEnrolmentCode } from "../enrolment-code/
 import { issueEnrolmentCode } from "../enrolment-code/enrolment-code-handlers.ts";
 import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import { handle } from "../handler/handler.ts";
+import type { Host } from "../host/host.ts";
 import {
   type CallerRefusal,
   CREDENTIAL_IN_BODY,
@@ -110,6 +112,11 @@ function idOf<Kind extends string>(make: IdConstructor<Kind>): z.ZodType<Id<Kind
 /** The id a client gives a changing call, so retrying it changes nothing: see {@link storedCommandId}. */
 const givenCommandId = idOf(commandId);
 
+// An answer's objects keep the keys the CLI knows and drop any other, so a
+// key a later server adds reaches no published CLI as a fault: only a key it
+// needs, missing or wrong, is one. A request is strict, as every input is.
+const answerObject = z.object;
+
 // --- apply_topology ---------------------------------------------------------
 
 /** Apply a topology document, as JSON. The caller is a person. */
@@ -141,10 +148,10 @@ export type AppliedTopologyAnswer = {
   readonly positions: readonly { readonly key: string; readonly id: string }[];
 };
 
-export const appliedTopologyAnswer: z.ZodType<AppliedTopologyAnswer> = z.strictObject({
+export const appliedTopologyAnswer: z.ZodType<AppliedTopologyAnswer> = answerObject({
   topology: z.string(),
   version: z.int(),
-  positions: z.array(z.strictObject({ key: z.string(), id: z.string() })),
+  positions: z.array(answerObject({ key: z.string(), id: z.string() })),
 });
 
 const applyTopologyRoute: Route<CallerRefusal | TopologyError> = route({
@@ -210,7 +217,7 @@ export type IssuedEnrolmentCodeAnswer = {
   readonly code: string;
 };
 
-export const issuedEnrolmentCodeAnswer: z.ZodType<IssuedEnrolmentCodeAnswer> = z.strictObject({
+export const issuedEnrolmentCodeAnswer: z.ZodType<IssuedEnrolmentCodeAnswer> = answerObject({
   id: z.string(),
   position: z.string(),
   expiresAt: z.int(),
@@ -287,7 +294,7 @@ export type IssuedRoleInviteAnswer = {
   readonly code: string;
 };
 
-export const issuedRoleInviteAnswer: z.ZodType<IssuedRoleInviteAnswer> = z.strictObject({
+export const issuedRoleInviteAnswer: z.ZodType<IssuedRoleInviteAnswer> = answerObject({
   id: z.string(),
   topology: z.string(),
   team: z.string(),
@@ -344,7 +351,7 @@ export const reportInRequest: z.ZodType<ReportInRequest> = z.strictObject({
     .transform((text) => new Secret(text)),
 });
 
-const roleInTeam = z.strictObject({ role: z.string(), team: z.string() });
+const roleInTeam = answerObject({ role: z.string(), team: z.string() });
 const roles = z.array(roleInTeam);
 const peopleRoles = z.array(z.string());
 
@@ -366,7 +373,7 @@ export type CharterAnswer = {
   readonly text: string;
 };
 
-const charterAnswer: z.ZodType<CharterAnswer> = z.strictObject({
+const charterAnswer: z.ZodType<CharterAnswer> = answerObject({
   topology: z.string(),
   version: z.int(),
   team: z.string(),
@@ -404,7 +411,7 @@ export type ReportedInAnswer = {
   };
 };
 
-export const reportedInAnswer: z.ZodType<ReportedInAnswer> = z.strictObject({
+export const reportedInAnswer: z.ZodType<ReportedInAnswer> = answerObject({
   position: z.string(),
   key: z.string(),
   team: z.string(),
@@ -412,9 +419,9 @@ export const reportedInAnswer: z.ZodType<ReportedInAnswer> = z.strictObject({
   generation: z.int(),
   charters: z.array(charterAnswer),
   token: z.string(),
-  mailboxToken: z.strictObject({ text: z.string(), validUntil: z.int() }),
-  mail: z.strictObject({
-    notices: z.array(z.strictObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+  mailboxToken: answerObject({ text: z.string(), validUntil: z.int() }),
+  mail: answerObject({
+    notices: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
     next: z.int(),
     more: z.boolean(),
   }),
@@ -490,7 +497,7 @@ export const unbindRoleRequest: z.ZodType<RoleBindingRequest> = roleBindingReque
  */
 export type RoleBindingAnswer = { readonly topology: string; readonly person: string; readonly role: string };
 
-export const roleBindingAnswer: z.ZodType<RoleBindingAnswer> = z.strictObject({
+export const roleBindingAnswer: z.ZodType<RoleBindingAnswer> = answerObject({
   topology: z.string(),
   person: z.string(),
   role: z.string(),
@@ -570,7 +577,7 @@ export const sendRequest: z.ZodType<SendRequest> = z.strictObject({
 /** A message stored: its id, and the id of each of its deliveries. Who the recipients are is left out. */
 export type SentAnswer = { readonly message: string; readonly deliveries: readonly string[] };
 
-export const sentAnswer: z.ZodType<SentAnswer> = z.strictObject({
+export const sentAnswer: z.ZodType<SentAnswer> = answerObject({
   message: z.string(),
   deliveries: z.array(z.string()),
 });
@@ -651,8 +658,8 @@ export type ReceivedAnswer = {
   readonly next: number;
 };
 
-export const receivedAnswer: z.ZodType<ReceivedAnswer> = z.strictObject({
-  notices: z.array(z.strictObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+export const receivedAnswer: z.ZodType<ReceivedAnswer> = answerObject({
+  notices: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
   next: z.int(),
 });
 
@@ -665,16 +672,28 @@ const receiveRoute: Route<ReceiverRefusal | ReceiveError> = route({
       context,
     });
     if (!received.ok) return received;
+    const told = await toldOfCharter(host, caller);
+    // A session told its charter changed is answered at once, so it hears it before any mail.
     const empty = received.value.notices.length === 0;
-    const wait = empty ? waitFor({ caller, asked: input.wait ?? 0, now: context.now }) : undefined;
-    return ok({ received: received.value, ...(wait === undefined ? {} : { wait }) });
+    const wait = empty && !told ? waitFor({ caller, asked: input.wait ?? 0, now: context.now }) : undefined;
+    return ok({ received: received.value, told, ...(wait === undefined ? {} : { wait }) });
   },
-  answer: ({ received }: { readonly received: ReceivedMail; readonly wait?: MailWait }) => ({
+  answer: ({ received }: { readonly received: ReceivedMail; readonly told: boolean; readonly wait?: MailWait }) => ({
     notices: received.notices,
     next: received.next,
   }),
   wait: ({ wait }) => wait,
+  charterChanged: ({ told }) => told,
 });
+
+/** Whether a position's session or listener is told its charter changed; a person holds no charter. */
+function toldOfCharter(
+  host: Pick<Host, "storage">,
+  caller: PersonCaller | SessionCaller | ListenerCaller,
+): Promise<boolean> {
+  if (caller.kind === "person") return Promise.resolve(false);
+  return host.storage.transaction((tx) => charterChanged(tx, caller));
+}
 
 function receiverOf(caller: PersonCaller | SessionCaller | ListenerCaller): ReceiveCaller {
   switch (caller.kind) {
@@ -759,21 +778,21 @@ export type FetchedAnswer = {
   readonly body: string;
 };
 
-export const fetchedAnswer: z.ZodType<FetchedAnswer> = z.strictObject({
+export const fetchedAnswer: z.ZodType<FetchedAnswer> = answerObject({
   kind: z.string(),
   sender: z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("position"), position: z.string(), generation: z.int() }),
-    z.strictObject({ kind: z.literal("person"), person: z.string() }),
+    answerObject({ kind: z.literal("position"), position: z.string(), generation: z.int() }),
+    answerObject({ kind: z.literal("person"), person: z.string() }),
   ]),
   stamp: z.discriminatedUnion("actedAs", [
-    z.strictObject({
+    answerObject({
       actedAs: z.literal("position"),
       topology: z.string(),
       topologyVersion: z.int(),
       membership: roleInTeam,
       grantKind: z.string(),
     }),
-    z.strictObject({
+    answerObject({
       actedAs: z.literal("person"),
       topology: z.string(),
       topologyVersion: z.int(),
@@ -833,7 +852,7 @@ export const ackProcessingRequest: z.ZodType<AckProcessingRequest> = z.strictObj
 /** What an ack answers: nothing but that it was recorded. */
 export type AckedAnswer = Readonly<Record<string, never>>;
 
-export const ackedAnswer: z.ZodType<AckedAnswer> = z.strictObject({});
+export const ackedAnswer: z.ZodType<AckedAnswer> = answerObject({});
 
 const ackReceiptRoute: Route<CallerRefusal | ReceiptAckError> = route({
   caller: PERSON_OR_SESSION,
@@ -870,7 +889,7 @@ export const issueMailboxTokenRequest: z.ZodType<IssueMailboxTokenRequest> = z.s
 /** A mailbox token: its text, for the session's listener and nowhere else, and the last instant it is accepted. */
 export type IssuedMailboxTokenAnswer = { readonly text: string; readonly validUntil: number };
 
-export const issuedMailboxTokenAnswer: z.ZodType<IssuedMailboxTokenAnswer> = z.strictObject({
+export const issuedMailboxTokenAnswer: z.ZodType<IssuedMailboxTokenAnswer> = answerObject({
   text: z.string(),
   validUntil: z.int(),
 });
@@ -897,15 +916,17 @@ export const heartbeatRequest: z.ZodType<HeartbeatRequest> = z.strictObject({});
 /** What a heartbeat answers: nothing but that it was heard. */
 export type HeartbeatAnswer = Readonly<Record<string, never>>;
 
-export const heartbeatAnswer: z.ZodType<HeartbeatAnswer> = z.strictObject({});
+export const heartbeatAnswer: z.ZodType<HeartbeatAnswer> = answerObject({});
 
 const heartbeatRoute: Route<CallerRefusal> = route({
   caller: SESSION,
   input: heartbeatRequest,
   // The rule recorded the contact when it accepted the session token, as it
-  // does for every route a session calls; a heartbeat does nothing more.
-  run: () => Promise.resolve(ok(undefined)),
+  // does for every route a session calls; a heartbeat does nothing more but
+  // tell the session whether its charter changed.
+  run: async (host, { caller }) => ok({ told: await toldOfCharter(host, caller) }),
   answer: () => ({}),
+  charterChanged: ({ told }) => told,
 });
 
 // --- fetch_charter ------------------------------------------------------------
@@ -923,7 +944,7 @@ export const fetchCharterRequest: z.ZodType<FetchCharterRequest> = z.strictObjec
 /** The charter handed over: the topology version it was built at, and one charter per membership. */
 export type FetchedCharterAnswer = { readonly version: number; readonly charters: readonly CharterAnswer[] };
 
-export const fetchedCharterAnswer: z.ZodType<FetchedCharterAnswer> = z.strictObject({
+export const fetchedCharterAnswer: z.ZodType<FetchedCharterAnswer> = answerObject({
   version: z.int(),
   charters: z.array(charterAnswer),
 });
@@ -1013,24 +1034,24 @@ const MARKS: Readonly<Record<ChangeMark, ChangeMark>> = { taken: "taken", refuse
 /** Every fate a plan gives a position, a `Record` so the compiler finds one missing. */
 const FATES: Readonly<Record<PlannedFate, PlannedFate>> = { kept: "kept", removed: "removed" };
 
-export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = z.strictObject({
+export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = answerObject({
   topology: z.string(),
   baseVersion: z.int(),
   hash: z.string(),
   changes: z.array(
-    z.strictObject({ change: z.enum(CHANGES), key: z.string().exactOptional(), mark: z.enum(MARKS).exactOptional() }),
+    answerObject({ change: z.enum(CHANGES), key: z.string().exactOptional(), mark: z.enum(MARKS).exactOptional() }),
   ),
-  consequences: z.strictObject({
+  consequences: answerObject({
     positions: z.array(
-      z.strictObject({ key: z.string(), fate: z.enum(FATES), bound: z.boolean(), outstanding: z.int().min(0) }),
+      answerObject({ key: z.string(), fate: z.enum(FATES), bound: z.boolean(), outstanding: z.int().min(0) }),
     ),
-    olderCharters: z.array(z.strictObject({ key: z.string(), generation: z.int() })),
+    olderCharters: z.array(answerObject({ key: z.string(), generation: z.int() })),
     standingDirectives: z
       .array(
-        z.strictObject({
+        answerObject({
           message: z.string(),
-          sender: z.strictObject({ key: z.string() }),
-          recipient: z.strictObject({ key: z.string() }),
+          sender: answerObject({ key: z.string() }),
+          recipient: answerObject({ key: z.string() }),
           sentAt: z.int(),
         }),
       )
@@ -1094,9 +1115,9 @@ export type ListedPositionsAnswer = {
 /** Every way a session may address a position, a `Record` so the compiler finds one missing. */
 const ADDRESSINGS: Readonly<Record<Addressing, Addressing>> = { self: "self", direct: "direct", message: "message" };
 
-export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = z.strictObject({
+export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObject({
   positions: z.array(
-    z.strictObject({
+    answerObject({
       id: z.string(),
       key: z.string(),
       team: z.string(),
