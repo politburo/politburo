@@ -306,11 +306,18 @@ function commandUsage(command: string): string | undefined {
     // The shared parts follow from the options the command parses, so its help
     // cannot name one it refuses or leave out one it takes.
     takes("url") && takes("workspace") && takes("json") ? `\n${SERVER_OPTIONS_TEXT}` : "",
-    // A section that gives --position an option line of its own, as join's does, describes it itself;
-    // a prose line never begins with an option, so a mention in prose does not count.
-    takes("position") && !/^ +--position /m.test(`${own}${person}`) ? `\n${SESSION_OPTIONS_TEXT}` : "",
+    takes("position") && !describesPosition(`${own}${person}`) ? `\n${SESSION_OPTIONS_TEXT}` : "",
     "\nRun politburo help for every command, where state is kept and the exit codes.\n",
   ].join("");
+}
+
+/**
+ * Whether a command's sections describe --position themselves, as join's
+ * does: by an option line of their own. A prose line never begins with an
+ * option, so a mention in prose does not count.
+ */
+export function describesPosition(sections: string): boolean {
+  return /^ +--position /m.test(sections);
 }
 
 /**

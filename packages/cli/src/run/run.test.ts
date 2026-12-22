@@ -18,7 +18,7 @@ import { ISSUE_CODE_OPTIONS } from "../person/issue-code.ts";
 import { ROLE_OPTIONS } from "../person/role.ts";
 import { POSITIONS_OPTIONS } from "../positions/positions.ts";
 import { STATUS_OPTIONS } from "../status/status.ts";
-import { commandNames, run } from "./run.ts";
+import { commandNames, describesPosition, run } from "./run.ts";
 
 // The dispatch's own answers: help, for every command and for one, before
 // any command reads its options. Nothing here calls a server: no server is
@@ -144,6 +144,13 @@ describe("help", () => {
 
     expect(send).toContain("Options for a command a session runs:");
     expect(join).not.toContain("Options for a command a session runs:");
+  });
+
+  it("reads a section as describing --position only by an option line of its own, never by prose", () => {
+    expect(describesPosition("  join --again\n              --position <id>    With --again, the position.\n")).toBe(
+      true,
+    );
+    expect(describesPosition("  send --to <position>\n      Sends, unlike --position, to another.\n")).toBe(false);
   });
 
   it.each(COMMANDS)(
