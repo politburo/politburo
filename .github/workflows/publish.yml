@@ -130,10 +130,32 @@ jobs:
       - name: Run the published version
         env:
           TAG: ${{ github.ref_name }}
+          # The registry served a new version only after more than two and a half minutes (issue #173).
+          WAIT_SECONDS: "600"
+          PAUSE_SECONDS: "20"
         working-directory: ${{ runner.temp }}
+        # Each try asks the registry again, so the wait is bounded by time alone. A version that never
+        # appears fails the job, and so does one that appears and does not run, each with a line of its own.
         run: |
-          for attempt in 1 2 3 4 5; do
-            npx -y "@politburo/cli@${TAG#cli-v}" --version && exit 0
-            sleep 30
+          version="${TAG#cli-v}"
+          while :; do
+            if out=$(npx -y "@politburo/cli@$version" --version 2>&1); then
+              printf '%s\n' "$out"
+              echo "@politburo/cli@$version ran from the registry, $SECONDS seconds after this step started."
+              exit 0
+            fi
+            printf '%s\n' "$out"
+            case "$out" in
+              *"code ETARGET"* | *"code E404"*) ;;
+              *)
+                echo "::error::@politburo/cli@$version failed with something other than a missing version, after $SECONDS seconds: if it installed and did not run, the release is broken."
+                exit 1
+                ;;
+            esac
+            if [ "$SECONDS" -ge "$WAIT_SECONDS" ]; then
+              echo "::error::@politburo/cli@$version was still not on the registry after $SECONDS seconds, so it was never run: the release is unchecked, not known to be broken."
+              exit 1
+            fi
+            echo "@politburo/cli@$version is not on the registry yet, $SECONDS seconds after this step started; trying again in $PAUSE_SECONDS seconds."
+            sleep "$PAUSE_SECONDS"
           done
-          exit 1

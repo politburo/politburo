@@ -1,8 +1,10 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 // The publish workflow is read as GitHub reads it, and as text: it publishes
@@ -273,4 +275,169 @@ it("names the repository in the package's manifest exactly, as provenance requir
     url: "git+https://github.com/politburo/politburo.git",
     directory: "packages/cli",
   });
+});
+
+// The step that runs the published version, run as GitHub runs it, against a
+// registry the test serves, which publishes nothing and holds no credential.
+// npm keeps one cache across the step's tries, as on the runner, so a try
+// that found no version and a later one that finds it show npm asked the
+// registry again rather than answering from what it cached (issue #173).
+describe("running the published version", () => {
+  const index = steps("run-published").findIndex((step) => at(step, "name") === "Run the published version");
+  const step = steps("run-published")[index];
+  const script = String(at(step, "run"));
+
+  it("waits for the version for ten minutes, trying every twenty seconds", () => {
+    expect(index).toBeGreaterThan(-1);
+    expect(at(step, "env")).toEqual({ TAG: `$\{{ github.ref_name }}`, WAIT_SECONDS: "600", PAUSE_SECONDS: "20" });
+  });
+
+  const scratch = mkdtempSync(join(tmpdir(), "run-published-"));
+
+  /** A tarball of `@politburo/cli` whose command prints the version, or fails when `runs` is false. */
+  function tarball(version: string, runs: boolean): Buffer {
+    const folder = join(scratch, `package-${version}`);
+    mkdirSync(folder);
+    writeFileSync(
+      join(folder, "package.json"),
+      JSON.stringify({ name: "@politburo/cli", version, bin: { politburo: "cli.js" } }),
+    );
+    writeFileSync(
+      join(folder, "cli.js"),
+      runs ? `#!/usr/bin/env node\nconsole.log("${version}");\n` : "#!/usr/bin/env node\nprocess.exit(1);\n",
+    );
+    execFileSync("npm", ["pack", "--silent", "--pack-destination", folder], {
+      cwd: folder,
+      env: { PATH: process.env.PATH ?? "", HOME: folder, npm_config_update_notifier: "false" },
+    });
+    return readFileSync(join(folder, `politburo-cli-${version}.tgz`));
+  }
+
+  type Served = { readonly version: string; readonly tarball: Buffer };
+
+  /** Runs the step against a registry that serves, for its nth ask for the packument, what `serve` gives. */
+  async function runStep(given: {
+    readonly version: string;
+    readonly wait: number;
+    readonly serve: (ask: number) => Served | "absent" | undefined;
+  }): Promise<{ readonly status: number; readonly stdout: string; readonly asks: number; readonly seconds: number }> {
+    let asks = 0;
+    const tarballs = new Map<string, Buffer>();
+    const server = http.createServer((request, response) => {
+      const url = decodeURIComponent(request.url ?? "");
+      const file = tarballs.get(url);
+      if (file !== undefined) {
+        response.end(file);
+        return;
+      }
+      if (url !== "/@politburo/cli") {
+        response.statusCode = 404;
+        response.end("{}");
+        return;
+      }
+      asks += 1;
+      const served = given.serve(asks);
+      if (served === undefined) {
+        response.statusCode = 404;
+        response.end("{}");
+        return;
+      }
+      const { port } = Object(server.address());
+      const versions: Record<string, unknown> = {};
+      if (served !== "absent") {
+        const path = `/politburo-cli-${served.version}.tgz`;
+        tarballs.set(path, served.tarball);
+        versions[served.version] = {
+          name: "@politburo/cli",
+          version: served.version,
+          bin: { politburo: "cli.js" },
+          dist: {
+            tarball: `http://127.0.0.1:${port}${path}`,
+            integrity: `sha512-${createHash("sha512").update(served.tarball).digest("base64")}`,
+          },
+        };
+      }
+      const latest = served === "absent" ? {} : { latest: served.version };
+      response.setHeader("content-type", "application/json");
+      // As a registry's cache allows: a client that honoured it would never ask again within the wait.
+      response.setHeader("cache-control", "public, max-age=300");
+      response.end(JSON.stringify({ name: "@politburo/cli", "dist-tags": latest, versions }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = Object(server.address());
+    const home = mkdtempSync(join(scratch, "home-"));
+    const started = performance.now();
+    const ended = await new Promise<{ readonly status: number; readonly stdout: string }>((resolve) => {
+      execFile(
+        "bash",
+        ["-e", "-c", script],
+        {
+          cwd: home,
+          env: {
+            PATH: process.env.PATH ?? "",
+            HOME: home,
+            TAG: `cli-v${given.version}`,
+            WAIT_SECONDS: String(given.wait),
+            PAUSE_SECONDS: "1",
+            npm_config_registry: `http://127.0.0.1:${port}/`,
+            npm_config_update_notifier: "false",
+            npm_config_audit: "false",
+            npm_config_fund: "false",
+          },
+          timeout: 60_000,
+        },
+        (error, stdout) => resolve({ status: error === null ? 0 : Number(error.code), stdout }),
+      );
+    });
+    const seconds = (performance.now() - started) / 1000;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    return { ...ended, asks, seconds };
+  }
+
+  const waiting =
+    /^@politburo\/cli@0\.9\.0 is not on the registry yet, \d+ seconds after this step started; trying again in 1 seconds\.$/m;
+
+  it("runs a version the registry gains after the first try, asking the registry again", async () => {
+    const good = tarball("0.9.0", true);
+    const ended = await runStep({
+      version: "0.9.0",
+      wait: 30,
+      serve: (ask) => (ask === 1 ? "absent" : { version: "0.9.0", tarball: good }),
+    });
+
+    expect(ended.status).toBe(0);
+    expect(ended.stdout).toMatch(/code ETARGET/);
+    expect(ended.stdout).toMatch(waiting);
+    expect(ended.stdout).toMatch(/^0\.9\.0$/m);
+    expect(ended.stdout).toMatch(
+      /^@politburo\/cli@0\.9\.0 ran from the registry, \d+ seconds after this step started\.$/m,
+    );
+  }, 60_000);
+
+  it("fails, saying the release is unchecked, when the version never appears within the wait", async () => {
+    const ended = await runStep({ version: "0.9.0", wait: 3, serve: () => undefined });
+
+    expect(ended.status).toBe(1);
+    expect(ended.stdout).toMatch(/code E404/);
+    expect(ended.stdout).toMatch(waiting);
+    expect(ended.stdout).toMatch(
+      /^::error::@politburo\/cli@0\.9\.0 was still not on the registry after \d+ seconds, so it was never run: the release is unchecked, not known to be broken\.$/m,
+    );
+    expect(ended.asks).toBeGreaterThanOrEqual(3);
+    // Bounded by the wait, not by a count of tries. Bash counts `SECONDS` in whole seconds of the clock, so the
+    // third can come up to a second early.
+    expect(ended.seconds).toBeGreaterThanOrEqual(2);
+    expect(ended.seconds).toBeLessThan(20);
+  }, 60_000);
+
+  it("fails at once, as a possibly broken release, when the version is there and does not run", async () => {
+    const broken = tarball("0.9.1", false);
+    const ended = await runStep({ version: "0.9.1", wait: 30, serve: () => ({ version: "0.9.1", tarball: broken }) });
+
+    expect(ended.status).toBe(1);
+    expect(ended.stdout).not.toMatch(/is not on the registry yet/);
+    expect(ended.stdout).toMatch(
+      /^::error::@politburo\/cli@0\.9\.1 failed with something other than a missing version, after \d+ seconds: if it installed and did not run, the release is broken\.$/m,
+    );
+  }, 60_000);
 });
