@@ -448,6 +448,17 @@ describe("running the published version", () => {
       return { ...ended, asks, seconds };
     }
 
+    /**
+     * How the npm on the PATH says the package or tarball `spec` (a pattern) is missing: npm 10, and npm 11
+     * before 11.5.0, word it one way, and npm from 11.5.0 another, and the release runs a later npm than the
+     * check workflow (issue #212), so the tests that run the real npm take either, in the words the step reads,
+     * and the fake npx's below pin each.
+     */
+    const missing = (spec: string): RegExp =>
+      new RegExp(
+        `(?:'${spec}' is not in this registry\\.|The requested resource '${spec}' could not be found or you do not have permission to access it\\.)`,
+      );
+
     const waiting =
       /^@politburo\/cli@0\.9\.0 is not on the registry yet, \d+ seconds after this step started; trying again in 1 seconds\.$/m;
     const unchecked =
@@ -496,7 +507,7 @@ describe("running the published version", () => {
       const ended = await runStep({ version: "0.9.0", wait: 0, serve: () => undefined });
 
       expect(ended.status).toBe(1);
-      expect(ended.stdout).toMatch(/'@politburo\/cli@0\.9\.0' is not in this registry\./);
+      expect(ended.stdout).toMatch(missing(String.raw`@politburo/cli@0\.9\.0`));
       expect(ended.stdout).toMatch(unchecked);
       expect(ended.stdout).not.toMatch(broken("0.9.0"));
     }, 60_000);
@@ -511,7 +522,7 @@ describe("running the published version", () => {
 
       expect(ended.status).toBe(0);
       expect(ended.stdout).toMatch(
-        /'@politburo\/cli@http:\/\/127\.0\.0\.1:\d+\/politburo-cli-0\.9\.4\.tgz' is not in this registry\./,
+        missing(String.raw`@politburo/cli@http://127\.0\.0\.1:\d+/politburo-cli-0\.9\.4\.tgz`),
       );
       expect(ended.stdout).toMatch(
         /^@politburo\/cli@0\.9\.4 is not on the registry yet, \d+ seconds after this step started; trying again in 1 seconds\.$/m,
@@ -795,23 +806,47 @@ describe("running the published version", () => {
       expect(ended.seconds).toBeLessThan(10);
     }, 60_000);
 
-    for (const [what, out] of [
-      [
-        "another package's tarball",
-        "npm error 404  '@politburo/absent@http://registry.test/absent-0.9.0.tgz' is not in this registry.\n",
-      ],
-      [
-        "another version's tarball",
-        "npm error 404  '@politburo/cli@http://registry.test/cli-0.8.0.tgz' is not in this registry.\n",
-      ],
-      ["an error code npm gives for something else", "npm error code EINTEGRITY\n"],
-    ] as const)
-      it(`fails at once, as a possibly broken release, when npm reports ${what} missing or failing`, async () => {
-        const ended = await runFake({ answers: [{ out, code: 1 }, ran], wait: 30 });
+    /** npm 10's and npm 11.21.3's lines for a missing package or tarball, as each prints them for `spec`. */
+    const npmWords = {
+      "npm 10": (spec: string) => `npm error code E404\nnpm error 404  '${spec}' is not in this registry.\n`,
+      "npm 11.5.0 and later": (spec: string) =>
+        `npm error code E404\nnpm error 404  The requested resource '${spec}' could not be found or you do not have permission to access it.\n`,
+    } as const;
 
-        expect(ended.status).toBe(1);
-        expect(ended.stdout).not.toMatch(/trying again/);
-        expect(ended.stdout).toMatch(broken("0.9.0"));
-      }, 60_000);
+    for (const [npm, words] of Object.entries(npmWords)) {
+      for (const [what, spec] of [
+        ["this version", "@politburo/cli@0.9.0"],
+        ["this version's tarball", "@politburo/cli@http://registry.test/politburo-cli-0.9.0.tgz"],
+      ] as const)
+        it(`waits out ${what} missing, in ${npm}'s words, and runs it once it is there`, async () => {
+          const ended = await runFake({ answers: [{ out: words(spec), code: 1 }, ran], wait: 30 });
+
+          expect(ended.stdout).toMatch(waiting);
+          expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.0 ran from the registry, /m);
+          expect(ended.status).toBe(0);
+        }, 60_000);
+
+      for (const [what, spec] of [
+        ["a dependency", "@politburo/absent@1.0.0"],
+        ["another package's tarball", "@politburo/absent@http://registry.test/absent-0.9.0.tgz"],
+        ["another version's tarball", "@politburo/cli@http://registry.test/cli-0.8.0.tgz"],
+        ["another version", "@politburo/cli@0.9.01"],
+      ] as const)
+        it(`fails at once, as a possibly broken release, when ${npm} says ${what} is missing`, async () => {
+          const ended = await runFake({ answers: [{ out: words(spec), code: 1 }, ran], wait: 30 });
+
+          expect(ended.status).toBe(1);
+          expect(ended.stdout).not.toMatch(/trying again/);
+          expect(ended.stdout).toMatch(broken("0.9.0"));
+        }, 60_000);
+    }
+
+    it("fails at once, as a possibly broken release, when npm gives an error code for something else", async () => {
+      const ended = await runFake({ answers: [{ out: "npm error code EINTEGRITY\n", code: 1 }, ran], wait: 30 });
+
+      expect(ended.status).toBe(1);
+      expect(ended.stdout).not.toMatch(/trying again/);
+      expect(ended.stdout).toMatch(broken("0.9.0"));
+    }, 60_000);
   });
 });
