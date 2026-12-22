@@ -550,6 +550,22 @@ describe("plan", () => {
     ]);
   });
 
+  it("is a version conflict, which tells an owner with a plan to plan again, when the plan's base has moved", async () => {
+    await applied();
+    const further = file("further.yaml", `${GROWN}    tester: { role: worker }\n`);
+    const hash = hashIn((await cli(["plan", further])).stdout);
+    await cli(["apply", file("grown.yaml", GROWN), "--base-version", "1"]);
+
+    const ran = await cli(["apply", further, "--base-version", "1", "--plan-hash", hash]);
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.refused,
+      "",
+      `politburo: refused: topology_version_conflict {"current":2}\n${REFUSAL_SENTENCES.topology_version_conflict}\n`,
+    ]);
+    expect(REFUSAL_SENTENCES.topology_version_conflict).toContain("if you sent --plan-hash, run politburo plan again");
+  });
+
   it("is refused for a person who is not an owner, and for a topology never applied", async () => {
     const never = await cli(["plan", file("team.yaml", YAML_TEAM)]);
     await applied();
