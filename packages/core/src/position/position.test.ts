@@ -19,7 +19,9 @@ import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topo
 import {
   type ApplyPositionVersion,
   type BindSession,
+  type CharterHandedOver,
   type CreatePosition,
+  type HandOverCharter,
   Position,
   type PositionCreated,
   type PositionCreatedPayload,
@@ -380,25 +382,56 @@ describe("where a session of a position stands", () => {
 });
 
 describe("one bound session at a time", () => {
-  // Over any sequence of bindings and of applies that carry the position to
-  // a new version, each decided by the model and folded back in: the position
-  // holds the latest session alone, its generation counts the bindings,
-  // whatever versions came between, each binding records the version the
-  // position was at, and only the latest generation's token is admitted.
+  // Over any sequence of bindings, of applies that carry the position to a
+  // new version and of charters handed over, each decided by the model and
+  // folded back in: the position holds the latest session alone, its
+  // generation counts the bindings, whatever versions came between, each
+  // binding records the version the position was at, a handover is refused
+  // to any generation but the bound session's (before any binding, to a
+  // session replaced, to one never bound) and records the version the
+  // position is at,
+  // the last charter is that of the latest handover since the latest binding,
+  // else the binding's, and only the latest generation's token is admitted.
   it("holds the latest binding alone, numbered by how many came before it, each at the version it was made at", () => {
     const step = fc.oneof(
       fc.record({ kind: fc.constant("bind" as const), code: fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,11}$/) }),
       fc.record({ kind: fc.constant("apply" as const) }),
+      // How far the handover's generation is from the bound one's: the
+      // current session, an earlier one or one never bound.
+      fc.record({ kind: fc.constant("handOver" as const), offset: fc.constantFrom(0, 0, -1, -2, 1) }),
     );
     fc.assert(
       fc.property(fc.array(step, { maxLength: 25 }), (steps) => {
         let events: readonly PositionEvent[] = [created("position-1")];
         let version = 1;
         const versionsBound: number[] = [];
+        const versionsHandedOver: number[] = [];
+        // The version of the latest handover since the latest binding.
+        let handedOver: number | undefined;
         steps.forEach((each, index) => {
           const position = Position.fromEvents(stored(events));
+          if (each.kind === "handOver") {
+            const generation = versionsBound.length + each.offset;
+            if (generation < 0) return;
+            const decided = position.handOverCharter(
+              { commandId: command(`charter-${index}`), position: id("position-1"), generation },
+              at(6_000 + index),
+            );
+            if (each.offset !== 0 || versionsBound.length === 0) {
+              expect(decided).toEqual({ ok: false, error: { code: "charter_session_not_current" } });
+              return;
+            }
+            if (!decided.ok) throw new Error(`A handover was refused: ${decided.error.code}`);
+            versionsHandedOver.push(version);
+            handedOver = version;
+            events = [...events, ...decided.value];
+            return;
+          }
           if (each.kind === "apply") version += 1;
-          else versionsBound.push(version);
+          else {
+            versionsBound.push(version);
+            handedOver = undefined;
+          }
           const decided =
             each.kind === "bind"
               ? position.bind(bind(each.code, `report-${index}`), at(6_000 + index))
@@ -415,6 +448,10 @@ describe("one bound session at a time", () => {
 
         expect(bindings.map((binding) => binding.generation)).toEqual(codes.map((_code, index) => index + 1));
         expect(bindings.map((binding) => binding.charterVersion)).toEqual(versionsBound);
+        expect(
+          events.flatMap((event) => (event.type === "CharterHandedOver" ? [event.payload.charterVersion] : [])),
+        ).toEqual(versionsHandedOver);
+        expect(position.lastCharterVersion()).toBe(handedOver ?? versionsBound.at(-1));
         expect(position.state.status !== "absent" && position.state.topologyVersion).toBe(version);
         const last = codes.at(-1);
         if (last === undefined) {
@@ -424,6 +461,7 @@ describe("one bound session at a time", () => {
             generation: codes.length,
             boundBy: { kind: "enrolment_code", id: last },
             charterVersion: versionsBound.at(-1),
+            ...(handedOver === undefined ? {} : { charterHandedOver: handedOver }),
           });
         }
         const admitted = Array.from({ length: codes.length + 2 }, (_unused, generation) => generation).filter(
@@ -780,6 +818,241 @@ describe("replaying an apply that carried a position to a new version", () => {
         await each.given(created("position-1"), raw);
         await expect(each.loadPosition(id("position-1"))).rejects.toThrow(
           /Event PositionVersionApplied v[12] in position\/position-1 at stream version 2 does not parse/,
+        );
+      } finally {
+        each.dispose();
+      }
+    }
+  });
+});
+
+/** A CharterHandedOver as an earlier fetch of the charter would have recorded it. */
+function handedOver(position: string, generation: number, charterVersion: number): CharterHandedOver {
+  return {
+    type: "CharterHandedOver",
+    v: 1,
+    stream: { kind: "position", id: position },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(800)),
+    commandId: command(`charter-${generation}-${charterVersion}`),
+    payload: { generation, charterVersion },
+  };
+}
+
+function handOver(generation: number): HandOverCharter {
+  return { commandId: command("charter"), position: id("position-1"), generation };
+}
+
+describe("deciding a charter's handover", () => {
+  it("records the current session's generation and the version of the topology the position is at, asserted by the control plane", () => {
+    const position = Position.fromEvents(
+      stored([created("position-1"), bound("position-1", 1), versionApplied("position-1", 3)]),
+    );
+
+    expect(position.handOverCharter(handOver(1), at(9_000))).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "CharterHandedOver",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: 9_000,
+          commandId: "charter",
+          payload: { generation: 1, charterVersion: 3 },
+        },
+      ],
+    });
+  });
+
+  it("hands over the charter its binding gave, again, while the topology has not moved", () => {
+    const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
+
+    const decided = position.handOverCharter(handOver(1), at(9_000));
+
+    expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([{ generation: 1, charterVersion: 1 }]);
+  });
+
+  it("records only the generation and the version, whatever else the command carries", () => {
+    const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
+
+    // A key beyond the command's type, as a caller's object may carry: the event's schema is strict.
+    const command_ = { ...handOver(1), charterVersion: 7 };
+
+    const decided = position.handOverCharter(command_, at(9_000));
+
+    expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([{ generation: 1, charterVersion: 1 }]);
+  });
+
+  it("refuses a session that is not the current one with charter_session_not_current: an earlier generation, one never bound, and any while none is bound", () => {
+    const replaced = Position.fromEvents(
+      stored([created("position-1"), bound("position-1", 1), bound("position-1", 2)]),
+    );
+    const unbound = Position.fromEvents(stored([created("position-1")]));
+    const refused = { ok: false, error: { code: "charter_session_not_current" } };
+
+    expect(replaced.handOverCharter(handOver(1), at(9_000))).toEqual(refused);
+    expect(replaced.handOverCharter(handOver(3), at(9_000))).toEqual(refused);
+    expect(unbound.handOverCharter(handOver(1), at(9_000))).toEqual(refused);
+    expect(replaced.handOverCharter(handOver(2), at(9_000)).ok).toBe(true);
+  });
+
+  it("refuses a position never created with position_unknown", () => {
+    expect(Position.fromEvents([]).handOverCharter(handOver(1), at(9_000))).toEqual({
+      ok: false,
+      error: { code: "position_unknown" },
+    });
+  });
+});
+
+describe("the last charter handed over to a session", () => {
+  it("is the version its binding records, from SessionBound alone, since report-in is the first handover", () => {
+    const position = Position.fromEvents(
+      stored([created("position-1"), bound("position-1", 1), versionApplied("position-1", 2)]),
+    );
+
+    expect(position.lastCharterVersion()).toBe(1);
+  });
+
+  it("is the version of a later CharterHandedOver when there is one, and of the last of several", () => {
+    const once = Position.fromEvents(
+      stored([
+        created("position-1"),
+        bound("position-1", 1),
+        versionApplied("position-1", 2),
+        handedOver("position-1", 1, 2),
+      ]),
+    );
+    const twice = Position.fromEvents(
+      stored([
+        created("position-1"),
+        bound("position-1", 1),
+        versionApplied("position-1", 2),
+        handedOver("position-1", 1, 2),
+        versionApplied("position-1", 4),
+        handedOver("position-1", 1, 4),
+      ]),
+    );
+
+    expect(once.lastCharterVersion()).toBe(2);
+    expect(twice.lastCharterVersion()).toBe(4);
+  });
+
+  it("is the new binding's after a later binding, not a handover to the session it replaced", () => {
+    const position = Position.fromEvents(
+      stored([
+        created("position-1"),
+        bound("position-1", 1),
+        versionApplied("position-1", 2),
+        handedOver("position-1", 1, 2),
+        versionApplied("position-1", 3),
+        { ...bound("position-1", 2), payload: { ...bound("position-1", 2).payload, charterVersion: 3 } },
+      ]),
+    );
+
+    expect(position.lastCharterVersion()).toBe(3);
+    expect(position.state.status === "bound" && Object.hasOwn(position.state.session, "charterHandedOver")).toBe(false);
+  });
+
+  it("is absent for a binding recorded as version 1, given no charter, until a charter is handed over", async () => {
+    const payload: SessionBoundV1Payload = { generation: 1, enrolmentCode: made(enrolmentCodeId("code-1")) };
+    const v1: SessionBoundV1 = { ...bound("position-1", 1), v: 1, payload };
+    await world.given(created("position-1"), v1);
+
+    expect((await world.loadPosition(id("position-1"))).model.lastCharterVersion()).toBeUndefined();
+
+    await world.given(handedOver("position-1", 1, 1));
+
+    expect((await world.loadPosition(id("position-1"))).model.lastCharterVersion()).toBe(1);
+  });
+
+  it("is absent for a position with no session, and one never created", () => {
+    expect(Position.fromEvents(stored([created("position-1")])).lastCharterVersion()).toBeUndefined();
+    expect(Position.fromEvents([]).lastCharterVersion()).toBeUndefined();
+  });
+});
+
+describe("replaying a charter's handover", () => {
+  it("keeps the session bound and admitted, holding the version handed over beside what its binding recorded", () => {
+    const position = Position.fromEvents(
+      stored([
+        created("position-1"),
+        bound("position-1", 1),
+        versionApplied("position-1", 2),
+        handedOver("position-1", 1, 2),
+      ]),
+    );
+
+    expect(position.state).toEqual({
+      status: "bound",
+      ...created("position-1", { topologyVersion: 2 }).payload,
+      session: { ...bound("position-1", 1).payload, charterHandedOver: 2 },
+    });
+    expect(position.admits(1)).toBe(true);
+  });
+
+  it("throws on one that follows no binding: a position absent or with no session", () => {
+    expect(() => Position.fromEvents(stored([handedOver("position-1", 1, 1)]))).toThrow(
+      /CharterHandedOver cannot follow a position that is absent, in position\/position-1 at stream version 1/,
+    );
+    expect(() => Position.fromEvents(stored([created("position-1"), handedOver("position-1", 1, 1)]))).toThrow(
+      /CharterHandedOver cannot follow a position that is created, in position\/position-1 at stream version 2/,
+    );
+  });
+
+  it("throws on one for a session other than the one bound, since only the current session is handed a charter", () => {
+    const cases = [
+      [created("position-1"), bound("position-1", 1), handedOver("position-1", 2, 1)],
+      [created("position-1"), bound("position-1", 1), bound("position-1", 2), handedOver("position-1", 1, 1)],
+    ];
+    for (const events of cases) {
+      expect(() => Position.fromEvents(stored(events))).toThrow(
+        /CharterHandedOver gives generation \d to a session of generation \d/,
+      );
+    }
+  });
+
+  it("throws on one naming a version other than the position's, since a handover gives the charter at the version the position is at", () => {
+    const cases = [
+      {
+        events: [created("position-1"), bound("position-1", 1), handedOver("position-1", 1, 2)],
+        message:
+          /CharterHandedOver gives version 2 of a position at version 1, in position\/position-1 at stream version 3/,
+      },
+      {
+        events: [
+          created("position-1"),
+          bound("position-1", 1),
+          versionApplied("position-1", 3),
+          handedOver("position-1", 1, 2),
+        ],
+        message: /version 2 of a position at version 3/,
+      },
+    ];
+    for (const { events, message } of cases) {
+      expect(() => Position.fromEvents(stored(events))).toThrow(message);
+    }
+  });
+
+  it("throws on one its schema refuses: generation or version 0, a fraction, a missing or unknown key, an unknown version", async () => {
+    const event = handedOver("position-1", 1, 1);
+    const refused = [
+      { ...event, payload: { generation: 0, charterVersion: 1 } },
+      { ...event, payload: { generation: 1, charterVersion: 0 } },
+      { ...event, payload: { generation: 1.5, charterVersion: 1 } },
+      { ...event, payload: { generation: 1, charterVersion: 1.5 } },
+      { ...event, payload: { generation: 1, charterVersion: "1" } },
+      { ...event, payload: { generation: 1 } },
+      { ...event, payload: { charterVersion: 1 } },
+      { ...event, payload: { generation: 1, charterVersion: 1, topology: "build" } },
+      { ...event, v: 2 },
+    ];
+    for (const raw of refused) {
+      const each = topologyWorld();
+      try {
+        await each.given(created("position-1"), bound("position-1", 1), raw);
+        await expect(each.loadPosition(id("position-1"))).rejects.toThrow(
+          /Event CharterHandedOver v[12] in position\/position-1 at stream version 3 does not parse/,
         );
       } finally {
         each.dispose();

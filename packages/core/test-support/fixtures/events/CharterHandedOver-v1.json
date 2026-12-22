@@ -1,0 +1,20 @@
+{
+  "type": "CharterHandedOver",
+  "v": 1,
+  "stream": {
+    "kind": "position",
+    "id": "position-1"
+  },
+  "streamVersion": 4,
+  "sequence": 6,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797379320000,
+  "recordedAt": 1797379320000,
+  "commandId": "charter",
+  "payload": {
+    "generation": 1,
+    "charterVersion": 2
+  }
+}

@@ -279,7 +279,11 @@ export {
 export {
   type ApplyPositionVersion,
   type BindSession,
+  type BoundSession,
+  type CharterHandedOver,
+  type CharterHandedOverPayload,
   type CreatePosition,
+  type HandOverCharter,
   Position,
   type PositionCreated,
   type PositionCreatedPayload,

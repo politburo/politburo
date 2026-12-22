@@ -77,7 +77,23 @@ export type PositionVersionAppliedPayload = {
  * whether a bound session has read the new charter.
  */
 export type PositionVersionApplied = NewEvent<"PositionVersionApplied", 1, PositionVersionAppliedPayload>;
-export type PositionEvent = PositionCreated | SessionBound | PositionVersionApplied;
+
+export type CharterHandedOverPayload = {
+  /** The generation of the session the charter was given to: the one bound when it was given. */
+  readonly generation: number;
+  /** The version of the charter given: the version of the topology the position was at. */
+  readonly charterVersion: number;
+};
+
+/**
+ * Asserted by the control plane: it gave the bound session its charter, at
+ * the version of the topology the position is at, in an answer. It is a
+ * handover, and claims nothing about whether the session read it. A
+ * binding's report-in is the first handover, through the version
+ * `SessionBound` records; this records each one after it.
+ */
+export type CharterHandedOver = NewEvent<"CharterHandedOver", 1, CharterHandedOverPayload>;
+export type PositionEvent = PositionCreated | SessionBound | PositionVersionApplied | CharterHandedOver;
 
 const storedEnrolmentCodeId = z.string().transform((input, context) => {
   const made = enrolmentCodeId(input);
@@ -150,7 +166,18 @@ const positionEvents = z.discriminatedUnion("type", [
     v: z.literal(1),
     payload: z.strictObject({ topologyVersion: z.int().min(1) }),
   }),
+  z.strictObject({
+    type: z.literal("CharterHandedOver"),
+    v: z.literal(1),
+    payload: z.strictObject({ generation: z.int().min(1), charterVersion: z.int().min(1) }),
+  }),
 ]);
+
+/**
+ * A bound session as the position holds it: what its binding recorded, and
+ * the version of the charter last handed over to it after that, once one is.
+ */
+export type BoundSession = SessionBoundPayload & { readonly charterHandedOver?: number };
 
 /**
  * Each status carries only what exists in it: a position not created has no
@@ -160,14 +187,17 @@ const positionEvents = z.discriminatedUnion("type", [
 export type PositionState =
   | { readonly status: "absent" }
   | ({ readonly status: "created" } & PositionCreatedPayload)
-  | ({ readonly status: "bound" } & PositionCreatedPayload & { readonly session: SessionBoundPayload });
+  | ({ readonly status: "bound" } & PositionCreatedPayload & { readonly session: BoundSession });
 
 export type PositionError =
   /** The position's stream is already open. Only a policy creates positions, so this is a bug where it is seen. */
   | { readonly code: "position_already_created" }
   /**
-   * The position was never created. Only a policy binds sessions, for a code
-   * issued for a created position, so this too is a bug where it is seen.
+   * The position was never created. It is a bug wherever it is seen, and no
+   * route answers it: only a policy binds sessions, for a code issued for a
+   * created position; only a re-apply's policy carries a position to a new
+   * version, and only one it kept; and a charter is handed over only to a
+   * session whose token checked, which names a position created and bound.
    */
   | { readonly code: "position_unknown" }
   /**
@@ -175,7 +205,14 @@ export type PositionError =
    * only moves a position forward, and only a policy carries a position to a
    * version, so this is a bug where it is seen.
    */
-  | { readonly code: "position_version_not_later" };
+  | { readonly code: "position_version_not_later" }
+  /**
+   * The session the charter is asked for is not the one bound: an earlier
+   * generation, one never bound, or any while no session is bound. A caller
+   * whose token checked can meet this, since a binding can come between the
+   * check and the handover.
+   */
+  | { readonly code: "charter_session_not_current" };
 
 /** Create the position `position` for the apply that names it. Issued by the topology's policy, never by a caller. */
 export type CreatePosition = Command & { readonly position: PositionId } & PositionCreatedPayload;
@@ -191,6 +228,13 @@ export type BindSession = Command & { readonly position: PositionId; readonly bo
  * made that version. Issued by the topology's policy, never by a caller.
  */
 export type ApplyPositionVersion = Command & { readonly position: PositionId } & PositionVersionAppliedPayload;
+
+/**
+ * Hand the charter to the session of `generation` bound to `position`, at the
+ * version of the topology the position is at. Issued for a session's own
+ * fetch of its charter.
+ */
+export type HandOverCharter = Command & { readonly position: PositionId; readonly generation: number };
 
 type Decision = Result<readonly PositionEvent[], PositionError>;
 
@@ -343,6 +387,67 @@ export class Position {
   }
 
   /**
+   * Hand the current session its charter, at the version of the topology the
+   * position is at, which may be later than the one its binding recorded.
+   * Only the session bound now is handed one: see {@link Position.standing}.
+   */
+  handOverCharter(command: HandOverCharter, context: CallContext): Decision {
+    switch (this.state.status) {
+      case "absent":
+        return err({ code: "position_unknown" });
+      case "created":
+      case "bound":
+        break;
+      default:
+        return unreachable(this.state);
+    }
+    if (this.standing(command.generation) !== "current") return err({ code: "charter_session_not_current" });
+    // Copied field by field, as the creation's payload is: the event's schema
+    // is strict, and a key the command happened to carry would make the stream
+    // unloadable.
+    const payload: CharterHandedOverPayload = {
+      generation: command.generation,
+      charterVersion: this.state.topologyVersion,
+    };
+    // Read back as a load will read it, so an event the model could not load
+    // is never appended: that would make every later load of the stream throw.
+    const readBack = Position.events.safeParse({ type: "CharterHandedOver", v: 1, payload });
+    if (!readBack.success) {
+      throw new Error(`HandOverCharter decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
+    }
+    return ok([
+      {
+        type: "CharterHandedOver",
+        v: 1,
+        stream: Position.stream(command.position),
+        assertedBy: { kind: "control_plane" },
+        occurredAt: context.now,
+        commandId: command.commandId,
+        payload,
+      },
+    ]);
+  }
+
+  /**
+   * The version of the charter last handed over to the bound session: that of
+   * a later `CharterHandedOver` when there is one, else the one its binding
+   * records, since report-in is the first handover. Absent while no session is
+   * bound, and for a binding recorded as version 1, which was given no
+   * charter, until one is handed over.
+   */
+  lastCharterVersion(): number | undefined {
+    switch (this.state.status) {
+      case "absent":
+      case "created":
+        return undefined;
+      case "bound":
+        return this.state.session.charterHandedOver ?? this.state.session.charterVersion;
+      default:
+        return unreachable(this.state);
+    }
+  }
+
+  /**
    * Whether a session token of `generation` speaks for this position: only
    * while a session is bound, and only for the generation of the latest
    * binding, so one session holds the position at a time.
@@ -411,6 +516,23 @@ export class Position {
           );
         }
         return new Position({ ...this.state, topologyVersion });
+      }
+      case "CharterHandedOver": {
+        if (this.state.status !== "bound") {
+          throw new Error(`CharterHandedOver cannot follow a position that is ${this.state.status}, ${at}`);
+        }
+        const { generation, charterVersion } = event.payload;
+        if (generation !== this.state.session.generation) {
+          throw new Error(
+            `CharterHandedOver gives generation ${generation} to a session of generation ${this.state.session.generation}, ${at}`,
+          );
+        }
+        if (charterVersion !== this.state.topologyVersion) {
+          throw new Error(
+            `CharterHandedOver gives version ${charterVersion} of a position at version ${this.state.topologyVersion}, ${at}`,
+          );
+        }
+        return new Position({ ...this.state, session: { ...this.state.session, charterHandedOver: charterVersion } });
       }
       default:
         return unreachable(event);

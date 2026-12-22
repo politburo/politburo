@@ -78,6 +78,9 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
       case "PositionVersionApplied":
         // The list holds no topology version: what it shows of a position is the same at every version.
         return;
+      case "CharterHandedOver":
+        // The list holds no charter: a handover leaves the position's binding as it was.
+        return;
       default:
         return unreachable(event);
     }
