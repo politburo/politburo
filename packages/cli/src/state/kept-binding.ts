@@ -270,9 +270,9 @@ export async function keepBindingClaim(given: {
  * It throws when this call's claim matched and the marker or the binding
  * could not be written, which is this session's own failure to be bound; as
  * a `BindingBug` for a bug met while binding; and as itself for a bug met
- * taking a claim away, which the hook tells to a person alone. Taking a claim away runs in every
- * session's hook, so its failure is returned as `untidy`, with its code, for
- * the hook to tell without stopping.
+ * taking a claim away, which the hook tells to a person alone. Taking a claim
+ * away runs in every session's hook, so its failure is returned as `untidy`,
+ * with its code, for the hook to tell without stopping.
  */
 export async function bindIfClaimed(given: {
   readonly home: string;

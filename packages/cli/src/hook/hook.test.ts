@@ -1345,8 +1345,37 @@ describe("binding a session to its position", () => {
     expect(own).toMatchObject({
       exit: HOOK_TELLS_AGENT,
       stdout: "",
-      stderr: "politburo: the tool-use hook failed (TypeError). It is a bug: report it, with this line.\n",
+      stderr:
+        "politburo: the tool-use hook failed (TypeError). It is a bug: report it, with this line.\n" +
+        "politburo: this session may not be bound to its position. Run the same join or enrol again: it gives the same session back.\n",
     });
+  });
+
+  it.each([
+    ["a kind at the bound whole", "N".repeat(HOOK_KIND_MAX), "N".repeat(HOOK_KIND_MAX)],
+    ["a kind one past the bound cut", "N".repeat(HOOK_KIND_MAX + 1), `${"N".repeat(HOOK_KIND_MAX - 1)}…`],
+    [
+      "a character outside the basic plane whole across the cut",
+      `${"N".repeat(HOOK_KIND_MAX - 2)}😀xy`,
+      `${"N".repeat(HOOK_KIND_MAX - 2)}😀…`,
+    ],
+  ])("names %s in a hook's line", async (_, name, shown) => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    writeFileSync(`${join(home, "sessions", "acme", `${position}.binding-told.json`)}.claim`, `${now}\n`);
+    sleepFails = true;
+    sleepError = () => {
+      const error = new TypeError("a bug");
+      error.name = name;
+      return error;
+    };
+
+    const own = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect(own.stderr.split("\n")[0]).toBe(
+      `politburo: the tool-use hook failed (${shown}). It is a bug: report it, with this line.`,
+    );
   });
 
   it("prints the charter and standing instructions though keeping the session as told fails with a bug", async () => {

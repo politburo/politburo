@@ -129,8 +129,9 @@ export const HOOK_KIND_MAX = 40;
 
 /** An error's kind or code as a line shows it: visible, and cut to `HOOK_KIND_MAX`. */
 function kindText(kind: string): string {
-  const visible = visibleLine(kind);
-  return visible.length <= HOOK_KIND_MAX ? visible : `${visible.slice(0, HOOK_KIND_MAX - 1)}…`;
+  // Counted and cut by code point, so a character outside the basic plane is never cut in half.
+  const visible = Array.from(visibleLine(kind));
+  return visible.length <= HOOK_KIND_MAX ? visible.join("") : `${visible.slice(0, HOOK_KIND_MAX - 1).join("")}…`;
 }
 
 /** The session a hook acts for: its server, state folder and state, or what to say instead. */
@@ -425,15 +426,22 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
         bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now, sleep: io.sleep }));
       } catch (error) {
         // Any other bug, as in taking away a lapsed claim, which every session's hook does, is told to a person.
+        // Untested: the one fault a test can inject, a failing sleep, is met only in keeping the told list,
+        // inside binding, so every bug a test can raise here is a BindingBug, and no test fails with this
+        // line removed. A seam for taking a claim away would make it testable, and is not worth one.
         if (!(error instanceof BindingBug)) throw error;
         // The agent's own join or enrol just told it that it holds the position, so the bug reaches it too.
-        io.stderr(bugLine("tool-use", error.cause));
+        // It may have been met before the binding was written, so the hook does not go on to keep the
+        // session present as bound; running the join or enrol again binds it.
+        io.stderr(
+          `${bugLine("tool-use", error.cause)}politburo: this session may not be bound to its position. Run the same join or enrol again: it gives the same session back.\n`,
+        );
         return HOOK_TELLS_AGENT;
       }
       if (bound.kind === "not_kept") {
         // The agent's own join or enrol just told it that it holds the position, so it is told this too.
         io.stderr(
-          `politburo: this session could not be bound to its position (${bound.reason}), so the hooks may treat another session in this home as holding it. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
+          `politburo: this session could not be bound to its position (${kindText(bound.reason)}), so the hooks may treat another session in this home as holding it. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
         );
         return HOOK_TELLS_AGENT;
       }
@@ -466,12 +474,12 @@ async function afterBinding(
   if (untidy !== undefined) {
     // Every session's hook meets a clean-up, so it is told to a person and the hook carries on.
     io.stdout(
-      `politburo: a binding claim could not be taken away (${untidy}). Make the home's sessions folder writable.\n`,
+      `politburo: a binding claim could not be taken away (${kindText(untidy)}). Make the home's sessions folder writable.\n`,
     );
   }
   const tidied = await tryKeeping(() => tidyBindingMoved(home, state, now));
   if (tidied.kind === "not_kept") {
-    io.stdout(`politburo: a lapsed binding marker could not be taken away (${tidied.reason}).\n`);
+    io.stdout(`politburo: a lapsed binding marker could not be taken away (${kindText(tidied.reason)}).\n`);
   }
   const other = await otherSessionLine(given);
   if (other?.kind === "stop") {
@@ -526,7 +534,7 @@ async function keepPresent(io: Io, found: { readonly home: string; readonly stat
   if (claimed.kind === "not_kept") {
     // Without the time kept, every tool call would start one: none is started.
     io.stdout(
-      `politburo: no heartbeat was sent: its claim, or when it was sent, could not be kept (${claimed.reason}).\n`,
+      `politburo: no heartbeat was sent: its claim, or when it was sent, could not be kept (${kindText(claimed.reason)}).\n`,
     );
     return EXIT.ok;
   }
