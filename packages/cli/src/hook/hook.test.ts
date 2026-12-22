@@ -30,7 +30,7 @@ import {
 import { isFileSystemError, withHeartbeatClaim } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
-import { HEARTBEAT_INTERVAL, HOOK_LINE_RESERVE, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
+import { HEARTBEAT_INTERVAL, HOOK_KIND_MAX, HOOK_LINE_RESERVE, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
 import {
   listenerCommand,
   reportInMailLine,
@@ -69,12 +69,18 @@ let started: (readonly string[])[];
 let startsFail: boolean;
 /** A wait that throws an error with no code, as a bug would. */
 let sleepFails: boolean;
+// The error a failing sleep rejects with.
+let sleepError: () => Error;
+// Whether starting a detached process meets a bug.
+let startsThrow: boolean;
 
 beforeEach(async () => {
   now = START;
   started = [];
   startsFail = false;
   sleepFails = false;
+  sleepError = () => new TypeError("a bug");
+  startsThrow = false;
   server = await loopbackServer({ now: () => now });
   server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
   root = mkdtempSync(join(tmpdir(), "politburo-hook-"));
@@ -139,11 +145,12 @@ async function cli(
     },
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
-    sleep: () => (sleepFails ? Promise.reject(new TypeError("a bug")) : Promise.resolve()),
+    sleep: () => (sleepFails ? Promise.reject(sleepError()) : Promise.resolve()),
     now: () => now,
     interrupt: new AbortController().signal,
     cli: CLI,
     startDetached: (startArgv) => {
+      if (startsThrow) throw new TypeError("a bug");
       if (startsFail) return "not_started";
       started.push(startArgv);
       return "started";
@@ -1358,6 +1365,53 @@ describe("binding a session to its position", () => {
     expect(start.stdout.endsWith(bugLine)).toBe(true);
     // The room kept after the charter holds the line.
     expect(bugLine.length).toBeLessThanOrEqual(HOOK_LINE_RESERVE);
+  });
+
+  it("keeps the whole output within what the agent is shown whole, with the charter at its bound and a bug of a long name after it", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    const file = join(home, "sessions", "acme", `${position}.charter.json`);
+    const kept = JSON.parse(readFileSync(file, "utf8"));
+    const charterOf = (length: number): string => {
+      const text = `${"x".repeat(length - 1)}\n`;
+      writeFileSync(file, JSON.stringify({ ...kept, charters: [{ ...kept.charters[0], text }] }));
+      return text;
+    };
+    charterOf(1);
+    const fixed = (await sessionStartAs(home, { session_id: "session-a", source: "startup" })).stdout.length - 1;
+    const charter = charterOf(HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE - fixed);
+    writeFileSync(`${told}.claim`, `${now}\n`);
+    sleepFails = true;
+    sleepError = () => {
+      const error = new TypeError("a bug");
+      error.name = `\u009b${"N".repeat(2000)}`;
+      return error;
+    };
+
+    const start = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(start.stdout).toContain(charter);
+    expect(start.stdout.length).toBeLessThanOrEqual(HOOK_OUTPUT_MAX);
+    const named = /failed \((.*)\)\. It is a bug/.exec(start.stdout)?.[1];
+    expect(named).toBe(`\\u009b${"N".repeat(HOOK_KIND_MAX - 7)}…`);
+  });
+
+  it("tells a bug met after a session was bound but not kept as told on standard error, with exit 2", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    mkdirSync(join(home, "sessions", "acme", `${position}.binding-told.json`, "inside"), { recursive: true });
+    startsThrow = true;
+
+    const own = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect([own.exit, own.stdout]).toEqual([HOOK_TELLS_AGENT, ""]);
+    expect(own.stderr).toContain("could not be kept as told it");
+    expect(
+      own.stderr.endsWith("politburo: the tool-use hook failed (TypeError). It is a bug: report it, with this line.\n"),
+    ).toBe(true);
   });
 
   it("takes an error the operating system gave as the file system's, and one of Node's argument errors as a bug", async () => {

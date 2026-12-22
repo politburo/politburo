@@ -37,16 +37,15 @@ import {
 } from "./standing-instructions.ts";
 
 // `politburo hook session-start` and `politburo hook tool-use`: the session
-// kit's two hooks, which a project's Claude Code settings run at every
-// session start and after every tool call. They take part for the session
-// without being asked each time: the first tells the agent who it is and what
-// to arm, the second keeps it present. Neither ever blocks a session: every
-// ending is exit 0, with a line for each thing that is wrong, or one line
-// naming a bug that ended the hook, except the tool-use hook's one way to
-// tell the agent something, exit 2, which Claude Code shows to the agent
-// after the tool has run. They print nothing secret, and nothing from the
-// server but the charter: the
-// server, workspace and topology come from the environment, never from the
+// kit's two hooks, which a project's Claude Code settings run at every session
+// start and after every tool call. They take part for the session without being
+// asked each time: the first tells the agent who it is and what to arm, the
+// second keeps it present. Neither ever blocks a session: every ending is exit
+// 0, with a line for each thing that is wrong, or one line naming a bug that
+// ended the hook, except the tool-use hook's one way to tell the agent
+// something, exit 2, which Claude Code shows to the agent after the tool has
+// run. They print nothing secret, and nothing from the server but the charter:
+// the server, workspace and topology come from the environment, never from the
 // repository, or from where a `join` kept that the session joined, and with
 // neither they do nothing at all.
 
@@ -122,7 +121,16 @@ async function neverFails(given: {
 /** The line a hook ends with for a bug: what kind of error it was, never its message, which may hold a path. */
 function bugLine(which: string, error: unknown): string {
   const kind = error instanceof Error && !("code" in error) ? error.name : errorCode(error);
-  return `politburo: the ${which} hook failed (${kind}). It is a bug: report it, with this line.\n`;
+  return `politburo: the ${which} hook failed (${kindText(kind)}). It is a bug: report it, with this line.\n`;
+}
+
+/** The longest kind of error or code a hook's line names, so the line fits in `HOOK_LINE_RESERVE`. */
+export const HOOK_KIND_MAX = 40;
+
+/** An error's kind or code as a line shows it: visible, and cut to `HOOK_KIND_MAX`. */
+function kindText(kind: string): string {
+  const visible = visibleLine(kind);
+  return visible.length <= HOOK_KIND_MAX ? visible : `${visible.slice(0, HOOK_KIND_MAX - 1)}…`;
 }
 
 /** The session a hook acts for: its server, state folder and state, or what to say instead. */
@@ -138,6 +146,8 @@ type Found =
       readonly named: boolean;
       readonly input: HookInput;
     };
+
+type FoundKept = Extract<Found, { readonly kind: "kept" }>;
 
 /**
  * What the harness told the hook, as far as the kit uses it: the session's id,
@@ -290,7 +300,9 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
               }),
             );
       if (noted?.kind === "not_kept") {
-        io.stdout(`politburo: that this session was told its position could not be kept (${noted.reason}).\n`);
+        io.stdout(
+          `politburo: that this session was told its position could not be kept (${kindText(noted.reason)}).\n`,
+        );
       }
       return EXIT.ok;
     }
@@ -426,40 +438,53 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
         return HOOK_TELLS_AGENT;
       }
       // Bound, so the hook carries on to keep it present; but a later join that moved the position away
-      // would tell it only on standard output, so the agent is told this, with exit 2, however it ends.
+      // would tell it only on standard output, so the agent is told this, with exit 2, however it ends,
+      // a bug met afterwards included.
       const untold = bound.value.kind === "bound" ? bound.value.untold : undefined;
-      if (untold !== undefined) {
-        io.stderr(
-          `politburo: this session is bound to its position, but could not be kept as told it (${untold}), so it would not be told to stop if a later join bound the position to another session. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
-        );
+      if (untold === undefined) return afterBinding(io, { ...found, untidy: bound.value.untidy, now });
+      io.stderr(
+        `politburo: this session is bound to its position, but could not be kept as told it (${kindText(untold)}), so it would not be told to stop if a later join bound the position to another session. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
+      );
+      try {
+        await afterBinding(io, { ...found, untidy: bound.value.untidy, now });
+      } catch (error) {
+        io.stderr(bugLine("tool-use", error));
       }
-      const told = (exit: ExitCode): ExitCode => (untold === undefined ? exit : HOOK_TELLS_AGENT);
-      if (bound.value.untidy !== undefined) {
-        // Every session's hook meets a clean-up, so it is told to a person and the hook carries on.
-        io.stdout(
-          `politburo: a binding claim could not be taken away (${bound.value.untidy}). Make the home's sessions folder writable.\n`,
-        );
-      }
-      const tidied = await tryKeeping(() => tidyBindingMoved(home, state, now));
-      if (tidied.kind === "not_kept") {
-        io.stdout(`politburo: a lapsed binding marker could not be taken away (${tidied.reason}).\n`);
-      }
-      const other = await otherSessionLine(found);
-      if (other?.kind === "stop") {
-        // Told after every tool call, as a stop is, since exit 2 reaches only the model that made the call.
-        io.stderr(other.line);
-        return HOOK_TELLS_AGENT;
-      }
-      if (other !== undefined) {
-        // For a person reading the transcript: the agent was told at the session's start.
-        io.stdout(other.line);
-        return told(EXIT.ok);
-      }
-      return told(await keepPresent(io, found));
+      return HOOK_TELLS_AGENT;
     }
     default:
       return unreachable(found);
   }
+}
+
+/** The tool-use hook once binding is done: its clean-ups, a line about another session, and presence. */
+async function afterBinding(
+  io: Io,
+  given: FoundKept & { readonly untidy: string | undefined; readonly now: number },
+): Promise<ExitCode> {
+  const { home, state, untidy, now } = given;
+  if (untidy !== undefined) {
+    // Every session's hook meets a clean-up, so it is told to a person and the hook carries on.
+    io.stdout(
+      `politburo: a binding claim could not be taken away (${untidy}). Make the home's sessions folder writable.\n`,
+    );
+  }
+  const tidied = await tryKeeping(() => tidyBindingMoved(home, state, now));
+  if (tidied.kind === "not_kept") {
+    io.stdout(`politburo: a lapsed binding marker could not be taken away (${tidied.reason}).\n`);
+  }
+  const other = await otherSessionLine(given);
+  if (other?.kind === "stop") {
+    // Told after every tool call, as a stop is, since exit 2 reaches only the model that made the call.
+    io.stderr(other.line);
+    return HOOK_TELLS_AGENT;
+  }
+  if (other !== undefined) {
+    // For a person reading the transcript: the agent was told at the session's start.
+    io.stdout(other.line);
+    return EXIT.ok;
+  }
+  return keepPresent(io, given);
 }
 
 async function keepPresent(io: Io, found: { readonly home: string; readonly state: SessionState }): Promise<ExitCode> {
