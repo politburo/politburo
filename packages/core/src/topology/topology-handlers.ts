@@ -26,7 +26,9 @@ export const applyTopology: Handler<ApplyTopology, TopologyError> = {
     const { model: bindings } = await models.load(RoleBindings, command.topology);
     if (command.planHash === undefined) return topology.apply(command, { bindings, context });
     const document = normaliseTopology(command.document);
-    const currentHash = document.ok ? await planHash(topology.version, document.value) : undefined;
+    // A document that does not read has no hash: the decision refuses it first.
+    if (!document.ok) return topology.apply(command, { bindings, context });
+    const currentHash = await planHash(topology.version, document.value);
     return topology.apply(command, { bindings, context, currentHash });
   },
   policies: [createPositions, bindFirstOwner, applyPositionVersions],

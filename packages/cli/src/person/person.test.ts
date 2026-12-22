@@ -478,7 +478,7 @@ describe("plan", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stdout).toContain(
-      "Changes:\n  payments/worker removed\n  payments/lead role changed\n  the roles held in a team change\n",
+      "Changes:\n  payments/lead role changed\n  payments/worker removed\n  the roles held in a team change\n",
     );
     expect(ran.stdout).toContain("  payments/worker removed, no session bound, 0 deliveries outstanding\n");
     expect(same.stdout).toContain("over version 1.\nNo change.\nPositions of that version:\n");

@@ -926,7 +926,7 @@ describe("replaying a topology's stream", () => {
 describe("the diff a plan and an apply share", () => {
   const normalised = (document: unknown): NormalisedTopology => made(normaliseTopology(document));
 
-  it("gives every change of a document with several, keys first in kind order, then teams, memberships and roles", () => {
+  it("gives every change of a document with several, keys added first, then removed and role-changed keys in key order, then teams, memberships and roles", () => {
     const document = {
       topology: "build",
       roles: { auditor: { grants: [] } },
@@ -944,8 +944,8 @@ describe("the diff a plan and an apply share", () => {
       { change: "position_added", key: "payments/auditor" },
       { change: "position_added", key: "payments/web/builder" },
       { change: "position_removed", key: "payments/api/reviewer" },
-      { change: "position_removed", key: "payments/workers-2" },
       { change: "position_role_changed", key: "payments/lead" },
+      { change: "position_removed", key: "payments/workers-2" },
       { change: "teams" },
       { change: "memberships" },
       { change: "roles" },
@@ -956,11 +956,20 @@ describe("the diff a plan and an apply share", () => {
     expect(topologyDiff(normalised(DOCUMENT), normalised(DOCUMENT))).toEqual([]);
   });
 
+  // A later key removed as well: the detail is the first such key in key
+  // order, as it has been since #179, not the first removal.
   it("is what an apply is refused for: the first change that is not a key added", async () => {
     await world.when(apply(), at(5_000));
     const document = {
       topology: "build",
-      teams: { payments: { ...DOCUMENT.teams.payments, lead: { role: "worker" }, assistant: { role: "worker" } } },
+      teams: {
+        payments: {
+          ...DOCUMENT.teams.payments,
+          workers: { role: "worker", count: 1 },
+          lead: { role: "worker" },
+          assistant: { role: "worker" },
+        },
+      },
     };
 
     const result = await world.when(apply({ commandId: command("again"), baseVersion: 1, document }), noNewIds(6_000));

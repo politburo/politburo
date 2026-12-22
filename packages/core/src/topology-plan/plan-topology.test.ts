@@ -115,8 +115,8 @@ describe("an owner plans an apply", () => {
 
     expect(result.changes).toEqual([
       { change: "position_added", key: "payments/assistant" },
-      { change: "position_removed", key: "payments/worker-2" },
       { change: "position_role_changed", key: "payments/worker-1" },
+      { change: "position_removed", key: "payments/worker-2" },
     ]);
   });
 

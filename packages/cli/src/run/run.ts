@@ -181,8 +181,10 @@ const PERSON_SECTIONS: readonly Section[] = [
               --fresh              Send a new command id, for a re-run
                                    after a refusal whose cause is put
                                    right. Without it the id is made from
-                                   the file and the base, so a re-run of
-                                   the same file is a retry.
+                                   the file, the base and the plan hash
+                                   when one is given, so a re-run of the
+                                   same file with the same hash is a
+                                   retry.
 `,
   },
   {

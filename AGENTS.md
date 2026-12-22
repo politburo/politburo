@@ -143,7 +143,7 @@ Each event says who asserts it: the control plane, a position, a person or a pro
 ## Types and modules
 
 - **No `any`, no non-null `!`, and no `as` type assertions** outside brand constructors and boundary parsers. `as const` is not a type assertion and is expected. Use `satisfies` where a check is wanted.
-- **A brand is applied with `as` in the one function that checked the value.** Those files are the allow-list: `src/id/id.ts`, `src/time/time.ts` and `src/topology-document/topology-names.ts` in the core, excluded in the assertion plugin's `includes`. Add a file there only for a new brand constructor or boundary parser.
+- **A brand is applied with `as` in the one function that checked the value.** Those files are the allow-list: `src/id/id.ts`, `src/time/time.ts`, `src/topology/plan-hash.ts` and `src/topology-document/topology-names.ts` in the core, excluded in the assertion plugin's `includes`. Add a file there only for a new brand constructor or boundary parser.
 - **A class cannot declare a member named by a computed symbol under `isolatedDeclarations`** (error TS9038), even when the symbol is a `unique symbol` constant. Define it in a `static` block with `Object.defineProperty`, as `Secret` does.
 - **No unawaited promises.** In a Durable Object a dropped promise can lose a write.
 - **Unions instead of boolean parameters,** and an object parameter once a function takes more than two arguments.

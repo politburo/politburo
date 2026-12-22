@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Brand } from "../brand/brand.ts";
 import type { NormalisedTopology } from "../topology-document/topology-document.ts";
 
 // The hash a plan gives and an apply may name: over the version the apply
@@ -10,10 +11,13 @@ import type { NormalisedTopology } from "../topology-document/topology-document.
 // holds the document and the version can make it.
 
 /** A plan's hash: a SHA-256, as 64 lowercase hex digits. */
-export type PlanHash = string;
+export type PlanHash = Brand<string, "PlanHash">;
 
 /** A plan hash as a request or a stored refusal carries it. */
-export const storedPlanHash: z.ZodType<PlanHash> = z.string().regex(/^[0-9a-f]{64}$/);
+export const storedPlanHash: z.ZodType<PlanHash> = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/)
+  .transform((text) => text as PlanHash);
 
 /**
  * The hash of applying `document` over `baseVersion`. The document is
@@ -23,5 +27,6 @@ export const storedPlanHash: z.ZodType<PlanHash> = z.string().regex(/^[0-9a-f]{6
 export async function planHash(baseVersion: number, document: NormalisedTopology): Promise<PlanHash> {
   const text = JSON.stringify({ baseVersion, document });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  // Two lowercase hex digits for each of the digest's 32 bytes: the form the parser checks.
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("") as PlanHash;
 }

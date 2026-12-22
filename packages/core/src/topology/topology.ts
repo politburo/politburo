@@ -245,7 +245,7 @@ export type ApplyTopology = Command & {
 export type ApplyJudgement = {
   readonly bindings: RoleBindings;
   readonly context: CallContext;
-  readonly currentHash?: PlanHash | undefined;
+  readonly currentHash?: PlanHash;
 };
 
 type Decision = Result<readonly TopologyEvent[], TopologyError>;
@@ -408,12 +408,13 @@ export function topologyDiff(before: NormalisedTopology, after: NormalisedTopolo
   const changes: TopologyChange[] = after.positions
     .filter(({ key }) => !held.has(key))
     .map(({ key }) => ({ change: "position_added", key }));
-  for (const { key } of before.positions) {
-    if (!roles.has(key)) changes.push({ change: "position_removed", key });
-  }
+  // One pass in key order, so the first change that is not a key added is the
+  // first removed or role-changed key, the detail a refused re-apply has named
+  // since #179.
   for (const { key, role } of before.positions) {
     const kept = roles.get(key);
-    if (kept !== undefined && kept !== role) changes.push({ change: "position_role_changed", key });
+    if (kept === undefined) changes.push({ change: "position_removed", key });
+    else if (kept !== role) changes.push({ change: "position_role_changed", key });
   }
   if (JSON.stringify(before.teams) !== JSON.stringify(after.teams)) changes.push({ change: "teams" });
   // Memberships before roles: the roles list holds every role declared and
