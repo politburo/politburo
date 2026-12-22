@@ -436,6 +436,44 @@ describe("replaying a topology's stream", () => {
     await expect(world.load(BUILD)).rejects.toThrow(/TopologyApplied version 1 cannot follow version 1/);
   });
 
+  it("throws on a key kept that the version before does not hold under the same id", async () => {
+    const { positions } = applied().payload;
+    const [first, second, ...rest] = positions;
+    if (first === undefined || second === undefined) throw new Error("The document has fewer than two positions");
+    const keys = positions.map(({ key }) => key);
+    const allButSecond = keys.filter((key) => key !== second.key);
+    const keptSecond = { added: allButSecond, kept: [second.key] };
+
+    const fromNothing = topologyWorld();
+    const otherId = topologyWorld();
+    const sameId = topologyWorld();
+    try {
+      // A first apply has no version before it, so it can keep nothing.
+      await fromNothing.given(applied(keptSecond));
+      await expect(fromNothing.load(BUILD)).rejects.toThrow(
+        new RegExp(
+          `TopologyApplied in topology/build at stream version 1 keeps ${second.key}, which the version before`,
+        ),
+      );
+
+      // Kept under an id the version before did not give it.
+      const renamed = [first, { key: second.key, id: made(positionId("another-id")) }, ...rest];
+      await otherId.given(applied(), applied({ version: 2, positions: renamed, ...keptSecond }, command("later")));
+      await expect(otherId.load(BUILD)).rejects.toThrow(
+        new RegExp(
+          `TopologyApplied in topology/build at stream version 2 keeps ${second.key}, which the version before`,
+        ),
+      );
+
+      // Kept under the id it had: it loads.
+      await sameId.given(applied(), applied({ version: 2, ...keptSecond }, command("later")));
+      const { state } = (await sameId.load(BUILD)).model;
+      expect(state.status === "applied" && [state.version, state.kept]).toEqual([2, [second.key]]);
+    } finally {
+      for (const each of [fromNothing, otherId, sameId]) each.dispose();
+    }
+  });
+
   it("throws when the ids do not cover every position key, in key order", async () => {
     const { positions } = applied().payload;
     const [first, second, ...rest] = positions;
@@ -466,7 +504,16 @@ describe("replaying a topology's stream", () => {
       { ...event, payload: { ...event.payload, hash: "abc" } },
       { ...event, payload: { ...event.payload, appliedBy: { ...ADA, via: "token" } } },
       { ...event, payload: { ...event.payload, appliedBy: { kind: "none" } } },
-      { ...event, payload: { ...event.payload, positions: [{ key: "payments/lead", id: "not an id" }] } },
+      // The whole map with one id malformed, so only the id's own check refuses it.
+      {
+        ...event,
+        payload: {
+          ...event.payload,
+          positions: event.payload.positions.map((entry, index) =>
+            index === 0 ? { ...entry, id: "not an id" } : entry,
+          ),
+        },
+      },
       { ...event, payload: { ...event.payload, document: { ...event.payload.document, teams: [{ path: "a//b" }] } } },
       { ...event, v: 3 },
     ];
@@ -528,11 +575,16 @@ describe("replaying a topology's stream", () => {
       repeated.dispose();
     }
 
-    // The same split with some keys kept, in the map's order, loads: the
-    // check refuses what is wrong with a split, not a split that keeps keys.
+    // The same split with some keys kept, in the map's order, loads after a
+    // version that holds them: the check refuses what is wrong with a split,
+    // not a split that keeps keys.
     const kept = topologyWorld();
     try {
-      await kept.given({ ...event, payload: { ...event.payload, added: [first, ...rest], kept: [second] } });
+      await kept.given(event, {
+        ...event,
+        commandId: command("later"),
+        payload: { ...event.payload, version: 2, added: [first, ...rest], kept: [second] },
+      });
       const { state } = (await kept.load(BUILD)).model;
       expect(state.status === "applied" && [state.added, state.kept]).toEqual([[first, ...rest], [second]]);
     } finally {

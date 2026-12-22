@@ -284,6 +284,17 @@ export class Topology {
           payload.positions.length === keys.length &&
           payload.positions.every((entry, index) => entry.key === keys[index]);
         if (!covered) throw new Error(`TopologyApplied in ${at} does not give one id per position key, in key order`);
+        // A key kept is kept from the version before, under the id it had
+        // there, so a first apply can keep none.
+        const before = new Map(this.state.status === "applied" ? this.state.positions.map((e) => [e.key, e.id]) : []);
+        const ids = new Map(payload.positions.map((entry) => [entry.key, entry.id]));
+        // A key the version before lacks gives undefined there, never an id.
+        const strayKept = payload.kept.find((key) => before.get(key) !== ids.get(key));
+        if (strayKept !== undefined) {
+          throw new Error(
+            `TopologyApplied in ${at} keeps ${strayKept}, which the version before does not hold under the same id`,
+          );
+        }
         if (this.state.status === "not_applied") return new Topology({ status: "applied", ...payload, earlier: [] });
         const { status: _status, earlier, ...latest } = this.state;
         return new Topology({ status: "applied", ...payload, earlier: [...earlier, latest] });
