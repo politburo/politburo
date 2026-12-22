@@ -439,7 +439,8 @@ export function topologyDiff(before: NormalisedTopology, after: NormalisedTopolo
   if (JSON.stringify(before.teams) !== JSON.stringify(after.teams)) changes.push({ change: "teams" });
   // Memberships before roles: the roles list holds every role declared and
   // each built-in role a position holds or a grant names, so a role newly
-  // held can change both, and its membership is the change a refusal names.
+  // held can change both, and a plan lists its membership first, the change
+  // a refusal named before #207 took both; no refusal names either since.
   if (memberships(before) !== memberships(after)) changes.push({ change: "memberships" });
   if (JSON.stringify(before.roles) !== JSON.stringify(after.roles)) changes.push({ change: "roles" });
   return changes;
