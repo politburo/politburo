@@ -15,6 +15,7 @@ import {
   type TopologyPlanAnswer,
   topologyPlanAnswer,
 } from "../http-operations/http-operations.ts";
+import { POSITION_LIST_PAGE_MAX } from "../position-list/position-list.ts";
 
 // Given a topology ada applied, and so owns, with sessions bound and mail
 // outstanding, when a person plans applying a document over it through the
@@ -133,9 +134,12 @@ describe("an owner plans an apply", () => {
 
     const result = await planned(changed);
 
-    expect(result.changes.map((change) => change.change)).toEqual(expect.arrayContaining(["position_added", "teams"]));
-    expect(result.changes[0]).toEqual({ change: "position_added", key: "review/reviewer" });
-    expect(result.changes.slice(1).every((change) => change.key === undefined)).toBe(true);
+    expect(result.changes).toEqual([
+      { change: "position_added", key: "review/reviewer" },
+      { change: "teams" },
+      { change: "memberships" },
+      { change: "roles" },
+    ]);
   });
 
   it("lists no change for the document applied, and names the version it would replace", async () => {
@@ -168,6 +172,26 @@ describe("an owner plans an apply", () => {
       olderCharters: [],
     });
   });
+
+  it("finds a session bound past the position list's first page", async () => {
+    // A lead and a hundred workers: 101 positions, one more than a page of the position list holds.
+    const large = {
+      topology: "build",
+      teams: { payments: { lead: { role: "lead" }, worker: { role: "worker", count: 100 } } },
+    };
+    const answer = await applied(large);
+    expect(answer.positions.length).toBeGreaterThan(POSITION_LIST_PAGE_MAX);
+    const keys = answer.positions.map((position) => position.key);
+    const bound = new Set([keys[0], keys[keys.length - 1]]);
+    for (const key of bound) if (key !== undefined) await reportIn(idOf(answer, key), key.replace("/", "-"));
+
+    const result = await planned(large);
+
+    expect(result.consequences.positions).toHaveLength(answer.positions.length);
+    expect(result.consequences.positions.filter((position) => position.bound).map(({ key }) => key)).toEqual([
+      ...bound,
+    ]);
+  }, 60_000);
 
   it("counts as outstanding a delivery acked as received, and not one acked as processed", async () => {
     const answer = await applied();

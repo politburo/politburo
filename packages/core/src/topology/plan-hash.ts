@@ -28,5 +28,6 @@ export async function planHash(baseVersion: number, document: NormalisedTopology
   const text = JSON.stringify({ baseVersion, document });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   // Two lowercase hex digits for each of the digest's 32 bytes: the form the parser checks.
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("") as PlanHash;
+  // The brand comes from the parser, so a digest's text meets the rule a request's does.
+  return storedPlanHash.parse([...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join(""));
 }

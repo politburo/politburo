@@ -96,11 +96,13 @@ export async function apply(io: Io, args: readonly string[]): Promise<ExitCode> 
  * is given, as 64 hex digits, which is an id. An apply with no hash keeps the
  * id it had before the hash existed, so a re-run of one sent then is still a
  * retry; one with a hash is a command of its own, since the server may refuse
- * it where the same apply with no hash goes through. So running apply again with the same file and base, after an answer
- * that never arrived, is a retry, and the server gives back what it did the
- * first time rather than refusing the topology as already applied; a changed
- * file or base is a new command. A refusal is stored like any outcome, so
- * the same file and base get the same refusal again: `--fresh` sends a new
+ * it where the same apply with no hash goes through. So running apply again
+ * with the same file, base and plan hash, after an answer that never arrived,
+ * is a retry, and the server gives back what it did the first time rather
+ * than refusing the topology as already applied; a changed file, base or
+ * hash, or a hash added or left out, is a new command. A refusal is stored
+ * like any outcome, so the same file, base and plan hash get the same
+ * refusal again: `--fresh` sends a new
  * id instead, for a re-run after its cause is put right. No option names the
  * id itself, since one id reused for an edited file would give back the first
  * file's answer as if the second were applied.

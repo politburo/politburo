@@ -635,6 +635,7 @@ describe("the owner token", () => {
 
   it.each([
     ["apply", () => ["apply", file("team.yaml", YAML_TEAM)]],
+    ["plan", () => ["plan", file("team.yaml", YAML_TEAM)]],
     ["issue-code", () => ["issue-code", "p-1", "--topology", "build"]],
     ["bind-role", () => ["bind-role", "--person", "bea", "--topology", "build"]],
   ])("%s prints a stop as the refusal it is, since a person holds no position to stop", async (_, argv) => {

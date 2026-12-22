@@ -394,8 +394,8 @@ export class Topology {
 
 /**
  * Every change re-applying `after` over `before` makes, in one order: keys
- * added, in key order; then keys removed, then keys kept with another role,
- * each in key order; then the teams, the memberships and the roles, each
+ * added, in key order; then keys removed and keys kept with another role,
+ * together in key order; then the teams, the memberships and the roles, each
  * named once if it differs. The charter of a membership is made from the
  * grant set and the roles held in teams, and the grant set from the teams,
  * the roles and the roles held, so a document whose only changes are keys

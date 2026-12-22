@@ -57,7 +57,7 @@ const CHANGE_WORDS: Readonly<Record<TopologyPlanAnswer["changes"][number]["chang
   position_role_changed: "role changed",
   teams: "the teams change",
   memberships: "the roles held in a team change",
-  roles: "the roles' grants change",
+  roles: "the roles or their grants change",
 };
 
 // The version it would replace, the changes, a line per position of that
