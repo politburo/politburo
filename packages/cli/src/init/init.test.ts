@@ -98,7 +98,7 @@ describe("init", () => {
     expect(ran).toEqual({
       exit: EXIT.ok,
       stdout: kitText(),
-      stderr: `politburo: this is what init --write would write to ${settingsFile()}. Nothing was written.\n`,
+      stderr: `politburo: this is what init --write --cli-version ${VERSION} would write to ${settingsFile()}. Nothing was written.\n`,
     });
     expect(existsSync(join(repository, ".claude"))).toBe(false);
   });
@@ -115,7 +115,7 @@ describe("init", () => {
     expect(previewed).toEqual({
       exit: EXIT.ok,
       stdout: kitText(),
-      stderr: `politburo: this is what init --write would write to ${settingsFile()}. Nothing was written.${belowTop}\n`,
+      stderr: `politburo: this is what init --write --cli-version ${VERSION} would write to ${settingsFile()}. Nothing was written.${belowTop}\n`,
     });
     expect(ran).toEqual({
       exit: EXIT.ok,
@@ -311,7 +311,7 @@ describe("init", () => {
     expect(preview).toEqual({
       exit: EXIT.ok,
       stdout: kitText(),
-      stderr: `politburo: this is what init --write --here would write to ${file}. Nothing was written.\n`,
+      stderr: `politburo: this is what init --write --here --cli-version ${VERSION} would write to ${file}. Nothing was written.\n`,
     });
     expect(written).toEqual({
       exit: EXIT.ok,
@@ -506,7 +506,7 @@ describe("init --replace", () => {
       exit: EXIT.ok,
       // The file's order of events is kept, so PostToolUse stays first.
       stdout: `${JSON.stringify({ hooks: { PostToolUse: kitHooks(VERSION).PostToolUse, SessionStart: kitHooks(VERSION).SessionStart } }, null, 2)}\n`,
-      stderr: `politburo: this is what init --write --replace would write to ${settingsFile()}, ${replaced("0.2.0")}. Nothing was written.\n`,
+      stderr: `politburo: this is what init --write --replace --cli-version ${VERSION} would write to ${settingsFile()}, ${replaced("0.2.0")}. Nothing was written.\n`,
     });
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);
   });
@@ -659,6 +659,42 @@ describe("init --replace", () => {
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);
   });
 
+  it("below the repository's top, names --here when it refuses a person's own hooks at the top", async () => {
+    const inside = join(repository, "packages", "app");
+    mkdirSync(inside, { recursive: true });
+    mkdirSync(join(repository, ".claude"));
+    const text = JSON.stringify({ hooks: { SessionStart: [] } });
+    writeFileSync(settingsFile(), text);
+
+    // Putting the top right would change hooks the whole team shares, for a session that never runs them.
+    for (const args of [["init"], ["init", "--write"]]) {
+      expect(await cli(args, { cwd: inside })).toEqual({
+        exit: EXIT.usage,
+        stdout: "",
+        stderr: `politburo: ${settingsFile()} already has hooks for SessionStart, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.${belowTopSentence(VERSION)}\n`,
+      });
+    }
+    expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+
+    // Run as the sentence says, it serves the folder and leaves the top alone.
+    expect((await cli(["init", "--write", "--here", "--cli-version", VERSION], { cwd: inside })).exit).toBe(EXIT.ok);
+    expect(hooksIn(readFileSync(join(inside, ".claude", "settings.json"), "utf8"))).toEqual(kitHooks(VERSION));
+    expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+  });
+
+  it("names the version given in the command its preview says would write, which writes that version's hooks", async () => {
+    const previewed = await cli(["init", "--cli-version", "0.4.1"], { version: "0.0.0" });
+    expect(previewed.stderr).toBe(
+      `politburo: this is what init --write --cli-version 0.4.1 would write to ${settingsFile()}. Nothing was written.\n`,
+    );
+
+    // Run as the preview names it, from a checkout, it writes what the preview printed.
+    const told = await cli(["init", "--write", "--cli-version", "0.4.1"], { version: "0.0.0" });
+    expect(told.exit).toBe(EXIT.ok);
+    expect(readFileSync(settingsFile(), "utf8")).toBe(previewed.stdout);
+    expect(hooksIn(previewed.stdout)).toEqual(kitHooks("0.4.1"));
+  });
+
   it("below the repository's top, names a command that serves the folder as told, with the version given", async () => {
     const inside = join(repository, "packages", "app");
     mkdirSync(inside, { recursive: true });
@@ -689,7 +725,7 @@ describe("init --replace", () => {
     expect((await cli(["init", "--write"])).exit).toBe(EXIT.usage);
     // The event already in place is kept, not replaced, so neither line names a version moved from.
     expect((await cli(["init", "--replace"])).stderr).toBe(
-      `politburo: this is what init --write --replace would write to ${settingsFile()}. Nothing was written.\n`,
+      `politburo: this is what init --write --replace --cli-version ${VERSION} would write to ${settingsFile()}. Nothing was written.\n`,
     );
     const ran = await cli(["init", "--write", "--replace"]);
 
