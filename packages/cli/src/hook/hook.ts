@@ -14,6 +14,7 @@ import {
   isSessionId,
   noteTold,
   readBinding,
+  TOLD_CLAIM_HELD,
   tidyBindingMoved,
   wasTold,
 } from "../state/kept-binding.ts";
@@ -417,14 +418,14 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
                 home: found.home,
                 session: found.state,
                 harnessSession: session,
-                now: io.now(),
                 sleep: io.sleep,
+                clock: io.now,
               }),
             );
-      if (noted?.kind === "not_kept") {
-        io.stdout(
-          `politburo: that this session was told its position could not be kept (${kindText(noted.reason)}).\n`,
-        );
+      // Refused by the file system, or the list's claim held past the wait: either way this session was not kept.
+      const notKept = noted?.kind === "not_kept" ? noted.reason : noted?.value;
+      if (notKept !== undefined) {
+        io.stdout(`politburo: that this session was told its position could not be kept (${kindText(notKept)}).\n`);
       }
       return EXIT.ok;
     }
@@ -552,7 +553,9 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       const now = io.now();
       let bound: Awaited<ReturnType<typeof tryKeeping<BindOutcome>>>;
       try {
-        bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now, sleep: io.sleep }));
+        bound = await tryKeeping(() =>
+          bindIfClaimed({ home, session: state, call, now, sleep: io.sleep, clock: io.now }),
+        );
       } catch (error) {
         // Any other bug, as in taking away a lapsed claim, which every session's hook does, is told to a person.
         // Untested: of the faults a test can inject, only a failing sleep is met inside binding, in keeping
@@ -589,7 +592,7 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       }
       io.stderr(lostLines(found.lost));
       io.stderr(
-        `politburo: this session is bound to its position, but could not be kept as told it (${kindText(untold)}), so it would not be told to stop if a later join bound the position to another session. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
+        `politburo: this session is bound to its position, but could not be kept as told it (${kindText(untold)}), so it would not be told to stop if a later join bound the position to another session. ${untold === TOLD_CLAIM_HELD ? "Another session's hook held the list of sessions told it; run" : "Make the home's sessions folder writable and run"} the same join or enrol again: it gives the same session back.\n`,
       );
       try {
         await afterBinding(io, { ...found, untidy, now });
