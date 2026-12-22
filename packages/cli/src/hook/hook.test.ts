@@ -275,10 +275,10 @@ function noteTokens(file: string): void {
 const reportIn = (server: string): string =>
   [
     `Politburo: no session is kept here for workspace acme at ${server}. To report in:`,
-    "1. Take the enrolment code from this session's first prompt. If it carries none, ask the person who started this session for one.",
-    `2. Run \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\`, with the code in that one command's environment and nowhere else.`,
-    `3. Then run \`POLITBURO_POSITION=<the position id enrol printed> ${CLI} hook session-start\`: it prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
-    "If this session was not started to take part in the control plane, its first prompt carries no code: carry on with its work and leave this be.",
+    "1. Take the invite or the enrolment code from this session's first prompt. If it carries neither, ask the person who started this session for an invite.",
+    `2. With an invite, run \`${CLI} join <the invite>\`: it reports in and prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
+    `3. With an enrolment code, run \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\`, with the code in that one command's environment and nowhere else, then \`POLITBURO_POSITION=<the position id enrol printed> ${CLI} hook session-start\`: it prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
+    "If this session was not started to take part in the control plane, its first prompt carries neither: carry on with its work and leave this be.",
     "",
   ].join("\n");
 
@@ -370,7 +370,7 @@ describe("in a session that joined from a paste, with nothing in its environment
 });
 
 describe("hook session-start", () => {
-  it("with no session kept, says how to report in with the code from the first prompt, calling nothing", async () => {
+  it("with no session kept, says how to report in with the invite or the code from the first prompt, calling nothing", async () => {
     await workspace();
 
     const ran = await sessionStart(join(root, "lead"));
@@ -448,7 +448,7 @@ describe("hook session-start", () => {
     );
   });
 
-  it("with no charter kept, says to fetch it or enrol again for it, and still gives the standing instructions and the listener", async () => {
+  it("with no charter kept, says to fetch it or join or enrol again for it, and still gives the standing instructions and the listener", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position } = await enrol("payments/lead", home);
@@ -458,7 +458,7 @@ describe("hook session-start", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stdout).toBe(
-      `${beforeCharter(position)}The charter kept for this session cannot be printed (charter_absent): run \`${CLI} fetch-charter --position ${position}\`, which asks the server for it and keeps it, or \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter.\n`,
+      `${beforeCharter(position)}The charter kept for this session cannot be printed (charter_absent): run \`${CLI} fetch-charter --position ${position}\`, which asks the server for it and keeps it, or run \`${CLI} join <the invite>\` again with the invite this session joined with, or \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code it enrolled with, whichever way it reported in, which gives the same session back and keeps its charter.\n`,
     );
     expect(ran.stdout).toContain(standingInstructions(CLI, position));
     expect(ran.stdout).toContain(listenerCommand(CLI, position));
@@ -558,7 +558,7 @@ describe("hook session-start", () => {
     expect(ran).toEqual({
       exit: EXIT.ok,
       stdout:
-        "Politburo: this session was replaced (session_replaced): a later session holds its position.\nStop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a new enrolment code.\n",
+        "Politburo: this session was replaced (session_replaced): a later session holds its position.\nStop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.\n",
       stderr: "",
       calls: 0,
       started: [],

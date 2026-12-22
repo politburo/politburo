@@ -2,6 +2,7 @@ import { ok, type Result, unreachable } from "@politburo/core";
 import type { Credential } from "../client/client.ts";
 import { ENV, type Server, serverFrom, stateHome, type UsageError, usage } from "../configuration/configuration.ts";
 import type { Io } from "../io/io.ts";
+import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { type Joined, readJoined } from "../state/kept-join.ts";
 import { findState, type SessionState, type StateError } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
@@ -68,7 +69,7 @@ export async function openSession(
   }
   if (state.value.server !== server.base) {
     return usage(
-      `This position's session enrolled at ${state.value.server}, not ${server.base}: point POLITBURO_URL or --url at the server it enrolled at, or enrol again.`,
+      `This position's session reported in at ${state.value.server}, not ${server.base}: point POLITBURO_URL or --url at the server it reported in at, or join or enrol for the one they name from a state folder of its own.`,
     );
   }
   return ok({
@@ -118,13 +119,13 @@ export async function sessionServer(
 export function stateMessage(error: StateError, server: Server): string {
   switch (error.code) {
     case "state_absent":
-      return `No session has enrolled here in workspace ${server.workspace}: run politburo enrol first.`;
+      return `No session has reported in here in workspace ${server.workspace}: run politburo join with an invite, or politburo enrol with a code, first.`;
     case "state_ambiguous":
-      return `Several positions have enrolled here in workspace ${server.workspace} (${error.positions.join(", ")}), and none is named, so the CLI cannot tell which is this session's. Tell the person who started this session.`;
+      return `Several positions have reported in here in workspace ${server.workspace} (${error.positions.join(", ")}), and none is named, so the CLI cannot tell which is this session's. Tell the person who started this session.`;
     case "state_position_invalid":
       return "The position named is not a position id.";
     case "state_unreadable":
-      return `The session's state in ${error.file} cannot be read: run politburo enrol again.`;
+      return `The session's state in ${error.file} cannot be read: ${REPORT_IN_AGAIN}.`;
     default:
       return unreachable(error);
   }

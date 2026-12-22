@@ -52,7 +52,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
         io.stdout(
           json
             ? `${visibleJson({ kept: false, server: base, workspace })}\n`
-            : `No session is kept here for workspace ${workspace} at ${base}: run politburo enrol with an enrolment code.\n`,
+            : `No session is kept here for workspace ${workspace} at ${base}: run politburo join with an invite, or politburo enrol with a code, first.\n`,
         );
         return STATUS_NONE_KEPT;
       case "state_ambiguous":
@@ -69,7 +69,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
     io.stdout(
       json
         ? `${visibleJson({ kept: false, server: base, workspace })}\n`
-        : `${visibleLine(`No session is kept here for workspace ${workspace} at ${base}: position ${state.position} enrolled at ${state.server}.`)}\n`,
+        : `${visibleLine(`No session is kept here for workspace ${workspace} at ${base}: position ${state.position} reported in at ${state.server}.`)}\n`,
     );
     return STATUS_NONE_KEPT;
   }

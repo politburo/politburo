@@ -14,6 +14,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { type Notice, noticeLine } from "../notice/notice.ts";
+import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { keepStopTold } from "../state/kept-heartbeat.ts";
 import { keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
 import { visibleJson } from "../visible/visible.ts";
@@ -327,7 +328,7 @@ class Listener {
         this.#io.stderr(
           this.#json
             ? `${JSON.stringify({ error: { code: "state_not_kept", reason: kept.reason } })}\n`
-            : `politburo: ${what} could not be kept in the session's state (${kept.reason}). Run listen again, or enrol again.\n`,
+            : `politburo: ${what} could not be kept in the session's state (${kept.reason}). Run listen again, or ${REPORT_IN_AGAIN}.\n`,
         );
         return { kind: "end", exit: EXIT.fault };
       default:

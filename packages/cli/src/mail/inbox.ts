@@ -5,6 +5,7 @@ import { type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
+import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { keepCursor } from "../state/state.ts";
 import { callerOf, failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
@@ -125,7 +126,7 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
       io.stderr(
         json
           ? `${JSON.stringify({ error: { code: "state_not_kept", reason: kept.reason } })}\n`
-          : `politburo: the notices were listed, but the cursor could not be kept (${kept.reason}). Run inbox --advance again, or enrol again.\n`,
+          : `politburo: the notices were listed, but the cursor could not be kept (${kept.reason}). Run inbox --advance again, or ${REPORT_IN_AGAIN}.\n`,
       );
       return EXIT.fault;
     default:

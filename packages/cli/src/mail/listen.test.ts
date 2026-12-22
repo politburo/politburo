@@ -606,6 +606,23 @@ describe("listen", () => {
       expect(heard.exit).toBe(EXIT.fault);
       expect(JSON.parse(heard.stderr)).toEqual({ error: { code: "state_not_kept", reason: "state_absent" } });
     });
+
+    // The state keeps no record of how the session reported in, so the advice names both ways.
+    it("says, when its cursor cannot be kept, to listen again or to run its join or enrol again", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) rmSync(worker.file);
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen"]);
+
+      expect(heard.exit).toBe(EXIT.fault);
+      expect(heard.stderr).toBe(
+        "politburo: the cursor could not be kept in the session's state (state_absent). Run listen again, or run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+      );
+    });
   });
 
   describe("after a failure or an answer that did not hold", () => {
