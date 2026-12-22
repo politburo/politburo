@@ -137,11 +137,15 @@ class Listener {
   // server said it changed, or an earlier run left it due, and no line has
   // told it yet.
   #charterDue = false;
-  // How many fetches of a due charter have failed in a row, in this run.
+  // How many fetches of a due charter have failed in a row, in this run: the
+  // count its waits are made from. It is the charter's own, apart from
+  // `#failures`, so a receive between two fetches, told or held, does not
+  // bring its waits back to a second; only a fetch that succeeds does.
   #charterFailures = 0;
   // Whether a receive comes before the due charter is asked for again: a fetch
-  // that fails past the backoff's cap is failing for good, not in passing, so
-  // a receive comes between two such fetches and mail is not held behind it.
+  // whose wait has reached the backoff's cap is failing for good, not in
+  // passing, so a receive comes between two such fetches and mail is not held
+  // behind it.
   #receiveOwed = false;
 
   constructor(
@@ -201,7 +205,7 @@ class Listener {
       answer: issuedMailboxTokenAnswer,
       signal: this.#io.interrupt,
     });
-    if (result.kind !== "ok") return this.#failed(result, this.#timing(started));
+    if (result.kind !== "ok") return this.#failed(result, { timing: this.#timing(started), counter: "receive" });
     const mailboxToken = { text: new Secret(result.value.text), validUntil: result.value.validUntil };
     const kept = await keepMailboxToken({ home, state: this.#session.state, mailboxToken });
     if (kept.kind !== "kept") return this.#notKept(kept, "the new mailbox token");
@@ -234,7 +238,7 @@ class Listener {
         this.#refused = true;
         return AGAIN;
       }
-      return this.#failed(result, timing);
+      return this.#failed(result, { timing, counter: "receive" });
     }
     const { notices, next } = result.value;
     // The charter first, so mail in the same answer is read under the charter
@@ -269,6 +273,7 @@ class Listener {
       code: "not_held",
       line: "the server answered at once with no mail, which a busy host does",
       timing,
+      counter: "receive",
     });
   }
 
@@ -293,9 +298,7 @@ class Listener {
     });
     switch (obtained.kind) {
       case "failed":
-        this.#charterFailures += 1;
-        this.#receiveOwed = backoff(this.#charterFailures) === BACKOFF_MAX;
-        return this.#failed(obtained.failure, this.#timing(started));
+        return this.#failed(obtained.failure, { timing: this.#timing(started), counter: "charter" });
       case "obtained": {
         const { version } = obtained;
         const kept = obtained.exit === EXIT.ok;
@@ -350,7 +353,13 @@ class Listener {
   // A failure that ends listen, or one it waits out: a fault or a network
   // failure, after which asking again may find the server answering. One that
   // came from the interrupt ends it cleanly: the cursor was kept already.
-  async #failed(result: Exclude<CallResult<unknown>, { readonly kind: "ok" }>, timing: CallTiming): Promise<Turn> {
+  // A failure of a receive or a renewal waits by `#failures`, and one of a
+  // charter's fetch by `#charterFailures`.
+  async #failed(
+    result: Exclude<CallResult<unknown>, { readonly kind: "ok" }>,
+    how: { readonly timing: CallTiming; readonly counter: "receive" | "charter" },
+  ): Promise<Turn> {
+    const { timing, counter } = how;
     if (this.#io.interrupt.aborted) return { kind: "end", exit: EXIT.ok };
     switch (result.kind) {
       case "stop":
@@ -370,11 +379,35 @@ class Listener {
           exit: failCall(this.#io, { json: this.#json, failure: result, caller: "session", timing }),
         };
       case "fault":
-        return this.#backOff({ code: "fault", line: `the server failed: ${result.reason}`, failure: result, timing });
+        return this.#backOff({
+          code: "fault",
+          line: `the server failed: ${result.reason}`,
+          failure: result,
+          timing,
+          counter,
+        });
       case "network":
-        return this.#backOff({ code: "network", line: result.reason, failure: result, timing });
+        return this.#backOff({ code: "network", line: result.reason, failure: result, timing, counter });
       default:
         return unreachable(result);
+    }
+  }
+
+  // Counts one more failure on the counter given and returns the wait it makes.
+  // A charter's fetch whose wait has reached the cap owes a receive first.
+  #counted(counter: "receive" | "charter"): number {
+    switch (counter) {
+      case "receive":
+        this.#failures += 1;
+        return backoff(this.#failures);
+      case "charter": {
+        this.#charterFailures += 1;
+        const milliseconds = backoff(this.#charterFailures);
+        this.#receiveOwed = milliseconds === BACKOFF_MAX;
+        return milliseconds;
+      }
+      default:
+        return unreachable(counter);
     }
   }
 
@@ -383,9 +416,9 @@ class Listener {
     readonly line: string;
     readonly failure?: CallFailure;
     readonly timing: CallTiming;
+    readonly counter: "receive" | "charter";
   }): Promise<Turn> {
-    this.#failures += 1;
-    const milliseconds = backoff(this.#failures);
+    const milliseconds = this.#counted(why.counter);
     const failure = why.failure?.kind === "fault" ? { status: why.failure.status, reason: why.failure.reason } : {};
     const network = why.failure?.kind === "network" ? { reason: why.failure.reason } : {};
     this.#io.stderr(

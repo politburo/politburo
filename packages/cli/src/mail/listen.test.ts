@@ -280,6 +280,19 @@ function dueFile(session: { readonly home: string; readonly position: string }):
   return join(session.home, "sessions", "acme", `${session.position}.charter-due.json`);
 }
 
+/** Answers each receive with no mail and the header that says the charter changed, while `telling` says so. */
+function tellingWhile(telling: () => boolean): (seen: SeenRequest) => Interception | undefined {
+  return (seen) =>
+    seen.path.endsWith("/receive") && telling()
+      ? {
+          kind: "answer",
+          status: 200,
+          body: JSON.stringify({ result: { notices: [], next: 0 } }),
+          headers: { [CHARTER_HEADER]: CHARTER_CHANGED },
+        }
+      : undefined;
+}
+
 /** Answers the first receive with no mail and the header that says the session's charter changed. */
 function toldOnce(): (seen: SeenRequest) => Interception | undefined {
   let told = false;
@@ -557,6 +570,80 @@ describe("listen", () => {
     expect(callsTo("fetch_charter")).toHaveLength(8);
     expect(callsTo("receive")).toHaveLength(2);
     expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("keeps to the cap's pace over ten minutes while every receive tells and every fetch fails", async () => {
+    const { worker } = await team();
+    interceptions.push(tellingWhile(() => true));
+    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, Number.POSITIVE_INFINITY));
+    const interrupt = new AbortController();
+    const tenMinutes = 600_000;
+
+    // The test's clock is the sum of the waits, since nothing else moves it.
+    const heard = await worker.as(["listen"], {
+      interrupt,
+      onSleep: (waits) => {
+        // A wait of a second each time, as before the counter was the charter's own, reaches it after some 600.
+        if (waits.reduce((sum, wait) => sum + wait, 0) >= tenMinutes || waits.length > 1_000) interrupt.abort();
+      },
+    });
+
+    expect(heard.exit).toBe(EXIT.ok);
+    // The ramp, 1 s doubling to 60 s, takes seven fetches and one receive;
+    // after it, at most one fetch and one receive come in each 60 s.
+    const atTheCap = Math.ceil(tenMinutes / BACKOFF_MAX);
+    expect(callsTo("fetch_charter").length).toBeLessThanOrEqual(7 + atTheCap);
+    expect(callsTo("receive").length).toBeLessThanOrEqual(1 + atTheCap);
+    expect(heard.waits.reduce((sum, wait) => sum + wait, 0)).toBeGreaterThanOrEqual(tenMinutes);
+    expect(heard.waits.slice(6).every((wait) => wait === BACKOFF_MAX)).toBe(true);
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("goes back to the first wait once a fetch at the cap's pace succeeds", async () => {
+    const { worker } = await team();
+    let failing = 9;
+    let fetched = false;
+    interceptions.push(tellingWhile(() => !fetched));
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/fetch_charter")) return undefined;
+      if (failing === 0) {
+        fetched = true;
+        return undefined;
+      }
+      failing -= 1;
+      return { kind: "answer", status: 500, body: JSON.stringify({ error: { code: "fault" } }) };
+    });
+    const interrupt = new AbortController();
+
+    const heard = await worker.as(["listen"], {
+      interrupt,
+      onSleep: (waits) => {
+        if (fetched || waits.length > 20) interrupt.abort();
+      },
+    });
+
+    expect(heard.exit).toBe(EXIT.ok);
+    // Nine fetches fail, the last three at the cap with a told receive
+    // between; the tenth succeeds, and the next receive, which answers at
+    // once with no mail, waits a second, as a first failure does.
+    expect(heard.waits).toEqual([
+      1_000,
+      2_000,
+      4_000,
+      8_000,
+      16_000,
+      32_000,
+      BACKOFF_MAX,
+      BACKOFF_MAX,
+      BACKOFF_MAX,
+      1_000,
+    ]);
+    expect(callsTo("fetch_charter")).toHaveLength(10);
+    expect(callsTo("receive")).toHaveLength(5);
+    expect(heard.stdout).toBe(
+      "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+    expect(existsSync(dueFile(worker))).toBe(false);
   });
 
   it("ends cleanly on an interrupt during a charter's fetch, asking no more and leaving it due", async () => {
