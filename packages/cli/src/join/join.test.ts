@@ -237,11 +237,12 @@ const headOf = (position: string, opening: "joined" | "this session joined"): st
     `Politburo: ${opening} workspace acme at ${new URL(server.url).origin}.`,
     `It is position ${position} (payments/lead): role lead in team payments of topology build, generation 1.`,
     `Now arm the listener: run \`${CLI} listen --once --position ${position}\` under the Monitor tool.`,
+    "",
+    standingInstructions(CLI, position),
     opening === "joined"
       ? "No mail was waiting when this session joined."
       : reportInMailLine((text) => sessionCommand(CLI, text, position)),
     "",
-    standingInstructions(CLI, position),
   ].join("\n");
 
 /** The last line join prints, naming the position. */
@@ -645,10 +646,10 @@ describe("join", () => {
       expect(printed.slice(1, -1)).toEqual(all.stdout.trimEnd().split("\n"));
       expect(printed.slice(1, -1).every((line) => NOTICE.test(line))).toBe(true);
       expect(printed.at(-1)).toBe(
-        `Read each of those deliveries with \`${CLI} read <delivery> --position ${lead}\` and ack it as the standing instructions say; \`${CLI} inbox --all --position ${lead}\` lists them again.`,
+        `Read each of those deliveries with \`${CLI} read <delivery> --position ${lead}\` and ack it as the standing instructions say; \`${CLI} inbox --all --position ${lead}\` lists them again, among every delivery from the start.`,
       );
-      // The lines come before the standing instructions, which an agent reads after them.
-      expect(ran.stdout.indexOf(printed[0] ?? "")).toBeLessThan(ran.stdout.indexOf("Standing instructions"));
+      // The lines come after the standing instructions, so a page of them cannot push those out of an agent's view.
+      expect(ran.stdout.indexOf(printed[0] ?? "")).toBeGreaterThan(ran.stdout.indexOf("Standing instructions"));
       // Each delivery named reads as the message sent.
       const bodies = [];
       for (const line of printed.slice(1, -1)) {
@@ -672,6 +673,30 @@ describe("join", () => {
       expect(stateOf(lead).generation).toBe(1);
       expect(mailPrinted(second.stdout)).toHaveLength(3);
       expect(mailPrinted(second.stdout)).toEqual(mailPrinted(first.stdout));
+    });
+
+    it("says the listener may print it too when join gives back a session whose listener had not reached it", async () => {
+      const { world, positionOf, invite } = await workspaceWithTopology();
+      const lead = positionOf("payments/lead");
+      const text = await invite("payments/lead");
+      await cli(["join", text]);
+      const before = stateOf(lead).cursor;
+      await sendTo(world, lead, "Not yet printed.");
+
+      const again = await cli(["join", text]);
+      const after = stateOf(lead).cursor;
+      const listened = await cli(["listen", "--once"]);
+
+      expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+      expect(again.stdout).toContain(
+        "Report-in handed it over, and the listener may print it too, since this session's listener had not passed it: handle it once;",
+      );
+      expect(again.stdout).not.toContain("so the listener will not print");
+      // The listener's cursor stays, so it prints the delivery join named.
+      expect(after).toBe(before);
+      const named = NOTICE.exec(mailPrinted(again.stdout)[1] ?? "")?.[1];
+      expect(named).toEqual(expect.any(String));
+      expect(listened.stdout.startsWith(`${named} `)).toBe(true);
     });
 
     it("leaves the cursor past them, so the listener prints only mail that came after", async () => {

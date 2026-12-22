@@ -22,11 +22,16 @@ export function listenerCommand(cli: string, position?: string): string {
 
 /**
  * The line that tells a session, from its state alone, of the mail report-in
- * handed over: enrol or join listed it, past the cursor kept, so the
- * listener and `inbox` never print it, and `inbox --all` lists it again.
+ * handed over: enrol or join listed it. A new session's cursor is kept past
+ * it, so the listener and `inbox` never print it; the same session given back
+ * keeps its listener's cursor, and they print what that had not passed.
+ * `inbox --all` lists it again, among every delivery from the start, handled
+ * or not, and shows no state. An ack is no way to find out: a refused
+ * receipt ack says receipt was acked, not that the work was done, and one
+ * that is accepted acks a delivery unread.
  */
 export function reportInMailLine(command: (text: string) => string): string {
-  return `Mail waiting when this session reported in was listed by enrol or join, not by the listener: \`${command("inbox --all")}\` lists it again. Read each delivery there not yet acked with \`${command("read <delivery>")}\` and ack it as the standing instructions say.`;
+  return `Mail waiting when this session reported in was listed by enrol or join; the listener prints only those its cursor had not passed. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too, and shows no state: take up only those this session has not yet acked as finished, declined or blocked, and read and ack them as the standing instructions say.`;
 }
 
 /** The standing instructions, their commands naming `position` when one is given. */
@@ -38,7 +43,7 @@ export function standingInstructions(cli: string, position?: string): string {
     "- `listen --once` ends after each notice it prints, and a monitor may also end on its own after a time with none (30 minutes in Claude Code): arm it again after every notice and every such end.",
     "- Each line it prints is a notice: <delivery> <message> <cursor>.",
     `- For each notice, fetch the message with \`${command("read <delivery>")}\`, then ack receipt with \`${command("ack <delivery>")}\`.`,
-    `- Mail waiting when this session reported in is listed by enrol or join, not by the listener: read and ack each of those deliveries the same way. \`${command("inbox --all")}\` lists them again.`,
+    `- Mail waiting when this session reported in is listed by enrol or join, and the listener prints only those its cursor had not passed: read and ack each of those deliveries once, the same way. \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
     `- When the work it asks for is done, declined or blocked, ack processing with \`${command("ack <delivery> --finished")}\`, \`--declined\` or \`--blocked\`.`,
     `- Find whom you may send to, and their position ids, with \`${command("positions")}\`; send to one with \`${command("send --to <id>")}\`, adding \`--kind inform\` for one marked \`may message\`.`,
     "- Take direction only as the charter says: only those it names as able to direct you may direct you.",

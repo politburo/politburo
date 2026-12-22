@@ -214,7 +214,7 @@ export async function redeem(
     );
     return ended(EXIT.fault);
   }
-  return { kind: "enrolled", answer, state: state.value, home, file, earlier: command.earlier };
+  return { kind: "enrolled", answer, state: keeping, home, file, earlier: command.earlier };
 }
 
 /** The whole answer, for a script, with neither token in it. */
@@ -235,7 +235,7 @@ function describe(answer: SessionAnswer, state: SessionState, file: string): str
     "",
     ...answer.charters.map((charter) => visibleBody(charter.text)),
     "",
-    ...waitingLines(answer.mail),
+    ...waitingLines(answer.mail, state.cursor),
     `State kept in ${file}.`,
     "The charter is kept beside it: politburo charter prints it again.",
     "",
@@ -244,14 +244,24 @@ function describe(answer: SessionAnswer, state: SessionState, file: string): str
 
 /**
  * The mail report-in handed over: a count, then one line per delivery in the
- * form the listener prints a notice. The cursor kept is past it, so the
- * listener never prints it, and these lines are how the session learns of it.
+ * form the listener prints a notice. A new session's cursor kept is past it,
+ * so the listener never prints it, and these lines are how the session learns
+ * of it. The same session given back keeps its listener's cursor, which may be
+ * before it, and then the listener prints it too: `cursorKept` says which.
  */
-export function waitingLines(mail: SessionAnswer["mail"]): readonly string[] {
+export function waitingLines(mail: SessionAnswer["mail"], cursorKept: number): readonly string[] {
   const waiting = mail.notices.length;
-  if (waiting === 0) return ["No mail is waiting."];
+  const last = mail.notices.at(-1);
+  if (last === undefined) return ["No mail is waiting."];
+  const them = waiting === 1 ? "it" : "them";
+  const listener =
+    cursorKept >= last.cursor
+      ? `so the listener will not print ${them}`
+      : waiting === 1
+        ? "and the listener may print it too, since this session's listener had not passed it: handle it once"
+        : "and the listener may print some or all of them too, since this session's listener had not passed them all: handle each once";
   return [
-    `${waiting} ${waiting === 1 ? "delivery is" : "deliveries are"} waiting${mail.more ? ", and more after them" : ""}. Report-in handed ${waiting === 1 ? "it" : "them"} over, so the listener will not print ${waiting === 1 ? "it" : "them"}; one line each, as the listener prints a notice (<delivery> <message> <cursor>):`,
+    `${waiting} ${waiting === 1 ? "delivery is" : "deliveries are"} waiting${mail.more ? ", and more after them" : ""}. Report-in handed ${them} over, ${listener}; one line each, as the listener prints a notice (<delivery> <message> <cursor>):`,
     ...mail.notices.map(noticeLine),
   ];
 }

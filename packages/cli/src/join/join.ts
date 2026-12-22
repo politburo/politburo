@@ -162,8 +162,9 @@ async function printAgain(io: Io, position: string | undefined): Promise<ExitCod
 
 /**
  * What join prints, in order: the server's origin, the position with its
- * team and role, the listener to arm, the standing instructions, the
- * charter or the line to read it, and the command that prints it again.
+ * team and role, the listener to arm, the standing instructions, the mail
+ * waiting at report-in, the charter or the line to read it, and the command
+ * that prints it again.
  */
 async function joinedText(
   cli: string,
@@ -196,9 +197,12 @@ async function joinedText(
       `It is position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}.`,
     ),
     `Now arm the listener: run \`${listenerCommand(cli, state.position)}\` under the Monitor tool.`,
-    ...mailLines(command, opening),
     "",
+    // The mail comes after the standing instructions: up to a page of notices
+    // could otherwise push them past what an agent's tool shows.
     standingInstructions(cli, state.position),
+    ...mailLines(command, state, opening),
+    "",
   ].join("\n");
   const charters = await readCharters(home, state);
   if (!charters.ok) {
@@ -214,12 +218,12 @@ async function joinedText(
 // The mail report-in handed over is past the cursor kept, so neither the
 // listener nor inbox prints it: join names each delivery, and says how to list
 // them again. Printed again later, join has only the state, which keeps no mail.
-function mailLines(command: (text: string) => string, opening: Opening): readonly string[] {
+function mailLines(command: (text: string) => string, state: SessionState, opening: Opening): readonly string[] {
   if (opening.kind === "again") return [reportInMailLine(command)];
   if (opening.mail.notices.length === 0) return ["No mail was waiting when this session joined."];
   return [
-    ...waitingLines(opening.mail),
-    `Read each of those deliveries with \`${command("read <delivery>")}\` and ack it as the standing instructions say; \`${command("inbox --all")}\` lists them again.`,
+    ...waitingLines(opening.mail, state.cursor),
+    `Read each of those deliveries with \`${command("read <delivery>")}\` and ack it as the standing instructions say; \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
   ];
 }
 
