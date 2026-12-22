@@ -237,6 +237,10 @@ export class EnrolmentCode {
         // A bound position takes a code too: its redemption replaces the session.
         if (position.state.topology !== command.topology) return err({ code: "position_unknown", issuer });
         break;
+      case "retired":
+        // No apply retires a position until the re-apply's policy does (#247), and the reads that answer one as retired
+        // (#246) come before it, so a retired position here is a bug.
+        throw new Error(`An enrolment code was asked for retired position ${command.position}`);
       default:
         return unreachable(position.state);
     }

@@ -81,6 +81,10 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
       case "CharterHandedOver":
         // The list holds no charter: a handover leaves the position's binding as it was.
         return;
+      case "PositionRetired":
+        // No apply retires a position until the re-apply's policy does (#247), and the reads that answer one as retired
+        // (#246) come before it, so a retired position here is a bug.
+        throw new Error(`The position list was given a retirement of position ${event.stream.id}`);
       default:
         return unreachable(event);
     }

@@ -93,7 +93,27 @@ export type CharterHandedOverPayload = {
  * `SessionBound` records; this records each one after it.
  */
 export type CharterHandedOver = NewEvent<"CharterHandedOver", 1, CharterHandedOverPayload>;
-export type PositionEvent = PositionCreated | SessionBound | PositionVersionApplied | CharterHandedOver;
+export type PositionRetiredPayload = {
+  /**
+   * The version of the position's topology whose apply retired it, later than
+   * the one the position was at: the apply that no longer holds its key.
+   */
+  readonly topologyVersion: number;
+};
+
+/**
+ * Asserted by the control plane: an apply of the position's topology retired
+ * the position, which its document no longer holds. It is a decision about the
+ * control plane's own records, taken only for a position with no session
+ * bound, and claims nothing about any session or mail.
+ */
+export type PositionRetired = NewEvent<"PositionRetired", 1, PositionRetiredPayload>;
+export type PositionEvent =
+  | PositionCreated
+  | SessionBound
+  | PositionVersionApplied
+  | CharterHandedOver
+  | PositionRetired;
 
 const storedEnrolmentCodeId = z.string().transform((input, context) => {
   const made = enrolmentCodeId(input);
@@ -171,6 +191,11 @@ const positionEvents = z.discriminatedUnion("type", [
     v: z.literal(1),
     payload: z.strictObject({ generation: z.int().min(1), charterVersion: z.int().min(1) }),
   }),
+  z.strictObject({
+    type: z.literal("PositionRetired"),
+    v: z.literal(1),
+    payload: z.strictObject({ topologyVersion: z.int().min(1) }),
+  }),
 ]);
 
 /**
@@ -182,12 +207,16 @@ export type BoundSession = SessionBoundPayload & { readonly charterHandedOver?: 
 /**
  * Each status carries only what exists in it: a position not created has no
  * key, and one with no session bound has no generation. A bound position
- * holds one session, the latest bound; the state has room for no other.
+ * holds one session, the latest bound; the state has room for no other. A
+ * retired position keeps what it was, its topology version the last it held,
+ * and the version that retired it; it has no session, since only a position
+ * with none is retired.
  */
 export type PositionState =
   | { readonly status: "absent" }
   | ({ readonly status: "created" } & PositionCreatedPayload)
-  | ({ readonly status: "bound" } & PositionCreatedPayload & { readonly session: BoundSession });
+  | ({ readonly status: "bound" } & PositionCreatedPayload & { readonly session: BoundSession })
+  | ({ readonly status: "retired" } & PositionCreatedPayload & { readonly retiredIn: number });
 
 export type PositionError =
   /** The position's stream is already open. Only a policy creates positions, so this is a bug where it is seen. */
@@ -215,7 +244,17 @@ export type PositionError =
    * whose token checked can meet this, since a binding can come between the
    * check and the handover.
    */
-  | { readonly code: "charter_session_not_current" };
+  | { readonly code: "charter_session_not_current" }
+  /**
+   * The position is retired: an apply no longer holds its key, and nothing
+   * is decided for it again. A key that comes back is a new position.
+   */
+  | { readonly code: "position_retired" }
+  /**
+   * A session is bound to the position, which only a position with none is
+   * retired from: a bound position's session and mail are drained first.
+   */
+  | { readonly code: "position_session_bound" };
 
 /** Create the position `position` for the apply that names it. Issued by the topology's policy, never by a caller. */
 export type CreatePosition = Command & { readonly position: PositionId } & PositionCreatedPayload;
@@ -238,6 +277,13 @@ export type ApplyPositionVersion = Command & { readonly position: PositionId } &
  * fetch of its charter.
  */
 export type HandOverCharter = Command & { readonly position: PositionId; readonly generation: number };
+
+/**
+ * Retire `position` for the apply that made `topologyVersion` of its topology
+ * and no longer holds its key. Issued by the topology's policy, never by a
+ * caller.
+ */
+export type RetirePosition = Command & { readonly position: PositionId } & PositionRetiredPayload;
 
 type Decision = Result<readonly PositionEvent[], PositionError>;
 
@@ -268,6 +314,7 @@ export class Position {
         break;
       case "created":
       case "bound":
+      case "retired":
         return err({ code: "position_already_created" });
       default:
         return unreachable(this.state);
@@ -311,6 +358,8 @@ export class Position {
     switch (this.state.status) {
       case "absent":
         return err({ code: "position_unknown" });
+      case "retired":
+        return err({ code: "position_retired" });
       case "created":
       case "bound":
         break;
@@ -357,6 +406,8 @@ export class Position {
     switch (this.state.status) {
       case "absent":
         return err({ code: "position_unknown" });
+      case "retired":
+        return err({ code: "position_retired" });
       case "created":
       case "bound":
         break;
@@ -398,6 +449,8 @@ export class Position {
     switch (this.state.status) {
       case "absent":
         return err({ code: "position_unknown" });
+      case "retired":
+        return err({ code: "position_retired" });
       case "created":
       case "bound":
         break;
@@ -432,6 +485,49 @@ export class Position {
   }
 
   /**
+   * Retire the position for an apply that no longer holds its key. Only a
+   * position with no session bound is retired, and only by a version later
+   * than the one it is at; a retired position stays at the version it last
+   * held.
+   */
+  retire(command: RetirePosition, context: CallContext): Decision {
+    switch (this.state.status) {
+      case "absent":
+        return err({ code: "position_unknown" });
+      case "retired":
+        return err({ code: "position_retired" });
+      case "bound":
+        return err({ code: "position_session_bound" });
+      case "created":
+        break;
+      default:
+        return unreachable(this.state);
+    }
+    if (command.topologyVersion <= this.state.topologyVersion) return err({ code: "position_version_not_later" });
+    // Copied field by field, as the creation's payload is: the event's schema
+    // is strict, and a key the command happened to carry would make the stream
+    // unloadable.
+    const payload: PositionRetiredPayload = { topologyVersion: command.topologyVersion };
+    // Read back as a load will read it, so an event the model could not load
+    // is never appended: that would make every later load of the stream throw.
+    const readBack = Position.events.safeParse({ type: "PositionRetired", v: 1, payload });
+    if (!readBack.success) {
+      throw new Error(`RetirePosition decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
+    }
+    return ok([
+      {
+        type: "PositionRetired",
+        v: 1,
+        stream: Position.stream(command.position),
+        assertedBy: { kind: "control_plane" },
+        occurredAt: context.now,
+        commandId: command.commandId,
+        payload,
+      },
+    ]);
+  }
+
+  /**
    * The version of the charter last handed over to the bound session: that of
    * a later `CharterHandedOver` when there is one, else the one its binding
    * records, since report-in is the first handover. Absent while no session is
@@ -442,6 +538,7 @@ export class Position {
     switch (this.state.status) {
       case "absent":
       case "created":
+      case "retired":
         return undefined;
       case "bound":
         return this.state.session.charterHandedOver ?? this.state.session.charterVersion;
@@ -462,12 +559,14 @@ export class Position {
   /**
    * Where a session of `generation` stands: `current` while it holds the
    * position, `replaced` once a later binding does, and `unbound` for a
-   * generation the position never bound, or a position with no session.
+   * generation the position never bound, or a position with no session,
+   * a retired one included.
    */
   standing(generation: number): SessionStanding {
     switch (this.state.status) {
       case "absent":
       case "created":
+      case "retired":
         return "unbound";
       case "bound": {
         const current = this.state.session.generation;
@@ -490,8 +589,8 @@ export class Position {
         }
         return new Position({ status: "created", ...event.payload });
       case "SessionBound": {
-        if (this.state.status === "absent") {
-          throw new Error(`SessionBound cannot follow a position that is absent, ${at}`);
+        if (this.state.status === "absent" || this.state.status === "retired") {
+          throw new Error(`SessionBound cannot follow a position that is ${this.state.status}, ${at}`);
         }
         const next = nextGeneration(this.state);
         if (event.payload.generation !== next) {
@@ -509,8 +608,8 @@ export class Position {
         });
       }
       case "PositionVersionApplied": {
-        if (this.state.status === "absent") {
-          throw new Error(`PositionVersionApplied cannot follow a position that is absent, ${at}`);
+        if (this.state.status === "absent" || this.state.status === "retired") {
+          throw new Error(`PositionVersionApplied cannot follow a position that is ${this.state.status}, ${at}`);
         }
         const { topologyVersion } = event.payload;
         if (topologyVersion <= this.state.topologyVersion) {
@@ -537,6 +636,20 @@ export class Position {
         }
         return new Position({ ...this.state, session: { ...this.state.session, charterHandedOver: charterVersion } });
       }
+      case "PositionRetired": {
+        // Only a position with no session is retired, and nothing follows it.
+        if (this.state.status !== "created") {
+          throw new Error(`PositionRetired cannot follow a position that is ${this.state.status}, ${at}`);
+        }
+        const retiredIn = event.payload.topologyVersion;
+        if (retiredIn <= this.state.topologyVersion) {
+          throw new Error(
+            `PositionRetired gives version ${retiredIn} to a position at version ${this.state.topologyVersion}, ${at}`,
+          );
+        }
+        const { topology, topologyVersion, key, team, role } = this.state;
+        return new Position({ status: "retired", topology, topologyVersion, key, team, role, retiredIn });
+      }
       default:
         return unreachable(event);
     }
@@ -544,6 +657,6 @@ export class Position {
 }
 
 /** The generation the next binding takes: 1 for a position never bound, else one past the bound session's. */
-function nextGeneration(state: Exclude<PositionState, { readonly status: "absent" }>): number {
+function nextGeneration(state: Exclude<PositionState, { readonly status: "absent" | "retired" }>): number {
   return state.status === "bound" ? state.session.generation + 1 : 1;
 }
