@@ -27,7 +27,7 @@ export function listenerCommand(cli: string, position?: string): string {
  * the remedy; telling the person is (22 Dec 2026, #163).
  */
 export function sharedHomeLine(position: string): string {
-  return `This home's position, ${position}, is used by every session that shares this home: a session that did not join as it must not act as it, and should tell its person.`;
+  return `This home's position, ${position}, is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person.`;
 }
 
 /**
