@@ -553,6 +553,8 @@ describe("replaying a topology's stream", () => {
       { added: keys.slice(1), kept: [] },
       // A key in both.
       { added: keys, kept: [first] },
+      // A key in both and another in neither, so the sizes still add up to the map's.
+      { added: [first, ...rest], kept: [first] },
       // A key twice in one.
       { added: [...keys, first], kept: [] },
       // A key the map does not hold.

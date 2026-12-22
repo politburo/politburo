@@ -43,7 +43,7 @@ export type TopologyAppliedPayload = {
   readonly positions: readonly PositionIdEntry[];
   /** The keys this apply gave a new id, in the document's order of keys. */
   readonly added: readonly PositionKey[];
-  /** The keys this apply gave the id an earlier version made, in the document's order of keys. */
+  /** The keys this apply gave the id the version before gave them, in the document's order of keys. */
   readonly kept: readonly PositionKey[];
   readonly appliedBy: Applier;
 };
