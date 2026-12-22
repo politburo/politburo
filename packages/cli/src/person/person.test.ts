@@ -563,7 +563,14 @@ describe("plan", () => {
       "",
       `politburo: refused: topology_version_conflict {"current":2}\n${REFUSAL_SENTENCES.topology_version_conflict}\n`,
     ]);
-    expect(REFUSAL_SENTENCES.topology_version_conflict).toContain("if you sent --plan-hash, run politburo plan again");
+    expect(REFUSAL_SENTENCES.topology_version_conflict).toContain(
+      "If you sent --plan-hash, run politburo plan again and apply with the base version and the hash it prints.",
+    );
+    const replanned = await cli(["plan", further]);
+    const again = await cli(["apply", further, "--base-version", "2", "--plan-hash", hashIn(replanned.stdout)]);
+    expect(replanned.stdout).toContain("over version 2.\n");
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toMatch(/^Applied topology build at version 3\.\n/);
   });
 
   it("is refused for a person who is not an owner, and for a topology never applied", async () => {
