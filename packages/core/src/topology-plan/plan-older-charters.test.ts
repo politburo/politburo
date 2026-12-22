@@ -22,9 +22,9 @@ import { normaliseTopology } from "../topology-document/topology-document.ts";
 // position carried to it, then the plan's list of sessions holding an older
 // charter is the set the server tells, asked through each session's own
 // heartbeat. Both come from one function; the property holds the plan to what
-// a session is told, an independent reading of the same events. No apply can
-// yet carry a bound position to a later version (#207), so the later version
-// and the moves are given as events.
+// a session is told, an independent reading of the same events. The later
+// version and the moves are given as events, so the property can draw versions
+// a document would take many applies to reach (#207).
 
 const ADA = { person: "ada-credential" } as const;
 

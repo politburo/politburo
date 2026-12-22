@@ -473,14 +473,6 @@ describe("refusals", () => {
       {},
       { change: "position_role_changed", key: "payments/lead" },
     ],
-    ["a team added", { payments: { lead: { role: "lead" }, teams: { api, web: {} } } }, {}, { change: "teams" }],
-    ["a role's grants changed", base, { roles: { lead: { grants: [] } } }, { change: "roles" }],
-    [
-      "a role held in a team where it was not",
-      { payments: { lead: { role: "lead" }, teams: { api: { ...api, deputy: { role: "lead" } } } } },
-      {},
-      { change: "memberships" },
-    ],
   ])(
     "answers a re-apply with %s as 409 topology_reapply_not_supported, with its detail",
     async (_name, teams, rest, detail) => {
@@ -497,6 +489,30 @@ describe("refusals", () => {
       expect(await world.log()).toEqual(before);
     },
   );
+
+  // Taken since #207: each changes what a charter is made from, and none removes a key or changes its role.
+  it.each([
+    ["a team added", { payments: { lead: { role: "lead" }, teams: { api, web: {} } } }, {}],
+    ["a role's grants changed", base, { roles: { lead: { grants: [] } } }],
+    [
+      "a role held in a team where it was not",
+      { payments: { lead: { role: "lead" }, teams: { api: { ...api, deputy: { role: "lead" } } } } },
+      {},
+    ],
+  ])("answers a re-apply with %s as 200, applying version 2", async (_name, teams, rest) => {
+    await apply(ADA, { document: { topology: "build", teams: base } });
+
+    const answer = await apply(ADA, {
+      commandId: "again",
+      baseVersion: 1,
+      document: { topology: "build", teams, ...rest },
+    });
+
+    expect(answer.status).toBe(200);
+    expect(
+      (await world.log()).filter(({ type }) => type === "TopologyApplied").map(({ payload }) => payload.version),
+    ).toEqual([1, 2]);
+  });
 
   it("answers a re-apply that only adds a position with its events", async () => {
     await apply();

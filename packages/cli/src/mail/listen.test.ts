@@ -10,6 +10,7 @@ import {
   type SeenRequest,
 } from "@politburo/core/test-support/http-server";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
@@ -1238,4 +1239,130 @@ afterAll(() => {
       expect(everything).not.toContain(mac.slice(start, start + 16));
     }
   }
+});
+
+describe("a re-apply that changes some charters, heard by two CLIs side by side (#207)", () => {
+  /** Three teams of one lead each, and a worker the ops lead may direct. */
+  const BEFORE = {
+    topology: "build",
+    teams: {
+      payments: { lead: { role: "lead" } },
+      search: { lead: { role: "lead" } },
+      ops: { lead: { role: "lead" }, worker: { role: "worker" } },
+    },
+  };
+  /** A worker each in payments and search, which changes both leads' charters and not the ops lead's. */
+  const AFTER = {
+    topology: "build",
+    teams: {
+      payments: { lead: { role: "lead" }, worker: { role: "worker" } },
+      search: { lead: { role: "lead" }, worker: { role: "worker" } },
+      ops: { lead: { role: "lead" }, worker: { role: "worker" } },
+    },
+  };
+
+  /**
+   * How the released CLI, 0.4.1, reads a receive's answer, copied from its
+   * published build: strict, and blind to the charter header, which it
+   * neither sends nor reads.
+   */
+  const RELEASED = z.strictObject({
+    result: z.strictObject({
+      notices: z.array(z.strictObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+      next: z.int(),
+    }),
+  });
+
+  /** A receive as 0.4.1 makes it: its mailbox token, its cursor and wait, and no charter header. */
+  async function releasedReceive(file: string): Promise<{ readonly answer: Response; readonly body: unknown }> {
+    const state = stateIn(file);
+    const answer = await fetch(`${server.url}/w/acme/v1/receive`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${state.mailboxToken.text}` },
+      body: JSON.stringify({ topology: "build", after: state.cursor, wait: 30_000 }),
+    });
+    return { answer, body: await answer.json() };
+  }
+
+  it("tells the session of this CLI and fetches, serves 0.4.1's as before with its mail, and tells no one whose charter is the same", async () => {
+    const world = server.world("acme");
+    world.host.identity.signIn(ADA.person, "ada");
+    const first = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          { commandId: "apply-1", topology: "build", baseVersion: 0, document: BEFORE },
+          ADA,
+        ),
+      ),
+    );
+    async function enrol(key: string, name: string): Promise<Session> {
+      const position = first.positions.find((each) => each.key === key)?.id ?? "";
+      const issued = issuedEnrolmentCodeAnswer.parse(
+        resultOf(
+          await world.post("issue_enrolment_code", { commandId: nextId("issue"), topology: "build", position }, ADA),
+        ),
+      );
+      secrets.add(issued.code);
+      const home = join(root, name);
+      expect((await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: issued.code } })).exit).toBe(EXIT.ok);
+      const file = join(home, "sessions", "acme", `${position}.json`);
+      stateIn(file);
+      printedIds.add(position);
+      return { position, home, file, as: (argv, given) => cli(home, argv, given) };
+    }
+    const payments = await enrol("payments/lead", "payments");
+    const search = await enrol("search/lead", "search");
+    const ops = await enrol("ops/lead", "ops");
+    const charterOf = (session: Session): unknown =>
+      JSON.parse(readFileSync(join(session.home, "sessions", "acme", `${session.position}.charter.json`), "utf8"));
+    const searchCharter = charterOf(search);
+    const opsCharter = charterOf(ops);
+
+    const second = await world.post(
+      "apply_topology",
+      { commandId: "apply-2", topology: "build", baseVersion: 1, document: AFTER },
+      ADA,
+    );
+    expect(appliedTopologyAnswer.parse(resultOf(second)).version).toBe(2);
+    // Mail for the two sessions that are not told, sent once the apply has committed.
+    for (const session of [search, ops]) {
+      const to = { kind: "position", position: session.position };
+      const body = { commandId: nextId("send"), topology: "build", to, kind: "direct", body: "Carry on." };
+      expect((await world.post("send", body, ADA)).status).toBe(200);
+    }
+
+    // This CLI's session whose charter changed is told, fetches and keeps the new one.
+    const told = await payments.as(["listen", "--once"]);
+    expect([told.exit, told.stderr]).toEqual([EXIT.ok, ""]);
+    expect(told.stdout).toBe(
+      "charter changed: the charter at topology version 2 is kept; read it with the charter command\n",
+    );
+    const read = await payments.as(["charter"]);
+    expect(read.stdout).toContain("Role charter: lead in payments, topology build, version 2.");
+    expect(read.stdout).toContain(
+      "Whom you may direct: lead in payments (your own role and team), worker in payments.\n",
+    );
+    expect(callsTo("fetch_charter").map(({ headers }) => headers.authorization)).toEqual([
+      `Bearer ${stateIn(payments.file).sessionToken}`,
+    ]);
+
+    // 0.4.1's session, whose charter changed too, reads its answer as it always has, with its mail in it.
+    const heard = await releasedReceive(search.file);
+    expect(heard.answer.status).toBe(200);
+    const notices = RELEASED.parse(heard.body).result.notices;
+    expect(notices).toHaveLength(1);
+    expect(callsTo("fetch_charter")).toHaveLength(1);
+    expect(charterOf(search)).toEqual(searchCharter);
+
+    // This CLI's session whose charter is the same hears its mail and is not told.
+    const unchanged = await ops.as(["listen", "--once"]);
+    expect([unchanged.exit, unchanged.stderr]).toEqual([EXIT.ok, ""]);
+    expect(lines(unchanged.stdout)).toEqual([
+      { delivery: expect.any(String), message: expect.any(String), cursor: expect.any(Number) },
+    ]);
+    expect(unchanged.stdout).not.toContain("charter changed");
+    expect(callsTo("fetch_charter")).toHaveLength(1);
+    expect(charterOf(ops)).toEqual(opsCharter);
+  }, 30_000);
 });

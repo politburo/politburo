@@ -18,9 +18,10 @@ import { parsePositionKey, parseTeamPath, roleName } from "../topology-document/
 
 // Given an applied topology, positions bound to sessions and later versions
 // that carried them on, when a session makes contact, then whether it is told
-// its charter changed. No apply can yet carry a bound position to a later
-// version (#207), so the later versions and each position's move to them are
-// given as events.
+// its charter changed. The later versions and each
+// position's move to them are given as events, so each test makes the versions
+// it needs; a re-apply that changes a bound session's charter is tested end
+// to end in the CLI's `listen` tests (#207).
 
 let world: EnrolmentCodeWorld;
 beforeEach(() => {

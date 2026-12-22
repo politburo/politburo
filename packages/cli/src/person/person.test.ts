@@ -611,7 +611,7 @@ describe("plan", () => {
         "Changes:",
         "  payments/lead role changed: refused",
         "  payments/worker removed: refused",
-        "  the roles held in a team change: refused",
+        "  the roles held in a team change: taken",
         "An apply over version 1 refuses this file, at its first change refused: payments/lead role changed.",
         "",
       ].join("\n"),
@@ -634,10 +634,10 @@ describe("plan", () => {
       [
         "Changes:",
         "  review/reviewer added: taken",
-        "  the teams change: refused",
-        "  the roles held in a team change: refused",
-        "  the roles or their grants change: refused",
-        "An apply over version 1 refuses this file, at its first change refused: the teams change.",
+        "  the teams change: taken",
+        "  the roles held in a team change: taken",
+        "  the roles or their grants change: taken",
+        "An apply over version 1 takes every change.",
         "Positions of that version:",
       ].join("\n"),
     );

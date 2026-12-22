@@ -866,3 +866,40 @@ describe("message bodies", () => {
     expect(fetchedAnswer.parse(resultOf(await fetchMail(as(worker.token), delivery))).body).toBe(body);
   });
 });
+
+describe("a re-apply's grants judge the next send (#207)", () => {
+  /** Ada applies `document` over the version before, as the next call after the sends before it. */
+  async function reapply(document: JsonObject): Promise<void> {
+    const answer = await world.post(
+      "apply_topology",
+      { commandId: "apply-2", topology: "build", baseVersion: 1, document },
+      ADA,
+    );
+    expect(appliedTopologyAnswer.parse(resultOf(answer)).version).toBe(2);
+  }
+
+  it("lets the worker direct the lead in the call after an apply grants it", async () => {
+    const { lead, worker } = await staffed();
+    expect(refusal(await send(as(worker.token), toPosition(lead.position), { commandId: "before" }))).toEqual({
+      status: 403,
+      error: { code: "send_not_authorised", grantKind: "direct" },
+    });
+
+    await reapply({ ...TEAM, roles: { worker: { grants: [{ may: "direct", over: "team", to: ["lead"] }] } } });
+
+    const sent = await send(as(worker.token), toPosition(lead.position), { commandId: "after" });
+    expect(sentAnswer.parse(resultOf(sent)).deliveries).toHaveLength(1);
+  });
+
+  it("refuses the worker's inform to the lead in the call after an apply takes the grant away", async () => {
+    const { lead, worker } = await staffed();
+    const before = await send(as(worker.token), toPosition(lead.position), { commandId: "before", kind: "inform" });
+    expect(sentAnswer.parse(resultOf(before)).deliveries).toHaveLength(1);
+
+    await reapply({ ...TEAM, roles: { worker: { grants: [] } } });
+
+    expect(
+      refusal(await send(as(worker.token), toPosition(lead.position), { commandId: "after", kind: "inform" })),
+    ).toEqual({ status: 403, error: { code: "send_not_authorised", grantKind: "message" } });
+  });
+});

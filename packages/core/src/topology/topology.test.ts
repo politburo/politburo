@@ -557,50 +557,6 @@ describe("what a re-apply does not take yet", () => {
       },
       detail: { change: "position_role_changed", key: "payments/lead" },
     },
-    {
-      name: "a team added",
-      document: {
-        topology: "build",
-        teams: {
-          payments: {
-            workers: { role: "worker", count: 2 },
-            lead: { role: "lead" },
-            teams: { api: { reviewer: { role: "worker" } }, web: { builder: { role: "worker" } } },
-          },
-        },
-      },
-      detail: { change: "teams" },
-    },
-    {
-      name: "a role's grants changed",
-      document: { ...DOCUMENT, roles: { worker: { grants: [] } } },
-      detail: { change: "roles" },
-    },
-    {
-      name: "a role held in a team where it was not",
-      document: {
-        topology: "build",
-        teams: {
-          payments: {
-            workers: { role: "worker", count: 2 },
-            lead: { role: "lead" },
-            teams: { api: { reviewer: { role: "worker" }, lead: { role: "lead" } } },
-          },
-        },
-      },
-      detail: { change: "memberships" },
-    },
-    {
-      // The roles list changes too, since it holds every role declared: the
-      // membership is the change named.
-      name: "a role declared and held by a position added",
-      document: {
-        ...DOCUMENT,
-        roles: { auditor: { grants: [] } },
-        teams: { payments: { ...DOCUMENT.teams.payments, auditor: { role: "auditor" } } },
-      },
-      detail: { change: "memberships" },
-    },
   ];
 
   for (const { name, document, detail } of cases) {
@@ -617,29 +573,132 @@ describe("what a re-apply does not take yet", () => {
       expect(await world.log()).toEqual(before);
     });
   }
+});
 
-  it("names a built-in role newly held as a change to the memberships, though the roles list changes too", async () => {
-    // The lead's grants name no worker, so the roles list of a topology of
-    // leads alone has no worker in it.
-    const leadsOnly = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
-    await world.when(apply({ document: leadsOnly }), at(5_000));
-    const before = await world.log();
-
-    const result = await world.when(
-      apply({
-        commandId: command("again"),
-        baseVersion: 1,
-        document: {
-          topology: "build",
-          teams: { payments: { ...leadsOnly.teams.payments, worker: { role: "worker" } } },
+describe("what a re-apply takes besides keys added (#207)", () => {
+  const cases: readonly {
+    readonly name: string;
+    readonly before?: unknown;
+    readonly document: unknown;
+    readonly changes: readonly string[];
+  }[] = [
+    {
+      name: "a team added",
+      document: {
+        topology: "build",
+        teams: {
+          payments: {
+            workers: { role: "worker", count: 2 },
+            lead: { role: "lead" },
+            teams: { api: { reviewer: { role: "worker" } }, web: { builder: { role: "worker" } } },
+          },
         },
-      }),
-      noNewIds(6_000),
-    );
+      },
+      // The builder holds the worker role in a team where no one did.
+      changes: ["teams", "memberships"],
+    },
+    {
+      name: "a role's grants changed",
+      document: { ...DOCUMENT, roles: { worker: { grants: [] } } },
+      changes: ["roles"],
+    },
+    {
+      name: "a role held in a team where it was not",
+      document: {
+        topology: "build",
+        teams: {
+          payments: {
+            workers: { role: "worker", count: 2 },
+            lead: { role: "lead" },
+            teams: { api: { reviewer: { role: "worker" }, lead: { role: "lead" } } },
+          },
+        },
+      },
+      changes: ["memberships"],
+    },
+    {
+      // The roles list changes too, since it holds every role declared: the
+      // membership is listed before it.
+      name: "a role declared and held by a position added",
+      document: {
+        ...DOCUMENT,
+        roles: { auditor: { grants: [] } },
+        teams: { payments: { ...DOCUMENT.teams.payments, auditor: { role: "auditor" } } },
+      },
+      changes: ["memberships", "roles"],
+    },
+    {
+      // The lead's grants name no worker, so the roles list of a topology of
+      // leads alone has no worker in it: both lists differ.
+      name: "a built-in role newly held",
+      before: { topology: "build", teams: { payments: { lead: { role: "lead" } } } },
+      document: {
+        topology: "build",
+        teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } },
+      },
+      changes: ["memberships", "roles"],
+    },
+  ];
 
-    expect(result).toEqual(err({ code: "topology_reapply_not_supported", detail: { change: "memberships" } }));
-    expect(await world.log()).toEqual(before);
-  });
+  for (const { name, before: first = DOCUMENT, document, changes } of cases) {
+    it(`takes ${name}, recording the new document and its grant set and keeping every key under its id`, async () => {
+      await world.when(apply({ document: first }), at(5_000));
+      const before = normalised(first);
+      const after = normalised(document);
+      expect(
+        topologyDiff(before, after)
+          .filter(({ change }) => change !== "position_added")
+          .map(({ change }) => change),
+      ).toEqual(changes);
+
+      const result = await world.when(
+        apply({ commandId: command("again"), baseVersion: 1, document }),
+        idsFrom("again", 6_000),
+      );
+
+      // The first apply gave position-1 on in key order; the second gives
+      // again-1 on, in key order, to the keys it adds alone.
+      const held = new Map(before.positions.map(({ key }, index) => [key, `position-${index + 1}`]));
+      const added = after.positions.filter(({ key }) => !held.has(key)).map(({ key }) => key);
+      expect(result.ok && result.value[0]?.payload).toEqual({
+        version: 2,
+        document: after,
+        grants: grantSet(after),
+        positions: after.positions.map(({ key }) => ({
+          key,
+          id: held.get(key) ?? `again-${added.indexOf(key) + 1}`,
+        })),
+        added,
+        kept: before.positions.map(({ key }) => key),
+        appliedBy: ADA,
+      });
+    });
+  }
+});
+
+describe("what a re-apply refuses, among other changes", () => {
+  it.each([
+    ["the teams", { change: "teams" }],
+    ["the memberships", { change: "memberships" }],
+    ["the roles", { change: "roles" }],
+  ])(
+    "replays a refusal stored before #207 that named %s, though the apply would now go through",
+    async (_name, detail) => {
+      await world.when(apply(), at(5_000));
+      const document = { ...DOCUMENT, roles: { worker: { grants: [] } } };
+      const error = { code: "topology_reapply_not_supported", detail };
+      await world.recordRefusal({ commandId: "refused-before", commandName: "ApplyTopology", error });
+      const before = await world.log();
+
+      const result = await world.when(
+        apply({ commandId: command("refused-before"), baseVersion: 1, document }),
+        noNewIds(6_000),
+      );
+
+      expect(result).toEqual(err(error));
+      expect(await world.log()).toEqual(before);
+    },
+  );
 
   it("names a key removed or changed before a change to the teams", async () => {
     await world.when(apply(), at(5_000));
