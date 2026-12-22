@@ -184,7 +184,9 @@ const PERSON_SECTIONS: readonly Section[] = [
                                    the file, the base and the plan hash
                                    when one is given, so a re-run of the
                                    same file with the same hash is a
-                                   retry.
+                                   retry, and a refusal comes back as
+                                   it was the first time, its current
+                                   version or hash included.
 `,
   },
   {

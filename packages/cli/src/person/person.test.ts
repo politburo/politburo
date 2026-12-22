@@ -292,7 +292,7 @@ describe("apply", () => {
     ]);
   });
 
-  it("shows a replayed conflict's version as at the first run of the file on that base, and the version now with --fresh", async () => {
+  it("shows a replayed conflict's version as at the first run of the file on that base, plan the version now, and --fresh a new try", async () => {
     await applied();
     const stale = file("stale.yaml", `${YAML_TEAM}    reviewer: { role: worker }\n`);
     const first = await cli(["apply", stale, "--base-version", "0"]);
@@ -304,9 +304,12 @@ describe("apply", () => {
     ]);
 
     const replayed = await cli(["apply", stale, "--base-version", "0"]);
+    const planned = await cli(["plan", stale]);
     const fresh = await cli(["apply", stale, "--base-version", "0", "--fresh"]);
 
     expect(moved.exit).toBe(EXIT.ok);
+    expect(planned.exit).toBe(EXIT.ok);
+    expect(planned.stdout).toContain("Plan for topology build over version 2.\n");
     expect([first, replayed, fresh].map(({ exit, stdout, stderr }) => [exit, stdout, stderr])).toEqual(
       [1, 1, 2].map((current) => [
         EXIT.refused,
@@ -315,7 +318,7 @@ describe("apply", () => {
       ]),
     );
     expect(REFUSAL_SENTENCES.topology_version_conflict).toContain(
-      "Running the same file again with the same --base-version, and the same --plan-hash or none, gives back the first run's answer, so the version shown is the one at that first run: add --fresh to see the version now",
+      "If this command was run before with the same file and --base-version, and the same --plan-hash if you gave one, this is that first run's answer and the version shown is the one at that time: run politburo plan on the file to see the version now, which stores nothing. apply --fresh tries the apply again on purpose",
     );
   });
 
@@ -791,7 +794,7 @@ describe("plan", () => {
       `politburo: refused: topology_version_conflict {"current":2}\n${REFUSAL_SENTENCES.topology_version_conflict}\n`,
     ]);
     expect(REFUSAL_SENTENCES.topology_version_conflict).toContain(
-      "If you sent --plan-hash, run politburo plan again and apply with the base version and the hash it prints.",
+      "If you sent --plan-hash, check that this command calls the server and workspace you planned in, then run politburo plan again and apply with the base version and the hash it prints.",
     );
     const replanned = await cli(["plan", further]);
     const again = await cli(["apply", further, "--base-version", "2", "--plan-hash", hashIn(replanned.stdout)]);

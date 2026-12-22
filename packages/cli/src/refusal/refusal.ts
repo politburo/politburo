@@ -105,7 +105,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_not_owner:
     "Only an owner of the topology may apply it once it exists: ask an owner to bind you with bind-role, then apply again with --fresh.",
   topology_version_conflict:
-    "The topology is at another version than --base-version names, shown as current. Running the same file again with the same --base-version, and the same --plan-hash or none, gives back the first run's answer, so the version shown is the one at that first run: add --fresh to see the version now, then pass it as --base-version. If you sent --plan-hash, run politburo plan again and apply with the base version and the hash it prints.",
+    "The topology is at another version than --base-version names, shown as current: pass the version shown as --base-version. If this command was run before with the same file and --base-version, and the same --plan-hash if you gave one, this is that first run's answer and the version shown is the one at that time: run politburo plan on the file to see the version now, which stores nothing. apply --fresh tries the apply again on purpose, and goes through if the version now is the one --base-version names. If you sent --plan-hash, check that this command calls the server and workspace you planned in, then run politburo plan again and apply with the base version and the hash it prints.",
   topology_reapply_not_supported:
     "Applying a topology again may only add positions for now: the change shown as detail, a position removed or its role changed, or the teams, memberships or roles changed, is not built yet. With no detail, the refusal was stored before an apply could add positions: apply again with --fresh.",
   topology_name_mismatch:
