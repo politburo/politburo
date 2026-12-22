@@ -103,6 +103,13 @@ describe("the repository's Claude Code settings", () => {
     );
   });
 
+  it("pass --hook-input from both lines, so each hook reads the session id Claude Code gives", () => {
+    const parsed = settings();
+    // Without it a hook reads no input, so it has no session to bind or compare.
+    expect(parsed.hooks.SessionStart[0].hooks[0].command).toMatch(/ hook session-start --hook-input$/);
+    expect(parsed.hooks.PostToolUse[0].hooks[0].command).toMatch(/ hook tool-use --hook-input$/);
+  });
+
   it("allow exactly the two tools a session uses to read and set its own title, and nothing more", () => {
     expect(settings().permissions.allow).toEqual([
       "mcp__claude-code-remote__set_session_title",
