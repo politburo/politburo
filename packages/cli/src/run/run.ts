@@ -191,10 +191,12 @@ const PERSON_SECTIONS: readonly Section[] = [
     commands: ["plan"],
     text: `  plan <file>
             Read a topology file as apply does and print, without applying
-            it, every change it makes to the version applied, each
-            position of that version with whether it is kept, whether a
-            session is bound and its outstanding mail, and the plan's hash
-            to give apply. A read: nothing is stored.
+            it, every change it makes to the version applied, each marked
+            taken or refused as an apply over that version would judge it,
+            whether that apply goes through, each position of that version
+            with whether it is kept, whether a session is bound and its
+            outstanding mail, and the plan's hash to give apply. A read:
+            nothing is stored.
 `,
   },
   {

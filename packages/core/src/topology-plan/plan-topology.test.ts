@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type Answer,
@@ -115,9 +116,9 @@ describe("an owner plans an apply", () => {
     const result = await planned(changed);
 
     expect(result.changes).toEqual([
-      { change: "position_added", key: "payments/assistant" },
-      { change: "position_role_changed", key: "payments/worker-1" },
-      { change: "position_removed", key: "payments/worker-2" },
+      { change: "position_added", key: "payments/assistant", mark: "taken" },
+      { change: "position_role_changed", key: "payments/worker-1", mark: "refused" },
+      { change: "position_removed", key: "payments/worker-2", mark: "refused" },
     ]);
   });
 
@@ -135,10 +136,10 @@ describe("an owner plans an apply", () => {
     const result = await planned(changed);
 
     expect(result.changes).toEqual([
-      { change: "position_added", key: "review/reviewer" },
-      { change: "teams" },
-      { change: "memberships" },
-      { change: "roles" },
+      { change: "position_added", key: "review/reviewer", mark: "taken" },
+      { change: "teams", mark: "refused" },
+      { change: "memberships", mark: "refused" },
+      { change: "roles", mark: "refused" },
     ]);
   });
 
@@ -263,6 +264,109 @@ describe("an owner plans an apply", () => {
     await plan(ADA, { document: { topology: "build" } });
 
     expect(await world.everyValue()).toEqual(before);
+  });
+});
+
+describe("the plan's marks", () => {
+  // A document is drawn as its parts, and the plan's document as the base's
+  // parts with some of them drawn again, so that the two often differ in one
+  // part alone: a team's lead, its workers' role or count, a second team, or
+  // a role's grants. Two documents drawn apart would rarely share their teams,
+  // and a change to the roles alone would almost never come up.
+  // A change to the memberships always comes with a key whose role changed,
+  // so this property cannot tell its mark; the test after it names each mark.
+  const roleOf = fc.constantFrom("lead", "worker", "reviewer");
+  const parts = fc.record({
+    lead: roleOf,
+    worker: roleOf,
+    count: fc.integer({ min: 1, max: 3 }),
+    review: fc.boolean(),
+    grants: fc.boolean(),
+  });
+  type Parts = typeof parts extends fc.Arbitrary<infer T> ? T : never;
+  const pairs = fc
+    .tuple(parts, parts, fc.subarray(["lead", "worker", "count", "review", "grants"] as const))
+    .map(([base, other, redrawn]): readonly [Parts, Parts] => [
+      base,
+      { ...base, ...Object.fromEntries(redrawn.map((part) => [part, other[part]])) },
+    ]);
+  function documentOf({ lead, worker, count, review, grants }: Parts): object {
+    const payments = { lead: { role: lead }, worker: { role: worker, count } };
+    return {
+      topology: "build",
+      teams: review ? { payments, review: { reviewer: { role: "reviewer" } } } : { payments },
+      roles: { reviewer: { grants: grants ? [{ may: "message", over: "team" }] : [] } },
+    };
+  }
+
+  it("marks every change taken exactly when an apply on the plan's base goes through, and the first refused is the refusal's detail", async () => {
+    await fc.assert(
+      fc.asyncProperty(pairs, async ([baseParts, nextParts]) => {
+        const base = documentOf(baseParts);
+        const next = documentOf(nextParts);
+        const own = httpWorld();
+        try {
+          own.host.identity.signIn("ada-credential", "ada");
+          resultOf(
+            await own.post(
+              "apply_topology",
+              { commandId: "base", topology: "build", baseVersion: 0, document: base },
+              ADA,
+            ),
+          );
+          const plan = topologyPlanAnswer.parse(
+            resultOf(await own.post("plan_topology", { topology: "build", document: next }, ADA)),
+          );
+          const answer = await own.post(
+            "apply_topology",
+            {
+              commandId: "next",
+              topology: "build",
+              baseVersion: plan.baseVersion,
+              document: next,
+              planHash: plan.hash,
+            },
+            ADA,
+          );
+          const refused = plan.changes.find(({ mark }) => mark === "refused");
+          if (refused === undefined) {
+            expect(answer.status).toBe(200);
+          } else {
+            const { mark: _mark, ...detail } = refused;
+            expect({ status: answer.status, body: answer.body }).toEqual({
+              status: 409,
+              body: { error: { code: "topology_reapply_not_supported", detail } },
+            });
+          }
+        } finally {
+          own.dispose();
+        }
+      }),
+    );
+  }, 60_000);
+
+  it("marks a key added taken, and every other kind of change refused", async () => {
+    await applied();
+    const changed = {
+      topology: "build",
+      teams: {
+        payments: { lead: { role: "lead" }, worker: { role: "lead", count: 1 }, assistant: { role: "worker" } },
+        review: { reviewer: { role: "reviewer" } },
+      },
+      roles: { reviewer: { grants: [] } },
+    };
+
+    const marks = (await planned(changed)).changes.map(({ change, mark }) => [change, mark]);
+
+    expect(marks).toEqual([
+      ["position_added", "taken"],
+      ["position_added", "taken"],
+      ["position_role_changed", "refused"],
+      ["position_removed", "refused"],
+      ["teams", "refused"],
+      ["memberships", "refused"],
+      ["roles", "refused"],
+    ]);
   });
 });
 

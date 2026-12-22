@@ -83,6 +83,7 @@ import {
   topologyName,
 } from "../topology-document/topology-names.ts";
 import {
+  type ChangeMark,
   type PlannedFate,
   planTopology,
   type TopologyPlan,
@@ -926,8 +927,12 @@ export type TopologyPlanAnswer = {
   readonly topology: string;
   readonly baseVersion: number;
   readonly hash: string;
-  /** Each change, with the key it names when it names one. */
-  readonly changes: readonly { readonly change: TopologyChange["change"]; readonly key?: string }[];
+  /** Each change, with the key it names when it names one, and whether an apply would take it. */
+  readonly changes: readonly {
+    readonly change: TopologyChange["change"];
+    readonly key?: string;
+    readonly mark: ChangeMark;
+  }[];
   readonly consequences: {
     readonly positions: readonly {
       readonly key: string;
@@ -949,6 +954,9 @@ const CHANGES: Readonly<Record<TopologyChange["change"], TopologyChange["change"
   roles: "roles",
 };
 
+/** Every mark a plan gives a change, a `Record` so the compiler finds one missing. */
+const MARKS: Readonly<Record<ChangeMark, ChangeMark>> = { taken: "taken", refused: "refused" };
+
 /** Every fate a plan gives a position, a `Record` so the compiler finds one missing. */
 const FATES: Readonly<Record<PlannedFate, PlannedFate>> = { kept: "kept", removed: "removed" };
 
@@ -956,7 +964,7 @@ export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = z.strictObject(
   topology: z.string(),
   baseVersion: z.int(),
   hash: z.string(),
-  changes: z.array(z.strictObject({ change: z.enum(CHANGES), key: z.string().exactOptional() })),
+  changes: z.array(z.strictObject({ change: z.enum(CHANGES), key: z.string().exactOptional(), mark: z.enum(MARKS) })),
   consequences: z.strictObject({
     positions: z.array(
       z.strictObject({ key: z.string(), fate: z.enum(FATES), bound: z.boolean(), outstanding: z.int().min(0) }),
