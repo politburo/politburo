@@ -387,14 +387,18 @@ describe("one bound session at a time", () => {
   // folded back in: the position holds the latest session alone, its
   // generation counts the bindings, whatever versions came between, each
   // binding records the version the position was at, a handover is refused
-  // before any binding and records the version the position is at after one,
+  // to any generation but the bound session's (before any binding, to a
+  // session replaced, to one never bound) and records the version the
+  // position is at,
   // the last charter is that of the latest handover since the latest binding,
   // else the binding's, and only the latest generation's token is admitted.
   it("holds the latest binding alone, numbered by how many came before it, each at the version it was made at", () => {
     const step = fc.oneof(
       fc.record({ kind: fc.constant("bind" as const), code: fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,11}$/) }),
       fc.record({ kind: fc.constant("apply" as const) }),
-      fc.record({ kind: fc.constant("handOver" as const) }),
+      // How far the handover's generation is from the bound one's: the
+      // current session, an earlier one or one never bound.
+      fc.record({ kind: fc.constant("handOver" as const), offset: fc.constantFrom(0, 0, -1, -2, 1) }),
     );
     fc.assert(
       fc.property(fc.array(step, { maxLength: 25 }), (steps) => {
@@ -407,12 +411,13 @@ describe("one bound session at a time", () => {
         steps.forEach((each, index) => {
           const position = Position.fromEvents(stored(events));
           if (each.kind === "handOver") {
-            const generation = versionsBound.length;
+            const generation = versionsBound.length + each.offset;
+            if (generation < 0) return;
             const decided = position.handOverCharter(
               { commandId: command(`charter-${index}`), position: id("position-1"), generation },
               at(6_000 + index),
             );
-            if (generation === 0) {
+            if (each.offset !== 0 || versionsBound.length === 0) {
               expect(decided).toEqual({ ok: false, error: { code: "charter_session_not_current" } });
               return;
             }

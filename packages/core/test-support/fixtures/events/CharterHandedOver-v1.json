@@ -5,8 +5,8 @@
     "kind": "position",
     "id": "position-1"
   },
-  "streamVersion": 3,
-  "sequence": 5,
+  "streamVersion": 4,
+  "sequence": 6,
   "assertedBy": {
     "kind": "control_plane"
   },
@@ -15,6 +15,6 @@
   "commandId": "charter",
   "payload": {
     "generation": 1,
-    "charterVersion": 1
+    "charterVersion": 2
   }
 }

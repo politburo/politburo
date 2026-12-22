@@ -12,7 +12,7 @@ import {
 } from "../../test-support/message/message-world.ts";
 import { command, GIVEN_AT, made } from "../../test-support/topology/topology-world.ts";
 import type { NewEvent, StoredEvent } from "../event/event.ts";
-import type { PositionCreated, PositionVersionApplied, SessionBound } from "../position/position.ts";
+import type { CharterHandedOver, PositionCreated, PositionVersionApplied, SessionBound } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { SqlValue } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
@@ -82,6 +82,19 @@ function versionApplied(id: string, topologyVersion: number): PositionVersionApp
     occurredAt: made(instant(700 + topologyVersion)),
     commandId: command(`reapply-${topologyVersion}`),
     payload: { topologyVersion },
+  };
+}
+
+/** The CharterHandedOver a handover to `id`'s session of `generation` would have recorded at `charterVersion`. */
+function handedOver(id: string, generation: number, charterVersion: number): CharterHandedOver {
+  return {
+    type: "CharterHandedOver",
+    v: 1,
+    stream: { kind: "position", id },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(900 + charterVersion)),
+    commandId: command(`charter-${generation}-${charterVersion}`),
+    payload: { generation, charterVersion },
   };
 }
 
@@ -207,9 +220,11 @@ describe("a page of a topology's list", () => {
 
 /**
  * Positions with distinct ids, each in one of two topologies, created at
- * increasing sequence numbers with gaps, each then given up to 8 bindings
- * and applies that carry it to a new version, in any mix, all later in the
- * log than every creation; a binding records the version its position is at.
+ * increasing sequence numbers with gaps, each then given up to 8 bindings,
+ * applies that carry it to a new version and charters handed over, in any
+ * mix, all later in the log than every creation; a binding and a handover
+ * record the version their position is at, and a handover drawn before any
+ * binding is an apply instead, since the fold refuses one.
  */
 const positions = fc
   .uniqueArray(
@@ -217,7 +232,7 @@ const positions = fc
       fc.stringMatching(/^[a-z0-9]{1,6}$/),
       fc.boolean(),
       fc.integer({ min: 1, max: 3 }),
-      fc.array(fc.boolean(), { maxLength: 8 }),
+      fc.array(fc.constantFrom("bind" as const, "apply" as const, "handOver" as const), { maxLength: 8 }),
     ),
     { minLength: 1, maxLength: 15, selector: ([id]) => id },
   )
@@ -231,9 +246,14 @@ const positions = fc
     const later = drawn.flatMap(([id, , , steps]) => {
       let generation = 0;
       let version = 1;
-      return steps.map((isBinding, index): StoredEvent => {
+      return steps.map((step, index): StoredEvent => {
         sequence += 1;
-        const event = isBinding ? boundAt(id, ++generation, version) : versionApplied(id, ++version);
+        const event =
+          step === "bind"
+            ? boundAt(id, ++generation, version)
+            : step === "handOver" && generation > 0
+              ? handedOver(id, generation, version)
+              : versionApplied(id, ++version);
         return { ...event, streamVersion: index + 2, sequence, recordedAt: event.occurredAt };
       });
     });
