@@ -1,3 +1,4 @@
+import { link } from "node:fs/promises";
 import { unreachable } from "@politburo/core";
 import { parseOptions } from "../arguments/arguments.ts";
 import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
@@ -279,6 +280,7 @@ async function keepPresent(io: Io, found: { readonly home: string; readonly stat
       session: state,
       now,
       interval: HEARTBEAT_INTERVAL,
+      link,
       decide: async (): Promise<"start" | "none"> => {
         const started = await readHeartbeatStarted(home, state);
         // A time kept from the future, after the clock went back, counts as due rather than holding heartbeats off.

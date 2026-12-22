@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { link, open, readFile, rm } from "node:fs/promises";
+import { lstat, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { keepFile, type SessionState, workspaceFolder } from "./state.ts";
@@ -124,8 +124,9 @@ export async function keepHeartbeatWindow(given: {
       file: heartbeatWindowFile(home, session),
       text: `${from} ${until}\n`,
     });
-  } catch {
+  } catch (error) {
     // Not kept: the shell starts the CLI, which decides as it would without the window.
+    if (!isFileSystemError(error)) throw error;
   }
 }
 
@@ -140,8 +141,12 @@ export async function keepHeartbeatWindow(given: {
  * later than `now` is another hook's, started at the same moment with a clock
  * read a little later, and is held. A claim gone before it is read was
  * removed by its holder, and nothing is removed, since the name may already
- * be a new hook's claim. A claim is removed by name, so two hooks that break
+ * be a new hook's claim. A claim that is not a plain file, which no hook
+ * makes, is broken too. A claim is removed by name, so two hooks that break
  * one left behind may, rarely, both decide, which costs a heartbeat more.
+ * Where the file system makes no links, `decide` runs with no claim: two
+ * hooks at once may then both start a heartbeat, which costs one more, where
+ * refusing would send none.
  */
 export async function withHeartbeatClaim<T>(given: {
   readonly home: string;
@@ -149,8 +154,10 @@ export async function withHeartbeatClaim<T>(given: {
   readonly now: number;
   readonly interval: number;
   readonly decide: () => Promise<T>;
+  /** How the claim is made from the file written beside it: `link` from `node:fs/promises`, but for a test. */
+  readonly link: (made: string, claim: string) => Promise<void>;
 }): Promise<{ readonly kind: "decided"; readonly decision: T } | { readonly kind: "held" }> {
-  const { home, session, now, interval, decide } = given;
+  const { home, session, now, interval, decide, link } = given;
   const claim = heartbeatClaimFile(home, session);
   // Written whole beside the claim first, so a claim is never seen half made.
   const made = `${claim}.${randomUUID()}.tmp`;
@@ -164,10 +171,11 @@ export async function withHeartbeatClaim<T>(given: {
     try {
       await link(made, claim);
     } catch (error) {
+      if (NO_LINKS.some((code) => isCode(error, code))) return { kind: "decided", decision: await decide() };
       if (!isCode(error, "EEXIST")) throw error;
       const since = await claimedAt(claim);
       if (since === "gone") return { kind: "held" };
-      if (since === undefined || Math.abs(now - since) >= interval) await rm(claim, { force: true });
+      if (since === undefined || Math.abs(now - since) >= interval) await rm(claim, { force: true, recursive: true });
       return { kind: "held" };
     }
   } finally {
@@ -180,10 +188,18 @@ export async function withHeartbeatClaim<T>(given: {
   }
 }
 
-/** The time a claim holds, `undefined` when it holds none or cannot be read, or `gone` when its holder removed it. */
+/** What a file system that makes no hard links answers `link` with. */
+const NO_LINKS = ["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"] as const;
+
+/**
+ * The time a claim holds: `undefined` when it holds none, cannot be read or
+ * is not a plain file, or `gone` when its holder removed it.
+ */
 async function claimedAt(claim: string): Promise<number | undefined | "gone"> {
   let text: string;
   try {
+    // Read through no link: a link to nothing would read as gone for ever.
+    if (!(await lstat(claim)).isFile()) return undefined;
     text = await readFile(claim, "utf8");
   } catch (error) {
     if (isCode(error, "ENOENT")) return "gone";
@@ -194,6 +210,11 @@ async function claimedAt(claim: string): Promise<number | undefined | "gone"> {
 
 function isCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
+}
+
+/** An error the file system gave, which carries its code, as a bug does not. */
+function isFileSystemError(error: unknown): boolean {
+  return error instanceof Error && "code" in error && typeof error.code === "string";
 }
 
 /** The stop kept for this session, if a heartbeat learned one; one kept for another session is none. */
