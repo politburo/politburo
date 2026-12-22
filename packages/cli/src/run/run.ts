@@ -133,9 +133,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             server and workspace, for which position, and whether it is
             bound to a session; for a binding claim no hook bound, why
             that may be and what to do; for a session told to stop, that
-            first. Exits 0 when one is kept, 1 when none is, 2 for a
-            usage error, which includes no server configured, and 3 when
-            the session kept was told to stop.
+            first. Exits 0 when one is kept and not told to stop, 1 when
+            none is, 2 for a usage error, which includes no server
+            configured, and 3 when the session kept was told to stop.
 `,
   },
   {

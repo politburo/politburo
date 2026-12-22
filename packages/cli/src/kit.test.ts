@@ -856,24 +856,20 @@ describe("status", () => {
 
     const stopped = await cli(home, ["status", "--position", lead.position]);
     const other = await cli(home, ["status", "--position", worker.position, "--json"]);
-    // A stop kept for another generation is another session's, so it is none for the one kept now. The generation
-    // must still read as one, or the file is refused before its generation is compared.
+    // A stop left behind by an earlier session of the position, as when its removal failed when the home enrolled again,
+    // is another session's, so it is none for the one kept now. Generation 1 reads as one, as a 0 would not.
+    const firstGeneration = Number(jsonOf(worker.file).generation);
+    await enrol("payments/worker", home);
     const workerStop = join(home, "sessions", "acme", `${worker.position}.stop.json`);
     const leadStop = jsonOf(join(home, "sessions", "acme", `${lead.position}.stop.json`));
-    writeFileSync(
-      workerStop,
-      JSON.stringify({
-        ...leadStop,
-        position: worker.position,
-        generation: Number(jsonOf(worker.file).generation) + 1,
-      }),
-    );
+    writeFileSync(workerStop, JSON.stringify({ ...leadStop, position: worker.position, generation: firstGeneration }));
     const earlier = await cli(home, ["status", "--position", worker.position]);
 
     expect(stopped.exit).toBe(EXIT.stop);
     expect(stopped.stdout).toContain("this session was replaced (session_replaced)");
     expect(other.exit).toBe(EXIT.ok);
     expect(JSON.parse(other.stdout)).not.toHaveProperty("stop");
+    expect(Number(jsonOf(worker.file).generation)).toBe(firstGeneration + 1);
     expect(earlier.exit).toBe(EXIT.ok);
     expect(earlier.stdout).toMatch(/^Enrolled as position /);
   });

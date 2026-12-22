@@ -23,9 +23,9 @@ export const STATUS_OPTIONS: Options = OPTIONS;
 
 // `politburo status`: says, without a call, whether this home holds a session
 // for the configured server and workspace, and for which position, so a hook
-// can branch on its exit code: 0 a session is kept, 1 none is kept for this
-// server and workspace, 2 a usage error, which includes no server configured,
-// and 3 a session kept that was told to stop.
+// can branch on its exit code: 0 a session is kept and told no stop, 1 none is
+// kept for this server and workspace, 2 a usage error, which includes no server
+// configured, and 3 a session kept that was told to stop.
 // Several positions kept and none named is a usage error, as for a session's
 // other commands. It never prints a token. For a session kept it also says
 // whether the position is bound to a session, and for a claim no hook bound,
