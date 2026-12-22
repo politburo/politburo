@@ -10,6 +10,7 @@ import {
   charterAgain,
   claimedHomeLine,
   listenerCommand,
+  replacedLines,
   reportInMailLine,
   sessionCommand,
   sharedHomeLine,
@@ -231,11 +232,7 @@ async function joinedText(
   const again = `After a compaction or a restart, run \`${command("join --again")}\` to print all of this again.\n`;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
-    return [
-      `Politburo: this session was replaced (${visibleLine(stop.code)}): a later session holds its position.`,
-      "Stop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a new invite.",
-      "",
-    ].join("\n");
+    return [...replacedLines(stop.code), ""].join("\n");
   }
   const before = [
     visibleLine(

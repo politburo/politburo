@@ -1,5 +1,6 @@
 import { ENV } from "../configuration/configuration.ts";
 import { reportInAgain } from "../refusal/refusal.ts";
+import { visibleLine } from "../visible/visible.ts";
 // The standing instructions: what every enrolled session is told at every
 // start, resume and compaction, beside its charter. They are the CLI's own
 // words, kept in this one file, so every project that uses the kit tells its
@@ -105,4 +106,17 @@ export function standingInstructions(cli: string, position?: string): string {
     "- The listener exiting 4 is a passing fault, and 1 a refusal it explains: arm it again either way.",
     "",
   ].join("\n");
+}
+
+/**
+ * What a session told it was replaced is told, by `hook session-start` and
+ * `status` alike (22 Dec 2026, #233): the stop first, then what to do. `code`
+ * is the server's, kept beside the state, and is shown with its control
+ * characters escaped.
+ */
+export function replacedLines(code: string): readonly [string, string] {
+  return [
+    `Politburo: this session was replaced (${visibleLine(code)}): a later session holds its position.`,
+    "Stop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.",
+  ];
 }
