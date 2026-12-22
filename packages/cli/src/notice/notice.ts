@@ -30,5 +30,5 @@ export function charterChangedLine(version: number): string {
  * the session again, so it says to fetch it.
  */
 export function charterNotKeptLine(version: number): string {
-  return `charter changed: the charter at topology version ${version} was fetched but not kept; fetch and read it with the fetch-charter command`;
+  return `charter changed: the charter at topology version ${version} was fetched but not kept, and mail waits until it is; fetch and read it with the fetch-charter command`;
 }

@@ -38,8 +38,16 @@ export async function fetchCharter(io: Io, args: readonly string[]): Promise<Exi
       return failCall(io, { json, failure, caller: "session" });
     }
     case "obtained":
-      io.stdout(printed(obtained.charters, obtained.version, json));
-      // Printed, so the charter is no longer due; one not kept stays due, for the next run to keep.
+      // Once written, the charter is no longer due; one not kept, or not
+      // written, stays due, for the next run to keep and print.
+      if ((await io.print(printed(obtained.charters, obtained.version, json))) === "closed") {
+        io.stderr(
+          json
+            ? `${JSON.stringify({ error: { code: "output_closed" } })}\n`
+            : "politburo: standard output closed before the charter was written; it is still due. Run fetch-charter again.\n",
+        );
+        return EXIT.fault;
+      }
       if (obtained.exit === EXIT.ok) await clearCharterDue(home, state);
       return obtained.exit;
     case "ended":

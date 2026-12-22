@@ -137,6 +137,12 @@ class Listener {
   // server said it changed, or an earlier run left it due, and no line has
   // told it yet.
   #charterDue = false;
+  // How many fetches of a due charter have failed in a row, in this run.
+  #charterFailures = 0;
+  // Whether a receive comes before the due charter is asked for again: a fetch
+  // that fails past the backoff's cap is failing for good, not in passing, so
+  // a receive comes between two such fetches and mail is not held behind it.
+  #receiveOwed = false;
 
   constructor(
     io: Io,
@@ -162,7 +168,7 @@ class Listener {
     this.#charterDue = await charterDue(this.#session.home, this.#state);
     for (;;) {
       if (this.#io.interrupt.aborted) return EXIT.ok;
-      if (this.#charterDue) {
+      if (this.#charterDue && !this.#receiveOwed) {
         const told = await this.#charterChanged();
         if (told.kind === "end") return told.exit;
         // A line was printed, which ends a run made to end at the first.
@@ -207,6 +213,7 @@ class Listener {
 
   async #receive(): Promise<Turn> {
     const { server } = this.#session;
+    this.#receiveOwed = false;
     const started = this.#io.now();
     const result = await call({
       server,
@@ -237,7 +244,9 @@ class Listener {
     if (result.charterChanged === true) {
       this.#charterDue = true;
       const told = await this.#charterChanged();
-      if (told.kind === "end" || this.#charterDue) return told;
+      // A fetch failing past the cap leaves the charter due and lets the
+      // notices through, so the server telling on every receive holds no mail.
+      if (told.kind === "end" || (this.#charterDue && !this.#receiveOwed)) return told;
     }
     for (const notice of notices) {
       if ((await this.#print(notice)) === "closed") return this.#closed();
@@ -267,10 +276,13 @@ class Listener {
   // it due: fetch and keep the new one, as fetch-charter does, and print a
   // line that says so. A charter that was handed over is told even when it
   // could not be kept, since the server will not tell it again, and stays
-  // due; one that could not be kept ends listen, so it is not asked for
-  // again and again. A passing failure backs off as a failed receive does,
-  // and leaves the charter due, to be asked for again before the next
-  // receive. It is no longer due only once its line is written.
+  // due; one that could not be kept ends listen, and so does each later run,
+  // after its line and before any receive, until it can be kept: mail waits,
+  // as it does for a cursor that cannot be kept, which the same folder holds.
+  // A failure backs off as a failed receive does and leaves the charter due,
+  // to be asked for again before the next receive, or after it once the
+  // backoff has reached its cap. It is no longer due only once its line is
+  // written.
   async #charterChanged(): Promise<Turn> {
     const { home } = this.#session;
     const started = this.#io.now();
@@ -281,6 +293,8 @@ class Listener {
     });
     switch (obtained.kind) {
       case "failed":
+        this.#charterFailures += 1;
+        this.#receiveOwed = backoff(this.#charterFailures) === BACKOFF_MAX;
         return this.#failed(obtained.failure, this.#timing(started));
       case "obtained": {
         const { version } = obtained;
@@ -294,6 +308,8 @@ class Listener {
         if (!kept) return { kind: "end", exit: obtained.exit };
         await clearCharterDue(home, this.#state);
         this.#charterDue = false;
+        this.#charterFailures = 0;
+        this.#receiveOwed = false;
         this.#failures = 0;
         return AGAIN;
       }

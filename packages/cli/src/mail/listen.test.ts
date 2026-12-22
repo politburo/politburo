@@ -465,7 +465,7 @@ describe("listen", () => {
 
     expect(heard.exit).toBe(EXIT.fault);
     expect(heard.stdout).toBe(
-      "charter changed: the charter at topology version 1 was fetched but not kept; fetch and read it with the fetch-charter command\n",
+      "charter changed: the charter at topology version 1 was fetched but not kept, and mail waits until it is; fetch and read it with the fetch-charter command\n",
     );
     expect(existsSync(dueFile(worker))).toBe(true);
   });
@@ -516,6 +516,47 @@ describe("listen", () => {
     expect(heard.waits).toEqual([1_000, 2_000, 4_000]);
     expect(callsTo("fetch_charter")).toHaveLength(4);
     expect(callsTo("receive")).toEqual([]);
+  });
+
+  it("receives between two fetches of a due charter once their backoff has reached its cap, leaving it due", async () => {
+    const { lead, worker } = await team();
+    const message = await send(lead, worker);
+    writeFileSync(dueFile(worker), "{}\n");
+    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, 100));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toContain(message);
+    expect(heard.waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, BACKOFF_MAX]);
+    expect(callsTo("fetch_charter")).toHaveLength(7);
+    expect(callsTo("receive")).toHaveLength(1);
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("prints the notices of an answer that told it once its fetches have reached the cap", async () => {
+    const { worker } = await team();
+    // Every receive tells, as a server does until the charter is fetched.
+    interceptions.push((seen) =>
+      seen.path.endsWith("/receive")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: { notices: [{ delivery: "d-told", message: "m-told", cursor: 7 }], next: 7 },
+            }),
+            headers: { [CHARTER_HEADER]: CHARTER_CHANGED },
+          }
+        : undefined,
+    );
+    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, 100));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect([heard.exit, heard.stdout]).toEqual([EXIT.ok, "d-told m-told 7\n"]);
+    expect(callsTo("fetch_charter")).toHaveLength(8);
+    expect(callsTo("receive")).toHaveLength(2);
+    expect(existsSync(dueFile(worker))).toBe(true);
   });
 
   it("ends cleanly on an interrupt during a charter's fetch, asking no more and leaving it due", async () => {
