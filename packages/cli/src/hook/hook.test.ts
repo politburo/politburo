@@ -1026,6 +1026,11 @@ describe("binding a session to its position", () => {
   // The binding of the generation the home keeps now.
   const bindingIn = (home: string, position: string): string =>
     join(home, "sessions", "acme", `${position}.binding-${generationIn(home, position)}.json`);
+  // Every generation's binding the home holds, so a test that expects none sees one under any generation.
+  const bindingsIn = (home: string, position: string): readonly string[] =>
+    readdirSync(join(home, "sessions", "acme")).filter((name) =>
+      new RegExp(`^${position}\\.binding-[0-9]+\\.json$`).test(name),
+    );
   const claimIn = (home: string, position: string): string =>
     join(home, "sessions", "acme", `${position}.binding-claim.json`);
   const movedIn = (home: string, position: string): string =>
@@ -1055,7 +1060,7 @@ describe("binding a session to its position", () => {
       started: [["heartbeat", "--position", position]],
     });
     expect([start.exit, start.stdout, start.stderr]).toEqual([EXIT.ok, enrolledText(charter, position), ""]);
-    expect(existsSync(bindingIn(home, position))).toBe(false);
+    expect(bindingsIn(home, position)).toEqual([]);
   });
 
   it("binds the state to the session whose own call of enrol printed the claim, once, and starts its heartbeat", async () => {
@@ -1137,7 +1142,7 @@ describe("binding a session to its position", () => {
     });
   });
 
-  it("reads a binding that does not read, or one of an earlier session of the position, as none", async () => {
+  it("reads a binding that does not read, or one kept for another server's state of the position, as none", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position, stdout } = await enrol("payments/lead", home);
@@ -1147,7 +1152,8 @@ describe("binding a session to its position", () => {
     writeFileSync(bindingIn(home, position), "{not json");
     now += HEARTBEAT_INTERVAL;
     const unreadable = await toolUseAs(home, bashCall("session-b", "ls"));
-    writeFileSync(bindingIn(home, position), bound.replace('"generation": 1', '"generation": 2'));
+    const other = { ...JSON.parse(bound), server: "https://other.example" };
+    writeFileSync(bindingIn(home, position), JSON.stringify(other));
     now += HEARTBEAT_INTERVAL;
     const earlier = await toolUseAs(home, bashCall("session-b", "ls"));
 
@@ -1167,7 +1173,7 @@ describe("binding a session to its position", () => {
     await toolUseAs(home, bashCall("session-a", stdout));
 
     expect(existsSync(claimIn(home, position))).toBe(false);
-    expect(existsSync(bindingIn(home, position))).toBe(false);
+    expect(bindingsIn(home, position)).toEqual([]);
   });
 
   it("leaves a claim kept for another session of the position, which a join may be writing, until it lapses", async () => {
@@ -1178,7 +1184,7 @@ describe("binding a session to its position", () => {
     writeFileSync(claimIn(home, position), claim.replace('"generation": 1', '"generation": 2'));
 
     await toolUseAs(home, bashCall("session-a", stdout));
-    expect(existsSync(bindingIn(home, position))).toBe(false);
+    expect(bindingsIn(home, position)).toEqual([]);
     expect(existsSync(claimIn(home, position))).toBe(true);
 
     now += BINDING_CLAIM_LIFETIME_MS + 1;
@@ -1201,7 +1207,7 @@ describe("binding a session to its position", () => {
 
     expect(JSON.parse(readFileSync(bindingIn(near, first.position), "utf8")).session).toBe("session-a");
     expect(existsSync(claimIn(far, second.position))).toBe(false);
-    expect(existsSync(bindingIn(far, second.position))).toBe(false);
+    expect(bindingsIn(far, second.position)).toEqual([]);
   });
 
   it("leaves a newer claim kept while it bound, which is another join's to bind", async () => {
@@ -1233,7 +1239,7 @@ describe("binding a session to its position", () => {
     await toolUseAs(past, bashCall(`${longest}s`, second.stdout));
 
     expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8")).session).toBe(longest);
-    expect(existsSync(bindingIn(past, second.position))).toBe(false);
+    expect(bindingsIn(past, second.position)).toEqual([]);
   });
 
   it("keeps a later generation's binding when a hook that read an earlier one writes late, and takes the earlier one away", async () => {
@@ -1575,7 +1581,7 @@ describe("binding a session to its position", () => {
   });
 
   const untidyLine =
-    /^politburo: a binding claim could not be taken away \((ERR_FS_EISDIR|EISDIR|ENOTEMPTY|EEXIST|EPERM)\)\. Make the home's sessions folder writable\.\n$/;
+    /^politburo: a binding claim, or an earlier generation's binding, could not be taken away \((ERR_FS_EISDIR|EISDIR|ENOTEMPTY|EEXIST|EPERM)\)\. Make the home's sessions folder writable\.\n$/;
 
   it("tells a lapsed claim it cannot take away on standard output, and carries on for every session", async () => {
     const { enrol } = await workspace();

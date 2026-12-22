@@ -484,7 +484,7 @@ async function afterBinding(
   if (untidy !== undefined) {
     // Every session's hook meets a clean-up, so it is told to a person and the hook carries on.
     io.stdout(
-      `politburo: a binding claim could not be taken away (${kindText(untidy)}). Make the home's sessions folder writable.\n`,
+      `politburo: a binding claim, or an earlier generation's binding, could not be taken away (${kindText(untidy)}). Make the home's sessions folder writable.\n`,
     );
   }
   const tidied = await tryKeeping(() => tidyBindingMoved(home, state, now));
