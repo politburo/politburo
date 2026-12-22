@@ -156,9 +156,27 @@ export async function withHeartbeatClaim<T>(given: {
   readonly decide: () => Promise<T>;
   /** How the claim is made from the file written beside it: `link` from `node:fs/promises`, but for a test. */
   readonly link: (made: string, claim: string) => Promise<void>;
-}): Promise<{ readonly kind: "decided"; readonly decision: T } | { readonly kind: "held" }> {
-  const { home, session, now, interval, decide, link } = given;
-  const claim = heartbeatClaimFile(home, session);
+}): Promise<Claimed<T>> {
+  const { home, session, ...rest } = given;
+  return withFileClaim({ claim: heartbeatClaimFile(home, session), ...rest });
+}
+
+/** What a claimed decision came to: decided under the claim, or held by another hook. */
+export type Claimed<T> = { readonly kind: "decided"; readonly decision: T } | { readonly kind: "held" };
+
+/**
+ * Runs `decide` while this process holds the claim at `claim`, by the rules
+ * `withHeartbeatClaim` gives: the heartbeat's claim and the told list's are two
+ * files claimed the same way.
+ */
+export async function withFileClaim<T>(given: {
+  readonly claim: string;
+  readonly now: number;
+  readonly interval: number;
+  readonly decide: () => Promise<T>;
+  readonly link: (made: string, claim: string) => Promise<void>;
+}): Promise<Claimed<T>> {
+  const { claim, now, interval, decide, link } = given;
   // Written whole beside the claim first, so a claim is never seen half made.
   const made = `${claim}.${randomUUID()}.tmp`;
   try {

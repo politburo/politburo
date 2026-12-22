@@ -2,7 +2,7 @@ import { type ParseArgsConfig, parseArgs } from "node:util";
 import { Secret } from "@politburo/core";
 import type { Options } from "../arguments/arguments.ts";
 import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
-import { redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
+import { claimLine, redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { charterText, HOOK_OUTPUT_MAX } from "../hook/hook.ts";
@@ -92,7 +92,7 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     });
     return EXIT.fault;
   }
-  if (redeemed.claimLine !== undefined) io.stdout(`${redeemed.claimLine}\n`);
+  if (redeemed.claim !== undefined) io.stdout(`${claimLine(redeemed.claim)}\n`);
   if (redeemed.earlier) io.stdout(`${EARLIER}\n`);
   // Said once, as join writes into a home that already held this session (its
   // server and position) and still holds it alone; a home of several

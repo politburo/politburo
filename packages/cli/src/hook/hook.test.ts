@@ -20,7 +20,12 @@ import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { run } from "../run/run.ts";
-import { BINDING_CLAIM_LIFETIME_MS, BINDING_MOVED_LIFETIME_MS, BINDING_TOLD_MAX } from "../state/kept-binding.ts";
+import {
+  BINDING_CLAIM_LIFETIME_MS,
+  BINDING_MOVED_LIFETIME_MS,
+  BINDING_TOLD_MAX,
+  NOTE_TOLD_CLAIM_STALE_MS,
+} from "../state/kept-binding.ts";
 import { withHeartbeatClaim } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
@@ -1273,6 +1278,45 @@ describe("binding a session to its position", () => {
     expect(existsSync(movedIn(home, position))).toBe(false);
   });
 
+  it("keeps every session told the position when their hooks start at the same moment", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const sessions = ["session-a", "session-b", "session-c"];
+
+    await Promise.all(sessions.map((session) => sessionStartAs(home, { session_id: session, source: "startup" })));
+
+    const told = JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.binding-told.json`), "utf8")).told;
+    expect([...told].sort()).toEqual(sessions);
+  });
+
+  it("keeps a session told the position though another hook's claim on the list is held throughout", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    // Made a moment before this hook's clock, less than the stale time: a claim held, and it waits it out.
+    writeFileSync(`${told}.claim`, `${now - NOTE_TOLD_CLAIM_STALE_MS + 1}\n`);
+
+    await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(existsSync(`${told}.claim`)).toBe(true);
+    expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a"]);
+  });
+
+  it("breaks a claim on the told list left behind a stale time ago, and keeps the session under its own", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    writeFileSync(`${told}.claim`, `${now - NOTE_TOLD_CLAIM_STALE_MS}\n`);
+
+    await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(existsSync(`${told}.claim`)).toBe(false);
+    expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a"]);
+  });
+
   it(`tells the last ${BINDING_TOLD_MAX} sessions told the position to stop, and not one told before them`, async () => {
     const { issue, positionOf } = await workspace();
     const home = join(root, "lead");
@@ -1308,6 +1352,38 @@ describe("binding a session to its position", () => {
     expect(failed.stderr).toMatch(
       /^politburo: this session could not be bound to its position \((EISDIR|ENOTEMPTY|EEXIST)\), so the hooks may treat another session in this home as holding it\. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back\.\n$/,
     );
+  });
+
+  const untidyLine =
+    /^politburo: a binding claim could not be taken away, or the bound session kept as told \((ERR_FS_EISDIR|EISDIR|ENOTEMPTY|EEXIST|EPERM)\)\. Make the home's sessions folder writable\.\n$/;
+
+  it("tells a lapsed claim it cannot take away on standard output, and carries on for every session", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    // A folder where the claim was: it reads as no claim, and removing it fails.
+    rmSync(claimIn(home, position));
+    mkdirSync(join(claimIn(home, position), "inside"), { recursive: true });
+
+    const other = await toolUseAs(home, bashCall("session-b", "ls"));
+
+    expect([other.exit, other.stderr, other.started]).toEqual([EXIT.ok, "", [["heartbeat", "--position", position]]]);
+    expect(other.stdout).toMatch(untidyLine);
+  });
+
+  it("keeps the binding when the bound session cannot be kept as told, and tells that on standard output", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    // A folder where the told list goes: the rename onto it fails after the binding is written.
+    mkdirSync(join(home, "sessions", "acme", `${position}.binding-told.json`, "inside"), { recursive: true });
+
+    const own = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect([own.exit, own.stderr]).toEqual([EXIT.ok, ""]);
+    expect(own.stdout).toMatch(untidyLine);
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8"))).toMatchObject({ session: "session-a" });
+    expect(existsSync(claimIn(home, position))).toBe(false);
   });
 
   it("reads nothing and binds nothing without --hook-input, as a hook run by hand", async () => {

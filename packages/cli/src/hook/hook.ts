@@ -254,7 +254,17 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
       const { session } = found.input;
       // Kept so that, if a later join binds the state to another session, this one is told to stop.
       const noted =
-        session === undefined ? undefined : await tryKeeping(() => noteTold(found.home, found.state, session));
+        session === undefined
+          ? undefined
+          : await tryKeeping(() =>
+              noteTold({
+                home: found.home,
+                session: found.state,
+                harnessSession: session,
+                now: io.now(),
+                sleep: io.sleep,
+              }),
+            );
       io.stdout(text);
       if (noted?.kind === "not_kept") {
         io.stdout(`politburo: that this session was told its position could not be kept (${noted.reason}).\n`);
@@ -375,13 +385,19 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       // The agent's own call of join or enrol printed the claim: this session is the one that joined.
       const call = session !== undefined && output !== undefined ? { harnessSession: session, output } : undefined;
       const now = io.now();
-      const bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now }));
+      const bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now, sleep: io.sleep }));
       if (bound.kind === "not_kept") {
         // The agent's own join or enrol just told it that it holds the position, so it is told this too.
         io.stderr(
           `politburo: this session could not be bound to its position (${bound.reason}), so the hooks may treat another session in this home as holding it. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
         );
         return HOOK_TELLS_AGENT;
+      }
+      if (bound.value.untidy !== undefined) {
+        // Every session's hook meets a clean-up, so it is told to a person and the hook carries on.
+        io.stdout(
+          `politburo: a binding claim could not be taken away, or the bound session kept as told (${bound.value.untidy}). Make the home's sessions folder writable.\n`,
+        );
       }
       const tidied = await tryKeeping(() => tidyBindingMoved(home, state, now));
       if (tidied.kind === "not_kept") {

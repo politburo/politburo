@@ -1,7 +1,8 @@
-import { rm } from "node:fs/promises";
+import { link, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { keepFile, readKeptJson, type SessionState, workspaceFolder } from "./state.ts";
+import { isFileSystemError, withFileClaim } from "./kept-heartbeat.ts";
+import { errorCode, keepFile, readKeptJson, type SessionState, workspaceFolder } from "./state.ts";
 
 // Which harness session a position's state belongs to. A home's state is used
 // by every session that shares the home, so without this a second session
@@ -144,19 +145,58 @@ export async function wasTold(home: string, session: Session, harnessSession: st
   return (await readTold(home, session)).includes(harnessSession);
 }
 
-/** Keeps that a harness session was told the position, the latest last, dropping the earliest past the bound. */
-export async function noteTold(home: string, session: Session, harnessSession: string): Promise<void> {
-  const told = await readTold(home, session);
-  if (told.at(-1) === harnessSession) return;
-  const value: KeptBindingTold = {
-    format: KEPT_BINDING_FORMAT,
-    server: session.server,
-    workspace: session.workspace,
-    position: session.position,
-    told: [...told.filter((each) => each !== harnessSession), harnessSession].slice(-BINDING_TOLD_MAX),
+/**
+ * Keeps that a harness session was told the position, the latest last,
+ * dropping the earliest past the bound. The list is read and written back
+ * under a claim, so two hooks that start at once do not each write it with
+ * only their own id: one that finds the claim held waits and tries again, up
+ * to `NOTE_TOLD_TRIES` times, and then writes without it, since a list kept
+ * that may lose another's id is better than none. A claim left `NOTE_TOLD_CLAIM_STALE_MS`
+ * or more away from `now`, by a hook that ended while holding it, is broken
+ * as the heartbeat's is.
+ */
+export async function noteTold(given: {
+  readonly home: string;
+  readonly session: Session;
+  readonly harnessSession: string;
+  readonly now: number;
+  /** Waits between tries: `Io.sleep`. */
+  readonly sleep: (milliseconds: number) => Promise<void>;
+}): Promise<void> {
+  const { home, session, harnessSession, now, sleep } = given;
+  const keep = async (): Promise<void> => {
+    const told = await readTold(home, session);
+    if (told.at(-1) === harnessSession) return;
+    const value: KeptBindingTold = {
+      format: KEPT_BINDING_FORMAT,
+      server: session.server,
+      workspace: session.workspace,
+      position: session.position,
+      told: [...told.filter((each) => each !== harnessSession), harnessSession].slice(-BINDING_TOLD_MAX),
+    };
+    await write({
+      workspace: session.workspace,
+      home,
+      file: bindingToldFile(home, session),
+      schema: toldSchema,
+      value,
+    });
   };
-  await write({ workspace: session.workspace, home, file: bindingToldFile(home, session), schema: toldSchema, value });
+  const claim = `${bindingToldFile(home, session)}.claim`;
+  for (let tries = 0; tries < NOTE_TOLD_TRIES; tries += 1) {
+    const claimed = await withFileClaim({ claim, now, interval: NOTE_TOLD_CLAIM_STALE_MS, decide: keep, link });
+    if (claimed.kind === "decided") return;
+    await sleep(NOTE_TOLD_WAIT_MS);
+  }
+  await keep();
 }
+
+/** How many times `noteTold` tries for the told list's claim before writing without it. */
+const NOTE_TOLD_TRIES = 50;
+/** How long `noteTold` waits between tries for the claim. */
+const NOTE_TOLD_WAIT_MS = 20;
+/** How far from `now` a told list's claim is taken as one a hook left behind. */
+export const NOTE_TOLD_CLAIM_STALE_MS = 10_000;
 
 /** Takes the marker away once it has lapsed, or when it does not read or was kept in the future (the clock went back since). */
 export async function tidyBindingMoved(home: string, at: At, now: number): Promise<void> {
@@ -223,22 +263,29 @@ export async function keepBindingClaim(given: {
  * gave. One kept for another session of the position is left as it is: the
  * hook read the state before a join that is writing a newer one, and the
  * join's own hook binds it.
+ *
+ * It throws only when this call's claim matched and the marker or the binding
+ * could not be written, which is this session's own failure to be bound. A
+ * clean-up that fails (taking a claim away, or keeping the bound session as
+ * told once the binding is written) runs in every session's hook, so it is
+ * returned as `untidy`, with its code, for the hook to tell without stopping.
  */
 export async function bindIfClaimed(given: {
   readonly home: string;
   readonly session: Session;
   readonly call: { readonly harnessSession: string; readonly output: string } | undefined;
   readonly now: number;
-}): Promise<"bound" | "not_claimed"> {
-  const { home, session, call, now } = given;
+  /** Waits between tries for the told list's claim: `Io.sleep`. */
+  readonly sleep: (milliseconds: number) => Promise<void>;
+}): Promise<BindOutcome> {
+  const { home, session, call, now, sleep } = given;
   const file = bindingClaimFile(home, session);
   const claim = await readKeptJson(file, claimSchema);
   if (claim === undefined || now < claim.keptAt || now - claim.keptAt > BINDING_CLAIM_LIFETIME_MS) {
-    await rm(file, { force: true });
-    return "not_claimed";
+    return withUntidy({ kind: "not_claimed" }, await tidyStep(() => rm(file, { force: true })));
   }
-  if (!sameSession(claim, session)) return "not_claimed";
-  if (call === undefined || !call.output.includes(claim.claim)) return "not_claimed";
+  if (!sameSession(claim, session)) return { kind: "not_claimed" };
+  if (call === undefined || !call.output.includes(claim.claim)) return { kind: "not_claimed" };
   const { harnessSession } = call;
   if ((await readTold(home, session)).some((each) => each !== harnessSession)) {
     const moved: KeptBindingMoved = { format: KEPT_BINDING_FORMAT, keptAt: now };
@@ -252,9 +299,28 @@ export async function bindIfClaimed(given: {
   }
   const value: KeptBinding = { ...keptOf(session), session: harnessSession };
   await write({ workspace: session.workspace, home, file: bindingFile(home, session), schema: bindingSchema, value });
-  await noteTold(home, session, harnessSession);
-  await rm(file, { force: true });
-  return "bound";
+  const told = await tidyStep(() => noteTold({ home, session, harnessSession, now, sleep }));
+  const taken = await tidyStep(() => rm(file, { force: true }));
+  const failed = [told, taken].filter((code) => code !== undefined);
+  return withUntidy({ kind: "bound" }, failed.length === 0 ? undefined : failed.join(", "));
+}
+
+/** What `bindIfClaimed` did, and the codes of the clean-ups that failed, if any did. */
+export type BindOutcome = { readonly kind: "bound" | "not_claimed"; readonly untidy?: string };
+
+function withUntidy(outcome: BindOutcome, untidy: string | undefined): BindOutcome {
+  return untidy === undefined ? outcome : { ...outcome, untidy };
+}
+
+/** Runs a clean-up: `undefined` when it worked, or the file system's code; anything else is a bug and throws. */
+async function tidyStep(step: () => Promise<void>): Promise<string | undefined> {
+  try {
+    await step();
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+    return errorCode(error);
+  }
+  return undefined;
 }
 
 function keptOf(session: Session): Kept {

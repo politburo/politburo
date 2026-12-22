@@ -386,6 +386,10 @@ describe("enrol", () => {
       mail: { notices: [], next: stateOf("acme", lead).cursor, more: false },
     });
     expect(ran.stdout.trimEnd().split("\n")).toHaveLength(1);
+    // The binding claim goes to standard error as JSON, one line, the kept claim's text, for the tool-use hook to find.
+    const kept = JSON.parse(readFileSync(join(home, "sessions", "acme", `${lead}.binding-claim.json`), "utf8")).claim;
+    expect(ran.stderr).toBe(`${JSON.stringify({ bindingClaim: kept })}\n`);
+    expect(kept).toMatch(/^[0-9a-f]{32}$/);
   });
 
   it("escapes every control in the server's text, plain and with --json, the JSON parsing back to the server's text", async () => {

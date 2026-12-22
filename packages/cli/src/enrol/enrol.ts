@@ -67,9 +67,13 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
 
   const redeemed = await redeem(io, { server: server.value, code, json });
   if (redeemed.kind === "ended") return redeemed.exit;
-  const { answer, state, file, claimLine } = redeemed;
-  // In the command's output, so the tool-use hook after the agent's own call finds it; in JSON's, on standard error.
-  if (claimLine !== undefined) (json ? io.stderr : io.stdout)(`${claimLine}\n`);
+  const { answer, state, file, claim } = redeemed;
+  // In the command's output, so the tool-use hook after the agent's own call finds it: with --json, as
+  // JSON on standard error beside any warning, since standard output holds the answer alone.
+  if (claim !== undefined) {
+    if (json) io.stderr(`${JSON.stringify({ bindingClaim: claim })}\n`);
+    else io.stdout(`${claimLine(claim)}\n`);
+  }
   io.stdout(json ? `${visibleJson(withoutTokens(answer))}\n` : describe(answer, state, file));
   return EXIT.ok;
 }
@@ -84,10 +88,15 @@ export type Redeemed =
       readonly file: string;
       /** Whether this home had reported in with this credential before, so the answer is that report-in's session again. */
       readonly earlier: boolean;
-      /** The line that lets the tool-use hook bind the state to the session that ran the command, when its claim was kept. */
-      readonly claimLine?: string;
+      /** The claim that lets the tool-use hook bind the state to the session that ran the command, when it was kept. */
+      readonly claim?: string;
     }
   | { readonly kind: "ended"; readonly exit: ExitCode };
+
+/** The line that prints a binding claim in a command's plain output. */
+export function claimLine(claim: string): string {
+  return `Politburo: binding claim ${claim}, which binds this position to the session that ran this command.`;
+}
 
 function ended(exit: ExitCode): Redeemed {
   return { kind: "ended", exit };
@@ -246,15 +255,14 @@ export async function redeem(
   // that runs this command is an agent's and the kit's hooks run: they find
   // its text in this command's output. Without it the state is unbound, every
   // sharing session's, as states were before bindings (22 Dec 2026, #163).
-  let claimLine: string | undefined;
+  let claim: string | undefined;
   try {
-    const claim = await keepBindingClaim({
+    claim = await keepBindingClaim({
       home,
       session: keeping,
       claim: randomBytes(16).toString("hex"),
       now: io.now(),
     });
-    claimLine = `Politburo: binding claim ${claim}, which binds this position to the session that ran this command.`;
   } catch (error) {
     if (!isFileSystemError(error)) throw error;
     io.stderr(
@@ -270,7 +278,7 @@ export async function redeem(
     home,
     file,
     earlier: command.earlier,
-    ...(claimLine === undefined ? {} : { claimLine }),
+    ...(claim === undefined ? {} : { claim }),
   };
 }
 
