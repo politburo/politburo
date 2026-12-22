@@ -1,16 +1,26 @@
+import { grantStands } from "../authority/authority.ts";
+import { type GrantSet, grantSet } from "../grant-set/grant-set.ts";
 import type { Host } from "../host/host.ts";
 import type { Caller } from "../identity/identity.ts";
-import { countOutstanding } from "../inbox/inbox.ts";
+import { countOutstanding, readOutstandingDirectives } from "../inbox/inbox.ts";
+import type { MessageId } from "../message-id/message-id.ts";
+import type { MessageSender } from "../message-party/message-party.ts";
 import { load } from "../model/model.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { POSITION_LIST_PAGE_MAX, readPositionList } from "../position-list/position-list.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
+import type { Instant } from "../time/time.ts";
 import { type PlanHash, planHash } from "../topology/plan-hash.ts";
 import { reapplyRefuses, Topology, type TopologyChange, topologyDiff } from "../topology/topology.ts";
-import { normaliseTopology, type TopologyInvalid } from "../topology-document/topology-document.ts";
+import {
+  type NormalisedPosition,
+  normaliseTopology,
+  type TopologyInvalid,
+} from "../topology-document/topology-document.ts";
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
 
 // A plan: what applying a document over a topology's current version would
 // change, and what it would reach, for an owner to see before applying. A
@@ -50,6 +60,22 @@ export type PlannedPosition = {
  */
 export type OlderCharter = { readonly key: PositionKey; readonly generation: number };
 
+/**
+ * A directive the apply would leave standing on a grant the new version
+ * lacks: a delivery of a directive with no processing ack, to a position the
+ * document keeps, whose stamp names a grant that no grant of the new version
+ * matches. It still stands (rule 3), so the plan lists it for a person to
+ * see; recalling one is still to come. It names the message, its sender and its recipient, and never
+ * carries the body. Its sender is a position: a person's directive rests on
+ * the built-in grants of people's roles, which no document removes.
+ */
+export type StandingDirective = {
+  readonly message: MessageId;
+  readonly sender: { readonly key: PositionKey };
+  readonly recipient: { readonly key: PositionKey };
+  readonly sentAt: Instant;
+};
+
 /** Whether an apply over the plan's base would take a change or refuse it. */
 export type ChangeMark = "taken" | "refused";
 
@@ -61,6 +87,8 @@ export type PlanConsequences = {
   /** Each position of the version applied, in key order. */
   readonly positions: readonly PlannedPosition[];
   readonly olderCharters: readonly OlderCharter[];
+  /** In the applied version's order of recipient keys, then each recipient's order of deliveries. */
+  readonly standingDirectives: readonly StandingDirective[];
 };
 
 /**
@@ -100,11 +128,17 @@ export type TopologyPlanError =
  * apply refuses by, so an apply on the plan's base by an owner, with the
  * plan's hash, goes through exactly when every change is marked taken: the
  * marks judge the changes alone, and an apply judges its caller an owner
- * before them. The consequences are read in the same transaction as the
- * version: whether each position of the version applied has a session bound,
- * from the position list, and how much outstanding mail it holds, from its
- * mailbox. The hash covers the base version, the document applied at it and
- * the new document alone (see `planHash`).
+ * before them.
+ *
+ * The consequences are read in the same transaction as the version: whether
+ * each position of the version applied has a session bound, from the
+ * position list; how much outstanding mail it holds, from its mailbox; and,
+ * for each position the document keeps, every directive to it with no
+ * processing ack whose grant the new version lacks, judged by the rule its
+ * send was authorised by (see `grantStands`). A directive from or to a
+ * position the document removes is not judged here: a removed position's mail
+ * is the rule for removing positions. The hash covers the base version, the
+ * document applied at it and the new document alone (see `planHash`).
  */
 export function planTopology(
   host: Pick<Host, "storage">,
@@ -121,9 +155,12 @@ export function planTopology(
     const document = normaliseTopology(given);
     if (!document.ok) return document;
     if (document.value.topology !== topology) return err({ code: "topology_name_mismatch" });
-    const kept = new Set(document.value.positions.map(({ key }) => key));
+    const kept = new Map(document.value.positions.map((position) => [position.key, position]));
+    const keyOf = new Map(before.positions.map(({ key, id }) => [id, key]));
+    const grants = grantSet(document.value);
     const bound = await boundPositions(tx, topology);
     const positions: PlannedPosition[] = [];
+    const standingDirectives: StandingDirective[] = [];
     // One after another: calls on one storage transaction are never made together.
     for (const { key, id } of before.positions) {
       positions.push({
@@ -132,6 +169,10 @@ export function planTopology(
         bound: bound.has(id),
         outstanding: await countOutstanding(tx, { kind: "position", position: id }),
       });
+      const recipient = kept.get(key);
+      if (recipient === undefined) continue;
+      const standing = await standingTo(tx, { position: id, recipient, grants, keyOf, kept });
+      standingDirectives.push(...standing);
     }
     return ok({
       topology,
@@ -141,9 +182,64 @@ export function planTopology(
         ...change,
         mark: reapplyRefuses(change) ? "refused" : "taken",
       })),
-      consequences: { positions, olderCharters: [] },
+      consequences: { positions, olderCharters: [], standingDirectives },
     });
   });
+}
+
+/**
+ * The directives to `position`, which the new document keeps as `recipient`,
+ * whose grant `grants` lacks. Each is judged by `grantStands` against the
+ * recipient's membership in the new document. A person's directive is never
+ * judged, since its grant is built in, and one whose sender is a position the
+ * document removes is left to the rule for removing positions.
+ */
+async function standingTo(
+  tx: StorageTransaction,
+  to: {
+    readonly position: PositionId;
+    readonly recipient: NormalisedPosition;
+    readonly grants: GrantSet;
+    readonly keyOf: ReadonlyMap<PositionId, PositionKey>;
+    readonly kept: ReadonlyMap<PositionKey, NormalisedPosition>;
+  },
+): Promise<readonly StandingDirective[]> {
+  const { position, recipient, grants, keyOf, kept } = to;
+  const membership = { team: recipient.team, role: recipient.role };
+  const listed: StandingDirective[] = [];
+  for (const directive of await readOutstandingDirectives(tx, position)) {
+    const sender = keptSender(directive.sender, { keyOf, kept });
+    if (sender === undefined) continue;
+    if (grantStands(grants, { relied: directive.relied, recipient: [membership] })) continue;
+    listed.push({ message: directive.message, sender, recipient: { key: recipient.key }, sentAt: directive.createdAt });
+  }
+  return listed;
+}
+
+/**
+ * The key of a directive's sender when the plan judges its directive: a
+ * position the document keeps. A position not of the version applied is not
+ * kept either, so a later removal of positions leaves its directives to the
+ * rule for removing positions. A person's directive is never judged: its grant
+ * is built in, and `grantStands` would always find it.
+ */
+function keptSender(
+  sender: MessageSender,
+  positions: {
+    readonly keyOf: ReadonlyMap<PositionId, PositionKey>;
+    readonly kept: ReadonlyMap<PositionKey, NormalisedPosition>;
+  },
+): StandingDirective["sender"] | undefined {
+  switch (sender.kind) {
+    case "position": {
+      const key = positions.keyOf.get(sender.position);
+      return key !== undefined && positions.kept.has(key) ? { key } : undefined;
+    }
+    case "person":
+      return undefined;
+    default:
+      return unreachable(sender);
+  }
 }
 
 /** The positions of `topology` with a session bound, read from the whole position list. */

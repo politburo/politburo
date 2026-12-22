@@ -49,6 +49,13 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * sequence number of its `PositionCreated`, with its topology, key, team and
  * role, and the generation of its latest binding, null while none is bound.
  * See `position-list`.
+ *
+ * Step 9 adds to each inbox row the grant its directive's stamp relied on,
+ * as JSON, which a plan judges a standing directive by. The column is
+ * nullable only because a column added to a table that has rows needs a
+ * default or none: the inbox's projector moved to version 2 with this step,
+ * so the open that runs it rebuilds the inbox with every row's grant, and the
+ * inbox's reader refuses a row without one. See `inbox`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -176,6 +183,16 @@ END`,
   generation INTEGER
 )`,
       "CREATE INDEX position_list_by_topology ON position_list (topology, sequence)",
+    ],
+  },
+  {
+    step: 9,
+    name: "inbox_relied_grant",
+    statements: [
+      // Nullable only because a column added to a table with rows needs a
+      // default or none: the inbox's version 2 rebuilds the table on the open
+      // that runs this step, and its reader refuses a row without the grant.
+      "ALTER TABLE inbox ADD COLUMN relied TEXT",
     ],
   },
 ];

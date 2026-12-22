@@ -6,6 +6,7 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { topologyDocumentFrom } from "./apply.ts";
+import { when } from "./issue-code.ts";
 import { openOwner } from "./owner.ts";
 
 // `politburo plan <file>`: reads a topology file as apply does and asks the
@@ -90,11 +91,29 @@ function verdict(planned: TopologyPlanAnswer): readonly string[] {
   ];
 }
 
+type ListedDirective = NonNullable<TopologyPlanAnswer["consequences"]["standingDirectives"]>[number];
+
+// A directive no grant of the new version covers, which may be because the
+// file moves its recipient rather than removes a grant, is named by its
+// message, its sender and its recipient, never by its body, which a plan does
+// not carry. A server from before #206 gives no list, and then it is not known.
+function standingLines(directives: readonly ListedDirective[] | undefined): readonly string[] {
+  if (directives === undefined) return ["Directives that no grant in the file covers: not known from this server."];
+  if (directives.length === 0) return ["Directives that no grant in the file covers: none."];
+  return [
+    "Directives that no grant in the file covers, which still stand:",
+    ...directives.map(
+      ({ message, sender, recipient, sentAt }) =>
+        `  ${visibleLine(message)} from ${visibleLine(sender.key)} to ${visibleLine(recipient.key)}, sent ${when(sentAt)}`,
+    ),
+  ];
+}
+
 // The version it would replace, the changes, each marked, whether an apply
 // would take them, a line per position of that version with what it holds,
 // and last the hash, the one line apply needs.
 function describe(planned: TopologyPlanAnswer): string {
-  const { positions, olderCharters } = planned.consequences;
+  const { positions, olderCharters, standingDirectives } = planned.consequences;
   const mail = (count: number) => (count === 1 ? "1 delivery outstanding" : `${count} deliveries outstanding`);
   return [
     `Plan for topology ${visibleLine(planned.topology)} over version ${planned.baseVersion}.`,
@@ -109,6 +128,7 @@ function describe(planned: TopologyPlanAnswer): string {
     `Sessions left on an older charter: ${
       olderCharters.map(({ key, generation }) => `${visibleLine(key)} (generation ${generation})`).join(", ") || "none"
     }.`,
+    ...standingLines(standingDirectives),
     `Plan hash: ${visibleLine(planned.hash)}`,
     "",
   ].join("\n");

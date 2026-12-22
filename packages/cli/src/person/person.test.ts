@@ -4,7 +4,9 @@ import { join } from "node:path";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
+  reportedInAnswer,
   roleBindingAnswer,
+  sentAnswer,
   topologyPlanAnswer,
 } from "@politburo/core";
 import {
@@ -158,6 +160,13 @@ function bodyOf(seen: SeenRequest | undefined): Record<string, unknown> {
   const value: unknown = JSON.parse(seen?.body ?? "null");
   if (typeof value !== "object" || value === null) throw new Error("Not an object");
   return Object.fromEntries(Object.entries(value));
+}
+
+/** The result of a successful answer from the world, which a test set up with. */
+function resultIn(body: unknown): unknown {
+  if (typeof body !== "object" || body === null || !("result" in body))
+    throw new Error(`No result: ${JSON.stringify(body)}`);
+  return body.result;
 }
 
 /** Applies the team with `politburo apply`, expecting success, and gives each position's id by key. */
@@ -456,6 +465,7 @@ describe("plan", () => {
         "  payments/lead kept, no session bound, 0 deliveries outstanding",
         "  payments/worker kept, no session bound, 0 deliveries outstanding",
         "Sessions left on an older charter: none.",
+        "Directives that no grant in the file covers: none.",
         `Plan hash: ${hashIn(ran.stdout)}`,
         "",
       ].join("\n"),
@@ -540,6 +550,96 @@ describe("plan", () => {
         "An apply over version 1 refuses this file, at its first change refused: the teams change.",
         "Positions of that version:",
       ].join("\n"),
+    );
+  });
+
+  it("names each directive no grant in the file covers by message, positions and time, never its body", async () => {
+    const positions = await applied();
+    const lead = positions["payments/lead"] ?? "";
+    const worker = positions["payments/worker"] ?? "";
+    const code = await issued(lead);
+    const world = server.world("acme");
+    const reported = await world.post("report_in", { commandId: "report-lead", code });
+    const { token } = reportedInAnswer.parse(resultIn(reported.body));
+    secrets.add(token);
+    const sent = await world.post(
+      "send",
+      {
+        commandId: "send-1",
+        topology: "build",
+        to: { kind: "position", position: worker },
+        kind: "direct",
+        body: "Ship the hidden plan.",
+      },
+      { authorization: `Bearer ${token}` },
+    );
+    const { message } = sentAnswer.parse(resultIn(sent.body));
+    const removed = file(
+      "no-direct.yaml",
+      `${YAML_TEAM}roles:\n  lead: { grants: [{ may: message, over: subtree }] }\n`,
+    );
+
+    const ran = await cli(["plan", removed]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(
+      [
+        "Directives that no grant in the file covers, which still stand:",
+        `  ${message} from payments/lead to payments/worker, sent 1970-01-01T00:00:10.000Z`,
+        "Plan hash: ",
+      ].join("\n"),
+    );
+    expect(ran.stdout).not.toContain("hidden");
+  });
+
+  it("shows a control character in a standing directive's message and keys, which come from the server", async () => {
+    await applied();
+    const path = file("grown.yaml", GROWN);
+    const answer = topologyPlanAnswer.parse(JSON.parse((await cli(["plan", path, "--json"])).stdout));
+    const standingDirectives = [
+      {
+        message: "m\u001b1",
+        sender: { key: "payments/lead\u009b" },
+        recipient: { key: "payments/worker\u007f" },
+        sentAt: 10_000,
+      },
+    ];
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: { ...answer, consequences: { ...answer.consequences, standingDirectives } },
+            }),
+          }
+        : undefined,
+    );
+
+    const ran = await cli(["plan", path]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(
+      "\n  m\\x1b1 from payments/lead\\u009b to payments/worker\\x7f, sent 1970-01-01T00:00:10.000Z\n",
+    );
+  });
+
+  it("says a server from before standing directives gives none, rather than none standing", async () => {
+    await applied();
+    const path = file("grown.yaml", GROWN);
+    const answer = topologyPlanAnswer.parse(JSON.parse((await cli(["plan", path, "--json"])).stdout));
+    const { standingDirectives: _standing, ...older } = answer.consequences;
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: { ...answer, consequences: older } }) }
+        : undefined,
+    );
+
+    const ran = await cli(["plan", path]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(
+      "\nDirectives that no grant in the file covers: not known from this server.\nPlan hash: ",
     );
   });
 

@@ -100,13 +100,16 @@ export type AuthorityStamp =
       readonly grantKind: GrantKind;
     };
 
+/** A membership as stamps and relied grants store it, one schema so the two cannot drift apart. */
+const storedMembership = z.strictObject({ role: storedRoleName, team: storedTeamPath });
+
 /** A stamp as the message's and the delivery's events record it, strict all the way down. */
 export const storedAuthorityStamp: z.ZodType<AuthorityStamp> = z.discriminatedUnion("actedAs", [
   z.strictObject({
     actedAs: z.literal("position"),
     topology: storedTopologyName,
     topologyVersion: z.int().min(1),
-    membership: z.strictObject({ role: storedRoleName, team: storedTeamPath }),
+    membership: storedMembership,
     grantKind: z.enum(GRANT_KINDS),
   }),
   z.strictObject({
@@ -153,10 +156,8 @@ export function authoriseSend(source: AuthoritySource, send: Send): Result<Autho
       `The authority check was given topology ${topology} version ${source.version} for a recipient at version ${recipient.topologyVersion}`,
     );
   }
-  const grants = entitlements(source.grants).filter((grant) => grant.kind === grantKind);
   const targets = holdings(recipient);
-  const allowed = (holding: Holding): boolean =>
-    grants.some((grant) => grant.heldBy(holding) && targets.some((target) => grant.reaches(target)));
+  const allowed = (holding: Holding): boolean => granted(source.grants, { grantKind, holding, targets });
   const topologyVersion = source.version;
   switch (sender.kind) {
     case "position": {
@@ -175,8 +176,70 @@ export function authoriseSend(source: AuthoritySource, send: Send): Result<Autho
   }
 }
 
+/**
+ * The grant a stamp says a send relied on: the membership or person role
+ * that held it, and its kind. The inbox keeps it beside each delivery, so a
+ * plan can judge a directive against a later version's grants.
+ */
+export type ReliedGrant = { readonly holder: Holding; readonly grantKind: GrantKind };
+
+/** A relied grant as the inbox stores it, strict all the way down. */
+export const storedReliedGrant: z.ZodType<ReliedGrant> = z.strictObject({
+  holder: z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("membership"),
+      membership: storedMembership,
+    }),
+    z.strictObject({ kind: z.literal("person_role"), role: storedPersonRole }),
+  ]),
+  grantKind: z.enum(GRANT_KINDS),
+});
+
+/** The grant `stamp` names. */
+export function reliedGrant(stamp: AuthorityStamp): ReliedGrant {
+  switch (stamp.actedAs) {
+    case "position":
+      return { holder: { kind: "membership", membership: stamp.membership }, grantKind: stamp.grantKind };
+    case "person":
+      return { holder: { kind: "person_role", role: stamp.role }, grantKind: stamp.grantKind };
+    default:
+      return unreachable(stamp);
+  }
+}
+
+/**
+ * Whether the grant a send relied on is still in `grants`, for a position
+ * holding `recipient`'s memberships: some grant of its kind, recorded or
+ * built in, held by the membership or person role it names, reaches one of
+ * them. It reads the grants by the one rule the send was decided by, so a
+ * stamp stands under the grant set it was given under. It judges the
+ * membership the stamp names, not the one its sender holds in `grants`' own
+ * version: a sender moved to another role while the grant it relied on stays
+ * is not listed, though a later send of its own would be judged by its new
+ * role. A person role's grants are built in, and no version removes them.
+ */
+export function grantStands(
+  grants: GrantSet,
+  standing: { readonly relied: ReliedGrant; readonly recipient: readonly RoleInTeam[] },
+): boolean {
+  const { relied, recipient } = standing;
+  const targets = recipient.map((membership): Holding => ({ kind: "membership", membership }));
+  return granted(grants, { grantKind: relied.grantKind, holding: relied.holder, targets });
+}
+
+/** Whether a grant of `grantKind` in `grants`, recorded or built in, is held by `holding` and reaches one of `targets`. */
+function granted(
+  grants: GrantSet,
+  asked: { readonly grantKind: GrantKind; readonly holding: Holding; readonly targets: readonly Holding[] },
+): boolean {
+  const { grantKind, holding, targets } = asked;
+  return entitlements(grants).some(
+    (grant) => grant.kind === grantKind && grant.heldBy(holding) && targets.some((target) => grant.reaches(target)),
+  );
+}
+
 /** What holds a grant and what a grant reaches: a role held in a team, or a role held by people. */
-type Holding =
+export type Holding =
   | { readonly kind: "membership"; readonly membership: RoleInTeam }
   | { readonly kind: "person_role"; readonly role: PersonRole };
 

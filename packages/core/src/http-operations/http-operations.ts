@@ -946,6 +946,18 @@ export type TopologyPlanAnswer = {
       readonly outstanding: number;
     }[];
     readonly olderCharters: readonly { readonly key: string; readonly generation: number }[];
+    /**
+     * The directives left standing on a grant the new version lacks, by
+     * message id and the positions' keys, never the body. A server from
+     * before #206 gives none, so a client reads the list as not known when
+     * it is absent; this server always gives one.
+     */
+    readonly standingDirectives?: readonly {
+      readonly message: string;
+      readonly sender: { readonly key: string };
+      readonly recipient: { readonly key: string };
+      readonly sentAt: number;
+    }[];
   };
 };
 
@@ -977,6 +989,16 @@ export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = z.strictObject(
       z.strictObject({ key: z.string(), fate: z.enum(FATES), bound: z.boolean(), outstanding: z.int().min(0) }),
     ),
     olderCharters: z.array(z.strictObject({ key: z.string(), generation: z.int() })),
+    standingDirectives: z
+      .array(
+        z.strictObject({
+          message: z.string(),
+          sender: z.strictObject({ key: z.string() }),
+          recipient: z.strictObject({ key: z.string() }),
+          sentAt: z.int(),
+        }),
+      )
+      .exactOptional(),
   }),
 });
 
