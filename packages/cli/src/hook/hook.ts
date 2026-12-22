@@ -153,18 +153,31 @@ function kindText(kind: string): string {
 /** The session a hook acts for: its server, state folder and state, or what to say instead. */
 type Found =
   | { readonly kind: "unconfigured" }
-  | { readonly kind: "line"; readonly line: string }
+  | {
+      readonly kind: "line";
+      readonly line: string;
+      /** Positions of the home this session held and has lost, told to stop beside the line (#210). */
+      readonly lost?: Lost;
+    }
   | { readonly kind: "none"; readonly server: Server; readonly unreadable?: string }
   | {
       readonly kind: "kept";
       readonly server: Server;
       readonly home: string;
       readonly state: SessionState;
-      readonly named: boolean;
       /** Other positions of the home this session held and has lost, each told to stop as a stop is. */
-      readonly lost: readonly SessionState[];
+      readonly lost: Lost;
       readonly input: HookInput;
     };
+
+/**
+ * The positions of a home a session held and has lost, and the ones it still
+ * holds, which the lines that tell it to stop as the lost name, so it carries
+ * on as those (22 Dec 2026, #210).
+ */
+type Lost = { readonly positions: readonly SessionState[]; readonly held: readonly string[] };
+
+const NONE_LOST: Lost = { positions: [], held: [] };
 
 type FoundKept = Extract<Found, { readonly kind: "kept" }>;
 
@@ -272,8 +285,7 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
     server: server.value,
     home,
     state: found.value,
-    named: named !== undefined && named !== "",
-    lost: [],
+    lost: NONE_LOST,
     input,
   };
 }
@@ -318,27 +330,36 @@ async function chooseAmong(given: {
   // One for this server, the rest read and kept for another: a home of one, as findSession gives it.
   const [only] = states;
   if (states.length === 1 && only !== undefined && !unreadable) {
-    return { kind: "kept", server, home, state: only.state, named: false, lost: [], input };
+    return { kind: "kept", server, home, state: only.state, lost: NONE_LOST, input };
   }
-  // A position this session held and lost: replaced there, which its heartbeat kept, or bound to another
-  // session after this one was told it. Each is told to stop, and the session acts as the one that remains.
+  // A position this session held and lost: replaced there, which a command it ran kept as a stop, or bound
+  // to another session after this one was told it. One bound to no session is every sharing session's, so a
+  // stop kept there is lost to each that was told it (22 Dec 2026, #210). Each is told to stop, and the
+  // session acts as the one that remains.
   const lost: SessionState[] = [];
   for (const { state, bound } of states) {
-    if (
+    const isLost =
       bound === session
         ? (await readStop(home, state)) !== undefined
-        : bound !== undefined && (await wasTold(home, state, session))
-    ) {
-      lost.push(state);
-    }
+        : bound === undefined
+          ? (await readStop(home, state)) !== undefined && (await wasTold(home, state, session))
+          : await wasTold(home, state, session);
+    if (isLost) lost.push(state);
   }
+  const own = states.filter(({ state, bound }) => bound === session && !lost.includes(state));
+  // Held: the position acted as and every other this session is bound to and has not lost, so a call that joined
+  // as another position names them all; none when the one acted as is lost too, whose stop then follows.
   const kept = (state: SessionState): Found => ({
     kind: "kept",
     server,
     home,
     state,
-    named: false,
-    lost: lost.filter(({ position }) => position !== state.position),
+    lost: {
+      positions: lost.filter(({ position }) => position !== state.position),
+      held: lost.includes(state)
+        ? []
+        : [state.position, ...own.map(({ state: other }) => other.position).filter((each) => each !== state.position)],
+    },
     input,
   });
   const now = io.now();
@@ -347,19 +368,24 @@ async function chooseAmong(given: {
       if (await claimedBy({ home, session: state, output, now })) return kept(state);
     }
   }
-  const own = states.filter(({ state, bound }) => bound === session && !lost.includes(state));
   // A session that joined as two positions of one home, each as its own call, cannot be told which it acts as now.
   if (own.length > 1) {
+    const held = own.map(({ state }) => state.position);
     return {
       kind: "line",
-      line: `This session joined as several positions in this home in workspace ${server.workspace} (${own.map(({ state }) => state.position).join(", ")}), so the hooks cannot tell which it acts as now and act as none: carry on with this session's work, and tell the person who started it.`,
+      line: `This session joined as several positions in this home in workspace ${server.workspace} (${held.join(", ")}), so the hooks cannot tell which it acts as now and act as none: carry on with this session's work, and tell the person who started it.`,
+      // Still told the positions it lost, as a session left with one is (22 Dec 2026, #210).
+      lost: { positions: lost, held },
     };
   }
   if (own[0] !== undefined) return kept(own[0].state);
+  // An unbound position not lost, or one whose state did not read, may be this session's: the hooks act as
+  // none, and still tell the positions it lost.
+  const open = states.some(({ state, bound }) => bound === undefined && !lost.includes(state));
+  if (unreadable || open)
+    return lost.length === 0 ? severalLine : { ...severalLine, lost: { positions: lost, held: [] } };
   // Nothing remains: the first lost position tells its stop, as in a home of one, and the rest as lost.
   if (lost[0] !== undefined) return kept(lost[0]);
-  // An unbound position, or one whose state did not read, may be this session's.
-  if (unreadable || states.some(({ bound }) => bound === undefined)) return severalLine;
   const rejoin =
     input.source === "clear"
       ? "A session that was cleared is a new session: to take a position, ask an owner of the topology for a fresh invite and join with it."
@@ -382,25 +408,25 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
     case "unconfigured":
       return EXIT.ok;
     case "line":
-      io.stdout(`politburo: ${visibleLine(found.line)}\n`);
+      io.stdout(`${lostLines(found.lost ?? NONE_LOST)}politburo: ${visibleLine(found.line)}\n`);
       return EXIT.ok;
     case "none":
       io.stdout(reportInText(io.cli, found.server, found.unreadable));
       return EXIT.ok;
     case "kept": {
-      io.stdout(lostLines(found.lost));
       // Read once, so whose session this is and whether the home is shared are decided from the same binding.
       const bound = await readBinding(found.home, found.state);
       const other = await otherSessionLine({ ...found, bound });
       if (other !== undefined) {
-        io.stdout(other.line);
+        io.stdout(`${lostLines(found.lost)}${other.line}`);
         return EXIT.ok;
       }
       // The home's one position is every sharing session's only while no session is bound to it; once one is,
-      // a start with no id to tell this session from another is told whose it is (22 Dec 2026, #192).
-      const homeLine = found.named
-        ? undefined
-        : bound === undefined
+      // a start with no id to tell this session from another is told whose it is (22 Dec 2026, #192). A start
+      // that names its position is told so too, since the kit's own step after enrol names it for that one
+      // run (22 Dec 2026, #210).
+      const homeLine =
+        bound === undefined
           ? sharedHomeLine(found.state.position)
           : found.input.session === undefined
             ? boundHomeLine(found.state.position)
@@ -500,16 +526,22 @@ async function keptText(
     readonly homeLine: string | undefined;
     /** The position the printed commands name, so they work whatever else the home comes to keep. */
     readonly position: string;
+    /** The positions this session lost, whose lines are printed first and counted towards the output's bound. */
+    readonly lost: Lost;
   },
 ): Promise<string> {
   const { server, home, state, homeLine, position } = found;
   const stop = await readStop(home, state);
+  // Read after the lost were chosen: a stop kept since for the position acted as takes it out of those held,
+  // so the lines for the lost say so, as the tool-use hook's do, and do not contradict the stop that follows.
+  const lost = lostLines(stop === undefined ? found.lost : stoppedAs(found.lost, state.position));
   if (stop !== undefined) {
-    return [...replacedLines(stop.code), ""].join("\n");
+    return [...(lost === "" ? [] : [lost.slice(0, -1)]), ...replacedLines(stop.code), ""].join("\n");
   }
   const charters = await readCharters(home, state);
-  // What the agent must see whatever the charter's length comes first.
+  // What the agent must see whatever the charter's length comes first, after the positions it lost.
   const before = [
+    ...(lost === "" ? [] : [lost.slice(0, -1)]),
     `Politburo: this session is enrolled in workspace ${server.workspace} at ${visibleLine(server.base)}.`,
     ...(homeLine === undefined ? [] : [homeLine]),
     `Now arm the listener: run \`${listenerCommand(cli, position)}\` under the Monitor tool.`,
@@ -523,7 +555,8 @@ async function keptText(
     return `${before}The charter kept for this session cannot be printed (${charters.error.code}): ${charterAgain(cli, position)}\n`;
   }
   const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value)}`;
-  // Past the bound Claude Code shows the agent only a preview, which would cut the charter short.
+  // Past the bound Claude Code shows the agent only a preview, which would cut the charter short. The lines
+  // for lost positions are in it, so they count too (22 Dec 2026, #210).
   return whole.length <= HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE
     ? whole
     : `${before}Its role charter is too long to print here: read it whole with \`${sessionCommand(cli, "charter", position)}\`.\n`;
@@ -536,7 +569,8 @@ export function charterText(kept: KeptCharters): string {
 
 /**
  * `politburo hook tool-use`: run after every tool call. It tells the agent a
- * stop a heartbeat learned; otherwise, when a minute has passed since
+ * stop a session command learned (a heartbeat, `listen`, `inbox`, `ack`,
+ * `read`, `send`, `positions` or `fetch-charter`); otherwise, when a minute has passed since
  * it last started one by the time kept on disk, it keeps the time and starts
  * `politburo heartbeat` detached, and returns without waiting for it.
  * Claude Code does not give a `PostToolUse` hook's standard output to the
@@ -550,9 +584,14 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
     // No session yet: the session-start hook has said how to report in.
     case "none":
       return EXIT.ok;
-    case "line":
+    case "line": {
       io.stdout(`politburo: ${visibleLine(found.line)}\n`);
-      return EXIT.ok;
+      const lost = lostLines(found.lost ?? NONE_LOST);
+      if (lost === "") return EXIT.ok;
+      // Told after every tool call, as a stop is, though the hooks act as none of the positions it holds.
+      io.stderr(lost);
+      return HOOK_TELLS_AGENT;
+    }
     case "kept": {
       const { home, state, input } = found;
       const { session, output } = input;
@@ -593,20 +632,26 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       const untidy = untidyOf(bound.value);
       if (untold === undefined) {
         const ended = await afterBinding(io, { ...found, untidy, now });
-        if (found.lost.length === 0) return ended;
-        // Told after every tool call, as a stop is, while the session acts as the position that remains.
-        io.stderr(lostLines(found.lost));
+        if (found.lost.positions.length === 0) return ended;
+        // Told after every tool call, as a stop is, while the session acts as the position that remains. A
+        // stop afterBinding told for that position too, read since the lost were chosen, takes it out of those held.
+        io.stderr(lostLines(ended === HOOK_TELLS_AGENT ? stoppedAs(found.lost, found.state.position) : found.lost));
         return HOOK_TELLS_AGENT;
       }
-      io.stderr(lostLines(found.lost));
+      // Binding is done first, so the lines for the lost know whether it told a stop for the position acted as,
+      // and do not tell the session to carry on as a position it must stop as.
+      let ended: ExitCode | undefined;
+      let bug: string | undefined;
+      try {
+        ended = await afterBinding(io, { ...found, untidy, now });
+      } catch (error) {
+        bug = bugLine("tool-use", error);
+      }
+      io.stderr(lostLines(ended === HOOK_TELLS_AGENT ? stoppedAs(found.lost, found.state.position) : found.lost));
       io.stderr(
         `politburo: this session is bound to its position, but could not be kept as told it (${kindText(untold)}), so it would not be told to stop if a later join bound the position to another session. ${untold === TOLD_CLAIM_HELD ? "Another session's hook held the list of sessions told it; run" : "Make the home's sessions folder writable and run"} the same join or enrol again: it gives the same session back.\n`,
       );
-      try {
-        await afterBinding(io, { ...found, untidy, now });
-      } catch (error) {
-        io.stderr(bugLine("tool-use", error));
-      }
+      if (bug !== undefined) io.stderr(bug);
       return HOOK_TELLS_AGENT;
     }
     default:
@@ -614,13 +659,35 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
   }
 }
 
-/** A stop line for each position of the home this session held and has lost (#199). */
-function lostLines(lost: readonly SessionState[]): string {
-  return lost
-    .map(
-      ({ position }) =>
-        `politburo: position ${position} in this home is no longer this session's: it was replaced there, or the position is now bound to another session. Stop working as that position: send and ack nothing more as it, and end its listener.\n`,
-    )
+/**
+ * The lost and held once a stop is told for the position acted as: that one
+ * is no longer held, and every other it still holds is, so the lines name
+ * what the session may carry on as (22 Dec 2026, #210).
+ */
+function stoppedAs(lost: Lost, position: string): Lost {
+  return { positions: lost.positions, held: lost.held.filter((each) => each !== position) };
+}
+
+/**
+ * A stop line for each position of the home this session held and has lost
+ * (#199), which says plainly that it stops as that position alone and carries
+ * on as the ones it still holds (22 Dec 2026, #210).
+ */
+function lostLines(lost: Lost): string {
+  const [one, ...more] = lost.held;
+  const carryOn =
+    one === undefined
+      ? undefined
+      : more.length === 0
+        ? `Carry on as position ${one}, which this session still holds.`
+        : `Carry on as the positions this session still holds (${lost.held.join(", ")}).`;
+  return lost.positions
+    .map(({ position }) => {
+      const head = `politburo: position ${position} in this home is no longer this session's: it was replaced there, or the position is now bound to another session.`;
+      return carryOn === undefined
+        ? `${head} Stop working as that position: send and ack nothing more as it, and end its listener.\n`
+        : `${head} Stop working as ${position} alone: send and ack nothing more as it, and end its listener. ${carryOn}\n`;
+    })
     .join("");
 }
 

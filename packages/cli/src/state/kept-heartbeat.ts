@@ -3,14 +3,15 @@ import { lstat, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Io } from "../io/io.ts";
-import { errorCode, keepFile, readKeptJson, type SessionState, workspaceFolder } from "./state.ts";
+import { errorCode, keepFile, readKeptJson, readStateAt, type SessionState, workspaceFolder } from "./state.ts";
 
 // What the session kit keeps beside a session's state between hooks: when
 // the tool-use hook last started a heartbeat, so it starts at most one a
-// minute without waiting for any, and a stop a heartbeat learned, so the next
-// tool-use hook tells the agent. Each file names the session it was kept for,
-// so nothing kept for one session is read for a later one. Neither holds
-// anything secret.
+// minute without waiting for any, and a stop a session command was told
+// (`heartbeat`, `listen`, `inbox`, `ack`, `read`, `send`, `positions` or
+// `fetch-charter`), so the next hook tells the agent. Each file names the
+// session it was kept for, so nothing kept for one session is read for a
+// later one. Neither holds anything secret.
 
 /** The version of both files' shape. */
 export const KEPT_HEARTBEAT_FORMAT: 1 = 1;
@@ -27,7 +28,7 @@ type Kept = {
 /** When the tool-use hook last started a heartbeat for the session, by the CLI's clock. */
 export type HeartbeatStarted = Kept & { readonly startedAt: number };
 
-/** A stop a heartbeat was answered with. */
+/** A stop a session command was answered with: a heartbeat's, or any other command's that keeps one (see {@link keepStopTold}). */
 export type KeptStop = Kept & { readonly code: string };
 
 const kept = {
@@ -69,7 +70,7 @@ export function heartbeatClaimFile(home: string, at: At): string {
   return join(workspaceFolder(home, at.workspace), `${at.position}.heartbeat.claim`);
 }
 
-/** The file of a stop a heartbeat learned, beside the state: `<position>.stop.json`. */
+/** The file of a stop a session command learned, beside the state: `<position>.stop.json`. */
 export function stopFile(home: string, at: At): string {
   return join(workspaceFolder(home, at.workspace), `${at.position}.stop.json`);
 }
@@ -246,7 +247,11 @@ export function isFileSystemError(error: unknown): boolean {
   );
 }
 
-/** The stop kept for this session, if a heartbeat learned one; one kept for another session is none. */
+/**
+ * The stop kept for this session, if any session command learned one: a
+ * heartbeat, `listen`, `inbox`, `ack`, `read`, `send`, `positions` or
+ * `fetch-charter`. One kept for another session is none.
+ */
 export async function readStop(home: string, session: Session): Promise<KeptStop | undefined> {
   const read = await readKeptJson(stopFile(home, session), stopSchema);
   return read !== undefined && sameSession(read, session) ? read : undefined;
@@ -270,12 +275,37 @@ export async function keepStop(given: {
  * listener and then joined as another position before a heartbeat counted
  * both as its own for good (22 Dec 2026, #199). A stop that cannot be kept
  * is said in one line, since the command's own ending says the stop.
+ *
+ * It is kept only while the state still holds the session told it, read
+ * again just before writing, as a cursor is: a listener left running while
+ * its position is joined again in the same home is told to stop, and its old
+ * stop written then would make the tool-use hook's shell start Node on every
+ * tool call, or replace the newer session's own stop. Nor is a stop kept for
+ * a later generation ever replaced (22 Dec 2026, #210). Like a cursor's, the
+ * check narrows the window to the moment between reading and renaming, and
+ * is no lock.
  */
 export async function keepStopTold(
   io: Pick<Io, "stderr">,
   given: { readonly home: string; readonly session: Session; readonly code: string; readonly json: boolean },
 ): Promise<void> {
   const { home, session, code, json } = given;
+  const current = await readStateAt(home, session);
+  // Gone, unreadable or another session's: the state is whatever replaced it, and the stop is not its own.
+  if (!current.ok || current.value.server !== session.server || current.value.generation !== session.generation) {
+    return;
+  }
+  const kept = await readKeptJson(stopFile(home, session), stopSchema);
+  // Only this position's own later session counts: a file naming another position or workspace, copied in
+  // under this name, is no stop of this one, which readStop reads as none, and is replaced.
+  if (
+    kept !== undefined &&
+    kept.server === session.server &&
+    kept.workspace === session.workspace &&
+    kept.position === session.position &&
+    kept.generation > session.generation
+  )
+    return;
   try {
     await keepStop({ home, session, code });
   } catch (error) {

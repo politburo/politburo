@@ -703,15 +703,86 @@ describe("fetch-charter", () => {
   it("says to report in again either way, as it cannot tell which, when the state went while the call ran", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
+    const printed = (await lead.as(["charter"])).stdout;
     const change = whileFetching(() => unlinkSync(lead.file));
 
     const ran = await lead.as(["fetch-charter"]);
 
     expect(change.changed()).toBe(true);
     expect(ran.exit).toBe(EXIT.fault);
+    // What is printed above is the charter's text, as a run with its state in place prints it.
+    expect(ran.stdout).toBe(printed);
     expect(ran.stderr).toBe(
       "politburo: the charter was fetched and is printed, but this session's state can no longer be read (state_absent), so it was not kept: to keep it, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
     );
+  });
+
+  it.each([
+    ["does not read", (state: string) => state.slice(0, 10)],
+    [
+      "names another position",
+      (state: string) => JSON.stringify({ ...JSON.parse(state), position: "another-position" }),
+    ],
+    ["names another workspace", (state: string) => JSON.stringify({ ...JSON.parse(state), workspace: "elsewhere" })],
+  ])("prints the charter and says the state can no longer be read when it %s after the call", async (_, change) => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const kept = readFileSync(lead.charterFile, "utf8");
+    const printed = (await lead.as(["charter"])).stdout;
+    const state = readFileSync(lead.file, "utf8");
+    const changed = whileFetching(() => writeFileSync(lead.file, change(state)));
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect(changed.changed()).toBe(true);
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, printed]);
+    expect(ran.stderr).toContain("this session's state can no longer be read (state_unreadable), so it was not kept");
+    expect(readFileSync(lead.charterFile, "utf8")).toBe(kept);
+  });
+
+  it("prints a later version another run kept, not the one fetched, when the state went while the call ran", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const kept = JSON.parse(readFileSync(lead.charterFile, "utf8"));
+    const later = JSON.stringify({
+      ...kept,
+      charters: [{ topology: "build", version: 2, text: "The later charter." }],
+    });
+    const change = whileFetching(() => {
+      writeFileSync(lead.charterFile, later);
+      unlinkSync(lead.file);
+    });
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect(change.changed()).toBe(true);
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, "The later charter.\n"]);
+    // Said of the charter printed, which is the later one kept, not the one fetched.
+    expect(ran.stderr).toBe(
+      "politburo: a later charter of this session, already kept, is printed in place of the one fetched, and this session's state can no longer be read (state_absent): to keep the session, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+    );
+    expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
+  });
+
+  it("prints nothing and says a later session holds the position when the state went after an enrol kept a later session's charter", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const later = readFileSync(lead.charterFile, "utf8").replace('"generation": 1', '"generation": 2');
+    const change = whileFetching(() => {
+      writeFileSync(lead.charterFile, later);
+      unlinkSync(lead.file);
+    });
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect(change.changed()).toBe(true);
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    // A later session holds the position: reporting in again with this session's credential would bring it back.
+    expect(ran.stderr).toBe(
+      "politburo: the charter was fetched, but a later session's charter is kept, so a later session holds this position, and this session's state can no longer be read (state_absent), so it was not kept: stop working as this position, and to take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n",
+    );
+    expect(ran.stderr).not.toContain("again with the");
+    expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
   });
 
   it("is a usage error, with no call, for a home with no session", async () => {

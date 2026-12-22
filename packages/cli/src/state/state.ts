@@ -217,7 +217,7 @@ export async function findState(given: {
   if (position !== undefined) {
     // A name that is not an id could reach outside the folder.
     if (!positionId(position).ok) return err({ code: "state_position_invalid" });
-    return readStateOf(home, { workspace, position });
+    return readStateAt(home, { workspace, position });
   }
   const folder = workspaceFolder(home, workspace);
   let names: readonly string[];
@@ -234,12 +234,16 @@ export async function findState(given: {
   const [only, ...others] = positions;
   if (only === undefined) return err({ code: "state_absent", file: folder });
   if (others.length > 0) return err({ code: "state_ambiguous", positions });
-  return readStateOf(home, { workspace, position: only });
+  return readStateAt(home, { workspace, position: only });
 }
 
-// A file copied or moved to another name holds another session's tokens, so the
-// state must name the workspace and position it was found under.
-async function readStateOf(
+/**
+ * Reads the state of one workspace's position. A file copied or moved to
+ * another name holds another session's tokens, so the state must name the
+ * workspace and position it was found under; one that names others does not
+ * read.
+ */
+export async function readStateAt(
   home: string,
   at: { readonly workspace: string; readonly position: string },
 ): Promise<Result<SessionState, StateError>> {

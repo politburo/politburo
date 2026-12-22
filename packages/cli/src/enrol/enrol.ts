@@ -16,11 +16,10 @@ import { isFileSystemError, readStop, stopFile } from "../state/kept-heartbeat.t
 import { forgetReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
 import {
   errorCode,
-  readState,
+  readStateAt,
   type SessionState,
   STATE_FORMAT,
   sessionStateFrom,
-  stateFile,
   writeState,
 } from "../state/state.ts";
 import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
@@ -208,7 +207,7 @@ export async function redeem(
   }
   // A code already redeemed gives its own session back, so an old code run
   // again would put a replaced session's tokens over the current one's.
-  const kept = await readState(stateFile(home, state.value));
+  const kept = await readStateAt(home, state.value);
   // Generations count within one server's workspace: state kept from another
   // server is no later session of this one.
   if (kept.ok && kept.value.server === state.value.server && kept.value.generation > state.value.generation) {

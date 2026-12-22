@@ -13,7 +13,7 @@ import {
   writeCharters,
 } from "../state/kept-charter.ts";
 import { isFileSystemError } from "../state/kept-heartbeat.ts";
-import { errorCode, readState, type SessionState, stateFile } from "../state/state.ts";
+import { errorCode, readStateAt, type SessionState } from "../state/state.ts";
 
 // Fetching a session's charter and keeping it, for `fetch-charter` and for
 // `listen` when it is told the charter changed. It is a folder of its own so
@@ -33,7 +33,9 @@ export type ChartedSession = {
  * charter, with nothing said of it yet: `fetch-charter` reports it and
  * `listen` backs off from a passing one, as from a failed receive.
  * `obtained` holds the charters to print, which there are whenever the server
- * handed them over, kept or not; `ended` is a run that has nothing to print.
+ * handed them over, kept or not, and says whether they are the ones fetched or
+ * a later version of this session's already kept; `ended` is a run that has
+ * nothing to print.
  * Any other word is on standard error already. The file that says a charter
  * is due stays until the caller has printed what it obtained and removes it
  * with `clearCharterDue`, so a line that never reached anyone leaves
@@ -41,7 +43,13 @@ export type ChartedSession = {
  */
 export type ObtainedCharter =
   | { readonly kind: "failed"; readonly failure: CallFailure }
-  | { readonly kind: "obtained"; readonly exit: ExitCode; readonly charters: KeptCharters; readonly version: number }
+  | {
+      readonly kind: "obtained";
+      readonly exit: ExitCode;
+      readonly charters: KeptCharters;
+      readonly version: number;
+      readonly printed: "fetched" | "standing";
+    }
   | { readonly kind: "ended"; readonly exit: ExitCode };
 
 /**
@@ -95,20 +103,10 @@ export async function obtainCharter(
   const { version } = result.value;
   // The state may have been replaced by a later enrol while the call ran: a
   // charter kept for this session then belongs to no session, which no
-  // command prints, but keeping it over the later session's would.
-  const now = await readState(stateFile(home, state));
-  if (!now.ok) {
-    // Enrol and join put a state in place by renaming, never leaving a gap,
-    // so a state gone was taken away, not replaced: what was fetched is still
-    // this session's, and the server has recorded its handover, so it is
-    // printed, as when its file cannot be written.
-    io.stderr(
-      json
-        ? `${JSON.stringify({ error: { code: "state_not_kept", reason: now.error.code } })}\n`
-        : `politburo: the charter was fetched and is printed, but this session's state can no longer be read (${now.error.code}), so it was not kept: to keep it, ${REPORT_IN_AGAIN}.\n`,
-    );
-    return { kind: "obtained", exit: EXIT.fault, charters: kept, version };
-  }
+  // command prints, but keeping it over the later session's would. The state
+  // must still name this session's workspace and position, as a command finds
+  // it: a file copied in under this name holds another session's tokens.
+  const now = await readStateAt(home, state);
   // Enrol writes the charter before the state, so between the two the
   // charter file can name the later session while the state still names
   // this one; and a slower run of this command can hold an older version
@@ -117,6 +115,8 @@ export async function obtainCharter(
   // another server is no later session of this one, and is replaced.
   // A file of another position, copied in, or of another workspace is no
   // session of this one either, and is replaced, as `charter` advises.
+  // It is read before the state is judged, so a state gone meets the same
+  // checks as a state in place.
   const before = await readKeptCharters(home, state);
   const ours =
     before !== undefined &&
@@ -124,18 +124,52 @@ export async function obtainCharter(
     before.workspace === state.workspace &&
     before.position === state.position;
   const later = ours && before.generation > state.generation;
-  if (later || now.value.generation !== state.generation || now.value.server !== state.server) {
+  const replaced = (): ObtainedCharter => {
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_replaced" } })}\n`
-        : "politburo: the charter was fetched, but this session's state was replaced while the call ran, so it was not kept: run the command again as the session now kept.\n",
+        : now.ok
+          ? "politburo: the charter was fetched, but this session's state was replaced while the call ran, so it was not kept: run the command again as the session now kept.\n"
+          : // A later session's charter is kept and no state reads: a later session took the position, and reporting in
+            // again with this session's own credential would replay its old binding over the later one's (#210).
+            `politburo: the charter was fetched, but a later session's charter is kept, so a later session holds this position, and this session's state can no longer be read (${now.error.code}), so it was not kept: stop working as this position, and to take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
     );
     return { kind: "ended", exit: EXIT.fault };
+  };
+  if (later) return replaced();
+  // A later run kept the version the server last handed over: that one stands, and is what is printed.
+  const standing = ours && before.generation === state.generation && newerThan(before, kept) ? before : undefined;
+  if (!now.ok) {
+    // Enrol and join put a state in place by renaming, never leaving a gap,
+    // so a state gone was taken away, not replaced: what was fetched is still
+    // this session's, and the server has recorded its handover, so it is
+    // printed, as when its file cannot be written.
+    io.stderr(
+      json
+        ? `${JSON.stringify({ error: { code: "state_not_kept", reason: now.error.code } })}\n`
+        : standing === undefined
+          ? `politburo: the charter was fetched and is printed, but this session's state can no longer be read (${now.error.code}), so it was not kept: to keep it, ${REPORT_IN_AGAIN}.\n`
+          : `politburo: a later charter of this session, already kept, is printed in place of the one fetched, and this session's state can no longer be read (${now.error.code}): to keep the session, ${REPORT_IN_AGAIN}.\n`,
+    );
+    return standing === undefined
+      ? { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched" }
+      : {
+          kind: "obtained",
+          exit: EXIT.fault,
+          charters: standing,
+          version: latestVersion(standing),
+          printed: "standing",
+        };
   }
-  if (ours && before.generation === state.generation && newerThan(before, kept)) {
-    // A later run kept the version the server last handed over: that one stands, and is what is printed.
-    return { kind: "obtained", exit: EXIT.ok, charters: before, version: latestVersion(before) };
-  }
+  if (now.value.generation !== state.generation || now.value.server !== state.server) return replaced();
+  if (standing !== undefined)
+    return {
+      kind: "obtained",
+      exit: EXIT.ok,
+      charters: standing,
+      version: latestVersion(standing),
+      printed: "standing",
+    };
   try {
     await writeCharters(home, kept);
   } catch (error) {
@@ -148,9 +182,9 @@ export async function obtainCharter(
         ? `${JSON.stringify({ error: { code: "charter_not_kept", reason } })}\n`
         : `politburo: the charter was fetched and is printed, but it could not be kept in ${home} (${reason}). Make the folder writable and run the command again.\n`,
     );
-    return { kind: "obtained", exit: EXIT.fault, charters: kept, version };
+    return { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched" };
   }
-  return { kind: "obtained", exit: EXIT.ok, charters: kept, version };
+  return { kind: "obtained", exit: EXIT.ok, charters: kept, version, printed: "fetched" };
 }
 
 // Whether the charters kept hold a later version, of a topology fetched, than the ones fetched.
