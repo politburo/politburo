@@ -36,6 +36,11 @@ export type SmokeSettings = {
   readonly print: (line: string) => void;
   /** The pause between requests that must not overlap, in milliseconds; {@link PAUSE_MS} when absent. Tests shorten it. */
   readonly pauseMs?: number;
+  /**
+   * The clock the run measures with, in milliseconds; `performance.now` when
+   * absent. A test gives its own to set the round trip the bound is judged on.
+   */
+  readonly now?: () => number;
 };
 
 /** Whether every step passed. The record says which step failed and why. */
@@ -77,6 +82,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
   const { workspace, ownerToken, print } = settings;
   const pauseMs = settings.pauseMs ?? PAUSE_MS;
   const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, pauseMs));
+  const now = settings.now ?? ((): number => performance.now());
   const base = new URL(settings.baseUrl);
   const baseUrl = base.origin;
   const run = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
@@ -129,9 +135,9 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
   async function step<T>(name: string, work: () => Promise<T>): Promise<T> {
     count += 1;
     answers.length = 0;
-    const started = performance.now();
+    const started = now();
     const row = (result: string): string =>
-      `| ${count} | ${name} | ${result} | ${Math.round(performance.now() - started)} ms | ${answers.join(", ") || "none"} |`;
+      `| ${count} | ${name} | ${result} | ${Math.round(now() - started)} ms | ${answers.join(", ") || "none"} |`;
     try {
       const value = await work();
       passed += 1;
@@ -238,12 +244,12 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
 
     await step("A receive with no mail is held for the wait it asked, then answered empty", async () => {
       const wait = 2 * pauseMs;
-      const started = performance.now();
+      const started = now();
       const got = resultOf(
         await post(listener, { operation: "receive", body: { topology, after: worker.mail.next, wait } }),
         receivedAnswer,
       );
-      const took = performance.now() - started;
+      const took = now() - started;
       check(got.notices.length === 0, `expected no notice, got ${got.notices.length}`);
       check(took >= wait, `answered after ${Math.round(took)} ms, before the ${wait} ms it asked to wait`);
       const roundTrip = took - wait;
@@ -257,20 +263,20 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
     // The worker's listener asks to wait. Its answer is read, and named in the
     // record, in a later step; it is settled at once, so a failure before then
     // is no unhandled rejection.
-    const listenedAt = performance.now();
+    const listenedAt = now();
     const heard = request(listener, {
       operation: "receive",
       body: { topology, after: worker.mail.next, wait: LISTEN_WAIT_MS },
       signal: listening.signal,
     }).then(
-      (answer) => ({ answer, at: performance.now() }),
+      (answer) => ({ answer, at: now() }),
       (error: unknown) => ({ error }),
     );
     await pause();
 
     const first = `Smoke run ${run}: the first message.`;
     // The receive may be answered before the send's own answer arrives, but never before the send goes.
-    const sendingAt = performance.now();
+    const sendingAt = now();
     const sent = await step("The lead sends to the worker while the worker's listener waits", async () => {
       const answer = await send({ from: lead.token, key: "send", body: first });
       check(answer.deliveries.length === 1, `expected one delivery, got ${answer.deliveries.length}`);

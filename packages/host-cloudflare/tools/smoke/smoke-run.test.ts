@@ -13,8 +13,17 @@ import { runSmoke, type SmokeFetch } from "./smoke-run.ts";
 // answer it reads.
 
 const ORIGIN = "https://politburo.invalid";
-/** Short pauses for the runs other than the first: the hold limit in the tests is 3 seconds. */
-const QUICK_PAUSE_MS = 200;
+/**
+ * The pause for the runs other than the first, shorter than the deployed
+ * run's 1 second. The run refuses a round trip of more than half its pause,
+ * so this leaves a loaded runner 375 ms, where 200 ms once failed at 110 ms
+ * (issue #170). It must also fit the tests' hold limit of 3 seconds: the
+ * first receive asks to be held for twice the pause, and a listener's hold
+ * must outlast a pause and a round trip.
+ */
+const QUICK_PAUSE_MS = 750;
+/** The request the run sends at step 6: the receive with no mail whose round trip the bound is judged on. */
+const MEASURED_REQUEST = 5;
 
 function setting(value: string | undefined, name: string): string {
   if (value === undefined) throw new Error(`The test configuration sets ${name}`);
@@ -32,6 +41,35 @@ type Change =
   | { readonly kind: "fault"; readonly index: number }
   /** Passes the request to the Worker and changes the answer's JSON body, keeping its status. */
   | { readonly kind: "rewrite"; readonly index: number; readonly body: (body: Body) => unknown };
+
+/**
+ * A clock that stands still but where the measured receive moves it: by the
+ * wait it asked and then `roundTrip`, so step 6 judges the round trip the
+ * test set, whatever the runner's speed.
+ */
+type SetClock = { readonly now: () => number; readonly fetch: (inner: SmokeFetch) => SmokeFetch };
+
+function setClock(roundTrip: number): SetClock {
+  let time = 0;
+  return {
+    now: () => time,
+    fetch: (inner) => {
+      let count = 0;
+      return async (url, init) => {
+        const index = count;
+        count += 1;
+        const response = await inner(url, init);
+        if (index === MEASURED_REQUEST) {
+          const sent: unknown = JSON.parse(String(init.body));
+          const wait = typeof sent === "object" && sent !== null ? Reflect.get(sent, "wait") : undefined;
+          if (typeof wait !== "number") throw new Error("The measured request is not a receive that asks to wait");
+          time += wait + roundTrip;
+        }
+        return response;
+      };
+    },
+  };
+}
 
 /** The run's `fetch`: the Worker's default export, keeping each answer's text, with one answer changed if asked. */
 function through(answers: string[], change: Change | undefined): SmokeFetch {
@@ -76,12 +114,14 @@ type Ran = { readonly outcome: string; readonly out: string; readonly answers: r
 
 async function smoke(
   workspace: string,
-  options: { readonly change?: Change; readonly pauseMs?: number } = {},
+  options: { readonly change?: Change; readonly pauseMs?: number; readonly clock?: SetClock } = {},
 ): Promise<Ran> {
   const answers: string[] = [];
   const lines: string[] = [];
+  const fetch = through(answers, options.change);
   const outcome = await runSmoke({
-    fetch: through(answers, options.change),
+    fetch: options.clock === undefined ? fetch : options.clock.fetch(fetch),
+    ...(options.clock === undefined ? {} : { now: options.clock.now }),
     baseUrl: `${ORIGIN}/`,
     workspace,
     ownerToken: OWNER_TOKEN,
@@ -176,6 +216,28 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
 
     expect(out).toContain("All 18 steps passed.");
     expect(outcome).toBe("passed");
+  }, 30_000);
+
+  it("passes step 6 with a round trip of half the pause", async () => {
+    const { outcome, out } = await smoke("smoke-bound", {
+      pauseMs: QUICK_PAUSE_MS,
+      clock: setClock(QUICK_PAUSE_MS / 2),
+    });
+
+    expect(rows(out)[5]).toMatch(/\| pass \| .*\| 200, held 1875 ms \|$/);
+    expect(outcome).toBe("passed");
+  }, 30_000);
+
+  it("fails at step 6 with a round trip one past half the pause", async () => {
+    const { outcome, out } = await smoke("smoke-past-bound", {
+      pauseMs: QUICK_PAUSE_MS,
+      clock: setClock(QUICK_PAUSE_MS / 2 + 1),
+    });
+
+    expect(outcome).toBe("failed");
+    expect(out).toContain(
+      `Failed at step 6, "A receive with no mail is held for the wait it asked, then answered empty": the round trip, ${QUICK_PAUSE_MS / 2 + 1} ms, is more than half the run's pause of ${QUICK_PAUSE_MS} ms.`,
+    );
   }, 30_000);
 
   it("fails, naming a step, when any one answer is a fault", async () => {
