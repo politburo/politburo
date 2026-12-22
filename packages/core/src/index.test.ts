@@ -6,6 +6,7 @@ import * as core from "./index.ts";
 // changes with it, on purpose. Types leave nothing at run time and are not
 // listed; the compiler checks their uses.
 const VALUES = [
+  "CONTACT_GRANULARITY",
   "CREDENTIAL_KEY_MIN_BYTES",
   "CREDENTIAL_KEY_NAME",
   "Delivery",

@@ -130,12 +130,13 @@ describe("an owner applies a topology, issues a code, and a session reports in w
     const code = await codeFor();
     const reported = reportedInAnswer.parse(resultOf(await reportIn(code)));
     // Contacts under each token, so the table of when a session was last heard from is written too.
-    resultOf(await world.post("heartbeat", {}, { authorization: `Bearer ${reported.token}`, now: 40_000 }));
+    // Each comes a minute or more after the last, so each moves the time kept.
+    resultOf(await world.post("heartbeat", {}, { authorization: `Bearer ${reported.token}`, now: 90_000 }));
     resultOf(
       await world.post(
         "receive",
         { topology: "build", after: 0 },
-        { authorization: `Bearer ${reported.mailboxToken.text}`, now: 41_000 },
+        { authorization: `Bearer ${reported.mailboxToken.text}`, now: 150_000 },
       ),
     );
 
@@ -145,7 +146,7 @@ describe("an owner applies a topology, issues a code, and a session reports in w
       true,
     );
     // And it reads the contacts' table: the last contact's time is stored.
-    expect(values).toContain(41_000);
+    expect(values).toContain(150_000);
     for (const text of [code, reported.token, reported.mailboxToken.text]) {
       const mac = text.slice(text.lastIndexOf(".") + 1);
       for (const part of [text, mac, mac.slice(0, 16), mac.slice(-16)]) {

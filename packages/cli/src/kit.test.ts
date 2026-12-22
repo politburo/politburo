@@ -549,7 +549,8 @@ describe("positions --as-person", () => {
   it("prints present as the server gave it, and never a negative age", async () => {
     const { enrol } = await workspace();
     await enrol("payments/lead");
-    now += 15 * MINUTE + 1;
+    // The window, 15 minutes, counts from a minute after the time kept.
+    now += 16 * MINUTE + 1;
 
     const late = await asAda(["positions", "--as-person"]);
     // The CLI's clock behind the server's: the contact seems to come from the future.
@@ -580,7 +581,7 @@ describe("positions --as-person", () => {
     );
     const ahead = await asAda(["positions", "--as-person"]);
 
-    expect(late.stdout.split("\n")[0]).toContain("generation 1  not present  last heard 15m ago at");
+    expect(late.stdout.split("\n")[0]).toContain("generation 1  not present  last heard 16m ago at");
     expect(ahead.stdout).toBe(
       `a/b  team a  role b  id p-1  generation 3  present  last heard 0s ago at ${new Date(now + 5_000).toISOString()}\n`,
     );

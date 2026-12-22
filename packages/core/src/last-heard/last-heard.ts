@@ -11,8 +11,10 @@ import { type Duration, duration, type Instant, instant } from "../time/time.ts"
 // query model: no projector writes it, and a rebuild does not touch it.
 
 /**
- * How long after its last contact a position's session counts as present:
- * 15 minutes. A listener asks at least every five minutes and the heartbeat
+ * How long a position's session counts as present after its last contact:
+ * 15 minutes. Presence counts it from the time kept plus
+ * {@link CONTACT_GRANULARITY}, since the time kept may lag the last contact
+ * by up to that much. A listener asks at least every five minutes and the heartbeat
  * hook fires as tools are used, so fifteen covers one long tool call. A
  * constant until wake (package 12) needs it to be a setting.
  */
@@ -20,6 +22,24 @@ export const PRESENCE_WINDOW: Duration = fifteenMinutes();
 
 function fifteenMinutes(): Duration {
   const made = duration(15 * 60 * 1_000);
+  if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
+  return made.value;
+}
+
+/**
+ * How far a contact must move the time kept for the same generation before it
+ * is written: one minute. Every call a session makes is a contact, and a held
+ * receive alone is three, so writing each was most of what an idle workspace
+ * wrote against the platform's daily allowance of rows (issue #218). The time
+ * kept is therefore up to this much behind the session's last contact, which
+ * is why presence counts the window from the time kept plus this (see
+ * {@link presenceOf}): a position never lapses early, and may read present up
+ * to this much late.
+ */
+export const CONTACT_GRANULARITY: Duration = oneMinute();
+
+function oneMinute(): Duration {
+  const made = duration(60 * 1_000);
   if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
   return made.value;
 }
@@ -36,7 +56,10 @@ export type Presence = { readonly lastHeardAt?: Instant; readonly present: boole
  * The presence of a position whose current binding is `generation` (absent
  * for a position with no session bound), given its last contact `heard`, at
  * `now`. Present means bound, heard from in that generation, and heard from
- * no more than {@link PRESENCE_WINDOW} before `now`. A contact of an earlier
+ * no more than {@link PRESENCE_WINDOW} plus {@link CONTACT_GRANULARITY}
+ * before `now`, as the time kept says: the time kept may be up to the
+ * granularity behind the session's last contact, so the window is counted
+ * from the latest the contact could have been. A contact of an earlier
  * generation is an earlier session's, and says nothing of the current one:
  * no time, and not present. A contact later than `now`, which a call that
  * committed while this one waited can record, is present, with its time as
@@ -60,7 +83,7 @@ export function presenceOf(seen: {
     );
   }
   if (heard.generation < generation) return { present: false };
-  return { lastHeardAt: heard.at, present: now - heard.at <= PRESENCE_WINDOW };
+  return { lastHeardAt: heard.at, present: now - heard.at <= PRESENCE_WINDOW + CONTACT_GRANULARITY };
 }
 
 /** The last contact from one position's session: the generation of its binding, and when. */
@@ -91,8 +114,10 @@ const lastHeardRow = z
 
 /**
  * Records a contact from a session, in the caller's transaction. The time
- * only moves forward within a generation: a contact at or before the time
- * kept for the same generation changes nothing. A later generation replaces
+ * only moves forward within a generation, and only by
+ * {@link CONTACT_GRANULARITY} or more: a contact less than that after the time
+ * kept for the same generation, or at or before it, writes nothing, so a run
+ * of calls writes a row a minute. A later generation replaces
  * the row whatever its time, since a new binding starts its own record, and a
  * contact from an earlier generation than the row's writes nothing, so an
  * earlier session's time is never read as a later one's. Contacts can arrive
@@ -116,8 +141,8 @@ export async function recordContact(tx: StorageTransaction, contact: LastHeard):
     `INSERT INTO last_heard (position_id, generation, heard_at) VALUES (?, ?, ?)
 ON CONFLICT (position_id) DO UPDATE SET generation = excluded.generation, heard_at = excluded.heard_at
 WHERE excluded.generation > last_heard.generation
-   OR (excluded.generation = last_heard.generation AND excluded.heard_at > last_heard.heard_at)`,
-    [row.position_id, row.generation, row.heard_at],
+   OR (excluded.generation = last_heard.generation AND excluded.heard_at >= last_heard.heard_at + ?)`,
+    [row.position_id, row.generation, row.heard_at, CONTACT_GRANULARITY],
   );
 }
 

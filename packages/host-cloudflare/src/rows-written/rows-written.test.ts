@@ -1,0 +1,231 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
+import {
+  appliedTopologyAnswer,
+  CONTACT_GRANULARITY,
+  instant,
+  issuedEnrolmentCodeAnswer,
+  openWorkspace,
+  receivedAnswer,
+  reportedInAnswer,
+  sentAnswer,
+} from "@politburo/core";
+import { describe, expect, it } from "vitest";
+
+// The rows each kind of call writes, as the platform counts them for its daily
+// allowance: the sum of `rowsWritten` over every cursor the object's SQL
+// handed out during the call. A deployment on the free plan met that
+// allowance and answered every call 500 until the next day (issue #218), so
+// this is the measurement the design quotes, taken through the Worker's own
+// fetch against a real Durable Object. A change that moves a number here
+// fails the test: take the measurement again, and update the design's table
+// and this one together.
+
+const ORIGIN = "https://politburo.invalid";
+const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+
+function setting(value: string | undefined, name: string): string {
+  if (value === undefined) throw new Error(`The test configuration sets ${name}`);
+  return value;
+}
+
+const AS_OWNER = `Owner ${setting(env.OWNER_TOKEN, "OWNER_TOKEN")}`;
+
+type Cursor = SqlStorageCursor<Record<string, SqlStorageValue>>;
+
+/** The rows the object's SQL has written since the count began. */
+type RowCount = { readonly written: () => number };
+
+/**
+ * Puts a wrapper over the object's `sql.exec` that keeps every cursor it
+ * hands out, so the rows each statement wrote can be summed after it ran. The
+ * object's storage adapter reads `sql` afresh for each transaction, so it
+ * meets the wrapper; an evicted instance's successor would not, and nothing
+ * here evicts.
+ */
+async function countRows(workspace: string): Promise<RowCount> {
+  const cursors: Cursor[] = [];
+  await runInDurableObject(env.WORKSPACE.getByName(workspace), async (_instance, state) => {
+    const sql = state.storage.sql;
+    const exec = sql.exec.bind(sql);
+    Object.defineProperty(sql, "exec", {
+      configurable: true,
+      value: (statement: string, ...bindings: unknown[]): Cursor => {
+        const cursor = exec(statement, ...bindings);
+        cursors.push(cursor);
+        return cursor;
+      },
+    });
+  });
+  return { written: () => cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0) };
+}
+
+type Answer = { readonly status: number; readonly body: unknown };
+
+function resultOf(answer: Answer): unknown {
+  const body = answer.body;
+  if (answer.status !== 200 || typeof body !== "object" || body === null || !("result" in body)) {
+    throw new Error(`Expected a result, got ${answer.status} ${JSON.stringify(body)}`);
+  }
+  return body.result;
+}
+
+type Post = (authorization: string | undefined, operation: string, body: unknown) => Promise<Answer>;
+
+/** Sends to an operation of `workspace` through the Worker, as JSON, with the whole `Authorization` header or none. */
+function poster(workspace: string): Post {
+  return async (authorization, operation, body) => {
+    const response = await exports.default.fetch(
+      new Request(`${ORIGIN}/w/${workspace}/v1/${operation}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(authorization === undefined ? {} : { authorization }) },
+        body: JSON.stringify(body),
+      }),
+    );
+    return { status: response.status, body: await response.json() };
+  };
+}
+
+describe("the rows a call writes", () => {
+  it("is none for an open of a workspace already at the current schema, and some for its first", async () => {
+    const workspace = "rows-open";
+    const count = await countRows(workspace);
+    const open = (): Promise<void> =>
+      runInDurableObject(env.WORKSPACE.getByName(workspace), async (instance) => {
+        const at = instant(1_000);
+        if (!at.ok) throw new Error(at.error.code);
+        await openWorkspace(instance.storage, { at: at.value });
+      });
+
+    await open();
+    const first = count.written();
+    await open();
+
+    // The first open shows the count sees the schema's writes, so the second's none is the open's own.
+    expect(first).toBeGreaterThan(0);
+    expect(count.written()).toBe(first);
+  });
+
+  it("is, for each kind of call, as the design's measurement says", async () => {
+    const workspace = "rows-calls";
+    const post = poster(workspace);
+    // The owner's first call opens the workspace, so every call measured meets it at the current schema.
+    await post(AS_OWNER, "no_such_operation", {});
+    const count = await countRows(workspace);
+    const measured: Record<string, number> = {};
+    const measure = async (name: string, call: () => Promise<Answer>): Promise<Answer> => {
+      const before = count.written();
+      const answer = await call();
+      measured[name] = count.written() - before;
+      return answer;
+    };
+
+    const applied = appliedTopologyAnswer.parse(
+      resultOf(
+        await measure("apply a topology", () =>
+          post(AS_OWNER, "apply_topology", { commandId: "apply", topology: "build", baseVersion: 0, document: TEAM }),
+        ),
+      ),
+    );
+    const positionOf = (key: string): string => {
+      const found = applied.positions.find((position) => position.key === key);
+      if (found === undefined) throw new Error(`No position ${key}`);
+      return found.id;
+    };
+    const issue = (position: string, commandId: string): Promise<Answer> =>
+      post(AS_OWNER, "issue_enrolment_code", { commandId, topology: "build", position });
+    const leadCode = issuedEnrolmentCodeAnswer.parse(resultOf(await issue(positionOf("payments/lead"), "issue-lead")));
+    const workerCode = issuedEnrolmentCodeAnswer.parse(
+      resultOf(await measure("issue an enrolment code", () => issue(positionOf("payments/worker"), "issue-worker"))),
+    );
+    const lead = reportedInAnswer.parse(
+      resultOf(await post(undefined, "report_in", { commandId: "report-lead", code: leadCode.code })),
+    );
+    const worker = reportedInAnswer.parse(
+      resultOf(
+        await measure("report in", () =>
+          post(undefined, "report_in", { commandId: "report-worker", code: workerCode.code }),
+        ),
+      ),
+    );
+    const asWorker = `Bearer ${worker.token}`;
+    const listener = `Bearer ${worker.mailboxToken.text}`;
+    const listen = { topology: "build", after: worker.mail.next };
+
+    await measure("a call to an opened workspace that no route takes", () => post(AS_OWNER, "no_such_operation", {}));
+    await measure("an empty receive with no wait", () => post(listener, "receive", listen));
+    await measure("an empty held receive", () => post(listener, "receive", { ...listen, wait: 1 }));
+    await measure("a heartbeat", () => post(asWorker, "heartbeat", {}));
+    const sent = sentAnswer.parse(
+      resultOf(
+        await measure("a send to one position", () =>
+          post(`Bearer ${lead.token}`, "send", {
+            commandId: "send",
+            topology: "build",
+            to: { kind: "position", position: worker.position },
+            kind: "direct",
+            body: "Ship the release notes by noon.",
+          }),
+        ),
+      ),
+    );
+    const received = receivedAnswer.parse(
+      resultOf(await measure("a receive that hands over a notice", () => post(listener, "receive", listen))),
+    );
+    const delivery = received.notices[0]?.delivery;
+    expect(delivery).toBe(sent.deliveries[0]);
+    await measure("a fetch", () => post(asWorker, "fetch", { topology: "build", delivery }));
+    await measure("an ack of receipt", () =>
+      post(asWorker, "ack_receipt", { topology: "build", delivery, commandId: "receipt" }),
+    );
+    await measure("an ack of processing", () =>
+      post(asWorker, "ack_processing", { topology: "build", delivery, commandId: "processing", outcome: "finished" }),
+    );
+    await measure("a person's list of positions", () =>
+      post(AS_OWNER, "list_positions", { topology: "build", after: 0 }),
+    );
+    // The one cost left for an idle listener: the first contact a minute or
+    // more after the time kept writes one row. The time kept is set back by a
+    // minute before each, as the test does not wait a real minute.
+    const aMinuteAgo = (): Promise<void> =>
+      runInDurableObject(env.WORKSPACE.getByName(workspace), (instance) =>
+        instance.storage.transaction((tx) =>
+          tx.exec("UPDATE last_heard SET heard_at = ? WHERE position_id = ?", [
+            Date.now() - CONTACT_GRANULARITY - 1_000,
+            worker.position,
+          ]),
+        ),
+      );
+    await aMinuteAgo();
+    await measure("a heartbeat a minute after the time kept", () => post(asWorker, "heartbeat", {}));
+    await aMinuteAgo();
+    await measure("an empty held receive a minute after the time kept", () =>
+      post(listener, "receive", { topology: "build", after: received.next, wait: 1 }),
+    );
+
+    // Each session's calls come within a minute of its report-in, which wrote
+    // its first contact, so none writes `last_heard` again: a contact moves
+    // the time kept only by a minute or more (`CONTACT_GRANULARITY`). The
+    // first contact a minute later writes one row, as the last two show.
+    // The calls take about a second, well inside that minute. Setting the
+    // time kept ahead instead would let the forward-only rule, not the
+    // granularity, keep them from writing.
+    expect(measured).toEqual({
+      "apply a topology": 16,
+      "issue an enrolment code": 4,
+      "report in": 9,
+      "a call to an opened workspace that no route takes": 0,
+      "an empty receive with no wait": 0,
+      "an empty held receive": 0,
+      "a heartbeat": 0,
+      "a send to one position": 12,
+      "a receive that hands over a notice": 6,
+      "a fetch": 4,
+      "an ack of receipt": 6,
+      "an ack of processing": 5,
+      "a person's list of positions": 0,
+      "a heartbeat a minute after the time kept": 1,
+      "an empty held receive a minute after the time kept": 1,
+    });
+  });
+});

@@ -49,9 +49,12 @@ export type ListedPosition = {
   readonly role: RoleName;
   /** The generation of the position's current binding; absent while no session is bound. */
   readonly generation?: number;
-  /** When the current binding's session was last heard from; absent when it has not been. */
+  /**
+   * The time kept of the current binding's session's last contact; absent when it has made none. A contact
+   * moves it only by `CONTACT_GRANULARITY` or more, so the session may have been heard from up to a minute later.
+   */
   readonly lastHeardAt?: Instant;
-  /** Whether the current binding's session was heard from within the presence window of the call's time. */
+  /** Whether the time kept is within `PRESENCE_WINDOW` and a `CONTACT_GRANULARITY` more of the call's time (see `presenceOf`). */
   readonly present: boolean;
   /** How the session that asked may address the position; absent for an owner, who may direct every one. */
   readonly addressing?: Addressing;
