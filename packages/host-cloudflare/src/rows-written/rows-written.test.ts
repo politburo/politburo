@@ -186,7 +186,7 @@ describe("the rows a call writes", () => {
     );
     // The one cost left for an idle listener: the first contact a minute or
     // more after the time kept writes one row. The time kept is set back by a
-    // minute before each, as the platform's clock does not move here.
+    // minute before each, as the test does not wait a real minute.
     const aMinuteAgo = (): Promise<void> =>
       runInDurableObject(env.WORKSPACE.getByName(workspace), (instance) =>
         instance.storage.transaction((tx) =>
