@@ -434,7 +434,7 @@ describe("init --replace", () => {
       expect(ran).toEqual({
         exit: EXIT.usage,
         stdout: "",
-        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@0.1.0. Run init --replace --write --cli-version ${VERSION} to put the hooks for @politburo/cli@${VERSION} in their place; it keeps every other setting.\n`,
+        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@0.1.0. Run init --replace --cli-version ${VERSION} to see the hooks for @politburo/cli@${VERSION} it would put in their place, keeping every other setting, then the same with --write to write them.\n`,
       });
       expect(readFileSync(settingsFile(), "utf8")).toBe(WRITTEN_BY_0_1_0);
     }
@@ -508,6 +508,47 @@ describe("init --replace", () => {
     expect(ran.exit).toBe(EXIT.usage);
     expect(ran.stderr).toContain("already has hooks for SessionStart and PostToolUse that are not exactly");
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+  });
+
+  it("says the hooks are already in place, and writes nothing, when the file holds what it would write", async () => {
+    mkdirSync(join(repository, ".claude"));
+    expect((await cli(["init", "--write"])).exit).toBe(EXIT.ok);
+    const text = readFileSync(settingsFile(), "utf8");
+
+    for (const args of [["init"], ["init", "--write"], ["init", "--replace"], ["init", "--replace", "--write"]]) {
+      const ran = await cli(args);
+
+      expect({ args, ran }).toEqual({
+        args,
+        ran: {
+          exit: EXIT.ok,
+          stdout: "",
+          stderr: `politburo: ${settingsFile()} already has the hooks init writes to run @politburo/cli@${VERSION}. Nothing was written.\n`,
+        },
+      });
+      expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+    }
+  });
+
+  it("replaces the hooks today's init wrote with another version's", async () => {
+    expect((await cli(["init", "--write"])).exit).toBe(EXIT.ok);
+
+    const ran = await cli(["init", "--write", "--replace", "--cli-version", "9.9.9"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(replaced(VERSION));
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(kitHooks("9.9.9"));
+  });
+
+  it("is not in place while one event lacks what it would write, and --replace then writes it", async () => {
+    mkdirSync(join(repository, ".claude"));
+    writeFileSync(settingsFile(), JSON.stringify({ hooks: { SessionStart: kitHooks(VERSION).SessionStart } }));
+
+    expect((await cli(["init", "--write"])).exit).toBe(EXIT.usage);
+    const ran = await cli(["init", "--write", "--replace"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(kitHooks(VERSION));
   });
 
   it("writes the hooks as plain init does when the file has none", async () => {
