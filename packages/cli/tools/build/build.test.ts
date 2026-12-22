@@ -146,7 +146,7 @@ describe("the first run from the tarball, with no registry for the CLI", () => {
     // Installed from the tarball, the CLI names itself by its published version
     // in the commands it prints for an agent, as `join` and the hooks do.
     expect(await politburo(["hook", "session-start"], env)).toContain(
-      `Now arm the listener: run \`npx -y @politburo/cli@${VERSION} listen --once\``,
+      `Now arm the listener: run \`npx -y @politburo/cli@${VERSION} listen --once --position ${position}\``,
     );
   }, 30_000);
 });
