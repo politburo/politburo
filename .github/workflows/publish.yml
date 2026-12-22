@@ -158,8 +158,9 @@ jobs:
               echo "@politburo/cli@$version ran from the registry, $SECONDS seconds after this step started."
               exit 0
             fi
-            # Waited out: this version or its own tarball not found, or the registry not answering. Anything
-            # else, such as a dependency not found or the command exiting with an error, ends the job at once.
+            # Waited out: this version or its own tarball not found, in npm 10's words or npm 11's, or the
+            # registry not answering. Anything else, such as a dependency not found or the command exiting
+            # with an error, ends the job at once.
             # A try past its bound may be the registry not answering or the command itself hanging, which
             # no line of the try's output tells apart: it is waited out, and the last line names both. `timeout`
             # gives 124 only once its own bound has passed, so 124 needs no check of the time, which follows the
@@ -175,7 +176,7 @@ jobs:
                 echo "::error::npx's cache could not be cleared after a try past its bound, so a later try may fail to find the command."
             else
               case "$out" in
-                *"No matching version found for @politburo/cli@$version."* | *"'@politburo/cli@$version' is not in this registry."* | *"'@politburo/cli@http"*"-$version.tgz' is not in this registry."*)
+                *"No matching version found for @politburo/cli@$version."* | *"'@politburo/cli@$version' is not in this registry."* | *"'@politburo/cli@http"*"-$version.tgz' is not in this registry."* | *"The requested resource '@politburo/cli@$version' could not be found"* | *"The requested resource '@politburo/cli@http"*"-$version.tgz' could not be found"*)
                   reason="is not on the registry yet"
                   ;;
                 *"npm error code E5"[0-9][0-9]* | *"npm error code E408"* | *"npm error code E420"* | *"npm error code E429"* | *"npm error code FETCH_ERROR"* | *"npm error code ECONNRESET"* | *"npm error code ETIMEDOUT"* | *"npm error code EAI_AGAIN"* | *"npm error code ENOTFOUND"* | *"npm error code ECONNREFUSED"* | *"npm error code ENETUNREACH"* | *"npm error code EHOSTUNREACH"* | *"npm error code ECONNECTIONTIMEOUT"* | *"npm error code EIDLETIMEOUT"* | *"npm error code ERESPONSETIMEOUT"* | *"npm error code ETRANSFERTIMEOUT"*)
