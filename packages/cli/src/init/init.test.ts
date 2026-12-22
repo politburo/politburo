@@ -515,17 +515,18 @@ describe("init --replace", () => {
     expect((await cli(["init", "--write"])).exit).toBe(EXIT.ok);
     const text = readFileSync(settingsFile(), "utf8");
 
-    for (const args of [["init"], ["init", "--write"], ["init", "--replace"], ["init", "--replace", "--write"]]) {
-      const ran = await cli(args);
+    const current = `politburo: ${settingsFile()} already has the hooks init writes to run @politburo/cli@${VERSION}. Nothing was written.\n`;
 
-      expect({ args, ran }).toEqual({
-        args,
-        ran: {
-          exit: EXIT.ok,
-          stdout: "",
-          stderr: `politburo: ${settingsFile()} already has the hooks init writes to run @politburo/cli@${VERSION}. Nothing was written.\n`,
-        },
-      });
+    // A preview prints the settings as they stand, as every preview prints what it would write; --write reports on standard output.
+    for (const [args, stdout, stderr] of [
+      [["init"], text, current],
+      [["init", "--replace"], text, current],
+      [["init", "--write"], current, ""],
+      [["init", "--replace", "--write"], current, ""],
+    ] as const) {
+      const ran = await cli([...args]);
+
+      expect({ args, ran }).toEqual({ args, ran: { exit: EXIT.ok, stdout, stderr } });
       expect(readFileSync(settingsFile(), "utf8")).toBe(text);
     }
   });
@@ -545,9 +546,17 @@ describe("init --replace", () => {
     writeFileSync(settingsFile(), JSON.stringify({ hooks: { SessionStart: kitHooks(VERSION).SessionStart } }));
 
     expect((await cli(["init", "--write"])).exit).toBe(EXIT.usage);
+    // The event already in place is kept, not replaced, so neither line names a version moved from.
+    expect((await cli(["init", "--replace"])).stderr).toBe(
+      `politburo: this is what init --write --replace would write to ${settingsFile()}. Nothing was written.\n`,
+    );
     const ran = await cli(["init", "--write", "--replace"]);
 
-    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session in the repository runs them.\n`,
+      stderr: "",
+    });
     expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(kitHooks(VERSION));
   });
 

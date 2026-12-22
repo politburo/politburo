@@ -284,16 +284,21 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     named,
   });
   if (existing.kind === "refused") return failUsage(io, { json: false, message: existing.message });
-  if (existing.kind === "current") {
-    io.stderr(
-      `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}. Nothing was written.\n`,
-    );
-    return EXIT.ok;
-  }
   const hooks = kitHooks(named);
   // Every other setting is kept as it was, in its order, with the hooks after it.
   const settings =
     existing.kind === "absent" ? { hooks } : { ...existing.settings, hooks: { ...existing.hooks, ...hooks } };
+  // A preview of hooks already in place prints the settings as they stand, as any preview prints what it would write; --write reports on standard output, as every write does.
+  if (existing.kind === "current") {
+    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}. Nothing was written.\n`;
+    if (options.value.write === true) {
+      io.stdout(current);
+    } else {
+      io.stdout(`${visibleJson(settings, 2)}\n`);
+      io.stderr(current);
+    }
+    return EXIT.ok;
+  }
   // Escaped as visibleJson does, so text a settings file already held cannot drive the terminal that reads the preview; it parses to the same settings.
   const text = `${visibleJson(settings, 2)}\n`;
 
@@ -306,7 +311,7 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   if (options.value.write !== true) {
     io.stdout(text);
     io.stderr(
-      `politburo: this is what init --write${moved === undefined ? "" : " --replace"} would write to ${where}${from}. Nothing was written.\n`,
+      `politburo: this is what init --write${options.value.replace === true ? " --replace" : ""} would write to ${where}${from}. Nothing was written.\n`,
     );
     return EXIT.ok;
   }
@@ -373,7 +378,11 @@ type Existing =
       /** The versions the hooks it replaces ran, each once, in the order of the events. */
       readonly replaced: readonly string[];
     }
-  | { readonly kind: "current" }
+  | {
+      readonly kind: "current";
+      readonly settings: Readonly<Record<string, unknown>>;
+      readonly hooks: Readonly<Record<string, unknown>>;
+    }
   | { readonly kind: "refused"; readonly message: string };
 
 /** The settings already there, if any, and whether `init` may add the hooks to them. */
@@ -438,14 +447,23 @@ async function readExisting(given: {
     };
   }
   // Every event already holds what this init would write: there is nothing to replace, with --replace or without.
-  if (KIT_EVENTS.every((event) => isDeepStrictEqual(hooks[event], kitHooks(named)[event]))) return { kind: "current" };
+  if (KIT_EVENTS.every((event) => isDeepStrictEqual(hooks[event], kitHooks(named)[event])))
+    return { kind: "current", settings: value, hooks };
   if (taken.length > 0 && taking === "add") {
     return {
       kind: "refused",
       message: `${where} already has the hooks init writes, to run @politburo/cli@${versions.join(" and @politburo/cli@")}. Run init --replace --cli-version ${named} to see the hooks for @politburo/cli@${named} it would put in their place, keeping every other setting, then the same with --write to write them.`,
     };
   }
-  return { kind: "found", settings: value, hooks, mode, bytes, replaced: versions };
+  // An event that already holds what this init writes is kept, not replaced, so its version is not one moved from.
+  const replaced = [
+    ...new Set(
+      own.flatMap(({ event, version }) =>
+        version === undefined || isDeepStrictEqual(hooks[event], kitHooks(named)[event]) ? [] : [version],
+      ),
+    ),
+  ];
+  return { kind: "found", settings: value, hooks, mode, bytes, replaced };
 }
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
