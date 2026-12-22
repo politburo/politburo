@@ -8,7 +8,7 @@ import {
   type TopologyName,
 } from "@politburo/core";
 import type { z } from "zod";
-import { parseOptionsAndMaybeOne } from "../arguments/arguments.ts";
+import { type Options, parseOptionsAndMaybeOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import type { Server } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -42,6 +42,9 @@ const OPTIONS = {
   role: { type: "string" },
   uses: { type: "string" },
 } as const;
+
+/** The options the command parses, which its help is made from. */
+export const ISSUE_CODE_OPTIONS: Options = OPTIONS;
 
 // A count of uses as a person types it: a whole number from 1, in plain digits.
 const USES = /^[1-9][0-9]{0,8}$/;

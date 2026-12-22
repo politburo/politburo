@@ -666,7 +666,11 @@ describe("inbox", () => {
     const ran = await worker.as(["inbox", "--advance"]);
 
     expect(ran.exit).toBe(EXIT.stop);
-    expect(ran.stderr).toContain("this session must stop (session_replaced)");
+    // The stop alone: a line saying no mail waits, before it, would read as the replaced session's to act on.
+    expect([ran.stdout, ran.stderr]).toEqual([
+      "",
+      `politburo: this session must stop (session_replaced): ${REFUSAL_SENTENCES.session_replaced}\n`,
+    ]);
     expect(JSON.parse(readFileSync(worker.file, "utf8"))).toEqual(later);
   });
 

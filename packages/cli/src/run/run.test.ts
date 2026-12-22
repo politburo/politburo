@@ -1,7 +1,24 @@
 import { describe, expect, it } from "vitest";
+import type { Options } from "../arguments/arguments.ts";
+import { CHARTER_OPTIONS } from "../charter/charter.ts";
+import { ENROL_OPTIONS } from "../enrol/enrol.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
+import { HEARTBEAT_OPTIONS } from "../heartbeat/heartbeat.ts";
+import { HOOK_OPTIONS } from "../hook/hook.ts";
+import { INIT_OPTIONS } from "../init/init.ts";
 import type { Io } from "../io/io.ts";
-import { run } from "./run.ts";
+import { JOIN_OPTIONS } from "../join/join.ts";
+import { ACK_OPTIONS } from "../mail/ack.ts";
+import { INBOX_OPTIONS } from "../mail/inbox.ts";
+import { LISTEN_OPTIONS } from "../mail/listen.ts";
+import { READ_OPTIONS } from "../mail/read.ts";
+import { SEND_OPTIONS } from "../mail/send.ts";
+import { APPLY_OPTIONS } from "../person/apply.ts";
+import { ISSUE_CODE_OPTIONS } from "../person/issue-code.ts";
+import { ROLE_OPTIONS } from "../person/role.ts";
+import { POSITIONS_OPTIONS } from "../positions/positions.ts";
+import { STATUS_OPTIONS } from "../status/status.ts";
+import { commandNames, describesPosition, run } from "./run.ts";
 
 // The dispatch's own answers: help, for every command and for one, before
 // any command reads its options. Nothing here calls a server: no server is
@@ -93,17 +110,76 @@ describe("help", () => {
     },
   );
 
+  // Each command's table is the one it parses, read here from its own
+  // module, so a help made from another table, or written by hand, fails.
+  const PARSES: { readonly [command: string]: Options } = {
+    join: JOIN_OPTIONS,
+    enrol: ENROL_OPTIONS,
+    send: SEND_OPTIONS,
+    inbox: INBOX_OPTIONS,
+    read: READ_OPTIONS,
+    ack: ACK_OPTIONS,
+    listen: LISTEN_OPTIONS,
+    heartbeat: HEARTBEAT_OPTIONS,
+    charter: CHARTER_OPTIONS,
+    positions: POSITIONS_OPTIONS,
+    status: STATUS_OPTIONS,
+    hook: HOOK_OPTIONS,
+    init: INIT_OPTIONS,
+    apply: APPLY_OPTIONS,
+    "issue-code": ISSUE_CODE_OPTIONS,
+    "bind-role": ROLE_OPTIONS,
+    "unbind-role": ROLE_OPTIONS,
+    version: {},
+    help: {},
+  };
+
+  it("covers every command the dispatch runs", () => {
+    expect([...commandNames()].sort()).toEqual(COMMANDS.filter((c) => c !== "version" && c !== "help").sort());
+  });
+
+  it("gives send the shared --position text, and join, whose section gives the option a line of its own, none", async () => {
+    const send = (await cli(["send", "--help"])).stdout;
+    const join = (await cli(["join", "--help"])).stdout;
+
+    expect(send).toContain("Options for a command a session runs:");
+    expect(join).not.toContain("Options for a command a session runs:");
+  });
+
+  it("reads a section as describing --position only by an option line of its own, never by prose", () => {
+    expect(describesPosition("  join --again\n              --position <id>    With --again, the position.\n")).toBe(
+      true,
+    );
+    expect(describesPosition("  send --to <position>\n      Sends, unlike --position, to another.\n")).toBe(false);
+  });
+
+  it.each(COMMANDS)(
+    "names in %s's help every option it parses, and on its option lines only those",
+    async (command) => {
+      const parses = Object.keys(PARSES[command] ?? {}).sort();
+      const help = (await cli([command, "--help"])).stdout;
+      const optionLines = help.split("\n").filter((line) => line.trimStart().startsWith("--"));
+      const listed = [
+        ...new Set(optionLines.flatMap((line) => [...line.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1]))),
+      ];
+
+      expect(parses.filter((name) => !new RegExp(`--${name}(?![\\w-])`).test(help))).toEqual([]);
+      expect(listed.filter((name) => name === undefined || !parses.includes(name))).toEqual([]);
+      if (!parses.includes("as-person")) expect(help).not.toContain("--as-person");
+    },
+  );
+
   it("gives a command the options it shares with others, and a person's part where it has one", async () => {
     const inbox = (await cli(["inbox", "--help"])).stdout;
     const apply = (await cli(["apply", "--help"])).stdout;
     const init = (await cli(["init", "--help"])).stdout;
 
-    expect(inbox).toContain("Options for a command that calls the server:");
+    expect(inbox).toContain("Options for the server, the workspace and the output:");
     expect(inbox).toContain("  --position <id>");
-    expect(inbox).toContain("  send, inbox, read, ack --as-person");
-    expect(apply).toContain("Options for a command that calls the server:");
+    expect(inbox).toContain("  inbox --as-person");
+    expect(apply).toContain("Options for the server, the workspace and the output:");
     expect(apply).not.toContain("  --position <id>");
-    expect(init).not.toContain("Options for a command that calls the server:");
+    expect(init).not.toContain("Options for the server, the workspace and the output:");
     expect(init).not.toContain("A person's commands");
   });
 
