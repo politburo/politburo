@@ -272,15 +272,40 @@ describe("apply", () => {
       `politburo: refused: topology_version_conflict {"current":1}\n${REFUSAL_SENTENCES.topology_version_conflict}\n`,
     ]);
     expect(REFUSAL_SENTENCES.topology_version_conflict).toContain(
-      "after an apply --fresh whose answer was lost, this conflict can mean that run applied the file, so run politburo plan before passing the version shown.",
+      "after an apply --fresh whose answer was lost, this conflict can mean that run applied the file, so run politburo plan and apply with the version shown only if it lists a change.",
     );
     const applies = (await server.world("acme").log()).filter((event) => event.type === "TopologyApplied");
     expect(applies).toHaveLength(1);
     expect(lost.exit).toBe(EXIT.fault);
     expect(lost.stderr).not.toContain("Running the command again is safe.");
     expect(lost.stderr).toContain(
-      "The apply may have been applied: running apply --fresh again is a new command, refused as a version conflict if the first was applied. Such a conflict can mean the first was applied, or that another apply moved the version: run politburo plan, which says 'No change.' when this file is applied already, and apply again only if it lists a change, since applying the same file at the version shown applies it again.",
+      "The apply may have been applied: running apply --fresh again is a new command, refused as a version conflict if the first was applied. Such a conflict can mean the first was applied, or that another apply moved the version: run politburo plan, which says 'No change.' when this file is applied already, and apply again only if it lists a change, since applying the same file at the version shown applies it again. After a first apply, plan is refused as topology_plan_not_owner while the topology is still not applied, since it plans only over an applied one: a first apply needs no plan, so run apply again.",
     );
+  });
+
+  it("tells a person whose first apply --fresh was lost before it applied that plan's refusal means apply again", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+    interceptions.push((seen) => (seen.path.endsWith("/apply_topology") ? { kind: "drop" } : undefined));
+
+    const lost = await cli(["apply", path, "--fresh"]);
+    interceptions.length = 0;
+    const planned = await cli(["plan", path]);
+    const again = await cli(["apply", path, "--fresh"]);
+
+    expect(lost.exit).toBe(EXIT.fault);
+    expect(lost.stderr).toContain(
+      "After a first apply, plan is refused as topology_plan_not_owner while the topology is still not applied, since it plans only over an applied one: a first apply needs no plan, so run apply again.",
+    );
+    expect([planned.exit, planned.stdout, planned.stderr]).toEqual([
+      EXIT.refused,
+      "",
+      `politburo: refused: topology_plan_not_owner\n${REFUSAL_SENTENCES.topology_plan_not_owner}\n`,
+    ]);
+    expect(REFUSAL_SENTENCES.topology_plan_not_owner).toContain(
+      "A first apply needs no plan: if the topology has never been applied, as after a first apply whose answer was lost and that applied nothing, run apply again.",
+    );
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toMatch(/^Applied topology build at version 1\.\n/);
   });
 
   it("is a new command for a changed file or base, and applies one that only adds a position over the applied version", async () => {
@@ -815,7 +840,9 @@ describe("plan", () => {
     expect(REFUSAL_SENTENCES.topology_plan_stale).toContain(
       "If you ran this same command before, with the same file, --base-version and --plan-hash, and gave no --fresh this time, this is that first run's answer, and the hash shown as current is the one plan would have printed then.",
     );
-    expect(REFUSAL_SENTENCES.topology_plan_stale).toContain("apply with the base version and the hash it prints.");
+    expect(REFUSAL_SENTENCES.topology_plan_stale).toContain(
+      "then run plan again and, if it lists a change, apply with the base version and the hash it prints.",
+    );
   });
 
   it("is a version conflict, which tells an owner with a plan to plan again, when the plan's base has moved", async () => {
