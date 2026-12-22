@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -309,8 +309,12 @@ describe("running the published version", () => {
     // Made before the tests and not while they are collected, which a skipped block still does without its
     // `afterAll`, so a skip leaves no folder behind.
     let scratch = "";
+    /** A cache outside every test's own folder, which the step's clean-up must never reach. */
+    let decoyCache = "";
     beforeAll(() => {
       scratch = mkdtempSync(join(tmpdir(), "run-published-"));
+      decoyCache = mkdtempSync(join(scratch, "decoy-cache-"));
+      mkdirSync(join(decoyCache, "_npx", "kept"), { recursive: true });
     });
     afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -415,6 +419,11 @@ describe("running the published version", () => {
             env: {
               PATH: process.env.PATH ?? "",
               HOME: home,
+              // npm's cache and config files of the test's own, so the step's clean-up of npx's cache never
+              // reaches one that a config on this machine names.
+              npm_config_cache: join(home, ".npm"),
+              npm_config_userconfig: join(home, "user-npmrc"),
+              npm_config_globalconfig: join(home, "global-npmrc"),
               TAG: `cli-v${given.version}`,
               WAIT_SECONDS: String(given.wait),
               PAUSE_SECONDS: "1",
@@ -562,10 +571,22 @@ describe("running the published version", () => {
       readonly wait: number;
       readonly trySeconds?: number;
       readonly killSeconds?: number;
+      /** Whether `rm` fails, as it may on a folder a process that outlived the kill still writes in. */
+      readonly failingRemove?: boolean;
     }): Promise<{ readonly status: number; readonly stdout: string; readonly seconds: number }> {
       const home = mkdtempSync(join(scratch, "fake-"));
       const bin = join(home, "bin");
       mkdirSync(bin);
+      // A global config that names the decoy cache: only the test's own `npm_config_cache` keeps the step's
+      // clean-up from reaching it, as it would reach the cache a config on this machine names.
+      writeFileSync(join(home, "global-npmrc"), `cache=${decoyCache}\n`);
+      if (given.failingRemove === true) {
+        writeFileSync(
+          join(bin, "rm"),
+          '#!/usr/bin/env bash\necho "rm: cannot remove: Device or resource busy" >&2\nexit 1\n',
+        );
+        chmodSync(join(bin, "rm"), 0o755);
+      }
       given.answers.forEach((answer, i) => {
         writeFileSync(join(bin, `answer-${i + 1}.out`), answer.out);
         writeFileSync(join(bin, `answer-${i + 1}.code`), String(answer.code));
@@ -607,6 +628,10 @@ describe("running the published version", () => {
             env: {
               PATH: `${bin}:${process.env.PATH ?? ""}`,
               HOME: home,
+              npm_config_cache: join(home, ".npm"),
+              npm_config_userconfig: join(home, "user-npmrc"),
+              npm_config_globalconfig: join(home, "global-npmrc"),
+              npm_config_update_notifier: "false",
               TAG: "cli-v0.9.0",
               WAIT_SECONDS: String(given.wait),
               PAUSE_SECONDS: "1",
@@ -709,7 +734,7 @@ describe("running the published version", () => {
     it("still says the release may be broken when a try ran past its bound and a later one met another wait", async () => {
       const past: Answer = { out: "", code: 0, sleep: 5 };
       const notAnswered: Answer = { out: "npm error code E503\nnpm error request failed\n", code: 1 };
-      const ended = await runFake({ answers: [past, past, notAnswered], wait: 6, trySeconds: 1 });
+      const ended = await runFake({ answers: [past, past, notAnswered], wait: 12, trySeconds: 1 });
 
       expect(ended.status).toBe(1);
       expect(ended.stdout).toMatch(notAnswering);
@@ -727,6 +752,33 @@ describe("running the published version", () => {
 
       expect(ended.stdout).toMatch(pastBound);
       expect(ended.stdout).not.toMatch(/politburo: not found/);
+      expect(ended.status).toBe(0);
+      // The clean-up stayed in the test's own cache, though a global config named another.
+      expect(existsSync(join(decoyCache, "_npx", "kept"))).toBe(true);
+    }, 60_000);
+
+    it("says a failed clean-up of npx's cache and goes on waiting", async () => {
+      const ended = await runFake({
+        answers: [{ out: "", code: 0, sleep: 5 }, ran],
+        wait: 30,
+        trySeconds: 1,
+        failingRemove: true,
+      });
+
+      expect(ended.stdout).toMatch(
+        /^::error::npx's cache could not be cleared after a try past its bound, so a later try may fail to find the command\.$/m,
+      );
+      expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.0 ran from the registry, /m);
+      expect(ended.status).toBe(0);
+    }, 60_000);
+
+    it("reads a 124 as the bound's whatever the clock says, since only the bound gives it", async () => {
+      // Exits 124 at once, as `timeout` would after its bound with the clock set back past the try's start.
+      const ended = await runFake({ answers: [{ out: "", code: 124 }, ran], wait: 30, trySeconds: 30 });
+
+      expect(ended.stdout).toMatch(
+        /^@politburo\/cli@0\.9\.0 did not finish within 30 seconds, as the registry did not answer or the command itself hung, /m,
+      );
       expect(ended.status).toBe(0);
     }, 60_000);
 
