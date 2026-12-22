@@ -1,4 +1,13 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -940,6 +949,123 @@ describe("listen", () => {
       );
       expect(lines(heard.stdout)).toHaveLength(1);
       expect(stateIn(worker.file)).toMatchObject({ generation: 2, cursor: 0 });
+    });
+
+    /** The file a session's stop is kept in, beside its state. */
+    const stopFileOf = (session: Session): string => session.file.replace(/\.json$/, ".stop.json");
+    /** A stop as the CLI keeps it, for the session's position at `generation`. */
+    const stopOf = (session: Session, generation: number): string => {
+      const { server: base } = z.object({ server: z.string() }).parse(JSON.parse(readFileSync(session.file, "utf8")));
+      return `${JSON.stringify({ format: 1, server: base, workspace: "acme", position: session.position, generation, code: "session_replaced" }, null, 2)}\n`;
+    };
+    /** Answers the next receive with a stop, as the server answers a session replaced. */
+    const toldToStop = (): ((seen: SeenRequest) => Interception | undefined) =>
+      answering("receive", 401, { code: "session_replaced", stop: true });
+    /** Puts another session of the position in the state file when the receive is made: by default a later one, as a join into the same home does. */
+    const joinedAgainAtReceive =
+      (session: Session, by: (text: string) => string = (text) => text.replace('"generation": 1', '"generation": 2')) =>
+      (seen: SeenRequest) => {
+        if (seen.path.endsWith("/receive")) writeFileSync(session.file, by(readFileSync(session.file, "utf8")));
+        return undefined;
+      };
+
+    for (const replaced of [
+      {
+        by: "a later session of the position",
+        change: (text: string) => text.replace('"generation": 1', '"generation": 2'),
+      },
+      {
+        by: "a session of the position at another server",
+        change: (text: string) => text.replace(/"server": "[^"]+"/, '"server": "https://politburo.example.org"'),
+      },
+    ]) {
+      it(`keeps no stop when its state file now holds ${replaced.by}, so no stop file is left for the hooks`, async () => {
+        const { worker } = await team();
+        const before = readFileSync(worker.file, "utf8");
+        interceptions.push(joinedAgainAtReceive(worker, replaced.change), toldToStop());
+
+        const heard = await worker.as(["listen"]);
+
+        expect(heard.exit).toBe(EXIT.stop);
+        expect(readFileSync(worker.file, "utf8")).toBe(replaced.change(before));
+        // A stop file of any session makes the tool-use hook's shell start Node on every tool call.
+        expect(existsSync(stopFileOf(worker))).toBe(false);
+      });
+    }
+
+    it("leaves the stop of the newer session that joined its position in the same home as it was", async () => {
+      const { worker } = await team();
+      const newer = stopOf(worker, 2);
+      interceptions.push(
+        joinedAgainAtReceive(worker),
+        (seen) => {
+          if (seen.path.endsWith("/receive")) writeFileSync(stopFileOf(worker), newer);
+          return undefined;
+        },
+        toldToStop(),
+      );
+
+      const heard = await worker.as(["listen"]);
+
+      expect(heard.exit).toBe(EXIT.stop);
+      expect(readFileSync(stopFileOf(worker), "utf8")).toBe(newer);
+    });
+
+    it("never replaces a stop kept for a later generation, even while the state still reads as its own", async () => {
+      const { worker } = await team();
+      // A later session that joined and was told to stop between this one's reading the state and its writing.
+      const newer = stopOf(worker, 2);
+      writeFileSync(stopFileOf(worker), newer);
+      interceptions.push(toldToStop());
+
+      const heard = await worker.as(["listen"]);
+
+      expect([heard.exit, stateIn(worker.file).generation]).toEqual([EXIT.stop, 1]);
+      expect(readFileSync(stopFileOf(worker), "utf8")).toBe(newer);
+    });
+
+    for (const other of [
+      { what: "an earlier generation's", change: (text: string) => text.replace('"generation": 1', '"generation": 0') },
+      {
+        what: "a later generation's at another server",
+        change: (text: string) =>
+          text
+            .replace('"generation": 1', '"generation": 2')
+            .replace(/"server": "[^"]+"/, '"server": "https://politburo.example.org"'),
+      },
+    ]) {
+      it(`keeps its own stop in place of ${other.what}`, async () => {
+        const { worker } = await team();
+        writeFileSync(stopFileOf(worker), other.change(stopOf(worker, 1)));
+        interceptions.push(toldToStop());
+
+        const heard = await worker.as(["listen"]);
+
+        expect(heard.exit).toBe(EXIT.stop);
+        expect(readFileSync(stopFileOf(worker), "utf8")).toBe(stopOf(worker, 1));
+      });
+    }
+
+    it("says in one line that a stop could not be kept, and still ends with the stop code, in text and in JSON", async () => {
+      const { worker, enrol } = await team();
+      await enrol("payments/worker", "worker-again");
+      // A folder where the stop should be: writing the stop over it fails, whoever runs the test.
+      mkdirSync(join(stopFileOf(worker), "inside"), { recursive: true });
+
+      const heard = await worker.as(["listen"]);
+      const listed = await worker.as(["inbox", "--json"]);
+
+      expect(heard.exit).toBe(EXIT.stop);
+      expect(heard.stderr).toMatch(
+        /^politburo: the stop could not be kept for the next hook \([A-Z]+\)\.\n1970-01-01T00:00:10Z politburo: after 0 s, this session must stop \(session_replaced\): /,
+      );
+      expect(listed.exit).toBe(EXIT.stop);
+      const [warning, error] = listed.stderr
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(warning).toEqual({ warning: { code: "stop_not_kept", reason: expect.stringMatching(/^[A-Z]+$/) } });
+      expect(error).toMatchObject({ error: { code: "session_replaced", stop: true } });
     });
 
     it("ends with the fault code when its cursor cannot be kept", async () => {
