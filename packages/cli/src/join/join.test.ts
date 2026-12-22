@@ -238,10 +238,10 @@ const headOf = (position: string, opening: "joined" | "this session joined"): st
     `It is position ${position} (payments/lead): role lead in team payments of topology build, generation 1.`,
     `Now arm the listener: run \`${CLI} listen --once --position ${position}\` under the Monitor tool.`,
     "",
-    standingInstructions(CLI, position) +
-      (opening === "joined"
-        ? "No mail was waiting when this session joined."
-        : reportInMailLine((text) => sessionCommand(CLI, text, position))),
+    standingInstructions(CLI, position),
+    opening === "joined"
+      ? "No mail was waiting when this session joined."
+      : reportInMailLine((text) => sessionCommand(CLI, text, position)),
     "",
   ].join("\n");
 

@@ -206,9 +206,10 @@ const beforeCharter = (): string =>
   [
     `Politburo: this session is enrolled in workspace acme at ${server.url}.`,
     `Now arm the listener: run \`${CLI} listen --once\` under the Monitor tool.`,
-    reportInMailLine((text) => sessionCommand(CLI, text)),
     "",
     standingInstructions(CLI),
+    reportInMailLine((text) => sessionCommand(CLI, text)),
+    "",
   ].join("\n");
 
 const enrolledText = (charter: string): string =>

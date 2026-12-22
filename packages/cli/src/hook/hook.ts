@@ -206,9 +206,11 @@ async function keptText(
   const before = [
     `Politburo: this session is enrolled in workspace ${server.workspace} at ${visibleLine(server.base)}.`,
     `Now arm the listener: run \`${listenerCommand(cli)}\` under the Monitor tool.`,
+    "",
+    // After the standing instructions, in the order join prints the same state.
+    standingInstructions(cli),
     reportInMailLine((text) => sessionCommand(cli, text)),
     "",
-    standingInstructions(cli),
   ].join("\n");
   if (!charters.ok) {
     return `${before}The charter kept for this session cannot be printed (${charters.error.code}): run \`${ENV.enrolmentCode}=<the code> ${cli} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new code.\n`;

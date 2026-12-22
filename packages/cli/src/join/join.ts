@@ -162,8 +162,9 @@ async function printAgain(io: Io, position: string | undefined): Promise<ExitCod
 
 /**
  * What join prints, in order: the server's origin, the position with its
- * team and role, the listener to arm, the standing instructions, the
- * charter or the line to read it, and the command that prints it again.
+ * team and role, the listener to arm, the standing instructions, the mail
+ * waiting at report-in, the charter or the line to read it, and the command
+ * that prints it again.
  */
 async function joinedText(
   cli: string,
@@ -199,7 +200,8 @@ async function joinedText(
     "",
     // The mail comes after the standing instructions: up to a page of notices
     // could otherwise push them past what an agent's tool shows.
-    `${standingInstructions(cli, state.position)}${mailLines(command, state, opening).join("\n")}`,
+    standingInstructions(cli, state.position),
+    ...mailLines(command, state, opening),
     "",
   ].join("\n");
   const charters = await readCharters(home, state);

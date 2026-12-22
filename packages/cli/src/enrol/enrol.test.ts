@@ -309,8 +309,10 @@ describe("enrol", () => {
     );
     // The listener's cursor stays, so it still prints the delivery.
     expect(stateOf("acme", lead).cursor).toBe(before);
+    const named = /\n([\w-]+) [\w-]+ \d+\n/.exec(again.stdout)?.[1];
+    expect(named).toEqual(expect.any(String));
     const listened = await cli(["listen", "--once"]);
-    expect(listened.stdout.trimEnd().split("\n")).toHaveLength(1);
+    expect(listened.stdout.startsWith(`${named} `)).toBe(true);
   });
 
   it("says the listener may print some or all of several deliveries when it had not passed them all", async () => {
