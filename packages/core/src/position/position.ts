@@ -193,8 +193,11 @@ export type PositionError =
   /** The position's stream is already open. Only a policy creates positions, so this is a bug where it is seen. */
   | { readonly code: "position_already_created" }
   /**
-   * The position was never created. Only a policy binds sessions, for a code
-   * issued for a created position, so this too is a bug where it is seen.
+   * The position was never created. It is a bug wherever it is seen, and no
+   * route answers it: only a policy binds sessions, for a code issued for a
+   * created position; only a re-apply's policy carries a position to a new
+   * version, and only one it kept; and a charter is handed over only to a
+   * session whose token checked, which names a position created and bound.
    */
   | { readonly code: "position_unknown" }
   /**

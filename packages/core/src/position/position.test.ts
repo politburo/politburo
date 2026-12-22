@@ -945,11 +945,12 @@ describe("the last charter handed over to a session", () => {
         bound("position-1", 1),
         versionApplied("position-1", 2),
         handedOver("position-1", 1, 2),
-        { ...bound("position-1", 2), payload: { ...bound("position-1", 2).payload, charterVersion: 2 } },
+        versionApplied("position-1", 3),
+        { ...bound("position-1", 2), payload: { ...bound("position-1", 2).payload, charterVersion: 3 } },
       ]),
     );
 
-    expect(position.lastCharterVersion()).toBe(2);
+    expect(position.lastCharterVersion()).toBe(3);
     expect(position.state.status === "bound" && Object.hasOwn(position.state.session, "charterHandedOver")).toBe(false);
   });
 
