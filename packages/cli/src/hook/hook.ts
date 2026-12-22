@@ -35,6 +35,7 @@ import {
   boundHomeLine,
   charterAgain,
   listenerCommand,
+  replacedLines,
   reportInMailLine,
   sessionCommand,
   sharedHomeLine,
@@ -504,11 +505,7 @@ async function keptText(
   const { server, home, state, homeLine, position } = found;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
-    return [
-      `Politburo: this session was replaced (${visibleLine(stop.code)}): a later session holds its position.`,
-      "Stop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.",
-      "",
-    ].join("\n");
+    return [...replacedLines(stop.code), ""].join("\n");
   }
   const charters = await readCharters(home, state);
   // What the agent must see whatever the charter's length comes first.

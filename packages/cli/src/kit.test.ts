@@ -810,6 +810,66 @@ describe("status", () => {
     expect(server.seen.filter((seen) => !/report_in|apply_topology|issue_enrolment_code/.test(seen.path))).toEqual([]);
   });
 
+  it("tells a stop kept for the session first, with exit 3 and no advice to join again", async () => {
+    const { enrol } = await workspace();
+    const first = await enrol("payments/lead");
+    await enrol("payments/lead", join(root, "lead-2"));
+    // A session command told the stop keeps it beside the state, as the heartbeat does.
+    expect((await first.as(["fetch-charter"])).exit).toBe(EXIT.stop);
+    const calls = server.seen.length;
+
+    const ran = await first.as(["status"]);
+    const json = await first.as(["status", "--json"]);
+
+    expect([ran.exit, ran.stderr, json.exit, server.seen.length]).toEqual([EXIT.stop, "", EXIT.stop, calls]);
+    expect(ran.stdout).toBe(
+      [
+        "Politburo: this session was replaced (session_replaced): a later session holds its position.",
+        "Stop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.",
+        `Enrolled as position ${first.position} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.`,
+        "",
+      ].join("\n"),
+    );
+    expect(ran.stdout).not.toContain("join");
+    expect(JSON.parse(json.stdout)).toEqual({
+      kept: true,
+      server: server.url,
+      workspace: "acme",
+      topology: "build",
+      position: first.position,
+      key: "payments/lead",
+      team: "payments",
+      role: "lead",
+      generation: 1,
+      binding: "claimed",
+      stop: { code: "session_replaced" },
+    });
+  });
+
+  it("tells a stop for its own position alone in a home of several, and none kept for another session", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    const lead = await enrol("payments/lead", home);
+    const worker = await enrol("payments/worker", home);
+    await enrol("payments/lead", join(root, "lead-2"));
+    expect((await cli(home, ["fetch-charter", "--position", lead.position])).exit).toBe(EXIT.stop);
+
+    const stopped = await cli(home, ["status", "--position", lead.position]);
+    const other = await cli(home, ["status", "--position", worker.position, "--json"]);
+    // A stop kept for an earlier generation is another session's, so it is none for the one kept now.
+    const workerStop = join(home, "sessions", "acme", `${worker.position}.stop.json`);
+    const leadStop = jsonOf(join(home, "sessions", "acme", `${lead.position}.stop.json`));
+    writeFileSync(workerStop, JSON.stringify({ ...leadStop, position: worker.position, generation: 0 }));
+    const earlier = await cli(home, ["status", "--position", worker.position]);
+
+    expect(stopped.exit).toBe(EXIT.stop);
+    expect(stopped.stdout).toContain("this session was replaced (session_replaced)");
+    expect(other.exit).toBe(EXIT.ok);
+    expect(JSON.parse(other.stdout)).not.toHaveProperty("stop");
+    expect(earlier.exit).toBe(EXIT.ok);
+    expect(earlier.stdout).toMatch(/^Enrolled as position /);
+  });
+
   it("shows the control characters in what it prints from the state", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");

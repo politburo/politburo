@@ -3,7 +3,7 @@ import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import { sessionCommand } from "../hook/standing-instructions.ts";
+import { replacedLines, sessionCommand } from "../hook/standing-instructions.ts";
 import type { Io } from "../io/io.ts";
 import { joinedElsewhere, SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
 import {
@@ -12,6 +12,7 @@ import {
   bindingStanding,
   KEPT_AHEAD_TOLERANCE_MS,
 } from "../state/kept-binding.ts";
+import { readStop } from "../state/kept-heartbeat.ts";
 import { findState } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 
@@ -23,13 +24,18 @@ export const STATUS_OPTIONS: Options = OPTIONS;
 // `politburo status`: says, without a call, whether this home holds a session
 // for the configured server and workspace, and for which position, so a hook
 // can branch on its exit code: 0 a session is kept, 1 none is kept for this
-// server and workspace, 2 a usage error, which includes no server configured.
+// server and workspace, 2 a usage error, which includes no server configured,
+// and 3 a session kept that was told to stop.
 // Several positions kept and none named is a usage error, as for a session's
 // other commands. It never prints a token. For a session kept it also says
 // whether the position is bound to a session, and for a claim no hook bound,
 // the three reasons a hook may not have bound it and what to do, since a
 // session that joined where no hooks run is told nothing else (22 Dec 2026,
-// #227).
+// #227). A stop kept for the session, which a heartbeat or a session command
+// learned, is told first in the words of `hook session-start`, with exit 3 as
+// a session command's stop ends, and no line of where the binding stands,
+// which would say to join again as if the session still held its position
+// (22 Dec 2026, #233).
 
 /** The exit code of `status` when no session is kept for the server and workspace. */
 export const STATUS_NONE_KEPT: ExitCode = EXIT.refused;
@@ -77,6 +83,31 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
     return STATUS_NONE_KEPT;
   }
   const binding = await bindingStanding(home, state, io.now());
+  // A stop is kept per position, so in a home of several it is told for its own position alone.
+  const stop = await readStop(home, state);
+  const enrolled = visibleLine(
+    `Enrolled as position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}, at ${base} in workspace ${workspace}.`,
+  );
+  if (stop !== undefined) {
+    io.stdout(
+      json
+        ? `${visibleJson({
+            kept: true,
+            server: base,
+            workspace,
+            topology: state.topology,
+            position: state.position,
+            key: state.key,
+            team: state.team,
+            role: state.role,
+            generation: state.generation,
+            binding,
+            stop: { code: stop.code },
+          })}\n`
+        : `${[...replacedLines(stop.code), enrolled].join("\n")}\n`,
+    );
+    return EXIT.stop;
+  }
   io.stdout(
     json
       ? `${visibleJson({
@@ -91,9 +122,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
           generation: state.generation,
           binding,
         })}\n`
-      : `${visibleLine(
-          `Enrolled as position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}, at ${base} in workspace ${workspace}.`,
-        )}\n${bindingLine(binding, sessionCommand(io.cli, "join --again", state.position))}\n`,
+      : `${enrolled}\n${bindingLine(binding, sessionCommand(io.cli, "join --again", state.position))}\n`,
   );
   return EXIT.ok;
 }

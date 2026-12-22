@@ -132,9 +132,10 @@ const SESSION_SECTIONS: readonly Section[] = [
     text: `  status    Say, without a call, whether a session is kept here for the
             server and workspace, for which position, and whether it is
             bound to a session; for a binding claim no hook bound, why
-            that may be and what to do. Exits 0 when one is kept, 1 when
-            none is, 2 for a usage error, which includes no server
-            configured.
+            that may be and what to do; for a session told to stop, that
+            first. Exits 0 when one is kept, 1 when none is, 2 for a
+            usage error, which includes no server configured, and 3 when
+            the session kept was told to stop.
 `,
   },
   {
@@ -326,7 +327,8 @@ send, which may then send the message twice, and apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
 applied). listen ends with 0 when interrupted, its cursor kept, and waits
 out faults and network failures instead of ending. status ends with 1 when
-no session is kept, and a heartbeat that is told to stop ends with 3.
+no session is kept, and with 3 when the one kept was told to stop, as a
+heartbeat that is told to stop does.
 `;
 
 const texts = (sections: readonly Section[]): string => sections.map((section) => section.text).join("");
