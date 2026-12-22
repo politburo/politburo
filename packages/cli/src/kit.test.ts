@@ -710,7 +710,7 @@ describe("fetch-charter", () => {
     expect(change.changed()).toBe(true);
     expect(ran.exit).toBe(EXIT.fault);
     expect(ran.stderr).toBe(
-      "politburo: the charter was fetched and is printed above, but this session's state can no longer be read (state_absent), so it was not kept: to keep it, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+      "politburo: the charter was fetched and is printed, but this session's state can no longer be read (state_absent), so it was not kept: to keep it, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
     );
   });
 
