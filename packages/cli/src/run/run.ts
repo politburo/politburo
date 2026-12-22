@@ -159,21 +159,24 @@ const SESSION_SECTIONS: readonly Section[] = [
   },
   {
     commands: ["init"],
-    text: `  init      Print the settings that run the session kit's hooks in this
-            repository's sessions, through the published CLI with npx,
-            and with --write write them to .claude/settings.json at the
-            repository's top, to review and commit. Each hook starts
-            nothing unless the state folder holds sessions. A file with
-            hooks for SessionStart or PostToolUse is refused, never merged
-            into; with --replace, hooks exactly as an init wrote them are
-            replaced. Its other settings are kept.
+    text: `  init      Print the settings that run the session kit's hooks,
+            through the published CLI with npx, and with --write write
+            them to .claude/settings.json at the repository's top, for
+            the sessions that run there, to review and commit. A harness
+            runs the hooks of the folder a session runs in, so a session
+            in any other folder, a subfolder included, needs --here.
+            Each hook starts nothing unless the state folder holds
+            sessions. A file with hooks for SessionStart or PostToolUse
+            is refused, never merged into; with --replace, hooks exactly
+            as an init wrote them are replaced. Its other settings are
+            kept.
               --write              Write the file instead of printing it.
               --replace            Put this version's hooks in place of
                                    the ones an init wrote.
               --here               Write into the folder init runs in,
-                                   which need not be a repository: a
-                                   harness runs the hooks of the folder
-                                   a session runs in.
+                                   for the sessions that run in it: any
+                                   folder that is no repository's top,
+                                   a subfolder of one included.
               --cli-version <v>    The CLI version the hooks run.
                                    Default: this CLI's own, which run
                                    from source is none: then give it.

@@ -86,6 +86,9 @@ async function cli(argv: readonly string[], given: { readonly cwd?: string; read
 }
 
 const settingsFile = (): string => join(repository, ".claude", "settings.json");
+/** The sentence every ending that reports on the top's hooks adds, run below the repository's top. */
+const belowTopSentence = (version: string): string =>
+  ` A session that runs in this folder, below the repository's top, runs none of them: for it, also run init --write --here --cli-version ${version} in this folder.`;
 const kitText = (version = VERSION): string => `${JSON.stringify({ hooks: kitHooks(version) }, null, 2)}\n`;
 
 describe("init", () => {
@@ -107,9 +110,8 @@ describe("init", () => {
     const previewed = await cli(["init"], { cwd: inside });
     const ran = await cli(["init", "--write"], { cwd: inside });
 
-    // A session in that folder runs none of the hooks at the top, so both lines name --here for it.
-    const belowTop =
-      " A session that runs in this folder, below the repository's top, runs none of them: for it, run init --here here instead.";
+    // A session in that folder runs none of the hooks at the top, so both lines name the whole command that serves it.
+    const belowTop = belowTopSentence(VERSION);
     expect(previewed).toEqual({
       exit: EXIT.ok,
       stdout: kitText(),
@@ -629,6 +631,45 @@ describe("init --replace", () => {
       expect({ args, ran }).toEqual({ args, ran: { exit: EXIT.ok, stdout, stderr } });
       expect(readFileSync(settingsFile(), "utf8")).toBe(text);
     }
+  });
+
+  it("below the repository's top, names --here when the top's hooks are already in place or are another version's", async () => {
+    const inside = join(repository, "packages", "app");
+    mkdirSync(inside, { recursive: true });
+    expect((await cli(["init", "--write"])).exit).toBe(EXIT.ok);
+    const text = readFileSync(settingsFile(), "utf8");
+
+    const current = `politburo: ${settingsFile()} already has the hooks init writes to run @politburo/cli@${VERSION}. Nothing was written.${belowTopSentence(VERSION)}\n`;
+    expect(await cli(["init", "--write"], { cwd: inside })).toEqual({ exit: EXIT.ok, stdout: current, stderr: "" });
+    expect(await cli(["init"], { cwd: inside })).toEqual({ exit: EXIT.ok, stdout: text, stderr: current });
+
+    // Another version's hooks at the top: --replace changes only the top, so the refusal names --here too.
+    for (const args of [
+      ["init", "--cli-version", "0.4.1"],
+      ["init", "--write", "--cli-version", "0.4.1"],
+    ]) {
+      const ran = await cli(args, { cwd: inside });
+
+      expect(ran).toEqual({
+        exit: EXIT.usage,
+        stdout: "",
+        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@${VERSION}. Run init --replace --cli-version 0.4.1 to see the hooks for @politburo/cli@0.4.1 it would put in their place, keeping every other setting, then the same with --write to write them.${belowTopSentence("0.4.1")}\n`,
+      });
+    }
+    expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+  });
+
+  it("below the repository's top, names a command that serves the folder as told, with the version given", async () => {
+    const inside = join(repository, "packages", "app");
+    mkdirSync(inside, { recursive: true });
+
+    const ran = await cli(["init", "--write", "--cli-version", "0.4.1"], { cwd: inside, version: "0.0.0" });
+    expect(ran.stdout).toContain(belowTopSentence("0.4.1"));
+
+    // Run as the sentence says, from a checkout, it writes the folder's own hooks for that version.
+    const told = await cli(["init", "--write", "--here", "--cli-version", "0.4.1"], { cwd: inside, version: "0.0.0" });
+    expect(told.exit).toBe(EXIT.ok);
+    expect(hooksIn(readFileSync(join(inside, ".claude", "settings.json"), "utf8"))).toEqual(kitHooks("0.4.1"));
   });
 
   it("replaces the hooks today's init wrote with another version's", async () => {

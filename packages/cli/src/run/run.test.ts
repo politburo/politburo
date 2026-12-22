@@ -187,6 +187,8 @@ describe("help", () => {
     expect(apply).not.toContain("  --position <id>");
     expect(init).not.toContain("Options for the server, the workspace and the output:");
     expect(init).not.toContain("A person's commands");
+    // A session whose folder is below a repository's top runs none of the hooks written there.
+    expect(init).toContain("in any other folder, a subfolder included, needs --here.");
   });
 
   it("prints only the command's own part, never another's", async () => {

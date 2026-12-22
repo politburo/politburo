@@ -27,7 +27,7 @@ export const STATUS_OPTIONS: Options = OPTIONS;
 // Several positions kept and none named is a usage error, as for a session's
 // other commands. It never prints a token. For a session kept it also says
 // whether the position is bound to a session, and for a claim no hook bound,
-// the two reasons a hook may not have bound it and what to do, since a
+// the three reasons a hook may not have bound it and what to do, since a
 // session that joined where no hooks run is told nothing else (22 Dec 2026,
 // #227).
 
@@ -100,7 +100,7 @@ function bindingLine(binding: BindingStanding, again: string): string {
   // A hook that ran and found no claim in its call's own output binds nothing, and so do the lines init 0.1.0 and
   // 0.2.0 wrote, which read no output at all: every cause is named. Plain init below a repository's top writes at
   // the top, whose hooks a session in that folder does not run, so --here is named for every folder but the top.
-  const causes = `Either the folder the session runs in has none of the kit's hooks, since a harness runs the hooks of that folder, not of the repository it works on: give it them with init, adding --here unless that folder is a repository's top. Without them nothing tells the session its charter or to arm its listener after a restart or a compaction: run \`${again}\` then. Or its hooks are the ones init 0.1.0 or 0.2.0 wrote, which read no tool call's output and so bind no session: put today's in their place with init --replace, giving --here if they were written with it. Or the claim was not in the tool call's own output, as when that output was redirected or cut, and the hook reads only that output. Whichever it was, once it is put right, run the same join or enrol again as a tool call of this session, its output neither redirected nor cut: it gives the same session back and keeps a new claim.`;
+  const causes = `Either the folder the session runs in has none of the kit's hooks, since a harness runs the hooks of that folder, not of the repository it works on: give it them with init --write, adding --here unless that folder is a repository's top. Without them nothing tells the session its charter or to arm its listener after a restart or a compaction: run \`${again}\` then. Or its hooks are the ones init 0.1.0 or 0.2.0 wrote, which read no tool call's output and so bind no session: put today's in their place with init --replace --write, adding --here unless that folder is a repository's top. Or the claim was not in the tool call's own output, as when that output was redirected or cut, and the hook reads only that output. Whichever it was, once it is put right, run the same join or enrol again as a tool call of this session, its output neither redirected nor cut: it gives the same session back and keeps a new claim.`;
   switch (binding) {
     // A binding records no time, so a claim beside it may be one the binding took and could not take away, or a
     // later one; and a hook takes a lapsed claim away. So the line never says which session asks.
