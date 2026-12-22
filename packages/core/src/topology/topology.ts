@@ -122,6 +122,7 @@ function splitsTheMap(payload: {
     const expected = keys.filter((key) => set.has(key));
     return list.length === expected.length && list.every((key, index) => key === expected[index]);
   };
+  // The sizes refuse a map that holds one key twice, which the sets below would hide.
   return (
     added.size + kept.size === keys.length &&
     keys.every((key) => added.has(key) !== kept.has(key)) &&
