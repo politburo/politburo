@@ -24,7 +24,14 @@ import type { Projector } from "../projection/projection.ts";
 import type { RoleBound } from "../role-bindings/role-bindings.ts";
 import type { SqlValue, StorageTransaction } from "../storage/storage.ts";
 import { type Instant, instant } from "../time/time.ts";
-import type { InboxEntry, InboxPage, InboxState, Mailbox } from "./inbox.ts";
+import {
+  type InboxEntry,
+  type InboxPage,
+  type InboxState,
+  type Mailbox,
+  type OutstandingDirective,
+  readOutstandingDirectives,
+} from "./inbox.ts";
 
 // Given a topology, its positions and its owners, when messages are sent or
 // delivery events are projected, then what each mailbox lists, page by page,
@@ -703,7 +710,7 @@ describe("rebuilding the inbox", () => {
     expect(rest).toEqual(before.slice(1));
     expect(
       await world.query("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 1, rebuilt_at: GIVEN_AT }]);
+    ).toEqual([{ projector: "inbox", version: 2, rebuilt_at: GIVEN_AT }]);
   });
 
   // A rebuild reads the log 500 events at a time.
@@ -774,7 +781,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 1, rebuilt_at: GIVEN_AT },
+      { projector: "inbox", version: 2, rebuilt_at: GIVEN_AT },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
   });
@@ -784,7 +791,7 @@ describe("a projector's version", () => {
     await exec("DELETE FROM inbox");
     await exec("DELETE FROM tally");
 
-    await world.openProjections((core) => [{ ...core.inboxProjector, version: 2 }, tally(core)], T2);
+    await world.openProjections((core) => [{ ...core.inboxProjector, version: 3 }, tally(core)], T2);
 
     expect(await rows("SELECT delivery_id FROM inbox ORDER BY sequence")).toEqual([
       { delivery_id: "a-2" },
@@ -792,7 +799,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM tally")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 2, rebuilt_at: T2 },
+      { projector: "inbox", version: 3, rebuilt_at: T2 },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
 
@@ -802,7 +809,7 @@ describe("a projector's version", () => {
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 2 }]);
     expect(
       await rows("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 1, rebuilt_at: T3 }]);
+    ).toEqual([{ projector: "inbox", version: 2, rebuilt_at: T3 }]);
   });
 
   it("forgets the version of a projector the code no longer holds, so it is rebuilt when it comes back", async () => {
@@ -855,5 +862,75 @@ describe("a row the projector did not write", () => {
     await world.exec("UPDATE inbox SET state = 'read'", []);
 
     await expect(world.inbox(WORKERS)).rejects.toThrow("An inbox row does not parse");
+  });
+});
+
+describe("the directives a plan reads", () => {
+  async function directives(position = WORKER): Promise<readonly OutstandingDirective[]> {
+    return world.inTransaction((_core, tx) => readOutstandingDirectives(tx, position));
+  }
+
+  it("are a position's directives with no processing ack, each with the grant its stamp names", async () => {
+    for (const id of ["a", "b", "c", "d"]) await sent(send({ commandId: command(id) }), id);
+    await sent(adaDirectsWorker("e"), "e");
+    await workedOn("b-2", "fetched");
+    await workedOn("c-2", "receipt");
+    await workedOn("d-2", "processed");
+
+    const listed = await directives();
+    expect(listed.map((directive) => directive.delivery)).toEqual(["a-2", "b-2", "c-2", "e-2"]);
+    expect(listed.map((directive) => directive.relied)).toEqual([
+      ...Array.from({ length: 3 }, () => ({
+        holder: { kind: "membership", membership: { team: "payments", role: "lead" } },
+        grantKind: "direct",
+      })),
+      { holder: { kind: "person_role", role: "owner" }, grantKind: "direct" },
+    ]);
+    expect(listed[0]).toEqual({
+      delivery: "a-2",
+      message: "a-1",
+      sender: { kind: "position", position: LEAD, generation: 1 },
+      createdAt: 5_000,
+      relied: listed[0]?.relied,
+    });
+  });
+
+  it("leave out an inform, and another position's mail", async () => {
+    await sent(workerInformsLead("a"), "a");
+    await sent(send({ commandId: command("b"), to: { kind: "position", position: LEAD } }), "b");
+
+    expect(await directives(LEAD)).toEqual([
+      expect.objectContaining({ delivery: "b-2", sender: { kind: "position", position: LEAD, generation: 1 } }),
+    ]);
+    expect(await directives(WORKER)).toEqual([]);
+  });
+
+  it("keep the grant out of every answer a mailbox gives", async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    const [entry] = (await world.inbox(WORKERS)).entries;
+
+    expect(Object.hasOwn(entry ?? fail(), "relied")).toBe(false);
+    for (const page of [await world.inbox(WORKERS), await world.outstanding(WORKERS), await world.inbox(LEADS)]) {
+      expect(JSON.stringify(page)).not.toMatch(/grantKind|membership|person_role/);
+    }
+  });
+
+  it("are found in a workspace written before the inbox kept the grant, once it is opened", async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    // As a workspace stood before step 9: no column for the grant, and the inbox at version 1.
+    await world.unopened((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        await tx.exec("ALTER TABLE inbox DROP COLUMN relied", []);
+        await tx.exec("DELETE FROM schema_migrations WHERE step = 9", []);
+        await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'inbox'", []);
+      }),
+    );
+
+    expect((await directives()).map((directive) => [directive.delivery, directive.relied.grantKind])).toEqual([
+      ["a-2", "direct"],
+    ]);
+    expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
+      { projector: "inbox", version: 2 },
+    ]);
   });
 });

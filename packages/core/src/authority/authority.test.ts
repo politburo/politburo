@@ -14,10 +14,12 @@ import {
   type AuthoritySource,
   type AuthorityStamp,
   authoriseSend,
+  grantStands,
   type PersonParty,
   type PersonRoleParty,
   type PositionParty,
   type Recipient,
+  reliedGrant,
   type Send,
   type Sender,
 } from "./authority.ts";
@@ -602,6 +604,102 @@ describe("the check and the charter, over any valid topology", () => {
           }
         },
       ),
+    );
+  }, 30_000);
+});
+
+// Given a stamp a send was allowed under and the grant set of a later version,
+// when the stamp is judged against it, then whether a grant of the stamp's
+// kind still reaches the recipient from the membership or role it names.
+describe("a stamp", () => {
+  const teams = {
+    a: { lead: { role: "lead" }, w: { role: "worker", count: 2 }, teams: { b: { w: { role: "worker" } } } },
+  };
+  const lead = member("lead", "a");
+  const worker = member("worker", "a/b");
+
+  function stampOf(source: Source, checked: Send): AuthorityStamp {
+    const result = authoriseSend(source, checked);
+    if (!result.ok) throw new Error("The send was refused");
+    return result.value;
+  }
+
+  it("names the membership or the person role it was held by, and its kind", () => {
+    const source = applied(teams);
+    const inform = stampOf(source, send({ from: lead, to: worker, kind: "inform" }));
+    const owner = stampOf(source, { sender: person(["owner"]), recipient: party([worker]), kind: "inform" });
+
+    expect(reliedGrant(inform)).toEqual({
+      holder: { kind: "membership", membership: { role: "lead", team: "a" } },
+      grantKind: "message",
+    });
+    expect(reliedGrant(owner)).toEqual({ holder: { kind: "person_role", role: "owner" }, grantKind: "message" });
+  });
+
+  it("stands under the grant set it was given under", () => {
+    const source = applied(teams);
+    const stamp = stampOf(source, send({ from: lead, to: worker, kind: "direct" }));
+
+    expect(grantStands(source.grants, { relied: reliedGrant(stamp), recipient: [worker] })).toBe(true);
+  });
+
+  it("does not stand once the grant it rested on is gone, though another kind still reaches", () => {
+    const source = applied(teams);
+    const stamp = stampOf(source, send({ from: lead, to: worker, kind: "direct" }));
+    const later = without(source, (grant) => grant.kind === "direct" && key(grant.holder) === key(lead));
+
+    expect(authoriseSend(later, send({ from: lead, to: worker, kind: "inform" })).ok).toBe(true);
+    expect(grantStands(later.grants, { relied: reliedGrant(stamp), recipient: [worker] })).toBe(false);
+  });
+
+  it("does not stand on a grant another membership holds", () => {
+    const source = applied(teams);
+    const stamp = stampOf(source, send({ from: lead, to: worker, kind: "direct" }));
+    const moved = source.grants.map((grant) =>
+      grant.kind === "direct" && key(grant.holder) === key(lead) ? { ...grant, holder: member("worker", "a") } : grant,
+    );
+
+    expect(grantStands(moved, { relied: reliedGrant(stamp), recipient: [worker] })).toBe(false);
+  });
+
+  it("stands when the grant reaches any one of the recipient's memberships, and not when it reaches none", () => {
+    const source = applied(teams);
+    const stamp = stampOf(source, send({ from: lead, to: worker, kind: "direct" }));
+
+    expect(grantStands(source.grants, { relied: reliedGrant(stamp), recipient: [member("worker", "z"), worker] })).toBe(
+      true,
+    );
+    expect(grantStands(source.grants, { relied: reliedGrant(stamp), recipient: [] })).toBe(false);
+  });
+
+  it("from a person stands under any grant set, since it rests on a built-in grant", () => {
+    const source = applied(teams);
+    const stamp = stampOf(source, { sender: person(["owner"]), recipient: party([worker]), kind: "direct" });
+
+    expect(grantStands([], { relied: reliedGrant(stamp), recipient: [worker] })).toBe(true);
+  });
+
+  it("stands under a later version exactly when that version's charters let its membership direct the recipient, over any two valid topologies", () => {
+    fc.assert(
+      fc.property(trees, roles, roles, (teams, before, after) => {
+        const sentUnder = made(normaliseTopology({ topology: "build", teams: asFile(teams), roles: before }));
+        const source = { version: 1, document: sentUnder, grants: grantSet(sentUnder) };
+        const later = made(normaliseTopology({ topology: "build", teams: asFile(teams), roles: after }));
+        const laterSource = { version: 2, document: later, grants: grantSet(later) };
+        const held = heldRoles(sentUnder);
+        for (const a of held) {
+          for (const b of held) {
+            const sent = authoriseSend(source, send({ from: a, to: b, kind: "direct" }));
+            if (!sent.ok) continue;
+            // An independent reading: the later version's charter of b, not the check.
+            const directedBy = buildCharter(laterSource, b).directedBy;
+
+            expect(grantStands(laterSource.grants, { relied: reliedGrant(sent.value), recipient: [b] })).toBe(
+              names(directedBy, a),
+            );
+          }
+        }
+      }),
     );
   }, 30_000);
 });

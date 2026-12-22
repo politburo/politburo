@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { type ReliedGrant, reliedGrant, storedReliedGrant } from "../authority/authority.ts";
 import { Delivery, type DeliveryCreated, type DeliveryEvent } from "../delivery/delivery.ts";
 import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../event/event.ts";
@@ -60,6 +61,19 @@ export type InboxEntry = {
 };
 
 /**
+ * A directive to a position with no processing ack, with the grant its stamp
+ * says it was sent under. Only a plan reads it, to judge whether that grant
+ * outlives an apply; no inbox answer carries the grant.
+ */
+export type OutstandingDirective = {
+  readonly delivery: DeliveryId;
+  readonly message: MessageId;
+  readonly sender: MessageSender;
+  readonly createdAt: Instant;
+  readonly relied: ReliedGrant;
+};
+
+/**
  * One read of a mailbox: its deliveries after the cursor given, in order, and
  * the cursor to read the next page from. `next` is the cursor of the last
  * entry, or the cursor given when there is none.
@@ -68,11 +82,13 @@ export type InboxPage = { readonly entries: readonly InboxEntry[]; readonly next
 
 /**
  * Keeps the `inbox` table: one row per delivery, keyed by the log sequence
- * number of its `DeliveryCreated`, with its mailbox and its state.
+ * number of its `DeliveryCreated`, with its mailbox, its state and the grant
+ * its stamp names. Version 2 added the grant, so a workspace written before
+ * it rebuilds the table and finds every earlier delivery's.
  */
 export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
   name: "inbox",
-  version: 1,
+  version: 2,
   source: Delivery,
   tables: ["inbox"],
   async project(tx, event) {
@@ -130,6 +146,38 @@ export function readOutstanding(tx: StorageTransaction, read: InboxRead): Promis
   // `inbox_outstanding` when it prepares the statement, on any build.
   return readPage(tx, { read, where: ` AND state <> '${INBOX_STATES.processing_acked}'` });
 }
+
+/**
+ * The directives in a position's mailbox with no processing ack, in the
+ * order of their `DeliveryCreated` sequence numbers, each with the grant its
+ * stamp names. Every one is read: a plan judges them all, and a directive
+ * leaves the list only by its recipient's processing ack.
+ *
+ * Throws on a row that does not parse.
+ */
+export async function readOutstandingDirectives(
+  tx: StorageTransaction,
+  position: PositionId,
+): Promise<readonly OutstandingDirective[]> {
+  // The state and the kind are constants of the code written into the text,
+  // as readOutstanding writes the state, so the partial index serves the read.
+  const rows = await tx.query(
+    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.processing_acked}' AND kind = '${DIRECT}' ORDER BY sequence`,
+    [mailboxKey({ kind: "position", position })],
+  );
+  return rows.map((row) => {
+    const { entry, relied } = parseStoredRow(row);
+    return {
+      delivery: entry.delivery,
+      message: entry.message,
+      sender: entry.sender,
+      createdAt: entry.createdAt,
+      relied,
+    };
+  });
+}
+
+const DIRECT = "direct" satisfies MessageKind;
 
 /**
  * The cursor of the last delivery in `mailbox`, whatever its state, or 0 for
@@ -194,6 +242,7 @@ const COLUMNS = [
   "reference",
   "created_at",
   "state",
+  "relied",
 ] as const;
 
 type Column = (typeof COLUMNS)[number];
@@ -237,6 +286,7 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
     reference: payload.reference ?? null,
     created_at: event.occurredAt,
     state: "created",
+    relied: JSON.stringify(reliedGrant(payload.stamp)),
   };
   // Through the reader's parser first, so no row is written that could not be read.
   parseRow(row);
@@ -301,9 +351,14 @@ const inboxRow = z.object({
     return z.NEVER;
   }),
   state: storedState,
+  relied: jsonText.pipe(storedReliedGrant),
 });
 
 function parseRow(row: StorageRow): InboxEntry {
+  return parseStoredRow(row).entry;
+}
+
+function parseStoredRow(row: StorageRow): { readonly entry: InboxEntry; readonly relied: ReliedGrant } {
   const parsed = inboxRow.safeParse(row);
   if (!parsed.success) throw new Error(`An inbox row does not parse:\n${z.prettifyError(parsed.error)}`);
   const columns = parsed.data;
@@ -313,7 +368,7 @@ function parseRow(row: StorageRow): InboxEntry {
       `The inbox row of delivery ${columns.delivery_id} is keyed to another mailbox than its recipient's`,
     );
   }
-  return {
+  const entry: InboxEntry = {
     cursor: columns.sequence,
     delivery: columns.delivery_id,
     message: columns.message_id,
@@ -325,4 +380,5 @@ function parseRow(row: StorageRow): InboxEntry {
     createdAt: columns.created_at,
     state: columns.state,
   };
+  return { entry, relied: columns.relied };
 }

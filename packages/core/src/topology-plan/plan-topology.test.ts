@@ -171,6 +171,7 @@ describe("an owner plans an apply", () => {
         { key: "payments/worker-2", fate: "removed", bound: true, outstanding: 2 },
       ],
       olderCharters: [],
+      standingDirectives: [],
     });
   });
 
@@ -264,6 +265,158 @@ describe("an owner plans an apply", () => {
     await plan(ADA, { document: { topology: "build" } });
 
     expect(await world.everyValue()).toEqual(before);
+  });
+});
+
+/** TEAM whose lead may message its subtree but direct no one: the lead's grant to direct, removed. */
+const NO_DIRECT = {
+  ...TEAM,
+  roles: {
+    lead: {
+      grants: [
+        { may: "message", over: "subtree" },
+        { may: "read_threads", over: "subtree" },
+      ],
+    },
+  },
+};
+
+/** Sends a message of `kind` from `from` to `position` at `now`; returns its message id and its one delivery. */
+async function sent(
+  from: PostOptions,
+  to: object,
+  { kind, commandId, now }: { readonly kind: "direct" | "inform"; readonly commandId: string; readonly now: number },
+): Promise<{ readonly message: string; readonly delivery: string }> {
+  const answer = sentAnswer.parse(
+    resultOf(
+      await world.post(
+        "send",
+        { commandId, topology: "build", to, kind, body: "Ship the secret plan." },
+        { ...from, now },
+      ),
+    ),
+  );
+  const [delivery] = answer.deliveries;
+  if (delivery === undefined) throw new Error("A send with no delivery");
+  return { message: answer.message, delivery };
+}
+
+describe("the directives a plan lists as standing on a removed grant", () => {
+  it("lists each directive whose grant the document removes, by message, keys and time sent, never the body", async () => {
+    const answer = await applied();
+    const lead = { authorization: `Bearer ${await reportIn(idOf(answer, "payments/lead"), "lead")}` };
+    const toWorker = (key: string) => ({ kind: "position", position: idOf(answer, key) });
+    const first = await sent(lead, toWorker("payments/worker-2"), { kind: "direct", commandId: "d-1", now: 30_000 });
+    const second = await sent(lead, toWorker("payments/worker-1"), { kind: "direct", commandId: "d-2", now: 31_000 });
+
+    const result = await plan(ADA, { document: NO_DIRECT });
+
+    expect(topologyPlanAnswer.parse(resultOf(result)).consequences.standingDirectives).toEqual([
+      {
+        message: second.message,
+        sender: { key: "payments/lead" },
+        recipient: { key: "payments/worker-1" },
+        sentAt: 31_000,
+      },
+      {
+        message: first.message,
+        sender: { key: "payments/lead" },
+        recipient: { key: "payments/worker-2" },
+        sentAt: 30_000,
+      },
+    ]);
+    const text = JSON.stringify(result.body);
+    expect(text).not.toContain("secret");
+    for (const position of answer.positions) expect(text).not.toContain(position.id);
+  });
+
+  it("lists none while a grant of the directive's kind still reaches the recipient, though the grant is narrowed", async () => {
+    const answer = await applied();
+    const lead = { authorization: `Bearer ${await reportIn(idOf(answer, "payments/lead"), "lead")}` };
+    const worker = { kind: "position", position: idOf(answer, "payments/worker-1") };
+    await sent(lead, worker, { kind: "direct", commandId: "d-1", now: 30_000 });
+    const narrowed = { ...TEAM, roles: { lead: { grants: [{ may: "direct", over: "team", to: ["worker"] }] } } };
+    const elsewhere = { ...TEAM, roles: { lead: { grants: [{ may: "direct", over: "subtree", to: ["lead"] }] } } };
+
+    expect((await planned(TEAM)).consequences.standingDirectives).toEqual([]);
+    expect((await planned(narrowed)).consequences.standingDirectives).toEqual([]);
+    expect((await planned(elsewhere)).consequences.standingDirectives).toHaveLength(1);
+  });
+
+  it("lists no inform, and no directive acked as finished, declined or blocked, but one acked as received", async () => {
+    const answer = await applied();
+    const lead = { authorization: `Bearer ${await reportIn(idOf(answer, "payments/lead"), "lead")}` };
+    const asWorker = { authorization: `Bearer ${await reportIn(idOf(answer, "payments/worker-1"), "worker")}` };
+    const worker = { kind: "position", position: idOf(answer, "payments/worker-1") };
+    await sent(lead, worker, { kind: "inform", commandId: "inform", now: 30_000 });
+    const received = await sent(lead, worker, { kind: "direct", commandId: "received", now: 31_000 });
+    const acked = [];
+    for (const outcome of ["finished", "declined", "blocked"] as const) {
+      const directive = await sent(lead, worker, { kind: "direct", commandId: outcome, now: 32_000 });
+      acked.push({ outcome, delivery: directive.delivery });
+    }
+    resultOf(await world.post("receive", { topology: "build", after: 0 }, asWorker));
+    for (const { delivery } of [{ delivery: received.delivery }, ...acked]) {
+      resultOf(await world.post("ack_receipt", { commandId: `r-${delivery}`, topology: "build", delivery }, asWorker));
+    }
+    for (const { outcome, delivery } of acked) {
+      resultOf(
+        await world.post(
+          "ack_processing",
+          { commandId: `p-${outcome}`, topology: "build", delivery, outcome },
+          asWorker,
+        ),
+      );
+    }
+
+    const result = await planned(NO_DIRECT);
+
+    expect(result.consequences.standingDirectives?.map(({ message }) => message)).toEqual([received.message]);
+  });
+
+  it("lists no directive from or to a position the document removes, which is the rule for removing positions", async () => {
+    const answer = await applied(GROWN);
+    const lead = { authorization: `Bearer ${await reportIn(idOf(answer, "payments/lead"), "lead")}` };
+    const kept = await sent(
+      lead,
+      { kind: "position", position: idOf(answer, "payments/worker-1") },
+      {
+        kind: "direct",
+        commandId: "kept",
+        now: 30_000,
+      },
+    );
+    await sent(
+      lead,
+      { kind: "position", position: idOf(answer, "payments/worker-3") },
+      {
+        kind: "direct",
+        commandId: "removed",
+        now: 31_000,
+      },
+    );
+    const noLead = { topology: "build", teams: { payments: { worker: { role: "worker", count: 2 } } } };
+
+    expect((await planned(NO_DIRECT)).consequences.standingDirectives?.map(({ message }) => message)).toEqual([
+      kept.message,
+    ]);
+    expect((await planned(noLead)).consequences.standingDirectives).toEqual([]);
+  });
+
+  it("lists no directive an owner sent, since the grants of people's roles are built in", async () => {
+    const answer = await applied();
+    await reportIn(idOf(answer, "payments/worker-1"), "worker");
+    await sent(
+      ADA,
+      { kind: "position", position: idOf(answer, "payments/worker-1") },
+      {
+        kind: "direct",
+        commandId: "owner",
+        now: 30_000,
+      },
+    );
+
+    expect((await planned(NO_DIRECT)).consequences.standingDirectives).toEqual([]);
   });
 });
 
