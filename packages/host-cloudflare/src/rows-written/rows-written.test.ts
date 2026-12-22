@@ -2,6 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
   appliedTopologyAnswer,
+  CONTACT_GRANULARITY,
   instant,
   issuedEnrolmentCodeAnswer,
   openWorkspace,
@@ -183,11 +184,29 @@ describe("the rows a call writes", () => {
     await measure("a person's list of positions", () =>
       post(AS_OWNER, "list_positions", { topology: "build", after: 0 }),
     );
+    // The one cost left for an idle listener: the first contact a minute or
+    // more after the time kept writes one row. The time kept is set back by a
+    // minute before each, as the platform's clock does not move here.
+    const aMinuteAgo = (): Promise<void> =>
+      runInDurableObject(env.WORKSPACE.getByName(workspace), (instance) =>
+        instance.storage.transaction((tx) =>
+          tx.exec("UPDATE last_heard SET heard_at = ? WHERE position_id = ?", [
+            Date.now() - CONTACT_GRANULARITY - 1_000,
+            worker.position,
+          ]),
+        ),
+      );
+    await aMinuteAgo();
+    await measure("a heartbeat a minute after the time kept", () => post(asWorker, "heartbeat", {}));
+    await aMinuteAgo();
+    await measure("an empty held receive a minute after the time kept", () =>
+      post(listener, "receive", { topology: "build", after: received.next, wait: 1 }),
+    );
 
     // Each session's calls come within a minute of its report-in, which wrote
     // its first contact, so none writes `last_heard` again: a contact moves
     // the time kept only by a minute or more (`CONTACT_GRANULARITY`). The
-    // first contact a minute later writes one row, as the core's tests show.
+    // first contact a minute later writes one row, as the last two show.
     // The calls take about a second, well inside that minute. Setting the
     // time kept ahead instead would let the forward-only rule, not the
     // granularity, keep them from writing.
@@ -205,6 +224,8 @@ describe("the rows a call writes", () => {
       "an ack of receipt": 6,
       "an ack of processing": 5,
       "a person's list of positions": 0,
+      "a heartbeat a minute after the time kept": 1,
+      "an empty held receive a minute after the time kept": 1,
     });
   });
 });

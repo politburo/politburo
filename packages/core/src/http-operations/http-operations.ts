@@ -1039,8 +1039,13 @@ export type ListedPositionAnswer = {
   readonly role: string;
   /** The generation of its current binding; absent while no session is bound. */
   readonly generation?: number;
-  /** When its current binding's session was last heard from, in milliseconds since the epoch; absent when it has not been. */
+  /**
+   * The time kept of its current binding's session's last contact, in milliseconds since the epoch; absent when it
+   * has made none. A contact moves it only by a minute or more, so the session may have been heard from up to a
+   * minute later: read presence from `present`, not from this and the window.
+   */
   readonly lastHeardAt?: number;
+  /** Whether the time kept is within 15 minutes and a minute more of the call's time. */
   readonly present: boolean;
   /** For a session, how it may address the position: `self`, `direct` or `message`; absent for a person. */
   readonly addressing?: Addressing;
