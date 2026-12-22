@@ -37,7 +37,7 @@ async function person(id: string): Promise<PersonParty> {
   return { kind: "person", topology, person: id, roles };
 }
 
-/** The applied topology and two of its positions: the first builder and the lead. */
+/** The applied topology and four of its positions: two builders, the lead and the reviewer. */
 async function build(): Promise<{
   readonly source: AuthoritySource;
   readonly builder: PositionParty;
@@ -78,10 +78,13 @@ const grantKindOf = (kind: MessageKind) => (kind === "direct" ? "direct" : "mess
 
 describe("sends in this project's topology, topology/build.yaml", () => {
   // Each grant that allows a send, a send it allows, and the role whose grant of that kind is removed.
-  const sends: readonly (readonly [string, "lead" | "builder", "lead" | "builder", MessageKind])[] = [
+  type Party = "lead" | "builder" | "reviewer";
+  const sends: readonly (readonly [string, Party, Party, MessageKind])[] = [
     ["the lead's direct grant over its team", "lead", "builder", "direct"],
     ["the lead's message grant over its team", "lead", "builder", "inform"],
     ["a builder's message grant to the lead", "builder", "lead", "inform"],
+    ["the lead's direct grant over its team, to the reviewer", "lead", "reviewer", "direct"],
+    ["the reviewer's message grant to the lead, the worker role's", "reviewer", "lead", "inform"],
   ];
 
   it.each(sends)("allows a send by %s, and refuses it once that grant is removed", async (_, from, to, kind) => {
@@ -124,7 +127,7 @@ describe("sends in this project's topology, topology/build.yaml", () => {
   });
 
   it("lets the lead direct itself, and no builder direct anyone or message another builder", async () => {
-    const { source, lead, builder, otherBuilder } = await build();
+    const { source, lead, builder, otherBuilder, reviewer } = await build();
 
     expect(authoriseSend(source, { sender: lead, recipient: lead, kind: "direct" }).ok).toBe(true);
     expect(authoriseSend(source, { sender: builder, recipient: lead, kind: "direct" })).toEqual(
@@ -134,6 +137,13 @@ describe("sends in this project's topology, topology/build.yaml", () => {
       err({ code: "send_not_authorised", grantKind: "direct" }),
     );
     expect(authoriseSend(source, { sender: builder, recipient: otherBuilder, kind: "inform" })).toEqual(
+      err({ code: "send_not_authorised", grantKind: "message" }),
+    );
+    // The reviewer is a worker as the builders are, so it messages no builder, and none messages it.
+    expect(authoriseSend(source, { sender: reviewer, recipient: builder, kind: "inform" })).toEqual(
+      err({ code: "send_not_authorised", grantKind: "message" }),
+    );
+    expect(authoriseSend(source, { sender: builder, recipient: reviewer, kind: "inform" })).toEqual(
       err({ code: "send_not_authorised", grantKind: "message" }),
     );
   });
@@ -173,10 +183,10 @@ describe("people in this project's topology", () => {
     );
   });
 
-  it("lets the lead and a builder message the owners, and neither direct them", async () => {
-    const { source, lead, builder } = await build();
+  it("lets the lead, a builder and the reviewer message the owners, and none of them direct them", async () => {
+    const { source, lead, builder, reviewer } = await build();
 
-    for (const sender of [lead, builder]) {
+    for (const sender of [lead, builder, reviewer]) {
       expect(authoriseSend(source, { sender, recipient: owners, kind: "inform" }).ok).toBe(true);
       expect(authoriseSend(source, { sender, recipient: owners, kind: "direct" })).toEqual(
         err({ code: "send_not_authorised", grantKind: "direct" }),
