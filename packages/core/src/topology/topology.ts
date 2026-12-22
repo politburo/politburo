@@ -154,7 +154,7 @@ export class Topology {
       case "applied": {
         const { status: _status, earlier, ...latest } = this.state;
         if (version === latest.version) return latest;
-        return Number.isInteger(version) && version >= 1 ? earlier[version - 1] : undefined;
+        return earlier[version - 1];
       }
       default:
         return unreachable(this.state);
@@ -220,12 +220,9 @@ export class Topology {
           payload.positions.length === keys.length &&
           payload.positions.every((entry, index) => entry.key === keys[index]);
         if (!covered) throw new Error(`TopologyApplied in ${at} does not give one id per position key, in key order`);
-        const earlier = this.at(this.version);
-        return new Topology({
-          status: "applied",
-          ...payload,
-          earlier: this.state.status === "applied" && earlier !== undefined ? [...this.state.earlier, earlier] : [],
-        });
+        if (this.state.status === "not_applied") return new Topology({ status: "applied", ...payload, earlier: [] });
+        const { status: _status, earlier, ...latest } = this.state;
+        return new Topology({ status: "applied", ...payload, earlier: [...earlier, latest] });
       }
       default:
         return unreachable(event.type);
