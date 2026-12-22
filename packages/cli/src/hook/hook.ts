@@ -1,3 +1,4 @@
+import { link } from "node:fs/promises";
 import { unreachable } from "@politburo/core";
 import { parseOptions } from "../arguments/arguments.ts";
 import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
@@ -5,7 +6,13 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
-import { keepHeartbeatStarted, readHeartbeatStarted, readStop } from "../state/kept-heartbeat.ts";
+import {
+  keepHeartbeatStarted,
+  keepHeartbeatWindow,
+  readHeartbeatStarted,
+  readStop,
+  withHeartbeatClaim,
+} from "../state/kept-heartbeat.ts";
 import { readJoined } from "../state/kept-join.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
@@ -281,16 +288,38 @@ async function keepPresent(io: Io, found: { readonly home: string; readonly stat
     return HOOK_TELLS_AGENT;
   }
   const now = io.now();
-  const started = await readHeartbeatStarted(home, state);
-  // A time kept from the future, after the clock went back, counts as due rather than holding heartbeats off.
-  if (started !== undefined && now >= started && now - started < HEARTBEAT_INTERVAL) return EXIT.ok;
-  // The time is kept before the start, so tool calls in the same minute start no second one.
-  const kept = await tryKeeping(() => keepHeartbeatStarted({ home, session: state, startedAt: now }));
-  if (kept.kind === "not_kept") {
+  // Decided under the claim, so a hook run at the same moment does not decide too.
+  const claimed = await tryKeeping(() =>
+    withHeartbeatClaim({
+      home,
+      session: state,
+      now,
+      interval: HEARTBEAT_INTERVAL,
+      link,
+      decide: async (): Promise<"start" | "none"> => {
+        const started = await readHeartbeatStarted(home, state);
+        // A time kept from the future, after the clock went back, counts as due rather than holding heartbeats off.
+        if (started !== undefined && now >= started && now - started < HEARTBEAT_INTERVAL) {
+          // The CLI started inside the minute, so the shell found no window for the state as it is now,
+          // as after a listener kept its cursor: kept again, the shell skips the rest of the minute.
+          await keepHeartbeatWindow({ home, session: state, startedAt: started, interval: HEARTBEAT_INTERVAL });
+          return "none";
+        }
+        // The time is kept before the start, so tool calls in the same minute start no second one.
+        await keepHeartbeatStarted({ home, session: state, startedAt: now, interval: HEARTBEAT_INTERVAL });
+        return "start";
+      },
+    }),
+  );
+  if (claimed.kind === "not_kept") {
     // Without the time kept, every tool call would start one: none is started.
-    io.stdout(`politburo: no heartbeat was sent: when it was sent could not be kept (${kept.reason}).\n`);
+    io.stdout(
+      `politburo: no heartbeat was sent: its claim, or when it was sent, could not be kept (${claimed.reason}).\n`,
+    );
     return EXIT.ok;
   }
+  const { value } = claimed;
+  if (value.kind === "held" || value.decision === "none") return EXIT.ok;
   if (io.startDetached(["heartbeat", "--position", state.position]) === "not_started") {
     io.stdout("politburo: no heartbeat was sent: its process could not be started.\n");
   }
@@ -298,13 +327,14 @@ async function keepPresent(io: Io, found: { readonly home: string; readonly stat
 }
 
 /** Keeps something on disk: `kept`, or why not, as the error's code, never its message, which holds the path. */
-async function tryKeeping(
-  keep: () => Promise<void>,
-): Promise<{ readonly kind: "kept" } | { readonly kind: "not_kept"; readonly reason: string }> {
+async function tryKeeping<T>(
+  keep: () => Promise<T>,
+): Promise<{ readonly kind: "kept"; readonly value: T } | { readonly kind: "not_kept"; readonly reason: string }> {
+  let value: T;
   try {
-    await keep();
+    value = await keep();
   } catch (error) {
     return { kind: "not_kept", reason: errorCode(error) };
   }
-  return { kind: "kept" };
+  return { kind: "kept", value };
 }

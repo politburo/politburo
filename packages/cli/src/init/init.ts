@@ -5,6 +5,7 @@ import { parseOptions } from "../arguments/arguments.ts";
 import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
+import { HEARTBEAT_SKIP_TEST } from "../hook/heartbeat-skip.ts";
 import { shellWord } from "../hook/shell-word.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { exactVersion, SOURCE_VERSION } from "../person/issue-code.ts";
@@ -51,7 +52,9 @@ const KEPT_TEST = `[ -d "$\{${ENV.home}:-$HOME/.politburo}/sessions" ] || exit 0
  * cache once fetched, with no call to the registry after every tool. The CLI's
  * own endings, 0 and 2, are passed on; any other is npx or npm failing (no
  * network, say), and the hook ends with 0, as the kit's hooks do, so npm's
- * exit is never read as a stop. Session-start says so in one line.
+ * exit is never read as a stop. Session-start says so in one line. Tool-use
+ * first runs the heartbeat's shell test, so a tool call inside the interval
+ * starts no `npx`.
  */
 export function hookCommands(version: string): { readonly sessionStart: string; readonly toolUse: string } {
   const cli = `npx --prefer-offline -y ${shellWord(`@politburo/cli@${version}`)}`;
@@ -68,6 +71,7 @@ export function hookCommands(version: string): { readonly sessionStart: string; 
     ].join("; "),
     toolUse: [
       KEPT_TEST,
+      HEARTBEAT_SKIP_TEST,
       "command -v npx >/dev/null 2>&1 || exit 0",
       `${cli} hook tool-use`,
       "s=$?",

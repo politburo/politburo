@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,6 +10,7 @@ import { z } from "zod";
 import { workspaceId } from "../configuration/configuration.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import { STATE_FORMAT, sessionStateFrom, writeState } from "../state/state.ts";
+import { HEARTBEAT_SKIP_TEST } from "./heartbeat-skip.ts";
 import { HOOK_TELLS_AGENT } from "./hook.ts";
 
 // The repository's Claude Code settings, which run the session kit's hooks,
@@ -147,6 +148,34 @@ describe("the repository's Claude Code settings", () => {
     }
   });
 
+  it("tool-use starts no Node inside the heartbeat's window with no stop kept, and does without the window or with a stop", async () => {
+    const command = settings().hooks.PostToolUse[0].hooks[0].command;
+    expect(command).toContain(`|| exit 0; ${HEARTBEAT_SKIP_TEST}; [ -d`);
+    const home = join(folder, "state");
+    const workspace = join(home, "sessions", "acme");
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(workspace, "p-lead.json"), "{}\n");
+    const seconds = Math.floor(Date.now() / 1000);
+    utimesSync(join(workspace, "p-lead.json"), seconds - 10, seconds - 10);
+    const env = {
+      PATH: `${pathWithFakeNode()}:/usr/bin:/bin`,
+      HOME: folder,
+      CLAUDE_PROJECT_DIR: CHECKOUT,
+      POLITBURO_URL: "https://politburo.example.org",
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: home,
+    };
+    const started = { exit: 1, stdout: "node started\n", stderr: "" };
+
+    const noWindow = await shell(command, env);
+    writeFileSync(join(workspace, "p-lead.heartbeat.window"), `${seconds - 1} ${seconds + 60}\n`);
+    const inside = await shell(command, env);
+    writeFileSync(join(workspace, "p-lead.stop.json"), "{}\n");
+    const stopped = await shell(command, env);
+
+    expect([noWindow, inside, stopped]).toEqual([started, { exit: EXIT.ok, stdout: "", stderr: "" }, started]);
+  });
+
   it("start the CLI from the checkout with a server configured: session-start says how to report in", async () => {
     const ran = await shell(settings().hooks.SessionStart[0].hooks[0].command, {
       PATH: PATH_WITH_NODE,
@@ -206,6 +235,13 @@ describe("the repository's Claude Code settings", () => {
     // heartbeat would never end, and the test would time out.
     expect(first).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
     await until(() => held.length === 1);
+    // The CLI kept the window its shell test reads: a tool call inside it starts no Node at all. The window opens
+    // at the first whole second after the heartbeat started, so the test waits for that second.
+    const window = readFileSync(join(home, "sessions", "acme", `${position}.heartbeat.window`), "utf8");
+    const opens = Number(window.split(" ")[0]);
+    await until(() => Date.now() >= opens * 1000);
+    const skipped = await shell(command, { ...env, PATH: `${pathWithFakeNode()}:/usr/bin:/bin` });
+    expect(skipped).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
     expect(held[0]?.writableEnded).toBe(false);
     expect(heard[0]?.url).toBe("/w/acme/v1/heartbeat");
     expect(heard[0]?.headers.authorization).toBe(`Bearer ${TOKEN}`);

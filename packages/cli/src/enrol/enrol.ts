@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import { type ReportedInAnswer, reportedInAnswer, Secret, type TopologyName } from "@politburo/core";
 import type { z } from "zod";
 import { parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
@@ -8,6 +9,7 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { noticeLine } from "../notice/notice.ts";
 import { CHARTER_FORMAT, writeCharters } from "../state/kept-charter.ts";
+import { isFileSystemError, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { forgetReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
 import {
   errorCode,
@@ -213,6 +215,21 @@ export async function redeem(
         : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). Make the folder writable and ${sameAgain}: it gives the same session back.\n`,
     );
     return ended(EXIT.fault);
+  }
+  // A stop kept for an earlier session is none for this one, but the tool-use
+  // line's shell test sees only that one is there, and would start the CLI
+  // after every tool call for as long as it stayed. The state is kept by now,
+  // so a stop that cannot be removed is told apart from a state not kept.
+  const stop = stopFile(home, keeping);
+  try {
+    if ((await readStop(home, keeping)) === undefined) await rm(stop, { force: true });
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+    io.stderr(
+      json
+        ? `${JSON.stringify({ warning: { code: "stop_not_removed", reason: errorCode(error) } })}\n`
+        : `politburo: an earlier session's stop could not be removed from ${stop} (${errorCode(error)}). Remove it, or every tool call starts the CLI.\n`,
+    );
   }
   return { kind: "enrolled", answer, state: keeping, home, file, earlier: command.earlier };
 }
