@@ -40,8 +40,12 @@ const TEAM = {
 
 /** When the lead's session reports in, in the tests that bind it. */
 const REPORTED_AT = 20_000;
-/** The presence window, 15 minutes, as the route is expected to apply it. */
-const WINDOW = 900_000;
+/**
+ * How long after the time kept a position reads present, as the route is
+ * expected to apply it: the window, 15 minutes, plus the minute by which the
+ * time kept may lag the last contact.
+ */
+const WINDOW = 960_000;
 
 async function applied(document: object = TEAM): Promise<AppliedTopologyAnswer> {
   return appliedTopologyAnswer.parse(
@@ -372,7 +376,7 @@ describe("a session lists the positions it may send to", () => {
     const id = await teams();
     const token = await reportIn(id("payments/lead"), "lead");
     await reportIn(id("payments/worker-1"), "worker", REPORTED_AT + 1_000);
-    const at = REPORTED_AT + 5_000;
+    const at = REPORTED_AT + 60_000;
 
     const answer = await listedBy(token, { now: at });
 

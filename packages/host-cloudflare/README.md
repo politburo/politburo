@@ -67,3 +67,11 @@ It runs the minimum version end to end over HTTP (apply, two codes, two sessions
 Node 22's `fetch` ignores the proxy named by `HTTPS_PROXY`. From a cloud session that reaches the internet only through such a proxy, every request fails with a connection error; run the smoke run from a machine with direct access to the Worker.
 
 The smoke run is tested without an account: its steps in the Workers runtime through the Worker's own `fetch`, where every step passes, and the script itself with Node against Wrangler's local dev server. The local server cannot pass on a client's disconnect to the Worker, so there the run stops at the step that checks it; only a deployed Worker shows that step passing.
+
+## The platform's daily limits
+
+A deployment on the platform's free plan meets the daily allowance of SQLite rows written first. On 22 Dec 2026 one wrote its allowance of 100 000 rows in nine hours, with two workspaces of 14 sessions, and then answered every call 500 until the allowance came back the next day. The rows each kind of call writes are measured in the design, under "Deploying the Cloudflare host"; since then a listener's held receives write about one row a minute, and the calls of sessions that are working write about five each, more for a send or an apply.
+
+A workspace with a listener is active all the time: a held receive keeps its Durable Object running for the whole hold, and the listener asks again as soon as one ends. So a workspace with a session in it uses the plan's allowance of the object's running time whatever it writes, and a deployment's sessions together are what to size that allowance by. The limits are the platform's and change with its plans: read its pricing and limits pages for the numbers that apply to your account.
+
+When a limit is met, every call to the deployment is answered 500 with the error `fault`, reads as well as writes, as far as was seen. A client cannot tell this from any other fault: the CLI asks again after a pause, as it does for every fault, and `listen` keeps asking until the deployment answers again. Nothing is lost, as no call that failed stored anything, but no mail moves until then. The Worker logs each such call as a fault.

@@ -17,7 +17,7 @@ import { MAILBOX_TOKEN_LIFETIME } from "../mailbox-token/mailbox-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import type { SqlValue } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
-import { type LastHeard, PRESENCE_WINDOW, presenceOf } from "./last-heard.ts";
+import { CONTACT_GRANULARITY, type LastHeard, PRESENCE_WINDOW, presenceOf } from "./last-heard.ts";
 
 // When the control plane last heard from a position's session: the table
 // through its own writer and reader, then every way a call over HTTP records
@@ -74,15 +74,26 @@ describe("the table", () => {
     expect(await lastHeard("position-2")).toEqual(heard(2, 6_000, made(positionId("position-2"))));
   });
 
-  it("moves the time forward for the same generation", async () => {
+  it("moves the time forward for the same generation by the granularity, a minute", async () => {
     await record(heard(1, 5_000));
 
-    await record(heard(1, 5_001));
+    await record(heard(1, 65_000));
 
-    expect(await lastHeard()).toEqual(heard(1, 5_001));
+    expect(CONTACT_GRANULARITY).toBe(60_000);
+    expect(await lastHeard()).toEqual(heard(1, 65_000));
+  });
+
+  it("moves the time forward by more than the granularity", async () => {
+    await record(heard(1, 5_000));
+
+    await record(heard(1, 500_000));
+
+    expect(await lastHeard()).toEqual(heard(1, 500_000));
   });
 
   it.each([
+    ["a millisecond less than the granularity after", 64_999],
+    ["a millisecond after", 5_001],
     ["at the same instant", 5_000],
     ["a millisecond before", 4_999],
     ["long before", 0],
@@ -209,9 +220,9 @@ describe("a contact over HTTP", () => {
     );
     resultOf(await world.post("report_in", { commandId: "report", code }, { now: REPORTED_AT }));
 
-    resultOf(await world.post("report_in", { commandId: "report", code }, { now: REPORTED_AT + 1 }));
+    resultOf(await world.post("report_in", { commandId: "report", code }, { now: REPORTED_AT + 60_000 }));
 
-    expect(await lastHeard(position)).toEqual(heard(1, REPORTED_AT + 1, made(positionId(position))));
+    expect(await lastHeard(position)).toEqual(heard(1, REPORTED_AT + 60_000, made(positionId(position))));
   });
 
   it("is a heartbeat's whole work: answered 200 with an empty object, and nothing stored but the time", async () => {
@@ -219,12 +230,12 @@ describe("a contact over HTTP", () => {
     const { token } = await reportIn(position, "first");
     const [log, outcomes] = [await world.log(), await world.outcomeIds()];
 
-    const answer = await world.post("heartbeat", {}, { ...bearer(token), now: 40_000 });
+    const answer = await world.post("heartbeat", {}, { ...bearer(token), now: 90_000 });
 
     expect({ status: answer.status, body: answer.body }).toEqual({ status: 200, body: { result: {} } });
     expect(await world.log()).toEqual(log);
     expect(await world.outcomeIds()).toEqual(outcomes);
-    expect(await lastHeard(position)).toEqual(heard(1, 40_000, made(positionId(position))));
+    expect(await lastHeard(position)).toEqual(heard(1, 90_000, made(positionId(position))));
   });
 
   it("is recorded for every route a session token reaches, whatever the route then answers", async () => {
@@ -246,7 +257,8 @@ describe("a contact over HTTP", () => {
     ];
 
     for (const [index, [operation, body]] of calls.entries()) {
-      const now = 40_000 + index;
+      // A minute apart, so each contact moves the time by the granularity.
+      const now = REPORTED_AT + (index + 1) * 60_000;
       await world.post(operation, body, { ...bearer(token), now });
 
       expect({ operation, heard: await lastHeard(position) }).toEqual({
@@ -263,11 +275,11 @@ describe("a contact over HTTP", () => {
     const answer = await world.post(
       "receive",
       { topology: "build", after: 0 },
-      { ...bearer(mailboxToken.text), now: 40_000 },
+      { ...bearer(mailboxToken.text), now: 90_000 },
     );
 
     expect(answer.status).toBe(200);
-    expect(await lastHeard(position)).toEqual(heard(1, 40_000, made(positionId(position))));
+    expect(await lastHeard(position)).toEqual(heard(1, 90_000, made(positionId(position))));
   });
 
   it("starts a new binding's record at its report-in, even at an earlier time than the last binding's", async () => {
@@ -382,14 +394,15 @@ describe("presence", () => {
   const HEARD_AT = 100_000;
   const at = (milliseconds: number) => made(instant(milliseconds));
 
-  it("is a window of 15 minutes", () => {
-    expect(PRESENCE_WINDOW).toBe(900_000);
+  it("is a window of 15 minutes, counted from a minute after the time kept", () => {
+    expect([PRESENCE_WINDOW, CONTACT_GRANULARITY]).toEqual([900_000, 60_000]);
   });
 
   it.each([
     ["heard from just now", HEARD_AT, true],
-    ["at the window's end", HEARD_AT + 900_000, true],
-    ["a millisecond past the window", HEARD_AT + 900_001, false],
+    ["at the window's end from the time kept", HEARD_AT + 900_000, true],
+    ["at the window's end plus the granularity", HEARD_AT + 960_000, true],
+    ["a millisecond past the window plus the granularity", HEARD_AT + 960_001, false],
     ["long after", HEARD_AT + 86_400_000, false],
   ])("for the current binding's session %s, gives the time, present %s", (_name, now, present) => {
     expect(presenceOf({ generation: 2, heard: heard(2, HEARD_AT), now: at(now) })).toEqual({

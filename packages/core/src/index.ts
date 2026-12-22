@@ -205,6 +205,7 @@ export {
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
 export {
+  CONTACT_GRANULARITY,
   type LastHeard,
   lastHeardFrom,
   PRESENCE_WINDOW,

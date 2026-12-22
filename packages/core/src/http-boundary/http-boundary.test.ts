@@ -135,7 +135,7 @@ describe("an owner applies a topology, issues a code, and a session reports in w
       await world.post(
         "receive",
         { topology: "build", after: 0 },
-        { authorization: `Bearer ${reported.mailboxToken.text}`, now: 41_000 },
+        { authorization: `Bearer ${reported.mailboxToken.text}`, now: 100_000 },
       ),
     );
 
@@ -145,7 +145,7 @@ describe("an owner applies a topology, issues a code, and a session reports in w
       true,
     );
     // And it reads the contacts' table: the last contact's time is stored.
-    expect(values).toContain(41_000);
+    expect(values).toContain(100_000);
     for (const text of [code, reported.token, reported.mailboxToken.text]) {
       const mac = text.slice(text.lastIndexOf(".") + 1);
       for (const part of [text, mac, mac.slice(0, 16), mac.slice(-16)]) {
