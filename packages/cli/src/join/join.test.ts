@@ -675,6 +675,30 @@ describe("join", () => {
       expect(mailPrinted(second.stdout)).toEqual(mailPrinted(first.stdout));
     });
 
+    it("says the listener may print them too when join gives back a session whose listener had not reached them", async () => {
+      const { world, positionOf, invite } = await workspaceWithTopology();
+      const lead = positionOf("payments/lead");
+      const text = await invite("payments/lead");
+      await cli(["join", text]);
+      const before = stateOf(lead).cursor;
+      await sendTo(world, lead, "Not yet printed.");
+
+      const again = await cli(["join", text]);
+      const after = stateOf(lead).cursor;
+      const listened = await cli(["listen", "--once"]);
+
+      expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+      expect(again.stdout).toContain(
+        "Report-in handed it over, and the listener may print it too, since this session's listener had not passed it: handle it once;",
+      );
+      expect(again.stdout).not.toContain("so the listener will not print");
+      // The listener's cursor stays, so it prints the delivery join named.
+      expect(after).toBe(before);
+      const named = NOTICE.exec(mailPrinted(again.stdout)[1] ?? "")?.[1];
+      expect(named).toEqual(expect.any(String));
+      expect(listened.stdout.startsWith(`${named} `)).toBe(true);
+    });
+
     it("leaves the cursor past them, so the listener prints only mail that came after", async () => {
       const { world, positionOf, invite } = await workspaceWithTopology();
       const lead = positionOf("payments/lead");

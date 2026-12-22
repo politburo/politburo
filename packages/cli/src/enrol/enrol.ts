@@ -257,7 +257,9 @@ export function waitingLines(mail: SessionAnswer["mail"], cursorKept: number): r
   const listener =
     cursorKept >= last.cursor
       ? `so the listener will not print ${them}`
-      : `and the listener may print ${them} too, since this session's listener had not reached ${them}: handle each once`;
+      : waiting === 1
+        ? "and the listener may print it too, since this session's listener had not passed it: handle it once"
+        : "and the listener may print some or all of them too, since this session's listener had not passed them all: handle each once";
   return [
     `${waiting} ${waiting === 1 ? "delivery is" : "deliveries are"} waiting${mail.more ? ", and more after them" : ""}. Report-in handed ${them} over, ${listener}; one line each, as the listener prints a notice (<delivery> <message> <cursor>):`,
     ...mail.notices.map(noticeLine),
