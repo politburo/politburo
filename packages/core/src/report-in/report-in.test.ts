@@ -250,6 +250,61 @@ describe("the charter a report-in returns", () => {
     expect(again.value.charters.map((charter) => charter.text)).not.toEqual([latest.text]);
   });
 
+  /** A second version of the topology, with no grants so its charter differs, and position-1 carried to it. */
+  async function secondVersion(): Promise<void> {
+    const applied = topologyApplied();
+    await world.given(
+      { ...applied, commandId: command("again"), payload: { ...applied.payload, version: 2, grants: [] } },
+      {
+        type: "PositionVersionApplied",
+        v: 1,
+        stream: { kind: "position", id: "position-1" },
+        assertedBy: { kind: "control_plane" },
+        occurredAt: made(instant(6_500)),
+        commandId: command("again"),
+        payload: { topologyVersion: 2 },
+      },
+    );
+  }
+
+  it("is the charter last handed over to the binding when retried after a later one was handed over", async () => {
+    await reportIn(text, 6_000);
+    await secondVersion();
+    await world.given({
+      type: "CharterHandedOver",
+      v: 1,
+      stream: { kind: "position", id: "position-1" },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(6_600)),
+      commandId: command("charter"),
+      payload: { generation: 1, charterVersion: 2 },
+    });
+    const before = (await world.log()).length;
+
+    const again = await reportIn(text, 7_000);
+
+    if (!again.ok) throw new Error(`Expected the stored report-in, got ${again.error.code}`);
+    const latest = buildCharter({ ...topologyApplied().payload, version: 2, grants: [] }, membership);
+    expect(again.value.charters.map((charter) => [charter.version, charter.text])).toEqual([[2, latest.text]]);
+    // A replay: nothing more is written.
+    expect(await world.log()).toHaveLength(before);
+  });
+
+  it("is the binding's own charter when retried after a later binding, whatever that binding was given", async () => {
+    const first = await reportIn(text, 6_000);
+    await secondVersion();
+    const later = await reportIn(await issue("again"), 6_700, "later");
+
+    const again = await reportIn(text, 7_000);
+
+    if (!first.ok || !later.ok || !again.ok) throw new Error("Expected every report-in to give an answer");
+    expect(later.value.charters.map((charter) => charter.version)).toEqual([2]);
+    expect(again.value.generation).toBe(1);
+    expect(again.value.charters.map((charter) => [charter.version, charter.text])).toEqual(
+      first.value.charters.map((charter) => [charter.version, charter.text]),
+    );
+  });
+
   it("throws, after the binding is stored, when the binding records a version the topology never applied", async () => {
     // Only a bug or corruption puts a position past every version its
     // topology applied.
@@ -263,7 +318,7 @@ describe("the charter a report-in returns", () => {
       const code = await issue("issue", ahead);
 
       await expect(ahead.reportIn({ commandId: command("report"), code }, noNewIds(6_000))).rejects.toThrow(
-        /Topology build never applied version 2, which the binding recorded as its charter version/,
+        /Topology build never applied version 2, which was handed over to the binding as its charter version/,
       );
       expect((await ahead.log()).map((event) => event.type).at(-1)).toBe("SessionBound");
     } finally {
@@ -309,6 +364,44 @@ describe("the charter a report-in returns", () => {
       expect(result.value.charters).toEqual([]);
       expect(result.value.generation).toBe(1);
       expect(await earlier.log()).toHaveLength(5);
+    } finally {
+      earlier.dispose();
+    }
+  });
+  it("is the charter handed over since, on a retry of a report-in whose binding was recorded as version 1", async () => {
+    const earlier = enrolmentCodeWorld();
+    try {
+      // As a report-in made before charters left it: the code's issue and
+      // redemption, the version 1 binding, and the stored outcome of the
+      // command, its redemption and binding.
+      const issued = readEventFixture("EnrolmentCodeIssued", 1);
+      const redeemed = readEventFixture("EnrolmentCodeRedeemed", 1);
+      const bound = readEventFixture("SessionBound", 1);
+      await earlier.given(topologyApplied(), positionCreated("position-1"));
+      for (const each of [issued, redeemed, bound]) {
+        const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = each;
+        await earlier.record([event], recordedAt);
+      }
+      await earlier.recordOutcome({ commandId: bound.commandId, commandName: "ReportIn", first: 4, last: 5 });
+      // A fetch of the charter since, which a version 1 binding may make like any other.
+      await earlier.given({
+        type: "CharterHandedOver",
+        v: 1,
+        stream: { kind: "position", id: "position-1" },
+        assertedBy: { kind: "control_plane" },
+        occurredAt: made(instant(8_000)),
+        commandId: command("charter"),
+        payload: { generation: 1, charterVersion: 1 },
+      });
+      const key = await CredentialKey.fetch(new FakeSecrets(new Map([[CREDENTIAL_KEY_NAME, KEY]])));
+      const code = (await key.sign("enrolment_code", issued.stream.id)).reveal();
+
+      const result = await earlier.reportIn({ commandId: bound.commandId, code }, noNewIds(9_000));
+
+      if (!result.ok) throw new Error(`Expected the stored report-in, got ${result.error.code}`);
+      expect(result.value.charters.map((each) => [each.topology, each.version])).toEqual([["build", 1]]);
+      expect(result.value.generation).toBe(1);
+      expect(await earlier.log()).toHaveLength(6);
     } finally {
       earlier.dispose();
     }

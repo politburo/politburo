@@ -2,13 +2,15 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { err, ok, type Result } from "@politburo/core";
 import { z } from "zod";
+import { isFileSystemError } from "./kept-heartbeat.ts";
 import { isAbsent, keepFile, type SessionState, workspaceFolder } from "./state.ts";
 
-// The charters a session was given at report-in, kept beside its state so
-// `politburo charter` can print them again, after a restart, without a call.
-// They hold nothing secret: the control plane generates each from the
-// applied topology, and until re-apply (package 13) a binding's charter does
-// not change. The file names the session it was kept for, so a charter is
+// The charters last handed over to a session, by report-in or by
+// `politburo fetch-charter`, kept beside its state so `politburo charter` can
+// print them again, after a restart, without a call. They hold nothing
+// secret: the control plane generates each from the applied topology. A
+// fetch after a re-apply replaces them with a later version for the same
+// binding, so the version kept is not always the one enrol kept. The file names the session it was kept for, so a charter is
 // never printed for a later session than the one it was given to.
 
 /** The version of the file's shape. */
@@ -62,25 +64,46 @@ export async function readCharters(
   home: string,
   state: Pick<SessionState, "server" | "workspace" | "position" | "generation">,
 ): Promise<Result<KeptCharters, { readonly code: "charter_absent" | "charter_unreadable" | "charter_other_session" }>> {
-  let text: string;
-  try {
-    text = await readFile(charterFile(home, state), "utf8");
-  } catch (error) {
-    return err({ code: isAbsent(error) ? "charter_absent" : "charter_unreadable" });
-  }
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return err({ code: "charter_unreadable" });
-  }
-  const parsed = keptSchema.safeParse(value);
-  if (!parsed.success) return err({ code: "charter_unreadable" });
-  const kept = parsed.data;
+  const read = await readFile(charterFile(home, state), "utf8").then(
+    (text) => ({ kind: "read" as const, text }),
+    (error: unknown) => ({ kind: isAbsent(error) ? ("charter_absent" as const) : ("charter_unreadable" as const) }),
+  );
+  if (read.kind !== "read") return err({ code: read.kind });
+  const kept = parseKept(read.text);
+  if (kept === undefined) return err({ code: "charter_unreadable" });
   const same =
     kept.server === state.server &&
     kept.workspace === state.workspace &&
     kept.position === state.position &&
     kept.generation === state.generation;
   return same ? ok(kept) : err({ code: "charter_other_session" });
+}
+
+/**
+ * The charters the position's file holds, whichever session they were kept
+ * for, or nothing when there is no file or it does not read.
+ */
+export async function readKeptCharters(
+  home: string,
+  at: { readonly workspace: string; readonly position: string },
+): Promise<KeptCharters | undefined> {
+  let text: string;
+  try {
+    text = await readFile(charterFile(home, at), "utf8");
+  } catch (error) {
+    if (isFileSystemError(error)) return undefined;
+    throw error;
+  }
+  return parseKept(text);
+}
+
+function parseKept(text: string): KeptCharters | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const parsed = keptSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
 }

@@ -253,7 +253,7 @@ async function joinedText(
   ].join("\n");
   const charters = await readCharters(home, state);
   if (!charters.ok) {
-    return `${before}The charter kept for this session cannot be printed (${charters.error.code}): run join again with the invite it joined with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new invite.\n${again}`;
+    return `${before}The charter kept for this session cannot be printed (${charters.error.code}): run \`${command("fetch-charter")}\`, which asks the server for it and keeps it, or join again with the invite it joined with, which gives the same session back and keeps its charter.\n${again}`;
   }
   const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value)}${again}`;
   // Past the bound an agent's tool may show only part of it, which would cut the charter short.

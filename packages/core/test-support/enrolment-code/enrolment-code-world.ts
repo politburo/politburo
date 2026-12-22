@@ -1,3 +1,4 @@
+import type { CharterRefusal, FetchCharter, HandedOverCharter } from "../../src/charter-handover/charter-handover.ts";
 import type {
   EnrolmentCode,
   EnrolmentCodeError,
@@ -67,6 +68,8 @@ export interface EnrolmentCodeWorld {
     command: { readonly commandId: CommandId; readonly code: string },
     context: CallContext,
   ): Promise<Result<ReportedIn, ReportInError>>;
+  /** Hands a session its charter through the core's own operation. */
+  fetchCharter(command: FetchCharter, context: CallContext): Promise<Result<HandedOverCharter, CharterRefusal>>;
   /** Authenticates a presented session token through the core's own function. */
   authenticate(text: string): Promise<Result<SessionCaller, SessionTokenError>>;
   /** Loads one code through the shared load function. */
@@ -140,6 +143,7 @@ export function enrolmentCodeWorld(
     check: (text) => call((loaded, host) => loaded.checkEnrolmentCode(host, new loaded.Secret(text))),
     reportIn: ({ commandId, code }, context) =>
       call((loaded, host) => loaded.reportIn(host, { command: { commandId, code: new loaded.Secret(code) }, context })),
+    fetchCharter: (command, context) => call((loaded, host) => loaded.fetchCharter(host, { command, context })),
     authenticate: (text) => call((loaded, host) => loaded.authenticateSessionToken(host, new loaded.Secret(text))),
     load: (id) => call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.EnrolmentCode, id))),
     loadPosition: (id) =>

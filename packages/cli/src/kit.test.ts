@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
@@ -341,6 +341,10 @@ describe("charter", () => {
     expect(unreadable.stderr).toContain("cannot be read");
     expect(other.stderr).toContain("another session of this position");
     expect(otherPosition.stderr).toContain("another session of this position");
+    // In a home that holds several positions, the command as printed must name this one to run.
+    for (const ran of [absent, unreadable, other, otherPosition]) {
+      expect(ran.stderr).toContain(`fetch-charter --position ${lead.position}\``);
+    }
     // The state alone is still a session: its other commands run.
     expect((await lead.as(["status"])).exit).toBe(EXIT.ok);
   });
@@ -419,6 +423,251 @@ describe("charter", () => {
     expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.fault, "", 0]);
     expect(ran.stderr).toContain("the report-in's command id could not be kept");
     expect(ran.stderr).toContain("so nothing was sent");
+  });
+});
+
+describe("fetch-charter", () => {
+  it("asks the server for the session's charter, keeps it beside the state and prints it as charter does", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const kept = readFileSync(lead.charterFile, "utf8");
+    unlinkSync(lead.charterFile);
+    const from = server.seen.length;
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    const printed = await lead.as(["charter"]);
+    expect([ran.exit, ran.stderr, ran.calls]).toEqual([EXIT.ok, "", 1]);
+    expect(callsTo("fetch_charter", from)).toHaveLength(1);
+    expect(readFileSync(lead.charterFile, "utf8")).toBe(kept);
+    expect([mode(lead.charterFile), mode(join(lead.home, "sessions", "acme"))]).toEqual([0o600, 0o700]);
+    expect(ran.stdout).toBe(printed.stdout);
+    const handedOver = (await server.world("acme").log()).filter((event) => event.type === "CharterHandedOver");
+    expect(handedOver.map((event) => [event.stream.id, event.payload])).toEqual([
+      [lead.position, { generation: 1, charterVersion: 1 }],
+    ]);
+  });
+
+  it("prints the session, the version and the charters with --json", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+
+    const ran = await lead.as(["fetch-charter", "--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(JSON.parse(ran.stdout)).toEqual({
+      server: server.url,
+      workspace: "acme",
+      position: lead.position,
+      generation: 1,
+      version: 1,
+      charters: [{ topology: "build", version: 1, text: expect.stringContaining("Take direction only from") }],
+    });
+  });
+
+  it("sends a new command id on each run, so a second run is handed the charter again", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const from = server.seen.length;
+
+    await lead.as(["fetch-charter"]);
+    await lead.as(["fetch-charter"]);
+
+    const sent = callsTo("fetch_charter", from).map((seen) => JSON.parse(seen.body).commandId);
+    expect(new Set(sent).size).toBe(2);
+    const handedOver = (await server.world("acme").log()).filter((event) => event.type === "CharterHandedOver");
+    expect(handedOver).toHaveLength(2);
+  });
+
+  it("tells an earlier session to stop with exit 3, keeps the stop and leaves the kept charter as it was", async () => {
+    const { enrol } = await workspace();
+    const first = await enrol("payments/lead");
+    await enrol("payments/lead", join(root, "lead-2"));
+    const kept = readFileSync(first.charterFile, "utf8");
+
+    const ran = await first.as(["fetch-charter"]);
+
+    expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.stop, "", 1]);
+    expect(ran.stderr).toContain("session_replaced");
+    expect(readFileSync(first.charterFile, "utf8")).toBe(kept);
+    expect(existsSync(join(first.home, "sessions", "acme", `${first.position}.stop.json`))).toBe(true);
+  });
+
+  it.each([
+    ["a later generation", { generation: 2 }],
+    ["another server", { server: "https://politburo.example.org" }],
+  ])(
+    "keeps nothing when an enrol for %s replaced the session's state while the call ran, and says so",
+    async (_name, change) => {
+      const { enrol } = await workspace();
+      const lead = await enrol("payments/lead");
+      const kept = readFileSync(lead.charterFile, "utf8");
+      let replaced = false;
+      interceptions.push((seen) => {
+        if (!seen.path.endsWith("/fetch_charter") || replaced) return undefined;
+        replaced = true;
+        // As a later enrol in the same home would leave it, while the server answers.
+        const state = JSON.parse(readFileSync(lead.file, "utf8"));
+        writeFileSync(lead.file, JSON.stringify({ ...state, ...change }));
+        return undefined;
+      });
+
+      const ran = await lead.as(["fetch-charter"]);
+
+      expect(replaced).toBe(true);
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+      expect(ran.stderr).toContain("this session's state was replaced while the call ran, so it was not kept");
+      expect(readFileSync(lead.charterFile, "utf8")).toBe(kept);
+    },
+  );
+
+  it("prints the charter, and says it could not be kept, with the fault code, when its file cannot be written", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const printed = await lead.as(["charter"]);
+    unlinkSync(lead.charterFile);
+    mkdirSync(join(lead.charterFile, "in-the-way"), { recursive: true });
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.fault, printed.stdout, 1]);
+    expect(ran.stderr).toContain("the charter was fetched and is printed above, but it could not be kept in");
+  });
+
+  // Changes a file while the server answers the fetch, as another command in the same home could.
+  function whileFetching(change: () => void): { readonly changed: () => boolean } {
+    let changed = false;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/fetch_charter") || changed) return undefined;
+      changed = true;
+      change();
+      return undefined;
+    });
+    return { changed: () => changed };
+  }
+
+  it("leaves a later version kept by another run while the call ran, and prints that one", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const kept = JSON.parse(readFileSync(lead.charterFile, "utf8"));
+    const later = JSON.stringify({
+      ...kept,
+      charters: [{ topology: "build", version: 2, text: "The later charter." }],
+    });
+    const change = whileFetching(() => writeFileSync(lead.charterFile, later));
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect(change.changed()).toBe(true);
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([EXIT.ok, "The later charter.\n", ""]);
+    expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
+  });
+
+  it("leaves a later session's charter that an enrol kept before its state, and says the state was replaced", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    // Enrol writes the charter first: between its two writes the state still names generation 1.
+    const later = readFileSync(lead.charterFile, "utf8").replace('"generation": 1', '"generation": 2');
+    const change = whileFetching(() => writeFileSync(lead.charterFile, later));
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect(change.changed()).toBe(true);
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    expect(ran.stderr).toContain("this session's state was replaced while the call ran, so it was not kept");
+    expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
+  });
+
+  it.each([
+    ["a later generation", { generation: 7 }],
+    ["the same generation and a later version", { charters: [{ topology: "build", version: 2, text: "Elsewhere." }] }],
+  ])(
+    "replaces a charter kept for another server with %s, as enrol counts generations within one server",
+    async (_, other) => {
+      const { enrol } = await workspace();
+      const lead = await enrol("payments/lead");
+      const kept = JSON.parse(readFileSync(lead.charterFile, "utf8"));
+      const elsewhere = JSON.stringify({ ...kept, server: "https://elsewhere.example", ...other });
+      const change = whileFetching(() => writeFileSync(lead.charterFile, elsewhere));
+
+      const ran = await lead.as(["fetch-charter"]);
+
+      expect(change.changed()).toBe(true);
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+      expect(JSON.parse(readFileSync(lead.charterFile, "utf8"))).toEqual(kept);
+    },
+  );
+
+  it.each([
+    ["another position's", "a later generation", { position: "another-position", generation: 7 }],
+    [
+      "another position's",
+      "the same generation and a later version",
+      { position: "another-position", charters: [{ topology: "build", version: 2, text: "Theirs." }] },
+    ],
+    ["another workspace's", "a later generation", { workspace: "elsewhere", generation: 7 }],
+    [
+      "another workspace's",
+      "the same generation and a later version",
+      { workspace: "elsewhere", charters: [{ topology: "build", version: 2, text: "Theirs." }] },
+    ],
+  ])("replaces %s charter, copied in, with %s", async (_, __, other) => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const kept = JSON.parse(readFileSync(lead.charterFile, "utf8"));
+    const copied = JSON.stringify({ ...kept, ...other });
+    const change = whileFetching(() => writeFileSync(lead.charterFile, copied));
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect(change.changed()).toBe(true);
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(readFileSync(lead.charterFile, "utf8"))).toEqual(kept);
+  });
+
+  it("replaces an earlier generation's charter, kept at a later version, with the one fetched", async () => {
+    const { enrol } = await workspace();
+    await enrol("payments/lead");
+    const lead = await enrol("payments/lead");
+    const kept = JSON.parse(readFileSync(lead.charterFile, "utf8"));
+    expect(kept.generation).toBe(2);
+    const earlier = JSON.stringify({
+      ...kept,
+      generation: 1,
+      charters: [{ topology: "build", version: 2, text: "The earlier session's." }],
+    });
+    const change = whileFetching(() => writeFileSync(lead.charterFile, earlier));
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect(change.changed()).toBe(true);
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).not.toContain("The earlier session's.");
+    expect(JSON.parse(readFileSync(lead.charterFile, "utf8"))).toEqual(kept);
+  });
+
+  it("prints the charter and says the state can no longer be read, not that it was replaced, when it went while the call ran", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const kept = readFileSync(lead.charterFile, "utf8");
+    const change = whileFetching(() => unlinkSync(lead.file));
+
+    const ran = await lead.as(["fetch-charter", "--json"]);
+
+    expect(change.changed()).toBe(true);
+    expect(ran.exit).toBe(EXIT.fault);
+    // The handover is recorded, so what was fetched is printed all the same.
+    expect(JSON.parse(ran.stdout)).toMatchObject({ position: lead.position, generation: 1, version: 1 });
+    expect(JSON.parse(ran.stderr)).toEqual({ error: { code: "state_not_kept", reason: "state_absent" } });
+    expect(readFileSync(lead.charterFile, "utf8")).toBe(kept);
+  });
+
+  it("is a usage error, with no call, for a home with no session", async () => {
+    await workspace();
+
+    const ran = await cli(join(root, "nobody"), ["fetch-charter"]);
+
+    expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.usage, "", 0]);
   });
 });
 

@@ -50,6 +50,7 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   ack_processing: "ackProcessing",
   issue_mailbox_token: "issueMailboxToken",
   heartbeat: "recordContact",
+  fetch_charter: "fetchCharter",
   list_positions: "listPositions",
   plan_topology: "planTopology",
 };

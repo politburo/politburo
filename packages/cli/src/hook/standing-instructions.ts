@@ -1,3 +1,4 @@
+import { ENV } from "../configuration/configuration.ts";
 // The standing instructions: what every enrolled session is told at every
 // start, resume and compaction, beside its charter. They are the CLI's own
 // words, kept in this one file, so every project that uses the kit tells its
@@ -13,6 +14,14 @@ export const STANDING_INSTRUCTIONS_LINES_MAX = 25;
  */
 export function sessionCommand(cli: string, command: string, position?: string): string {
   return position === undefined ? `${cli} ${command}` : `${cli} ${command} --position ${position}`;
+}
+
+/**
+ * What a session whose kept charter cannot be printed is told to run: a
+ * fetch, or enrol again with its own code, which gives the same session back.
+ */
+export function charterAgain(cli: string, position: string): string {
+  return `run \`${sessionCommand(cli, "fetch-charter", position)}\`, which asks the server for it and keeps it, or \`${ENV.enrolmentCode}=<the code> ${cli} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter.`;
 }
 
 /** The command the agent arms under a monitor, armed again each time it exits. */

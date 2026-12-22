@@ -31,6 +31,7 @@ import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 import {
   boundHomeLine,
+  charterAgain,
   listenerCommand,
   reportInMailLine,
   sessionCommand,
@@ -510,7 +511,7 @@ async function keptText(
     "",
   ].join("\n");
   if (!charters.ok) {
-    return `${before}The charter kept for this session cannot be printed (${charters.error.code}): run \`${ENV.enrolmentCode}=<the code> ${cli} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new code.\n`;
+    return `${before}The charter kept for this session cannot be printed (${charters.error.code}): ${charterAgain(cli, position)}\n`;
   }
   const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value)}`;
   // Past the bound Claude Code shows the agent only a preview, which would cut the charter short.
@@ -519,7 +520,7 @@ async function keptText(
     : `${before}Its role charter is too long to print here: read it whole with \`${sessionCommand(cli, "charter", position)}\`.\n`;
 }
 
-// Each charter's text as report-in gave it, ending in a newline, a blank line between two.
+// Each charter's text as the control plane gave it, ending in a newline, a blank line between two.
 export function charterText(kept: KeptCharters): string {
   return kept.charters.map((each) => (each.text.endsWith("\n") ? each.text : `${each.text}\n`)).join("\n");
 }
