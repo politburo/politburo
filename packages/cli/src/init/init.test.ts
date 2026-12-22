@@ -348,10 +348,8 @@ function shell(
 // The settings files `init --write` in the published CLIs 0.1.0 and 0.2.0 wrote
 // into an empty repository, copied byte for byte, so `--replace` is held to
 // what each release wrote and not to what this code thinks it wrote.
-const WRITTEN_BY_0_1_0 =
-  '{\n  "hooks": {\n    "SessionStart": [\n      {\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"${POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || { echo \\"politburo: the session kit cannot run: it needs Node, with npx, on the PATH.\\"; exit 0; }; npx --prefer-offline -y @politburo/cli@0.1.0 hook session-start; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; echo \\"politburo: the session kit could not start the CLI through npx (exit $s).\\"; exit 0",\n            "timeout": 120\n          }\n        ]\n      }\n    ],\n    "PostToolUse": [\n      {\n        "matcher": "*",\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"${POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@0.1.0 hook tool-use; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; exit 0",\n            "timeout": 30\n          }\n        ]\n      }\n    ]\n  }\n}\n';
-const WRITTEN_BY_0_2_0 =
-  '{\n  "hooks": {\n    "SessionStart": [\n      {\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"${POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || { echo \\"politburo: the session kit cannot run: it needs Node, with npx, on the PATH.\\"; exit 0; }; npx --prefer-offline -y @politburo/cli@0.2.0 hook session-start; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; echo \\"politburo: the session kit could not start the CLI through npx (exit $s).\\"; exit 0",\n            "timeout": 120\n          }\n        ]\n      }\n    ],\n    "PostToolUse": [\n      {\n        "matcher": "*",\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"${POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; d=\\"${POLITBURO_HOME:-$HOME/.politburo}/sessions\\"; if [ -n \\"$POLITBURO_POSITION\\" ]; then set -- \\"$d\\"/*/\\"$POLITBURO_POSITION\\".json; else set -- \\"$d\\"/*/*.json; fi; n=0; k=; for f in \\"$@\\"; do case \\"${f##*/}\\" in *.*.json) ;; *) if [ -f \\"$f\\" ]; then n=$((n+1)); k=\\"${f%.json}\\"; fi ;; esac; done; if [ \\"$n\\" = 1 ] && [ ! -e \\"$k.stop.json\\" ] && [ -f \\"$k.heartbeat.window\\" ] && [ ! \\"$k.json\\" -nt \\"$k.heartbeat.window\\" ] && read a b < \\"$k.heartbeat.window\\" && t=$(date +%s) && [ \\"$a\\" -le \\"$t\\" ] 2>/dev/null && [ \\"$t\\" -lt \\"$b\\" ] 2>/dev/null; then exit 0; fi; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@0.2.0 hook tool-use; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; exit 0",\n            "timeout": 30\n          }\n        ]\n      }\n    ]\n  }\n}\n';
+const WRITTEN_BY_0_1_0 = `{\n  "hooks": {\n    "SessionStart": [\n      {\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || { echo \\"politburo: the session kit cannot run: it needs Node, with npx, on the PATH.\\"; exit 0; }; npx --prefer-offline -y @politburo/cli@0.1.0 hook session-start; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; echo \\"politburo: the session kit could not start the CLI through npx (exit $s).\\"; exit 0",\n            "timeout": 120\n          }\n        ]\n      }\n    ],\n    "PostToolUse": [\n      {\n        "matcher": "*",\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@0.1.0 hook tool-use; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; exit 0",\n            "timeout": 30\n          }\n        ]\n      }\n    ]\n  }\n}\n`;
+const WRITTEN_BY_0_2_0 = `{\n  "hooks": {\n    "SessionStart": [\n      {\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || { echo \\"politburo: the session kit cannot run: it needs Node, with npx, on the PATH.\\"; exit 0; }; npx --prefer-offline -y @politburo/cli@0.2.0 hook session-start; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; echo \\"politburo: the session kit could not start the CLI through npx (exit $s).\\"; exit 0",\n            "timeout": 120\n          }\n        ]\n      }\n    ],\n    "PostToolUse": [\n      {\n        "matcher": "*",\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; d=\\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\"; if [ -n \\"$POLITBURO_POSITION\\" ]; then set -- \\"$d\\"/*/\\"$POLITBURO_POSITION\\".json; else set -- \\"$d\\"/*/*.json; fi; n=0; k=; for f in \\"$@\\"; do case \\"$\{f##*/}\\" in *.*.json) ;; *) if [ -f \\"$f\\" ]; then n=$((n+1)); k=\\"$\{f%.json}\\"; fi ;; esac; done; if [ \\"$n\\" = 1 ] && [ ! -e \\"$k.stop.json\\" ] && [ -f \\"$k.heartbeat.window\\" ] && [ ! \\"$k.json\\" -nt \\"$k.heartbeat.window\\" ] && read a b < \\"$k.heartbeat.window\\" && t=$(date +%s) && [ \\"$a\\" -le \\"$t\\" ] 2>/dev/null && [ \\"$t\\" -lt \\"$b\\" ] 2>/dev/null; then exit 0; fi; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@0.2.0 hook tool-use; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; exit 0",\n            "timeout": 30\n          }\n        ]\n      }\n    ]\n  }\n}\n`;
 
 const hooksIn = (text: string): Record<string, unknown> =>
   z.object({ hooks: z.record(z.string(), z.unknown()) }).parse(JSON.parse(text)).hooks;
@@ -436,7 +434,7 @@ describe("init --replace", () => {
       expect(ran).toEqual({
         exit: EXIT.usage,
         stdout: "",
-        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@0.1.0. Run init --replace to put the hooks for @politburo/cli@${VERSION} in their place; it changes nothing else in the file.\n`,
+        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@0.1.0. Run init --replace --write --cli-version ${VERSION} to put the hooks for @politburo/cli@${VERSION} in their place; it keeps every other setting.\n`,
       });
       expect(readFileSync(settingsFile(), "utf8")).toBe(WRITTEN_BY_0_1_0);
     }
@@ -479,6 +477,24 @@ describe("init --replace", () => {
       });
       expect(readFileSync(settingsFile(), "utf8")).toBe(text);
     }
+  });
+
+  it("without --replace, names both events when one holds init's own hooks and the other a person's", async () => {
+    mkdirSync(join(repository, ".claude"));
+    const own = hooksIn(WRITTEN_BY_0_2_0);
+    const text = JSON.stringify({
+      hooks: { SessionStart: own.SessionStart, PostToolUse: [{ hooks: [{ type: "command", command: "true" }] }] },
+    });
+    writeFileSync(settingsFile(), text);
+
+    const ran = await cli(["init", "--write"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.usage,
+      stdout: "",
+      stderr: `politburo: ${settingsFile()} already has hooks for SessionStart and PostToolUse, and init never merges into them. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.\n`,
+    });
+    expect(readFileSync(settingsFile(), "utf8")).toBe(text);
   });
 
   it("does not take one event's hooks for the other's", async () => {

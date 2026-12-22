@@ -22,8 +22,8 @@ import { visibleJson, visibleLine } from "../visible/visible.ts";
 // file with hooks for either event is refused, and the person joins the two
 // by hand from what it prints. The one exception is hooks exactly as an
 // `init` wrote them, for any version: with `--replace` it puts the given
-// version's lines in their place and changes nothing else, so moving the
-// pinned version takes one command. It writes nothing else: not a person's own
+// version's lines in their place and keeps every other setting, so moving
+// the pinned version takes one command. It writes nothing else: not a person's own
 // settings in their home folder, not the local settings file beside it, and
 // nothing through a link that could lead outside the repository.
 
@@ -164,10 +164,8 @@ function ownVersion(event: KitEvent, value: unknown): string | undefined {
   const hooks = isObject(entry) && Array.isArray(entry.hooks) ? entry.hooks : [];
   const [hook] = hooks;
   const command = isObject(hook) && typeof hook.command === "string" ? hook.command : "";
-  const hookName = event === "SessionStart" ? "session-start" : "tool-use";
-  const found = /; npx --prefer-offline -y @politburo\/cli@(\S+) hook ([a-z-]+);/.exec(command);
-  const version = found?.[1];
-  if (version === undefined || found?.[2] !== hookName || !exactVersion(version)) return undefined;
+  const version = /; npx --prefer-offline -y @politburo\/cli@(\S+) hook [a-z-]+;/.exec(command)?.[1];
+  if (version === undefined || !exactVersion(version)) return undefined;
   return WRITTEN_LINES.some((lines) => isDeepStrictEqual(value, hooksOf(lines(version))[event])) ? version : undefined;
 }
 
@@ -206,7 +204,12 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   const file = join(folder, SETTINGS_FILE);
   const where = visibleLine(file);
 
-  const existing = await readExisting({ folder, file, replace: options.value.replace === true, named });
+  const existing = await readExisting({
+    folder,
+    file,
+    mode: options.value.replace === true ? "replace" : "add",
+    named,
+  });
   if (existing.kind === "refused") return failUsage(io, { json: false, message: existing.message });
   const hooks = kitHooks(named);
   // Every other setting is kept as it was, in its order, with the hooks after it.
@@ -295,10 +298,11 @@ type Existing =
 async function readExisting(given: {
   readonly folder: string;
   readonly file: string;
-  readonly replace: boolean;
+  /** Whether hooks exactly as an `init` wrote them may be replaced, or only a file without the kit's events is taken. */
+  readonly mode: "add" | "replace";
   readonly named: string;
 }): Promise<Existing> {
-  const { folder, file, replace, named } = given;
+  const { folder, file, mode: taking, named } = given;
   const where = visibleLine(file);
   // A link could lead anywhere, the person's own settings included: init writes only through plain folders and files.
   const folderKind = await kindOf(folder);
@@ -341,18 +345,20 @@ async function readExisting(given: {
   const others = own.filter(({ version }) => version === undefined).map(({ event }) => event);
   const versions = [...new Set(own.flatMap(({ version }) => (version === undefined ? [] : [version])))];
   if (others.length > 0) {
-    const what = replace
-      ? `hooks for ${others.join(" and ")} that are not exactly the ones init writes, so init --replace leaves them alone and writes nothing`
-      : `hooks for ${others.join(" and ")}, and init never merges into them`;
+    // Without --replace every event taken is named, so removing what the refusal names is enough to go on.
+    const what =
+      taking === "replace"
+        ? `hooks for ${others.join(" and ")} that are not exactly the ones init writes, so init --replace leaves them alone and writes nothing`
+        : `hooks for ${taken.join(" and ")}, and init never merges into them`;
     return {
       kind: "refused",
       message: `${where} already has ${what}. To join them by hand, see the hooks init would write by running it in a new folder after git init there; or remove them and run init again.`,
     };
   }
-  if (taken.length > 0 && !replace) {
+  if (taken.length > 0 && taking === "add") {
     return {
       kind: "refused",
-      message: `${where} already has the hooks init writes, to run @politburo/cli@${versions.join(" and @politburo/cli@")}. Run init --replace to put the hooks for @politburo/cli@${named} in their place; it changes nothing else in the file.`,
+      message: `${where} already has the hooks init writes, to run @politburo/cli@${versions.join(" and @politburo/cli@")}. Run init --replace --write --cli-version ${named} to put the hooks for @politburo/cli@${named} in their place; it keeps every other setting.`,
     };
   }
   return { kind: "found", settings: value, hooks, mode, bytes, replaced: versions };
