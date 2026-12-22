@@ -1781,6 +1781,14 @@ describe("a home that keeps several positions, none named", () => {
       expect([started.exit, started.stderr, started.calls]).toEqual([EXIT.ok, "", 0]);
       expect(started.stdout).toContain(own.charter);
       expect(started.stdout).not.toContain(other.charter);
+      // Every command it prints names the position, since a command that names none finds two states.
+      expect(started.stdout).toContain(
+        `run \`${CLI} listen --once --position ${own.position}\` under the Monitor tool`,
+      );
+      expect(started.stdout).toContain(`\`${CLI} inbox --all --position ${own.position}\``);
+      const commands = started.stdout.split("`").filter((span, index) => index % 2 === 1 && span.startsWith(`${CLI} `));
+      expect(commands.length).toBeGreaterThan(5);
+      expect(commands.filter((command) => !command.endsWith(` --position ${own.position}`))).toEqual([]);
       // Bound and with an id to compare, it is told nothing of the home.
       expect(started.stdout).not.toContain("every session that shares this home");
       now += HEARTBEAT_INTERVAL;
@@ -1790,7 +1798,7 @@ describe("a home that keeps several positions, none named", () => {
     }
   });
 
-  it("binds the position whose claim the call printed, even for a session another position is bound to", async () => {
+  it("binds the position whose claim the call printed, even for a session another position is bound to, and then acts as neither", async () => {
     const { home, lead, worker, enrol } = await bothBound();
     // The lead's session enrols as the worker too: its call printed the worker's new claim.
     now += 1_000;
@@ -1806,8 +1814,17 @@ describe("a home that keeps several positions, none named", () => {
         ),
       ),
     ).toMatchObject({ session: "session-lead" });
-    // The lead stays bound to it, so its start is the lead's, the binding found before a told list.
-    expect((await start(home, "session-lead")).stdout).toContain(lead.charter);
+    // The lead stays bound to it too, so no hook can tell which of the two the session acts as now.
+    const joinedLine = `politburo: This session joined as several positions in this home in workspace acme (${[lead.position, worker.position].sort().join(", ")}), so the hooks cannot tell which it acts as now and act as none: carry on with this session's work, and tell the person who started it.\n`;
+    expect((await start(home, "session-lead")).stdout).toBe(joinedLine);
+    now += HEARTBEAT_INTERVAL;
+    expect(await toolUseAs(home, bashCall("session-lead", "ls"))).toEqual({
+      exit: EXIT.ok,
+      stdout: joinedLine,
+      stderr: "",
+      calls: 0,
+      started: [],
+    });
   });
 
   it("tells a session to stop when its position is bound to another session in the home, and no other", async () => {
@@ -1928,14 +1945,31 @@ describe("a home that keeps several positions, none named", () => {
       join(folder, "elsewhere.json"),
       JSON.stringify({ ...elsewhere, position: "elsewhere", server: "https://politburo.example.org" }),
     );
-    writeFileSync(join(folder, "broken.json"), "{");
     const every = await start(home, "session-other");
     expect(every.stdout).toBe(everyLine([lead.position, worker.position], false));
+    // A state that does not read may be this session's, so it is not told every position is another's.
+    writeFileSync(join(folder, "broken.json"), "{");
+    const broken = await start(home, "session-other");
+    expect(broken.stdout).toBe(severalLine([lead.position, worker.position, "broken", "elsewhere"]));
+    expect((await start(home, "session-worker")).stdout).toContain(worker.charter);
 
     const none = join(root, "none");
     mkdirSync(join(none, "sessions", "acme"), { recursive: true });
     writeFileSync(join(none, "sessions", "acme", "one.json"), "{");
     writeFileSync(join(none, "sessions", "acme", "two.json"), "{");
     expect((await start(none, "session-other")).stdout).toBe(severalLine(["one", "two"]));
+
+    // Every position kept for another server: no session for this one, as in a home of one.
+    const away = join(root, "away");
+    mkdirSync(join(away, "sessions", "acme"), { recursive: true });
+    for (const position of ["one", "two"]) {
+      writeFileSync(
+        join(away, "sessions", "acme", `${position}.json`),
+        JSON.stringify({ ...elsewhere, position, server: "https://politburo.example.org" }),
+      );
+    }
+    expect((await start(away, "session-other")).stdout).toContain(
+      "Politburo: no session is kept here for workspace acme",
+    );
   });
 });

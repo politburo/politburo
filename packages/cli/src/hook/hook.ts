@@ -156,6 +156,8 @@ type Found =
       readonly home: string;
       readonly state: SessionState;
       readonly named: boolean;
+      /** Chosen among several positions the home keeps, so the commands it prints must name it. */
+      readonly among: boolean;
       readonly input: HookInput;
     };
 
@@ -266,6 +268,7 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
     home,
     state: found.value,
     named: named !== undefined && named !== "",
+    among: false,
     input,
   };
 }
@@ -297,25 +300,45 @@ async function chooseAmong(given: {
   const { session, output } = input;
   if (session === undefined) return severalLine;
   const states: { readonly state: SessionState; readonly bound: string | undefined }[] = [];
+  let unreadable = false;
   for (const position of positions) {
     const read = await findState({ home, workspace: server.workspace, position });
     // A state that does not read, or one kept for another server, is no session for this one.
+    if (!read.ok) unreadable = true;
     if (!read.ok || read.value.server !== server.base) continue;
     states.push({ state: read.value, bound: await readBinding(home, read.value) });
   }
-  const kept = (state: SessionState): Found => ({ kind: "kept", server, home, state, named: false, input });
+  // Every position kept for another server: no session for this one, as in a home of one.
+  if (states.length === 0 && !unreadable) return { kind: "none", server };
+  const kept = (state: SessionState): Found => ({
+    kind: "kept",
+    server,
+    home,
+    state,
+    named: false,
+    among: true,
+    input,
+  });
   const now = io.now();
   if (output !== undefined) {
     for (const { state } of states) {
       if (await claimedBy({ home, session: state, output, now })) return kept(state);
     }
   }
-  const own = states.find(({ bound }) => bound === session);
-  if (own !== undefined) return kept(own.state);
+  const own = states.filter(({ bound }) => bound === session);
+  // A session that joined as two positions of one home, each as its own call, cannot be told which it acts as now.
+  if (own.length > 1) {
+    return {
+      kind: "line",
+      line: `This session joined as several positions in this home in workspace ${server.workspace} (${own.map(({ state }) => state.position).join(", ")}), so the hooks cannot tell which it acts as now and act as none: carry on with this session's work, and tell the person who started it.`,
+    };
+  }
+  if (own[0] !== undefined) return kept(own[0].state);
   for (const { state, bound } of states) {
     if (bound !== undefined && (await wasTold(home, state, session))) return kept(state);
   }
-  if (states.length === 0 || states.some(({ bound }) => bound === undefined)) return severalLine;
+  // An unbound position, or one whose state did not read, may be this session's.
+  if (unreadable || states.some(({ bound }) => bound === undefined)) return severalLine;
   const rejoin =
     input.source === "clear"
       ? "A session that was cleared is a new session: to take a position, ask an owner of the topology for a fresh invite and join with it."
@@ -361,7 +384,9 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
             ? boundHomeLine(found.state.position)
             : undefined;
       // Printed first, so a bug in keeping the session as told costs it no more than the told list.
-      io.stdout(await keptText(io.cli, { ...found, homeLine }));
+      io.stdout(
+        await keptText(io.cli, { ...found, homeLine, position: found.among ? found.state.position : undefined }),
+      );
       const { session } = found.input;
       // Kept so that, if a later join binds the state to another session, this one is told to stop.
       const noted =
@@ -440,9 +465,11 @@ async function keptText(
     readonly home: string;
     readonly state: SessionState;
     readonly homeLine: string | undefined;
+    /** The position the printed commands name, where the home keeps several. */
+    readonly position: string | undefined;
   },
 ): Promise<string> {
-  const { server, home, state, homeLine } = found;
+  const { server, home, state, homeLine, position } = found;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
     return [
@@ -456,11 +483,11 @@ async function keptText(
   const before = [
     `Politburo: this session is enrolled in workspace ${server.workspace} at ${visibleLine(server.base)}.`,
     ...(homeLine === undefined ? [] : [homeLine]),
-    `Now arm the listener: run \`${listenerCommand(cli)}\` under the Monitor tool.`,
+    `Now arm the listener: run \`${listenerCommand(cli, position)}\` under the Monitor tool.`,
     "",
     // After the standing instructions, in the order join prints the same state.
-    standingInstructions(cli),
-    reportInMailLine((text) => sessionCommand(cli, text)),
+    standingInstructions(cli, position),
+    reportInMailLine((text) => sessionCommand(cli, text, position)),
     "",
   ].join("\n");
   if (!charters.ok) {
@@ -470,7 +497,7 @@ async function keptText(
   // Past the bound Claude Code shows the agent only a preview, which would cut the charter short.
   return whole.length <= HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE
     ? whole
-    : `${before}Its role charter is too long to print here: read it whole with \`${cli} charter\`.\n`;
+    : `${before}Its role charter is too long to print here: read it whole with \`${sessionCommand(cli, "charter", position)}\`.\n`;
 }
 
 // Each charter's text as report-in gave it, ending in a newline, a blank line between two.
