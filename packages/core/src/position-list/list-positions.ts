@@ -130,10 +130,10 @@ export function addressingOf(
  * exactly: the boundary parses it first. Throws when a session's topology
  * was never applied, or is at another version than its position. A position
  * moves to a later version only by a `PositionVersionApplied` in the apply's
- * own transaction, and no apply records one yet, so neither can be. Once
- * re-apply does, a kept position left behind is the bug this throws on; a
- * removed one drains at its old version, which the step that builds the
- * re-apply's policy must let a session's list answer.
+ * own transaction, which a re-apply records for every position it keeps, so
+ * neither can be: a kept position left behind is the bug this throws on. No
+ * apply removes a position yet; a removed one will drain at its old version,
+ * which the step that builds retirement must let a session's list answer.
  */
 export function listPositions(
   host: Pick<Host, "storage">,
