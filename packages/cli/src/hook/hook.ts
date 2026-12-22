@@ -12,8 +12,10 @@ import {
   bindIfClaimed,
   claimedBy,
   isSessionId,
+  NOTE_TOLD_SESSION_START_LIMIT_MS,
   noteTold,
   readBinding,
+  TOLD_CLAIM_HELD,
   tidyBindingMoved,
   wasTold,
 } from "../state/kept-binding.ts";
@@ -73,7 +75,8 @@ export const HOOK_OUTPUT_MAX = 10_000;
 /**
  * Room kept below `HOOK_OUTPUT_MAX` for the one line session start may add
  * after the charter it printed: that the session could not be kept as told,
- * or a bug that ended the hook. Either is well under it.
+ * or a bug that ended the hook. The first is the longer, near 280 characters
+ * with the longest kind it names, and a test holds both to this bound.
  */
 export const HOOK_LINE_RESERVE = 300;
 
@@ -417,13 +420,22 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
                 home: found.home,
                 session: found.state,
                 harnessSession: session,
-                now: io.now(),
                 sleep: io.sleep,
+                clock: io.now,
+                limit: NOTE_TOLD_SESSION_START_LIMIT_MS,
               }),
             );
-      if (noted?.kind === "not_kept") {
+      // Refused by the file system, or the list's claim held past the wait: either way this session was not kept,
+      // unless an earlier hook of the same session kept it, which a refused write never looked for. A list the file
+      // system will not read either is taken as not holding it.
+      const notKept = noted?.kind === "not_kept" ? noted.reason : noted?.value;
+      const toldBefore =
+        noted?.kind === "not_kept" && session !== undefined
+          ? await tryKeeping(() => wasTold(found.home, found.state, session))
+          : undefined;
+      if (notKept !== undefined && !(toldBefore?.kind === "kept" && toldBefore.value)) {
         io.stdout(
-          `politburo: that this session was told its position could not be kept (${kindText(noted.reason)}).\n`,
+          `politburo: that this session was told its position could not be kept (${kindText(notKept)}), so it would not be told to stop if a later join bound the position to another session. ${notKept === TOLD_CLAIM_HELD ? "Another session's hook held the list of sessions told it" : "Make the home's sessions folder writable"}; the session's next start tries again.\n`,
         );
       }
       return EXIT.ok;
@@ -552,7 +564,9 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       const now = io.now();
       let bound: Awaited<ReturnType<typeof tryKeeping<BindOutcome>>>;
       try {
-        bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now, sleep: io.sleep }));
+        bound = await tryKeeping(() =>
+          bindIfClaimed({ home, session: state, call, now, sleep: io.sleep, clock: io.now }),
+        );
       } catch (error) {
         // Any other bug, as in taking away a lapsed claim, which every session's hook does, is told to a person.
         // Untested: of the faults a test can inject, only a failing sleep is met inside binding, in keeping
@@ -589,7 +603,7 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       }
       io.stderr(lostLines(found.lost));
       io.stderr(
-        `politburo: this session is bound to its position, but could not be kept as told it (${kindText(untold)}), so it would not be told to stop if a later join bound the position to another session. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
+        `politburo: this session is bound to its position, but could not be kept as told it (${kindText(untold)}), so it would not be told to stop if a later join bound the position to another session. ${untold === TOLD_CLAIM_HELD ? "Another session's hook held the list of sessions told it; run" : "Make the home's sessions folder writable and run"} the same join or enrol again: it gives the same session back.\n`,
       );
       try {
         await afterBinding(io, { ...found, untidy, now });
