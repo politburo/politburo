@@ -42,7 +42,8 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
   const { server, topology, credential } = mailbox.value;
 
   const notices: Notice[] = [];
-  let next = start.value ?? (mailbox.value.caller === "session" ? mailbox.value.session.state.cursor : 0);
+  const from = start.value ?? (mailbox.value.caller === "session" ? mailbox.value.session.state.cursor : 0);
+  let next = from;
   let more = false;
   for (let receives = 1; ; receives += 1) {
     const result = await callRetrying(
@@ -83,6 +84,14 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
     return EXIT.ok;
   }
   const { home, state } = mailbox.value.session;
+  if (notices.length === 0 && !json) {
+    // On standard error, so a script that reads the notice lines from standard output still reads none.
+    io.stderr(
+      values.all === true
+        ? "politburo: no mail: this mailbox has had no delivery.\n"
+        : `politburo: no mail after cursor ${from}. inbox --all lists every delivery from the start, those already acked too.\n`,
+    );
+  }
   if (more && !json) {
     // `--all` reads from 0 whatever the saved cursor, so neither reading on nor keeping the cursor follows from it.
     const then =

@@ -483,7 +483,10 @@ describe("join", () => {
         const kind = command.startsWith("send ") && position === worker ? ["--kind", "inform"] : [];
         const argv = [...command.replace("<delivery>", delivery).replace("<id>", other).split(" "), ...kind];
         const each = await cli(argv, { stdin: `From ${position}.` });
-        expect([command, each.exit, each.stderr]).toEqual([command, EXIT.ok, ""]);
+        expect([command, each.exit]).toEqual([command, EXIT.ok]);
+        // An inbox that lists nothing says so on standard error; every other command writes nothing there.
+        if (command.startsWith("inbox ") && each.stdout === "") expect(each.stderr).toMatch(/^politburo: no mail /);
+        else expect([command, each.stderr]).toEqual([command, ""]);
         if (command.startsWith("listen ")) delivery = each.stdout.split(" ")[0] ?? "";
         outputs.set(command.split(" ")[0] ?? "", each.stdout);
       }
@@ -579,7 +582,8 @@ describe("join", () => {
 
     const named = await cli(["inbox"], { env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme" } });
 
-    expect([named.exit, named.stderr]).toEqual([EXIT.ok, ""]);
+    expect([named.exit, named.stdout]).toEqual([EXIT.ok, ""]);
+    expect(named.stderr.startsWith("politburo: no mail after cursor 0. ")).toBe(true);
   });
 
   it("is a usage error naming the file for where it joined kept unreadable, and join again puts it right", async () => {
