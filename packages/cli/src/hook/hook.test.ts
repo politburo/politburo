@@ -30,7 +30,7 @@ import {
 import { isFileSystemError, withHeartbeatClaim } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
-import { HEARTBEAT_INTERVAL, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
+import { HEARTBEAT_INTERVAL, HOOK_LINE_RESERVE, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
 import {
   listenerCommand,
   reportInMailLine,
@@ -498,14 +498,16 @@ describe("hook session-start", () => {
     // The output's length with a charter of one character, a newline: the rest is fixed.
     const fixed = enrolledText("\n", position).length - 1;
 
-    const atBound = keepCharterOf(HOOK_OUTPUT_MAX - fixed);
+    // Room is kept for the one line session start may add after the charter.
+    const bound = HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE;
+    const atBound = keepCharterOf(bound - fixed);
     const whole = await sessionStart(home);
-    keepCharterOf(HOOK_OUTPUT_MAX - fixed + 1);
+    keepCharterOf(bound - fixed + 1);
     const pastBound = await sessionStart(home);
 
-    expect(HOOK_OUTPUT_MAX).toBe(10_000);
+    expect([HOOK_OUTPUT_MAX, HOOK_LINE_RESERVE]).toEqual([10_000, 300]);
     expect(whole.stdout).toBe(enrolledText(atBound, position));
-    expect(whole.stdout).toHaveLength(HOOK_OUTPUT_MAX);
+    expect(whole.stdout).toHaveLength(bound);
     expect(pastBound.stdout).toBe(
       `${beforeCharter(position)}Its role charter is too long to print here: read it whole with \`${CLI} charter\`.\n`,
     );
@@ -1352,11 +1354,10 @@ describe("binding a session to its position", () => {
     expect(start.exit).toBe(EXIT.ok);
     expect(start.stdout).toContain("Role charter");
     expect(start.stdout).toContain("Standing instructions");
-    expect(
-      start.stdout.endsWith(
-        "politburo: the session-start hook failed (TypeError). It is a bug: report it, with this line.\n",
-      ),
-    ).toBe(true);
+    const bugLine = "politburo: the session-start hook failed (TypeError). It is a bug: report it, with this line.\n";
+    expect(start.stdout.endsWith(bugLine)).toBe(true);
+    // The room kept after the charter holds the line.
+    expect(bugLine.length).toBeLessThanOrEqual(HOOK_LINE_RESERVE);
   });
 
   it("takes an error the operating system gave as the file system's, and one of Node's argument errors as a bug", async () => {
@@ -1456,7 +1457,12 @@ describe("binding a session to its position", () => {
     const own = await toolUseAs(home, bashCall("session-a", stdout));
 
     // Not kept as told, a later binding would tell it only on standard output, which the agent never sees.
-    expect([own.exit, own.stdout, own.started]).toEqual([HOOK_TELLS_AGENT, "", []]);
+    // Bound, it is kept present as any bound session is.
+    expect([own.exit, own.stdout, own.started]).toEqual([
+      HOOK_TELLS_AGENT,
+      "",
+      [["heartbeat", "--position", position]],
+    ]);
     expect(own.stderr).toMatch(untoldLine);
     expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8"))).toMatchObject({ session: "session-a" });
     expect(existsSync(claimIn(home, position))).toBe(true);

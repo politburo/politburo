@@ -44,10 +44,8 @@ import {
 // ending is exit 0, with a line for each thing that is wrong, or one line
 // naming a bug that ended the hook, except the tool-use hook's one way to
 // tell the agent something, exit 2, which Claude Code shows to the agent
-// after the tool has run.
-//
-// They
-// print nothing secret, and nothing from the server but the charter: the
+// after the tool has run. They print nothing secret, and nothing from the
+// server but the charter: the
 // server, workspace and topology come from the environment, never from the
 // repository, or from where a `join` kept that the session joined, and with
 // neither they do nothing at all.
@@ -69,6 +67,13 @@ export const HOOK_TELLS_AGENT: ExitCode = EXIT.usage;
  * asked to read.
  */
 export const HOOK_OUTPUT_MAX = 10_000;
+
+/**
+ * Room kept below `HOOK_OUTPUT_MAX` for the one line session start may add
+ * after the charter it printed: that the session could not be kept as told,
+ * or a bug that ended the hook. Either is well under it.
+ */
+export const HOOK_LINE_RESERVE = 300;
 
 const OPTIONS = { "hook-input": { type: "boolean" } } as const;
 
@@ -368,7 +373,7 @@ async function keptText(
   }
   const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value)}`;
   // Past the bound Claude Code shows the agent only a preview, which would cut the charter short.
-  return whole.length <= HOOK_OUTPUT_MAX
+  return whole.length <= HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE
     ? whole
     : `${before}Its role charter is too long to print here: read it whole with \`${cli} charter\`.\n`;
 }
@@ -420,13 +425,15 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
         );
         return HOOK_TELLS_AGENT;
       }
-      if (bound.value.untold !== undefined) {
-        // Bound, but a later join that moved the position away would tell it only on standard output.
+      // Bound, so the hook carries on to keep it present; but a later join that moved the position away
+      // would tell it only on standard output, so the agent is told this, with exit 2, however it ends.
+      const untold = bound.value.kind === "bound" ? bound.value.untold : undefined;
+      if (untold !== undefined) {
         io.stderr(
-          `politburo: this session is bound to its position, but could not be kept as told it (${bound.value.untold}), so it would not be told to stop if a later join bound the position to another session. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
+          `politburo: this session is bound to its position, but could not be kept as told it (${untold}), so it would not be told to stop if a later join bound the position to another session. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
         );
-        return HOOK_TELLS_AGENT;
       }
+      const told = (exit: ExitCode): ExitCode => (untold === undefined ? exit : HOOK_TELLS_AGENT);
       if (bound.value.untidy !== undefined) {
         // Every session's hook meets a clean-up, so it is told to a person and the hook carries on.
         io.stdout(
@@ -446,9 +453,9 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       if (other !== undefined) {
         // For a person reading the transcript: the agent was told at the session's start.
         io.stdout(other.line);
-        return EXIT.ok;
+        return told(EXIT.ok);
       }
-      return keepPresent(io, found);
+      return told(await keepPresent(io, found));
     }
     default:
       return unreachable(found);

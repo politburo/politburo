@@ -267,9 +267,10 @@ export async function keepBindingClaim(given: {
  * hook read the state before a join that is writing a newer one, and the
  * join's own hook binds it.
  *
- * It throws only when this call's claim matched and the marker or the
- * binding could not be written, which is this session's own failure to be
- * bound, or as a `BindingBug` for a bug met while binding. Taking a claim away runs in every
+ * It throws when this call's claim matched and the marker or the binding
+ * could not be written, which is this session's own failure to be bound; as
+ * a `BindingBug` for a bug met while binding; and as itself for a bug met
+ * taking a claim away, which the hook tells to a person alone. Taking a claim away runs in every
  * session's hook, so its failure is returned as `untidy`, with its code, for
  * the hook to tell without stopping.
  */
@@ -350,11 +351,9 @@ async function bindClaimed(given: {
  * What `bindIfClaimed` did; the code of the claim's removal, if it failed;
  * and, when it bound, the code of keeping the session as told, if that failed.
  */
-export type BindOutcome = {
-  readonly kind: "bound" | "not_claimed";
-  readonly untidy?: string;
-  readonly untold?: string;
-};
+export type BindOutcome =
+  | { readonly kind: "bound"; readonly untidy?: string; readonly untold?: string }
+  | { readonly kind: "not_claimed"; readonly untidy?: string };
 
 function withUntidy(outcome: BindOutcome, untidy: string | undefined): BindOutcome {
   return untidy === undefined ? outcome : { ...outcome, untidy };
