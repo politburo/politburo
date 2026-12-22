@@ -135,7 +135,7 @@ jobs:
           PAUSE_SECONDS: "20"
         working-directory: ${{ runner.temp }}
         # Each try asks the registry again, so the wait is bounded by time alone. A version that never
-        # appears fails the job, and so does one that appears and does not run, each with a line of its own.
+        # appears fails the job, and so does one that does not run, each with a line of its own.
         run: |
           version="${TAG#cli-v}"
           while :; do
@@ -145,17 +145,24 @@ jobs:
               exit 0
             fi
             printf '%s\n' "$out"
+            # Waited out: this version not found, or the registry not answering. Anything else, such as a
+            # dependency not found or the command exiting with an error, ends the job at once.
             case "$out" in
-              *"code ETARGET"* | *"code E404"*) ;;
+              *"No matching version found for @politburo/cli@$version."* | *"'@politburo/cli@$version' is not in this registry."*)
+                reason="is not on the registry yet"
+                ;;
+              *"npm error code E5"[0-9][0-9]* | *"npm error code ECONNRESET"* | *"npm error code ETIMEDOUT"* | *"npm error code EAI_AGAIN"* | *"npm error code ECONNREFUSED"*)
+                reason="could not be fetched, as the registry did not answer"
+                ;;
               *)
-                echo "::error::@politburo/cli@$version failed with something other than a missing version, after $SECONDS seconds: if it installed and did not run, the release is broken."
+                echo "::error::@politburo/cli@$version failed with something other than its own version missing or the registry not answering, after $SECONDS seconds: the release may be broken."
                 exit 1
                 ;;
             esac
             if [ "$SECONDS" -ge "$WAIT_SECONDS" ]; then
-              echo "::error::@politburo/cli@$version was still not on the registry after $SECONDS seconds, so it was never run: the release is unchecked, not known to be broken."
+              echo "::error::@politburo/cli@$version was still not run after $SECONDS seconds, as the registry did not serve it or did not answer: the release is unchecked, not known to be broken."
               exit 1
             fi
-            echo "@politburo/cli@$version is not on the registry yet, $SECONDS seconds after this step started; trying again in $PAUSE_SECONDS seconds."
+            echo "@politburo/cli@$version $reason, $SECONDS seconds after this step started; trying again in $PAUSE_SECONDS seconds."
             sleep "$PAUSE_SECONDS"
           done

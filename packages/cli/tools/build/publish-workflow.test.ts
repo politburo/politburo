@@ -1,10 +1,10 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 // The publish workflow is read as GitHub reads it, and as text: it publishes
@@ -293,6 +293,7 @@ describe("running the published version", () => {
   });
 
   const scratch = mkdtempSync(join(tmpdir(), "run-published-"));
+  afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
   /** A tarball of `@politburo/cli` whose command prints the version, or fails when `runs` is false. */
   function tarball(version: string, runs: boolean): Buffer {
@@ -313,13 +314,13 @@ describe("running the published version", () => {
     return readFileSync(join(folder, `politburo-cli-${version}.tgz`));
   }
 
-  type Served = { readonly version: string; readonly tarball: Buffer };
+  type Served = { readonly version: string; readonly tarball: Buffer; readonly dependencies?: Record<string, string> };
 
   /** Runs the step against a registry that serves, for its nth ask for the packument, what `serve` gives. */
   async function runStep(given: {
     readonly version: string;
     readonly wait: number;
-    readonly serve: (ask: number) => Served | "absent" | undefined;
+    readonly serve: (ask: number) => Served | "absent" | "busy" | undefined;
   }): Promise<{ readonly status: number; readonly stdout: string; readonly asks: number; readonly seconds: number }> {
     let asks = 0;
     const tarballs = new Map<string, Buffer>();
@@ -337,6 +338,11 @@ describe("running the published version", () => {
       }
       asks += 1;
       const served = given.serve(asks);
+      if (served === "busy") {
+        response.statusCode = 503;
+        response.end("busy");
+        return;
+      }
       if (served === undefined) {
         response.statusCode = 404;
         response.end("{}");
@@ -351,6 +357,7 @@ describe("running the published version", () => {
           name: "@politburo/cli",
           version: served.version,
           bin: { politburo: "cli.js" },
+          ...(served.dependencies === undefined ? {} : { dependencies: served.dependencies }),
           dist: {
             tarball: `http://127.0.0.1:${port}${path}`,
             integrity: `sha512-${createHash("sha512").update(served.tarball).digest("base64")}`,
@@ -383,10 +390,14 @@ describe("running the published version", () => {
             npm_config_update_notifier: "false",
             npm_config_audit: "false",
             npm_config_fund: "false",
+            // npm's own retries of a 503 wait a minute between them; the step's are what is under test.
+            npm_config_fetch_retries: "0",
           },
           timeout: 60_000,
         },
-        (error, stdout) => resolve({ status: error === null ? 0 : Number(error.code), stdout }),
+        // A step the timeout killed has no exit code, and must not read as one that passed.
+        (error, stdout) =>
+          resolve({ status: error === null ? 0 : typeof error.code === "number" ? error.code : -1, stdout }),
       );
     });
     const seconds = (performance.now() - started) / 1000;
@@ -396,6 +407,13 @@ describe("running the published version", () => {
 
   const waiting =
     /^@politburo\/cli@0\.9\.0 is not on the registry yet, \d+ seconds after this step started; trying again in 1 seconds\.$/m;
+  const unchecked =
+    /^::error::@politburo\/cli@0\.9\.0 was still not run after \d+ seconds, as the registry did not serve it or did not answer: the release is unchecked, not known to be broken\.$/m;
+  const broken = (version: string): RegExp =>
+    new RegExp(
+      `^::error::@politburo/cli@${version.replaceAll(".", "\\.")} failed with something other than its own version missing or the registry not answering, after \\d+ seconds: the release may be broken\\.$`,
+      "m",
+    );
 
   it("runs a version the registry gains after the first try, asking the registry again", async () => {
     const good = tarball("0.9.0", true);
@@ -406,7 +424,7 @@ describe("running the published version", () => {
     });
 
     expect(ended.status).toBe(0);
-    expect(ended.stdout).toMatch(/code ETARGET/);
+    expect(ended.stdout).toMatch(/No matching version found for @politburo\/cli@0\.9\.0\./);
     expect(ended.stdout).toMatch(waiting);
     expect(ended.stdout).toMatch(/^0\.9\.0$/m);
     expect(ended.stdout).toMatch(
@@ -414,15 +432,29 @@ describe("running the published version", () => {
     );
   }, 60_000);
 
+  it("waits out a registry that does not answer, and runs the version once it does", async () => {
+    const good = tarball("0.9.2", true);
+    const ended = await runStep({
+      version: "0.9.2",
+      wait: 30,
+      serve: (ask) => (ask === 1 ? "busy" : { version: "0.9.2", tarball: good }),
+    });
+
+    expect(ended.status).toBe(0);
+    expect(ended.stdout).toMatch(/code E503/);
+    expect(ended.stdout).toMatch(
+      /^@politburo\/cli@0\.9\.2 could not be fetched, as the registry did not answer, \d+ seconds after this step started; trying again in 1 seconds\.$/m,
+    );
+    expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.2 ran from the registry, /m);
+  }, 60_000);
+
   it("fails, saying the release is unchecked, when the version never appears within the wait", async () => {
     const ended = await runStep({ version: "0.9.0", wait: 3, serve: () => undefined });
 
     expect(ended.status).toBe(1);
-    expect(ended.stdout).toMatch(/code E404/);
+    expect(ended.stdout).toMatch(/'@politburo\/cli@0\.9\.0' is not in this registry\./);
     expect(ended.stdout).toMatch(waiting);
-    expect(ended.stdout).toMatch(
-      /^::error::@politburo\/cli@0\.9\.0 was still not on the registry after \d+ seconds, so it was never run: the release is unchecked, not known to be broken\.$/m,
-    );
+    expect(ended.stdout).toMatch(unchecked);
     expect(ended.asks).toBeGreaterThanOrEqual(3);
     // Bounded by the wait, not by a count of tries. Bash counts `SECONDS` in whole seconds of the clock, so the
     // third can come up to a second early.
@@ -431,13 +463,25 @@ describe("running the published version", () => {
   }, 60_000);
 
   it("fails at once, as a possibly broken release, when the version is there and does not run", async () => {
-    const broken = tarball("0.9.1", false);
-    const ended = await runStep({ version: "0.9.1", wait: 30, serve: () => ({ version: "0.9.1", tarball: broken }) });
+    const failing = tarball("0.9.1", false);
+    const ended = await runStep({ version: "0.9.1", wait: 30, serve: () => ({ version: "0.9.1", tarball: failing }) });
 
     expect(ended.status).toBe(1);
-    expect(ended.stdout).not.toMatch(/is not on the registry yet/);
-    expect(ended.stdout).toMatch(
-      /^::error::@politburo\/cli@0\.9\.1 failed with something other than a missing version, after \d+ seconds: if it installed and did not run, the release is broken\.$/m,
-    );
+    expect(ended.stdout).not.toMatch(/trying again/);
+    expect(ended.stdout).toMatch(broken("0.9.1"));
+  }, 60_000);
+
+  it("fails at once, as a possibly broken release, when a dependency is not found", async () => {
+    const good = tarball("0.9.3", true);
+    const ended = await runStep({
+      version: "0.9.3",
+      wait: 30,
+      serve: () => ({ version: "0.9.3", tarball: good, dependencies: { "@politburo/absent": "1.0.0" } }),
+    });
+
+    expect(ended.status).toBe(1);
+    expect(ended.stdout).toMatch(/code E404/);
+    expect(ended.stdout).not.toMatch(/trying again/);
+    expect(ended.stdout).toMatch(broken("0.9.3"));
   }, 60_000);
 });
