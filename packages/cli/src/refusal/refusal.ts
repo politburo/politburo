@@ -77,7 +77,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   message_recipient_unknown:
     "No position or person with that name is in this topology: check the position id, or that the topology has an owner.",
   send_not_authorised:
-    "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol printed. Only an inform may go to the owners or to a position `positions` marks `may message`, and nothing to a position it does not list.",
+    "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol printed. The kind must match what `positions` shows: an inform to the owners or to a position marked `may message`, a directive to one marked `may direct`, and nothing to a position it does not list.",
   message_body_empty: "The body is empty: give the message's text, at least one character.",
   message_body_too_large:
     "The body is longer than 64 KiB of UTF-8: send a shorter one, or put the rest where a reference can point.",
