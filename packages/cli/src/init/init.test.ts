@@ -9,6 +9,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -433,5 +434,127 @@ describe("the hooks' command lines", () => {
       });
       expect(await shell(hookCommands(VERSION).toolUse, env)).toEqual({ exit: 0, stdout: "npx started\n", stderr: "" });
     }
+  });
+
+  describe("the tool-use line's heartbeat test", () => {
+    const path = (): string => `${bin}:/usr/bin:/bin`;
+    const sessions = (): string => join(home, ".politburo", "sessions");
+    const nowSeconds = (): number => Math.floor(Date.now() / 1000);
+
+    /** Keeps a session as the CLI does for the test: its state, and when given, the window, written after it. */
+    const keep = (given: {
+      readonly workspace?: string;
+      readonly position: string;
+      readonly window?: string;
+      readonly stop?: true;
+    }): string => {
+      const folder = join(sessions(), given.workspace ?? "acme");
+      mkdirSync(folder, { recursive: true });
+      const state = join(folder, `${given.position}.json`);
+      writeFileSync(state, "{}\n");
+      // The state written ten seconds before the window, as a heartbeat's start after a report-in leaves them.
+      const before = nowSeconds() - 10;
+      utimesSync(state, before, before);
+      if (given.window !== undefined) writeFileSync(join(folder, `${given.position}.heartbeat.window`), given.window);
+      if (given.stop === true) writeFileSync(join(folder, `${given.position}.stop.json`), "{}\n");
+      return folder;
+    };
+    const fresh = (): string => `${nowSeconds() - 1} ${nowSeconds() + 60}\n`;
+
+    /** Runs the tool-use line and says whether it started npx, after checking it ended with 0 and npx's own output. */
+    const startsNpx = async (env: Readonly<Record<string, string>> = {}): Promise<boolean> => {
+      rmSync(record, { force: true });
+      const ran = await shell(hookCommands(VERSION).toolUse, { PATH: path(), HOME: home, ...env });
+      const started = existsSync(record);
+      expect(ran).toEqual({ exit: 0, stdout: started ? "npx started\n" : "", stderr: "" });
+      return started;
+    };
+
+    it("starts nothing inside the window with no stop kept, and passes over the session's other kept files", async () => {
+      const folder = keep({ position: "p-lead", window: fresh() });
+      writeFileSync(join(folder, "p-lead.charter.json"), "{}\n");
+      writeFileSync(join(folder, "p-lead.heartbeat.json"), "{}\n");
+
+      expect(await startsNpx()).toBe(false);
+      expect(await startsNpx({ POLITBURO_POSITION: "" })).toBe(false);
+    });
+
+    it("starts the CLI with the window missing, before it, after it or not two numbers", async () => {
+      const folder = keep({ position: "p-lead" });
+      const window = join(folder, "p-lead.heartbeat.window");
+      expect(await startsNpx()).toBe(true);
+      for (const text of [
+        `${nowSeconds() + 5} ${nowSeconds() + 65}\n`,
+        `${nowSeconds() - 61} ${nowSeconds() - 1}\n`,
+        `${nowSeconds() - 60} ${nowSeconds()}\n`,
+        "soon later\n",
+        "",
+        `${nowSeconds() - 1}\n`,
+      ]) {
+        writeFileSync(window, text);
+        expect(await startsNpx()).toBe(true);
+      }
+    });
+
+    it("starts nothing from the window's first second to the one before its last, and starts the CLI a second outside", async () => {
+      const window = join(keep({ position: "p-lead" }), "p-lead.heartbeat.window");
+      // Early in a second, so the shell's clock reads the second the window was written for.
+      const inSecond = async (text: (now: number) => string): Promise<boolean> => {
+        while (Date.now() % 1000 > 300) await new Promise((resolve) => setTimeout(resolve, 20));
+        writeFileSync(window, text(nowSeconds()));
+        return startsNpx();
+      };
+
+      expect(await inSecond((now) => `${now} ${now + 60}\n`)).toBe(false);
+      expect(await inSecond((now) => `${now + 1} ${now + 61}\n`)).toBe(true);
+      expect(await inSecond((now) => `${now - 59} ${now + 1}\n`)).toBe(false);
+      expect(await inSecond((now) => `${now - 60} ${now}\n`)).toBe(true);
+    }, 15_000);
+
+    it("starts the CLI when the state was written after the window, as a later report-in writes it", async () => {
+      const folder = keep({ position: "p-lead", window: fresh() });
+      const later = nowSeconds() + 5;
+      utimesSync(join(folder, "p-lead.json"), later, later);
+
+      expect(await startsNpx()).toBe(true);
+    });
+
+    it("starts the CLI whatever the window says when a stop is kept, so a replaced session is told after every tool call", async () => {
+      keep({ position: "p-lead", window: fresh(), stop: true });
+
+      expect(await startsNpx()).toBe(true);
+      expect(await startsNpx()).toBe(true);
+    });
+
+    it("with several sessions kept, starts nothing only for the one POLITBURO_POSITION names, inside its window", async () => {
+      keep({ position: "p-lead", window: fresh() });
+      keep({ position: "p-worker" });
+      keep({ workspace: "other", position: "p-other", window: fresh() });
+
+      expect(await startsNpx()).toBe(true);
+      expect(await startsNpx({ POLITBURO_POSITION: "" })).toBe(true);
+      expect(await startsNpx({ POLITBURO_POSITION: "p-lead" })).toBe(false);
+      expect(await startsNpx({ POLITBURO_POSITION: "p-worker" })).toBe(true);
+      expect(await startsNpx({ POLITBURO_POSITION: "p-absent" })).toBe(true);
+      // A name with a dot is no position's: the kept window is not taken for a state.
+      expect(await startsNpx({ POLITBURO_POSITION: "p-lead.heartbeat" })).toBe(true);
+    });
+
+    it("starts the CLI when the one position named is kept in two workspaces, since the shell cannot tell which", async () => {
+      keep({ position: "p-lead", window: fresh() });
+      keep({ workspace: "other", position: "p-lead", window: fresh() });
+
+      expect(await startsNpx({ POLITBURO_POSITION: "p-lead" })).toBe(true);
+    });
+
+    it("reads the state folder from POLITBURO_HOME as the CLI does", async () => {
+      keep({ position: "p-lead", window: fresh() });
+      const elsewhere = join(root, "state");
+      mkdirSync(join(elsewhere, "sessions", "acme"), { recursive: true });
+      writeFileSync(join(elsewhere, "sessions", "acme", "p-lead.json"), "{}\n");
+
+      expect(await startsNpx({ POLITBURO_HOME: elsewhere })).toBe(true);
+      expect(await startsNpx({ POLITBURO_HOME: "" })).toBe(false);
+    });
   });
 });
