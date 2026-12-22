@@ -493,7 +493,8 @@ describe("status", () => {
     expect([noServer.exit, noServer.stdout]).toEqual([EXIT.usage, ""]);
     expect(noServer.stderr).toContain("No server");
     expect([several.exit, several.stdout]).toEqual([EXIT.usage, ""]);
-    expect(several.stderr).toContain("POLITBURO_POSITION");
+    expect(several.stderr).toContain("the CLI cannot tell which is this session's");
+    expect(several.stderr).not.toContain("POLITBURO_POSITION");
     expect(named.exit).toBe(EXIT.ok);
     expect(named.stdout).toContain(`position ${worker.position} (payments/worker)`);
     expect(fromEnvironment.stdout).toContain(`position ${lead.position} (payments/lead)`);

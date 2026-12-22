@@ -535,7 +535,7 @@ describe("join", () => {
 
     expect([refused.exit, refused.stdout]).toEqual([EXIT.usage, ""]);
     expect(refused.stderr).toBe(
-      `politburo: A session that joined workspace acme at ${server.url} is kept here, and one home keeps where one session joined: joining another server or workspace here would send that session's commands to this one. Join from another state folder, with POLITBURO_HOME set for this session's every command, or stop using that session and remove its state first.\n`,
+      `politburo: A session that joined workspace acme at ${server.url} is kept here, and one home keeps where one session joined: joining another server or workspace here would send that session's commands to this one. Join from a session with a state folder of its own, or stop using that session and remove its state first.\n`,
     );
     // Another workspace at the same server is refused the same way.
     const otherWorkspace = await cli(["join", await invite("payments/worker", { workspace: "globex" })]);

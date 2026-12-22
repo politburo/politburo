@@ -416,7 +416,7 @@ describe("hook session-start", () => {
       "politburo: No workspace: set POLITBURO_WORKSPACE. The control plane is not configured right for this session: tell the person who started it.\n",
     );
     expect(several.stdout).toMatch(
-      /^politburo: Several positions are kept in this home in workspace acme \([\w-]+, [\w-]+\), and none is named, so the hooks cannot tell which is this session's and act as none\. Tell the person who started this session\.\n$/,
+      /^politburo: Several positions are kept in this home in workspace acme \([\w-]+, [\w-]+\), and none is named, so the hooks cannot tell which is this session's and act as no position: carry on with this session's work, and tell the person who started it\.\n$/,
     );
     // Sessions that share one environment cannot each set a variable, so no line tells them to.
     expect(several.stdout).not.toContain("POLITBURO_POSITION");
@@ -501,6 +501,20 @@ describe("hook tool-use", () => {
     await workspace();
 
     expect(await toolUse(join(root, "lead"))).toEqual({ exit: EXIT.ok, stdout: "", stderr: "", calls: 0, started: [] });
+  });
+
+  it("starts no heartbeat in a home of several positions with none named, and prints the session-start line for no agent", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    await enrol("payments/lead", home);
+    const { position: worker } = await enrol("payments/worker", home);
+
+    const several = await toolUse(home);
+    const named = await toolUse(home, { POLITBURO_POSITION: worker });
+
+    expect([several.exit, several.stderr, several.calls, several.started]).toEqual([EXIT.ok, "", 0, []]);
+    expect(several.stdout).toBe((await sessionStart(home)).stdout);
+    expect(named.started).toEqual([["heartbeat", "--position", worker]]);
   });
 
   it("starts a heartbeat detached, without waiting for it or calling anything itself", async () => {

@@ -261,5 +261,5 @@ async function joinedElsewhere(io: Io, server: Server): Promise<string | undefin
   if (joined.value.server === server.base && joined.value.workspace === server.workspace) return undefined;
   const kept = await findState({ home, workspace: joined.value.workspace, position: undefined });
   if (!kept.ok && kept.error.code === "state_absent") return undefined;
-  return `A session that joined workspace ${joined.value.workspace} at ${joined.value.server} is kept here, and one home keeps where one session joined: joining another server or workspace here would send that session's commands to this one. Join from another state folder, with ${ENV.home} set for this session's every command, or stop using that session and remove its state first.`;
+  return `A session that joined workspace ${joined.value.workspace} at ${joined.value.server} is kept here, and one home keeps where one session joined: joining another server or workspace here would send that session's commands to this one. Join from a session with a state folder of its own, or stop using that session and remove its state first.`;
 }

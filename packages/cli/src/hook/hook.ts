@@ -155,7 +155,7 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
         return {
           kind: "line",
           // Sessions that share one environment cannot each set a variable, so the line says only what is true.
-          line: `Several positions are kept in this home in workspace ${server.value.workspace} (${found.error.positions.join(", ")}), and none is named, so the hooks cannot tell which is this session's and act as none. Tell the person who started this session.`,
+          line: `Several positions are kept in this home in workspace ${server.value.workspace} (${found.error.positions.join(", ")}), and none is named, so the hooks cannot tell which is this session's and act as no position: carry on with this session's work, and tell the person who started it.`,
         };
       case "state_position_invalid":
         return {

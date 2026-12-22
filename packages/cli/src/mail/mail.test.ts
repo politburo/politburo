@@ -999,7 +999,7 @@ describe("a session's commands", () => {
 
     expect(unnamed.exit).toBe(EXIT.usage);
     expect(unnamed.stderr).toBe(
-      `politburo: Several positions have enrolled here in workspace acme (${[lead, worker].sort().join(", ")}): name one with POLITBURO_POSITION or --position.\n`,
+      `politburo: Several positions have enrolled here in workspace acme (${[lead, worker].sort().join(", ")}), and none is named, so the CLI cannot tell which is this session's. Tell the person who started this session.\n`,
     );
     const tokens = server.seen.slice(before).map((seen) => seen.headers.authorization);
     expect(tokens).toEqual([
