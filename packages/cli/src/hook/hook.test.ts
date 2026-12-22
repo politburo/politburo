@@ -434,7 +434,21 @@ describe("hook session-start", () => {
     );
   });
 
-  it("with no charter kept, says to enrol again for it, and still gives the standing instructions and the listener", async () => {
+  it("with a charter kept that does not read, says to fetch it as it does for none", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    writeFileSync(join(home, "sessions", "acme", `${position}.charter.json`), "not a charter");
+
+    const ran = await sessionStart(home);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(
+      `The charter kept for this session cannot be printed (charter_unreadable): run \`${CLI} fetch-charter --position ${position}\`, which asks the server for it and keeps it, or`,
+    );
+  });
+
+  it("with no charter kept, says to fetch it or enrol again for it, and still gives the standing instructions and the listener", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position } = await enrol("payments/lead", home);

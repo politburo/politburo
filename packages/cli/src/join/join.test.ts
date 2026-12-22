@@ -811,7 +811,7 @@ describe("join", () => {
       `${opening}Its role charter is too long to print here: read it whole with \`${CLI} charter --position ${lead}\`.\n${againOf(lead)}`,
     );
     expect(absent.stdout).toBe(
-      `${opening}The charter kept for this session cannot be printed (charter_absent): run join again with the invite it joined with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new invite.\n${againOf(lead)}`,
+      `${opening}The charter kept for this session cannot be printed (charter_absent): run \`${CLI} fetch-charter --position ${lead}\`, which asks the server for it and keeps it, or join again with the invite it joined with, which gives the same session back and keeps its charter.\n${againOf(lead)}`,
     );
   });
 
