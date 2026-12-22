@@ -144,7 +144,7 @@ describe("help", () => {
         ...new Set(optionLines.flatMap((line) => [...line.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1]))),
       ];
 
-      expect(parses.filter((name) => !new RegExp(`--${name}\\b`).test(help))).toEqual([]);
+      expect(parses.filter((name) => !new RegExp(`--${name}(?![\\w-])`).test(help))).toEqual([]);
       expect(listed.filter((name) => name === undefined || !parses.includes(name))).toEqual([]);
     },
   );
