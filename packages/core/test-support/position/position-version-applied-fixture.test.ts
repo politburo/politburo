@@ -7,10 +7,10 @@ import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "../topology/topology-world.ts";
 
 // The stored PositionVersionApplied v1, written by version 1 and reopened by
-// every later one. No handler writes it yet: the policy that carries each
-// position of a re-apply to the new version comes later. Until then it is
-// written as the code decides it, by the Position model, for a position its
-// topology's first apply created, and stored through the event store.
+// every later one. The re-apply's policy, ApplyPositionVersions, writes it
+// since #179; this test still writes it as the Position model decides it,
+// for a position its topology's first apply created, and stores it through
+// the event store, as it did when the fixture was written.
 
 const APPLIED_AT = 1_797_379_200_000;
 
