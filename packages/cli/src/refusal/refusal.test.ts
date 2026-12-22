@@ -14,7 +14,7 @@ describe("the advice to report in again", () => {
       mailbox_unknown: REFUSAL_SENTENCES.mailbox_unknown,
       position_list_session_unknown: REFUSAL_SENTENCES.position_list_session_unknown,
     }).toEqual({
-      caller_unidentified: `The server did not know who is calling: to get a session token, a session must ${AGAIN}; a person checks the owner token given in POLITBURO_OWNER_TOKEN or on standard input.`,
+      caller_unidentified: `The server did not know who is calling: to get a session token, this session must ${AGAIN}; a person checks the owner token given in POLITBURO_OWNER_TOKEN or on standard input.`,
       session_token_invalid: `The server did not take the session token: check POLITBURO_URL and the workspace are the ones the session reported in at, or ${AGAIN}.`,
       message_sender_unknown: `The server does not know this session's position in its topology: ${AGAIN}, or ask an owner of the topology.`,
       mailbox_unknown: `The server does not know this session's mailbox in its topology: ${AGAIN}, or ask an owner of the topology.`,

@@ -729,7 +729,7 @@ describe("status", () => {
     ]);
     expect([otherServer.exit, otherServer.stdout, otherServer.calls]).toEqual([
       EXIT.refused,
-      `No session is kept here for workspace acme at ${other}: position ${lead.position} enrolled at ${server.url}.\n`,
+      `No session is kept here for workspace acme at ${other}: position ${lead.position} reported in at ${server.url}.\n`,
       0,
     ]);
     expect([json.exit, JSON.parse(json.stdout)]).toEqual([
@@ -778,7 +778,7 @@ describe("status", () => {
     const otherServer = await lead.as(["status"]);
     expect([otherServer.exit, otherServer.stdout]).toEqual([
       EXIT.refused,
-      `No session is kept here for workspace acme at ${server.url}: position ${lead.position} enrolled at https://a\\x1b[2J.example.org.\n`,
+      `No session is kept here for workspace acme at ${server.url}: position ${lead.position} reported in at https://a\\x1b[2J.example.org.\n`,
     ]);
   });
 });

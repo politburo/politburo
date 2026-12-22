@@ -72,7 +72,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   request_body_not_json: "The server did not read the call as JSON, which this CLI always sends: report it as a bug.",
   request_invalid:
     "The server did not take a value in the call, at the path shown: check the ids and options given, or update the CLI to the server's version.",
-  caller_unidentified: `The server did not know who is calling: to get a session token, a session must ${REPORT_IN_AGAIN}; a person checks the owner token given in POLITBURO_OWNER_TOKEN or on standard input.`,
+  caller_unidentified: `The server did not know who is calling: to get a session token, this session must ${REPORT_IN_AGAIN}; a person checks the owner token given in POLITBURO_OWNER_TOKEN or on standard input.`,
   caller_not_allowed:
     "The server does not take this kind of caller on this route: check that it runs the version of Politburo this CLI was made for, or report it as a bug.",
   session_token_invalid: `The server did not take the session token: check POLITBURO_URL and the workspace are the ones the session reported in at, or ${REPORT_IN_AGAIN}.`,
