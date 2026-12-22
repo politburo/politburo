@@ -99,10 +99,10 @@ export type Redeemed =
  * what is still to happen, not what has: the claim binds nothing by itself,
  * and only the kit's tool-use hook after the command binds the session, which
  * runs only where the folder the session runs in has the kit's hooks. `status`
- * says whether it did (22 Dec 2026, #227).
+ * says whether the position is bound to a session, not which (22 Dec 2026, #227).
  */
 export function claimLine(claim: string, given: { readonly cli: string; readonly position: string }): string {
-  return `Politburo: binding claim ${claim}, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. \`${sessionCommand(given.cli, "status", given.position)}\` says whether it was.`;
+  return `Politburo: binding claim ${claim}, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. \`${sessionCommand(given.cli, "status", given.position)}\` says whether it is bound to a session.`;
 }
 
 function ended(exit: ExitCode): Redeemed {

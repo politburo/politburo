@@ -104,11 +104,20 @@ describe("init", () => {
     const inside = join(repository, "packages", "app");
     mkdirSync(inside, { recursive: true });
 
+    const previewed = await cli(["init"], { cwd: inside });
     const ran = await cli(["init", "--write"], { cwd: inside });
 
+    // A session in that folder runs none of the hooks at the top, so both lines name --here for it.
+    const belowTop =
+      " A session that runs in this folder, below the repository's top, runs none of them: for it, run init --here here instead.";
+    expect(previewed).toEqual({
+      exit: EXIT.ok,
+      stdout: kitText(),
+      stderr: `politburo: this is what init --write would write to ${settingsFile()}. Nothing was written.${belowTop}\n`,
+    });
     expect(ran).toEqual({
       exit: EXIT.ok,
-      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session in the repository runs them.\n`,
+      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session that runs at the repository's top runs them.${belowTop}\n`,
       stderr: "",
     });
     expect(readFileSync(settingsFile(), "utf8")).toBe(kitText());
@@ -272,9 +281,21 @@ describe("init", () => {
       stderr:
         "politburo: No repository here: run init inside the repository whose sessions are to run the hooks, or give --here to write into this folder, for the sessions that run in it.\n",
     });
-    expect([atHome.exit, atHome.stdout]).toEqual([EXIT.usage, ""]);
-    expect(atHome.stderr).toContain("is the home folder");
+    // A folder below a home that is a repository, as for dotfiles, is one --here serves; the home's own top is not.
+    const atHomeTop = await cli(["init", "--write"], { cwd: home });
+    const refusal =
+      "politburo: The repository here is the home folder, whose .claude/settings.json holds the person's own settings for every project: init writes only a project's. Run it in a repository of its own";
+    expect(atHome).toEqual({
+      exit: EXIT.usage,
+      stdout: "",
+      stderr: `${refusal}, or give --here to write into this folder, for the sessions that run in it.\n`,
+    });
+    expect(atHomeTop).toEqual({ exit: EXIT.usage, stdout: "", stderr: `${refusal}.\n` });
     expect(existsSync(join(home, ".claude"))).toBe(false);
+
+    const here = await cli(["init", "--write", "--here"], { cwd: join(home, "project") });
+    expect(here.exit).toBe(EXIT.ok);
+    expect(readFileSync(join(home, "project", ".claude", "settings.json"), "utf8")).toBe(kitText());
   });
 
   it("writes into the folder it runs in with --here, which need not be a repository, and says what it wrote for", async () => {
@@ -453,7 +474,7 @@ describe("init --replace", () => {
 
       expect(ran).toEqual({
         exit: EXIT.ok,
-        stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}, ${replaced(published)}. Review it, and commit it so every session in the repository runs them.\n`,
+        stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}, ${replaced(published)}. Review it, and commit it so every session that runs at the repository's top runs them.\n`,
         stderr: "",
       });
       const after = z.record(z.string(), z.unknown()).parse(JSON.parse(readFileSync(settingsFile(), "utf8")));
@@ -633,7 +654,7 @@ describe("init --replace", () => {
 
     expect(ran).toEqual({
       exit: EXIT.ok,
-      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session in the repository runs them.\n`,
+      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session that runs at the repository's top runs them.\n`,
       stderr: "",
     });
     expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(kitHooks(VERSION));

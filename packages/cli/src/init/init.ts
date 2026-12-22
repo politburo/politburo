@@ -278,12 +278,21 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   }
   // A repository at the top of the home folder would have init write the person's own settings.
   // Compared as real paths: a home reached through a link, or named with a trailing separator, is still the home.
-  if ((await realOrAsGiven(top)) === (await realOrAsGiven(io.home))) {
+  const realTop = await realOrAsGiven(top);
+  const realHome = await realOrAsGiven(io.home);
+  // Without --here, a folder below the top runs none of the hooks written at the top: each line init ends with names --here for it.
+  const below = !here && (await realOrAsGiven(io.cwd)) !== realTop;
+  if (realTop === realHome) {
+    // A home that is a repository, as for dotfiles, still has folders of its own below it that --here can serve.
+    const orHere = below ? ", or give --here to write into this folder, for the sessions that run in it" : "";
     return failUsage(io, {
       json: false,
-      message: `${here ? "This folder" : "The repository here"} is the home folder, whose ${SETTINGS_FOLDER}/${SETTINGS_FILE} holds the person's own settings for every project: init writes only a project's. Run it in ${here ? "a folder" : "a repository"} of its own.`,
+      message: `${here ? "This folder" : "The repository here"} is the home folder, whose ${SETTINGS_FOLDER}/${SETTINGS_FILE} holds the person's own settings for every project: init writes only a project's. Run it in ${here ? "a folder" : "a repository"} of its own${orHere}.`,
     });
   }
+  const belowTop = below
+    ? ` A session that runs in this folder, below the repository's top, runs none of them: for it, run init --here here instead.`
+    : "";
   const folder = join(top, SETTINGS_FOLDER);
   const file = join(folder, SETTINGS_FILE);
   const where = visibleLine(file);
@@ -322,7 +331,9 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
       : `, in place of the hooks it wrote to run @politburo/cli@${moved.join(" and @politburo/cli@")}`;
   if (options.value.write !== true) {
     io.stdout(text);
-    io.stderr(`politburo: this is what init --write${flags} would write to ${where}${from}. Nothing was written.\n`);
+    io.stderr(
+      `politburo: this is what init --write${flags} would write to ${where}${from}. Nothing was written.${belowTop}\n`,
+    );
     return EXIT.ok;
   }
   const written = await writeSettings({
@@ -347,8 +358,10 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   }
   const review = here
     ? "Review it: a harness runs the hooks of the folder a session runs in, so every session that runs in this folder runs them."
-    : "Review it, and commit it so every session in the repository runs them.";
-  io.stdout(`politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}. ${review}\n`);
+    : "Review it, and commit it so every session that runs at the repository's top runs them.";
+  io.stdout(
+    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}. ${review}${belowTop}\n`,
+  );
   return EXIT.ok;
 }
 
