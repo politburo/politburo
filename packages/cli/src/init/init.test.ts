@@ -537,6 +537,15 @@ describe("the hooks' command lines", () => {
       expect(await startsNpx()).toBe(false);
     });
 
+    it("starts the CLI inside the window while a binding marker is kept, so a session told the position before is told to stop", async () => {
+      const folder = keep({ position: "p-lead", window: fresh() });
+      writeFileSync(join(folder, "p-lead.binding-moved.json"), "{}\n");
+
+      expect(await startsNpx()).toBe(true);
+      rmSync(join(folder, "p-lead.binding-moved.json"));
+      expect(await startsNpx()).toBe(false);
+    });
+
     it("with several sessions kept, starts nothing only for the one POLITBURO_POSITION names, inside its window", async () => {
       keep({ position: "p-lead", window: fresh() });
       keep({ position: "p-worker" });

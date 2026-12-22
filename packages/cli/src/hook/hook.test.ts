@@ -20,7 +20,7 @@ import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { run } from "../run/run.ts";
-import { BINDING_CLAIM_LIFETIME_MS } from "../state/kept-binding.ts";
+import { BINDING_CLAIM_LIFETIME_MS, BINDING_MOVED_LIFETIME_MS, BINDING_TOLD_MAX } from "../state/kept-binding.ts";
 import { withHeartbeatClaim } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
@@ -1000,6 +1000,10 @@ describe("binding a session to its position", () => {
     join(home, "sessions", "acme", `${position}.binding.json`);
   const claimIn = (home: string, position: string): string =>
     join(home, "sessions", "acme", `${position}.binding-claim.json`);
+  const movedIn = (home: string, position: string): string =>
+    join(home, "sessions", "acme", `${position}.binding-moved.json`);
+  const stopLine = (position: string): string =>
+    `politburo: position ${position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as this position: send and ack nothing more, and do not arm the listener again. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`;
 
   it("leaves a state with no binding, as 0.1.0 and 0.2.0 kept, working as before for every session", async () => {
     const { enrol } = await workspace();
@@ -1196,11 +1200,114 @@ describe("binding a session to its position", () => {
     const toldAgain = await toolUseAs(home, bashCall("session-a", "ls"));
     const never = await toolUseAs(home, bashCall("session-c", "ls"));
 
+    const resumed = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
+
     expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8")).session).toBe("session-b");
-    const line = `politburo: position ${position} in this home is now bound to another session, which joined as it after this one. Stop working as this position: send and ack nothing more, and do not arm the listener again. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`;
-    expect(told).toEqual({ exit: HOOK_TELLS_AGENT, stdout: "", stderr: line, calls: 0, started: [] });
+    expect(told).toEqual({ exit: HOOK_TELLS_AGENT, stdout: "", stderr: stopLine(position), calls: 0, started: [] });
     expect(toldAgain.exit).toBe(HOOK_TELLS_AGENT);
     expect([never.exit, never.stdout, never.stderr]).toEqual([EXIT.ok, otherLine(position, false), ""]);
+    expect([resumed.exit, resumed.stdout]).toEqual([EXIT.ok, stopLine(position)]);
+  });
+
+  it("tells a session told the position at its start, on a state with no binding, to stop once a later join binds it", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    // Enrolled by a person in a terminal: no hook binds the claim, which lapses.
+    await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    const position = positionOf("payments/lead");
+    noteTokens(join(home, "sessions", "acme", `${position}.json`));
+    now += BINDING_CLAIM_LIFETIME_MS + 1;
+    await toolUseAs(home, bashCall("session-a", "ls"));
+    const start = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    await toolUseAs(home, bashCall("session-b", again.stdout));
+
+    const told = await toolUseAs(home, bashCall("session-a", "ls"));
+    const never = await toolUseAs(home, bashCall("session-c", "ls"));
+
+    expect(start.stdout).toContain("Role charter");
+    expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, stopLine(position)]);
+    expect([never.exit, never.stdout]).toEqual([EXIT.ok, otherLine(position, false)]);
+  });
+
+  it("keeps the marker of a binding over a told session for its lifetime, and takes it away after", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    const first = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    const position = positionOf("payments/lead");
+    noteTokens(join(home, "sessions", "acme", `${position}.json`));
+    await toolUseAs(home, bashCall("session-a", first.stdout));
+    expect(existsSync(movedIn(home, position))).toBe(false);
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    await toolUseAs(home, bashCall("session-b", again.stdout));
+    expect(existsSync(movedIn(home, position))).toBe(true);
+
+    now += BINDING_MOVED_LIFETIME_MS;
+    await toolUseAs(home, bashCall("session-b", "ls"));
+    const atLifetime = existsSync(movedIn(home, position));
+    now += 1;
+    await toolUseAs(home, bashCall("session-b", "ls"));
+    const past = existsSync(movedIn(home, position));
+    const stillTold = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([atLifetime, past]).toEqual([true, false]);
+    expect(stillTold.exit).toBe(HOOK_TELLS_AGENT);
+  });
+
+  it("takes away a binding marker kept later than the clock, which went back", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    const first = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    const position = positionOf("payments/lead");
+    noteTokens(join(home, "sessions", "acme", `${position}.json`));
+    await toolUseAs(home, bashCall("session-a", first.stdout));
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    await toolUseAs(home, bashCall("session-b", again.stdout));
+    now -= 1;
+
+    await toolUseAs(home, bashCall("session-b", "ls"));
+
+    expect(existsSync(movedIn(home, position))).toBe(false);
+  });
+
+  it(`tells the last ${BINDING_TOLD_MAX} sessions told the position to stop, and not one told before them`, async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    const position = positionOf("payments/lead");
+    noteTokens(join(home, "sessions", "acme", `${position}.json`));
+    now += BINDING_CLAIM_LIFETIME_MS + 1;
+    for (let each = 0; each <= BINDING_TOLD_MAX; each += 1) {
+      await sessionStartAs(home, { session_id: `session-${each}`, source: "startup" });
+    }
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    await toolUseAs(home, bashCall("session-bound", again.stdout));
+
+    // The bound session is told too, so of those before it the first two are dropped.
+    const first = await toolUseAs(home, bashCall("session-0", "ls"));
+    const second = await toolUseAs(home, bashCall("session-1", "ls"));
+    const third = await toolUseAs(home, bashCall("session-2", "ls"));
+
+    expect([first.exit, second.exit, third.exit]).toEqual([EXIT.ok, EXIT.ok, HOOK_TELLS_AGENT]);
+  });
+
+  it("tells a session whose binding cannot be kept, with exit 2, and binds nothing", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    // A folder where the binding goes: the rename onto it fails.
+    mkdirSync(join(bindingIn(home, position), "inside"), { recursive: true });
+
+    const failed = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect([failed.exit, failed.stdout, failed.started]).toEqual([HOOK_TELLS_AGENT, "", []]);
+    expect(failed.stderr).toMatch(
+      /^politburo: this session could not be bound to its position \((EISDIR|ENOTEMPTY|EEXIST)\), so the hooks may treat another session in this home as holding it\. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back\.\n$/,
+    );
   });
 
   it("reads nothing and binds nothing without --hook-input, as a hook run by hand", async () => {

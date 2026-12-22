@@ -174,12 +174,17 @@ describe("the repository's Claude Code settings", () => {
     writeFileSync(join(workspace, "p-lead.binding-claim.json"), "{}\n");
     const claimed = await shell(command, env);
     rmSync(join(workspace, "p-lead.binding-claim.json"));
+    // A marker of a binding over a told session: that session's calls must reach the CLI that tells it to stop.
+    writeFileSync(join(workspace, "p-lead.binding-moved.json"), "{}\n");
+    const moved = await shell(command, env);
+    rmSync(join(workspace, "p-lead.binding-moved.json"));
     writeFileSync(join(workspace, "p-lead.stop.json"), "{}\n");
     const stopped = await shell(command, env);
 
-    expect([noWindow, inside, claimed, stopped]).toEqual([
+    expect([noWindow, inside, claimed, moved, stopped]).toEqual([
       started,
       { exit: EXIT.ok, stdout: "", stderr: "" },
+      started,
       started,
       started,
     ]);

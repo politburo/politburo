@@ -6,7 +6,7 @@ import { ENV, type Server, serverFrom, stateHome } from "../configuration/config
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
-import { bindIfClaimed, isSessionId, readBinding, readBindingMovedFrom } from "../state/kept-binding.ts";
+import { bindIfClaimed, isSessionId, noteTold, readBinding, tidyBindingMoved, wasTold } from "../state/kept-binding.ts";
 import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
 import {
   keepHeartbeatStarted,
@@ -246,7 +246,19 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
       return EXIT.ok;
     case "kept": {
       const other = await otherSessionLine(found);
-      io.stdout(other ?? (await keptText(io.cli, found)));
+      if (other !== undefined) {
+        io.stdout(other.line);
+        return EXIT.ok;
+      }
+      const text = await keptText(io.cli, found);
+      const { session } = found.input;
+      // Kept so that, if a later join binds the state to another session, this one is told to stop.
+      const noted =
+        session === undefined ? undefined : await tryKeeping(() => noteTold(found.home, found.state, session));
+      io.stdout(text);
+      if (noted?.kind === "not_kept") {
+        io.stdout(`politburo: that this session was told its position could not be kept (${noted.reason}).\n`);
+      }
       return EXIT.ok;
     }
     default:
@@ -257,22 +269,33 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
 /**
  * The one line a session gets when the state is bound to another session, or
  * `undefined` when it is this session's: bound to its id, or bound to none, as
- * every state was before bindings, or the harness gave no id to compare.
+ * every state was before bindings, or the harness gave no id to compare. A
+ * session told the position before, at its start or by the call that bound
+ * it, is told to stop; any other, that the position is not its own.
  */
 async function otherSessionLine(found: {
   readonly home: string;
   readonly state: SessionState;
   readonly input: HookInput;
-}): Promise<string | undefined> {
+}): Promise<{ readonly kind: "stop" | "not_its_own"; readonly line: string } | undefined> {
   const { home, state, input } = found;
   if (input.session === undefined) return undefined;
   const bound = await readBinding(home, state);
   if (bound === undefined || bound === input.session) return undefined;
+  if (await wasTold(home, state, input.session)) {
+    return {
+      kind: "stop",
+      line: `politburo: position ${state.position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as this position: send and ack nothing more, and do not arm the listener again. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`,
+    };
+  }
   const rejoin =
     input.source === "clear"
       ? "A session that was cleared is a new session: to take the position again, ask an owner of the topology for a fresh invite and join with it."
       : "To take the position, ask an owner of the topology for a fresh invite and join with it.";
-  return `Politburo: position ${state.position} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${rejoin}\n`;
+  return {
+    kind: "not_its_own",
+    line: `Politburo: position ${state.position} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${rejoin}\n`,
+  };
 }
 
 function reportInText(cli: string, server: Server, unreadable: string | undefined): string {
@@ -351,22 +374,28 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       const { session, output } = input;
       // The agent's own call of join or enrol printed the claim: this session is the one that joined.
       const call = session !== undefined && output !== undefined ? { harnessSession: session, output } : undefined;
-      const bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now: io.now() }));
+      const now = io.now();
+      const bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now }));
       if (bound.kind === "not_kept") {
-        io.stdout(`politburo: this session could not be bound to its position (${bound.reason}).\n`);
+        // The agent's own join or enrol just told it that it holds the position, so it is told this too.
+        io.stderr(
+          `politburo: this session could not be bound to its position (${bound.reason}), so the hooks may treat another session in this home as holding it. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
+        );
+        return HOOK_TELLS_AGENT;
+      }
+      const tidied = await tryKeeping(() => tidyBindingMoved(home, state, now));
+      if (tidied.kind === "not_kept") {
+        io.stdout(`politburo: a lapsed binding marker could not be taken away (${tidied.reason}).\n`);
       }
       const other = await otherSessionLine(found);
+      if (other?.kind === "stop") {
+        // Told after every tool call, as a stop is, since exit 2 reaches only the model that made the call.
+        io.stderr(other.line);
+        return HOOK_TELLS_AGENT;
+      }
       if (other !== undefined) {
-        if (session !== undefined && (await readBindingMovedFrom(home, state)) === session) {
-          // This session held the position when it started and was told so; a later join bound it to
-          // another. Told after every tool call, as a stop is, since exit 2 reaches only the model that made the call.
-          io.stderr(
-            `politburo: position ${state.position} in this home is now bound to another session, which joined as it after this one. Stop working as this position: send and ack nothing more, and do not arm the listener again. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`,
-          );
-          return HOOK_TELLS_AGENT;
-        }
         // For a person reading the transcript: the agent was told at the session's start.
-        io.stdout(other);
+        io.stdout(other.line);
         return EXIT.ok;
       }
       return keepPresent(io, found);

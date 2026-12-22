@@ -15,6 +15,13 @@ import { keepFile, readKeptJson, type SessionState, workspaceFolder } from "./st
 // it was. The claim is readable in the home, so a session acting in bad faith
 // can bind itself; what this stops is a session acting as a position it never
 // joined as without meaning to.
+//
+// A session told the position, at its start or by the call that bound it, is
+// kept in a short list; once the state is bound to another, each one on the
+// list is told to stop, after every tool call that reaches the CLI. A marker
+// kept for an hour after such a binding makes the tool-use line's shell test
+// start the CLI on every call, since the bound session's heartbeats would
+// otherwise hold it off for the session to be told.
 
 /** The version of the two files' shape. */
 export const KEPT_BINDING_FORMAT: 1 = 1;
@@ -33,8 +40,23 @@ export type KeptBinding = Kept & { readonly session: string };
 /** A claim waiting for the tool call that printed it: its one-time text, and when it was kept, in milliseconds since the epoch. */
 export type KeptBindingClaim = Kept & { readonly claim: string; readonly keptAt: number };
 
-/** The harness session a binding was taken from, when a later join of the same session of the position bound it to another. */
-export type KeptBindingMoved = Kept & { readonly from: string };
+/** The harness sessions told the position in this home, the latest last: kept for the position, whatever its generation. */
+export type KeptBindingTold = Omit<Kept, "generation"> & { readonly told: readonly string[] };
+
+/** That the state was bound while a session told the position before may still act as it, and when, in milliseconds since the epoch. */
+export type KeptBindingMoved = { readonly format: typeof KEPT_BINDING_FORMAT; readonly keptAt: number };
+
+/** How many told sessions are kept; the earliest goes first. */
+export const BINDING_TOLD_MAX: number = 16;
+
+/**
+ * How long the marker of a binding made over a told session is kept. A live
+ * session makes a tool call at least each time its listener's monitor ends,
+ * which is 30 minutes in Claude Code, so within the hour it reaches the CLI
+ * and is told; after that it is told whenever a tool call falls outside the
+ * bound session's heartbeat window.
+ */
+export const BINDING_MOVED_LIFETIME_MS: number = 60 * 60 * 1000;
 
 /**
  * How long a claim waits for the tool call that printed it. The kit's
@@ -52,13 +74,13 @@ const sessionId = z
   .max(200)
   .regex(/^[\x21-\x7e]+$/);
 
-const kept = {
+const keptOfPosition = {
   format: z.literal(KEPT_BINDING_FORMAT),
   server: z.string().min(1),
   workspace: z.string().min(1),
   position: z.string().min(1),
-  generation: z.int().min(1),
 };
+const kept = { ...keptOfPosition, generation: z.int().min(1) };
 
 const bindingSchema: z.ZodType<KeptBinding> = z.strictObject({ ...kept, session: sessionId });
 const claimSchema: z.ZodType<KeptBindingClaim> = z.strictObject({
@@ -66,7 +88,14 @@ const claimSchema: z.ZodType<KeptBindingClaim> = z.strictObject({
   claim: z.string().regex(/^[0-9a-f]{32}$/),
   keptAt: z.int().min(0),
 });
-const movedSchema: z.ZodType<KeptBindingMoved> = z.strictObject({ ...kept, from: sessionId });
+const toldSchema: z.ZodType<KeptBindingTold> = z.strictObject({
+  ...keptOfPosition,
+  told: z.array(sessionId).max(BINDING_TOLD_MAX),
+});
+const movedSchema: z.ZodType<KeptBindingMoved> = z.strictObject({
+  format: z.literal(KEPT_BINDING_FORMAT),
+  keptAt: z.int().min(0),
+});
 
 type At = Pick<SessionState, "workspace" | "position">;
 type Session = Pick<SessionState, "server" | "workspace" | "position" | "generation">;
@@ -81,9 +110,15 @@ export function bindingClaimFile(home: string, at: At): string {
   return join(workspaceFolder(home, at.workspace), `${at.position}.binding-claim.json`);
 }
 
+/** The told sessions' file beside the state: `<position>.binding-told.json`. */
+export function bindingToldFile(home: string, at: At): string {
+  return join(workspaceFolder(home, at.workspace), `${at.position}.binding-told.json`);
+}
+
 /**
- * The file that keeps whom a binding was taken from: `<position>.binding-moved.json`.
- * The tool-use line's shell test does not look for it, so it may stay.
+ * The marker's file beside the state: `<position>.binding-moved.json`. The
+ * tool-use line's shell test looks for it, so it lapses, and the next
+ * tool-use hook takes it away.
  */
 export function bindingMovedFile(home: string, at: At): string {
   return join(workspaceFolder(home, at.workspace), `${at.position}.binding-moved.json`);
@@ -101,13 +136,44 @@ export async function readBinding(home: string, session: Session): Promise<strin
 }
 
 /**
- * The harness session this session of the position was bound to before a
- * later join bound it to another, or `undefined`. That earlier session was
- * told the position at its start, so it is told it no longer holds it.
+ * Whether a harness session was told the position in this home, at its start
+ * or by the call that bound it, in any generation: a session told an earlier
+ * generation's position acts as whatever state the home holds now.
  */
-export async function readBindingMovedFrom(home: string, session: Session): Promise<string | undefined> {
-  const read = await readKeptJson(bindingMovedFile(home, session), movedSchema);
-  return read !== undefined && sameSession(read, session) ? read.from : undefined;
+export async function wasTold(home: string, session: Session, harnessSession: string): Promise<boolean> {
+  return (await readTold(home, session)).includes(harnessSession);
+}
+
+/** Keeps that a harness session was told the position, the latest last, dropping the earliest past the bound. */
+export async function noteTold(home: string, session: Session, harnessSession: string): Promise<void> {
+  const told = await readTold(home, session);
+  if (told.at(-1) === harnessSession) return;
+  const value: KeptBindingTold = {
+    format: KEPT_BINDING_FORMAT,
+    server: session.server,
+    workspace: session.workspace,
+    position: session.position,
+    told: [...told.filter((each) => each !== harnessSession), harnessSession].slice(-BINDING_TOLD_MAX),
+  };
+  await write({ workspace: session.workspace, home, file: bindingToldFile(home, session), schema: toldSchema, value });
+}
+
+/** Takes the marker away once it has lapsed, or when it does not read or was kept in the future (the clock went back since). */
+export async function tidyBindingMoved(home: string, at: At, now: number): Promise<void> {
+  const file = bindingMovedFile(home, at);
+  const read = await readKeptJson(file, movedSchema);
+  if (read !== undefined && read.keptAt <= now && now - read.keptAt <= BINDING_MOVED_LIFETIME_MS) return;
+  await rm(file, { force: true });
+}
+
+async function readTold(home: string, session: Session): Promise<readonly string[]> {
+  const read = await readKeptJson(bindingToldFile(home, session), toldSchema);
+  const same =
+    read !== undefined &&
+    read.server === session.server &&
+    read.workspace === session.workspace &&
+    read.position === session.position;
+  return same ? read.told : [];
 }
 
 /** Takes a claim away: for a command that kept one and then failed before printing it. */
@@ -133,7 +199,13 @@ export async function keepBindingClaim(given: {
 }): Promise<string> {
   const { home, session, claim, now } = given;
   const value: KeptBindingClaim = { ...keptOf(session), claim, keptAt: now };
-  await write({ home, file: bindingClaimFile(home, session), schema: claimSchema, value });
+  await write({
+    workspace: session.workspace,
+    home,
+    file: bindingClaimFile(home, session),
+    schema: claimSchema,
+    value,
+  });
   return claim;
 }
 
@@ -141,9 +213,11 @@ export async function keepBindingClaim(given: {
  * Binds the state to `harnessSession` when a claim kept for this session of
  * the position appears in `output`, the tool call's output as the hook was
  * given it, and then takes the claim away, so it binds once. Returns whether
- * it bound. A binding of an earlier session of the position is replaced;
- * one of this session bound to another harness session is replaced too, and
- * which that was is kept, so its next hook tells it.
+ * it bound. A binding of an earlier session of the position is replaced,
+ * and so is one of this session bound to another harness session. When a
+ * session told the position before is not the one bound, the marker is kept
+ * first, so the tool-use line starts the CLI that tells it; the bound session
+ * is then kept as told.
  * A claim that does not read, is past its lifetime or was kept in the future
  * (the clock went back since) is taken away without binding, whatever the call
  * gave. One kept for another session of the position is left as it is: the
@@ -166,13 +240,19 @@ export async function bindIfClaimed(given: {
   if (!sameSession(claim, session)) return "not_claimed";
   if (call === undefined || !call.output.includes(claim.claim)) return "not_claimed";
   const { harnessSession } = call;
-  const before = await readBinding(home, session);
-  if (before !== undefined && before !== harnessSession) {
-    const moved: KeptBindingMoved = { ...keptOf(session), from: before };
-    await write({ home, file: bindingMovedFile(home, session), schema: movedSchema, value: moved });
+  if ((await readTold(home, session)).some((each) => each !== harnessSession)) {
+    const moved: KeptBindingMoved = { format: KEPT_BINDING_FORMAT, keptAt: now };
+    await write({
+      workspace: session.workspace,
+      home,
+      file: bindingMovedFile(home, session),
+      schema: movedSchema,
+      value: moved,
+    });
   }
   const value: KeptBinding = { ...keptOf(session), session: harnessSession };
-  await write({ home, file: bindingFile(home, session), schema: bindingSchema, value });
+  await write({ workspace: session.workspace, home, file: bindingFile(home, session), schema: bindingSchema, value });
+  await noteTold(home, session, harnessSession);
   await rm(file, { force: true });
   return "bound";
 }
@@ -196,14 +276,15 @@ function sameSession(read: Kept, session: Session): boolean {
   );
 }
 
-async function write<T extends Kept>(given: {
+async function write<T>(given: {
+  readonly workspace: string;
   readonly home: string;
   readonly file: string;
   readonly schema: z.ZodType<T>;
   readonly value: T;
 }): Promise<void> {
-  const { home, file, schema, value } = given;
+  const { workspace, home, file, schema, value } = given;
   // The store never writes what it could not read back.
   if (!schema.safeParse(value).success) throw new Error("The value does not read as what the file keeps");
-  await keepFile({ home, workspace: value.workspace, file, text: `${JSON.stringify(value, null, 2)}\n` });
+  await keepFile({ home, workspace, file, text: `${JSON.stringify(value, null, 2)}\n` });
 }
