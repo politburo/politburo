@@ -257,20 +257,19 @@ export async function keepBindingClaim(given: {
  * the position appears in `output`, the tool call's output as the hook was
  * given it, and then takes the claim away, so it binds once. Returns whether
  * it bound. A binding of an earlier session of the position is replaced,
- * and so is one of this session bound to another harness session. The bound
- * session is kept as told first, so a failure leaves nothing bound. When a
+ * and so is one of this session bound to another harness session. When a
  * session told the position before is not the one bound, the marker is kept
- * next, before the binding, so the tool-use line starts the CLI that tells it.
+ * first, so the tool-use line starts the CLI that tells it; the bound session
+ * is then kept as told, and a failure to keep it is returned as `untold`.
  * A claim that does not read, is past its lifetime or was kept in the future
  * (the clock went back since) is taken away without binding, whatever the call
  * gave. One kept for another session of the position is left as it is: the
  * hook read the state before a join that is writing a newer one, and the
  * join's own hook binds it.
  *
- * It throws only when this call's claim matched and the bound session kept
- * as told, the marker or the binding could not be written, which is this
- * session's own failure to be bound, or as a `BindingBug` for a bug met
- * while writing them. Taking a claim away runs in every
+ * It throws only when this call's claim matched and the marker or the
+ * binding could not be written, which is this session's own failure to be
+ * bound, or as a `BindingBug` for a bug met while binding. Taking a claim away runs in every
  * session's hook, so its failure is returned as `untidy`, with its code, for
  * the hook to tell without stopping.
  */
@@ -291,13 +290,16 @@ export async function bindIfClaimed(given: {
   if (!sameSession(claim, session)) return { kind: "not_claimed" };
   if (call === undefined || !call.output.includes(claim.claim)) return { kind: "not_claimed" };
   const { harnessSession } = call;
+  let untold: string | undefined;
   try {
-    await bindClaimed({ home, session, harnessSession, now, sleep });
+    untold = await bindClaimed({ home, session, harnessSession, now, sleep });
   } catch (error) {
     // The file system's refusal is this session's failure to be bound; anything else is a bug while binding it.
     if (isFileSystemError(error)) throw error;
     throw new BindingBug(error);
   }
+  // The claim is kept, so the same join or enrol run again keeps it as told.
+  if (untold !== undefined) return { kind: "bound", untold };
   return withUntidy({ kind: "bound" }, await tidyStep(() => rm(file, { force: true })));
 }
 
@@ -319,13 +321,9 @@ async function bindClaimed(given: {
   readonly harnessSession: string;
   readonly now: number;
   readonly sleep: (milliseconds: number) => Promise<void>;
-}): Promise<void> {
+}): Promise<string | undefined> {
   const { home, session, harnessSession, now, sleep } = given;
-  const moved = (await readTold(home, session)).some((each) => each !== harnessSession);
-  // Part of binding it, and first, so a failure leaves nothing bound: a session not kept as told is never told
-  // a later binding moved the position away.
-  await noteTold({ home, session, harnessSession, now, sleep });
-  if (moved) {
+  if ((await readTold(home, session)).some((each) => each !== harnessSession)) {
     const marker: KeptBindingMoved = { format: KEPT_BINDING_FORMAT, keptAt: now };
     await write({
       workspace: session.workspace,
@@ -337,10 +335,26 @@ async function bindClaimed(given: {
   }
   const value: KeptBinding = { ...keptOf(session), session: harnessSession };
   await write({ workspace: session.workspace, home, file: bindingFile(home, session), schema: bindingSchema, value });
+  // Kept as told last: kept first, a session whose binding then failed would be told to stop, as one bound away.
+  // A session bound and not kept as told is never told a later binding moved the position away, so it is told.
+  try {
+    await noteTold({ home, session, harnessSession, now, sleep });
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+    return errorCode(error);
+  }
+  return undefined;
 }
 
-/** What `bindIfClaimed` did, and the code of the claim's removal, if it failed. */
-export type BindOutcome = { readonly kind: "bound" | "not_claimed"; readonly untidy?: string };
+/**
+ * What `bindIfClaimed` did; the code of the claim's removal, if it failed;
+ * and, when it bound, the code of keeping the session as told, if that failed.
+ */
+export type BindOutcome = {
+  readonly kind: "bound" | "not_claimed";
+  readonly untidy?: string;
+  readonly untold?: string;
+};
 
 function withUntidy(outcome: BindOutcome, untidy: string | undefined): BindOutcome {
   return untidy === undefined ? outcome : { ...outcome, untidy };

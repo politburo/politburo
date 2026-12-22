@@ -1322,7 +1322,7 @@ describe("binding a session to its position", () => {
     expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a"]);
   });
 
-  it("tells the agent a bug while binding, on standard error with exit 2, and binds nothing", async () => {
+  it("tells the agent a bug while binding, on standard error with exit 2", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position, stdout } = await enrol("payments/lead", home);
@@ -1338,7 +1338,6 @@ describe("binding a session to its position", () => {
       stdout: "",
       stderr: "politburo: the tool-use hook failed (TypeError). It is a bug: report it, with this line.\n",
     });
-    expect(existsSync(bindingIn(home, position))).toBe(false);
   });
 
   it("prints the charter and standing instructions though keeping the session as told fails with a bug", async () => {
@@ -1443,21 +1442,52 @@ describe("binding a session to its position", () => {
     expect(other.stdout).toMatch(untidyLine);
   });
 
-  it("tells a session it cannot keep as told, with exit 2, as one it cannot bind, and keeps the claim for the run again", async () => {
+  const untoldLine =
+    /^politburo: this session is bound to its position, but could not be kept as told it \((EISDIR|ENOTEMPTY|EEXIST)\), so it would not be told to stop if a later join bound the position to another session\. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back\.\n$/;
+
+  it("tells a session bound but not kept as told so, with exit 2, and keeps the claim for the run again", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position, stdout } = await enrol("payments/lead", home);
-    // A folder where the told list goes: the rename onto it fails before the binding is written.
-    mkdirSync(join(home, "sessions", "acme", `${position}.binding-told.json`, "inside"), { recursive: true });
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    // A folder where the told list goes: the rename onto it fails after the binding is written.
+    mkdirSync(join(told, "inside"), { recursive: true });
 
     const own = await toolUseAs(home, bashCall("session-a", stdout));
 
     // Not kept as told, a later binding would tell it only on standard output, which the agent never sees.
     expect([own.exit, own.stdout, own.started]).toEqual([HOOK_TELLS_AGENT, "", []]);
-    expect(own.stderr).toMatch(notBoundLine);
+    expect(own.stderr).toMatch(untoldLine);
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8"))).toMatchObject({ session: "session-a" });
     expect(existsSync(claimIn(home, position))).toBe(true);
-    // Kept as told first, so the line that it could not be bound is true.
-    expect(existsSync(bindingIn(home, position))).toBe(false);
+
+    // The same join run again, once the folder is writable, keeps it as told.
+    rmSync(told, { recursive: true });
+    const again = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a"]);
+    expect(existsSync(claimIn(home, position))).toBe(false);
+  });
+
+  it("does not tell a session whose binding failed to stop, as one bound away, after it joined again", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "lead");
+    const code = await issue("payments/lead");
+    const first = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    const position = positionOf("payments/lead");
+    noteTokens(join(home, "sessions", "acme", `${position}.json`));
+    await toolUseAs(home, bashCall("session-b", first.stdout));
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    // A folder where the marker goes: session-a's binding fails, and session-b's is left as it was.
+    mkdirSync(join(movedIn(home, position), "inside"), { recursive: true });
+
+    const failed = await toolUseAs(home, bashCall("session-a", again.stdout));
+    const next = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect(failed.stderr).toMatch(notBoundLine);
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8"))).toMatchObject({ session: "session-b" });
+    expect([next.exit, next.stderr]).toEqual([EXIT.ok, ""]);
   });
 
   it("reads nothing and binds nothing without --hook-input, as a hook run by hand", async () => {

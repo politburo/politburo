@@ -44,7 +44,9 @@ import {
 // ending is exit 0, with a line for each thing that is wrong, or one line
 // naming a bug that ended the hook, except the tool-use hook's one way to
 // tell the agent something, exit 2, which Claude Code shows to the agent
-// after the tool has run. They
+// after the tool has run.
+//
+// They
 // print nothing secret, and nothing from the server but the charter: the
 // server, workspace and topology come from the environment, never from the
 // repository, or from where a `join` kept that the session joined, and with
@@ -415,6 +417,13 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
         // The agent's own join or enrol just told it that it holds the position, so it is told this too.
         io.stderr(
           `politburo: this session could not be bound to its position (${bound.reason}), so the hooks may treat another session in this home as holding it. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
+        );
+        return HOOK_TELLS_AGENT;
+      }
+      if (bound.value.untold !== undefined) {
+        // Bound, but a later join that moved the position away would tell it only on standard output.
+        io.stderr(
+          `politburo: this session is bound to its position, but could not be kept as told it (${bound.value.untold}), so it would not be told to stop if a later join bound the position to another session. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back.\n`,
         );
         return HOOK_TELLS_AGENT;
       }
