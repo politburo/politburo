@@ -343,6 +343,30 @@ describe("the directives a plan lists as standing on a removed grant", () => {
     expect((await planned(elsewhere)).consequences.standingDirectives).toHaveLength(1);
   });
 
+  it("judges the recipient by its role in the new document, so moving it out of a grant's reach lists the directive", async () => {
+    const answer = await applied();
+    const lead = { authorization: `Bearer ${await reportIn(idOf(answer, "payments/lead"), "lead")}` };
+    const worker = { kind: "position", position: idOf(answer, "payments/worker-1") };
+    const directive = await sent(lead, worker, { kind: "direct", commandId: "d-1", now: 30_000 });
+    const roles = { lead: { grants: [{ may: "direct", over: "team", to: ["worker"] }] } };
+    const workers = { ...TEAM, roles };
+    const reviewers = {
+      topology: "build",
+      teams: { payments: { lead: { role: "lead" }, worker: { role: "reviewer", count: 2 } } },
+      roles: { ...roles, reviewer: { grants: [] } },
+    };
+
+    expect((await planned(workers)).consequences.standingDirectives).toEqual([]);
+    expect((await planned(reviewers)).consequences.standingDirectives).toEqual([
+      {
+        message: directive.message,
+        sender: { key: "payments/lead" },
+        recipient: { key: "payments/worker-1" },
+        sentAt: 30_000,
+      },
+    ]);
+  });
+
   it("lists no inform, and no directive acked as finished, declined or blocked, but one acked as received", async () => {
     const answer = await applied();
     const lead = { authorization: `Bearer ${await reportIn(idOf(answer, "payments/lead"), "lead")}` };
