@@ -102,7 +102,7 @@ describe("applying a topology for the first time", () => {
       payload,
     });
     expect(document.positions.map((position) => position.key)).toEqual(KEYS);
-    expect((await world.load(BUILD)).model.state).toEqual({ status: "applied", ...payload });
+    expect((await world.load(BUILD)).model.state).toEqual({ status: "applied", ...payload, earlier: [] });
   });
 
   it("is followed in the same command by the creation of each position, one stream each, then its first owner", async () => {
@@ -215,6 +215,15 @@ describe("the base version", () => {
 
     expect(result).toEqual(err({ code: "topology_reapply_not_supported" }));
     expect(await world.log()).toHaveLength(2);
+  });
+
+  it("is refused as a re-apply over a later version too, which only a given event can make while re-apply is not built", async () => {
+    await world.given(applied(), applied({ version: 2 }, command("later")), firstOwnerBound("ada"));
+
+    const result = await world.when(apply({ baseVersion: 2 }), noNewIds(5_000));
+
+    expect(result).toEqual(err({ code: "topology_reapply_not_supported" }));
+    expect(await world.log()).toHaveLength(3);
   });
 });
 
@@ -344,13 +353,39 @@ describe("replaying a topology's stream", () => {
     const { state } = (await world.load(BUILD)).model;
 
     expect(grants).not.toEqual(grantSet(event.payload.document));
-    expect(state).toEqual({ status: "applied", ...event.payload });
+    expect(state).toEqual({ status: "applied", ...event.payload, earlier: [] });
     expect(state.status === "applied" && state.positions.map((entry) => entry.id)).toEqual([
       "earlier-1",
       "earlier-2",
       "earlier-3",
       "earlier-4",
     ]);
+  });
+
+  it("keeps every version it applied, oldest first, and gives each by its number", async () => {
+    const first = applied();
+    const second = applied({ version: 2, grants: [] }, command("later"));
+    await world.given(first, second);
+
+    const { model } = await world.load(BUILD);
+
+    expect(model.state).toEqual({ status: "applied", ...second.payload, earlier: [first.payload] });
+    expect(model.at(1)).toEqual(first.payload);
+    expect(model.at(2)).toEqual(second.payload);
+  });
+
+  it("gives no version it never applied: none before the first, none past the latest, none that is not a whole number", async () => {
+    await world.given(applied(), applied({ version: 2 }, command("later")));
+
+    const { model } = await world.load(BUILD);
+
+    for (const version of [0, -1, 3, 1.5, Number.NaN]) expect(model.at(version)).toBeUndefined();
+  });
+
+  it("gives no version at all while it was never applied", async () => {
+    const { model } = await world.load(BUILD);
+
+    expect(model.at(1)).toBeUndefined();
   });
 
   it("folds a later version that follows the one before", async () => {

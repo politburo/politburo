@@ -259,21 +259,22 @@ async function sessionFor(
 }
 
 /**
- * The charter the binding recorded the version of, built from the topology.
- * The topology keeps only its latest version, so it must be the one the
- * binding names. Re-apply is not built, so a position's topology is always at
- * the version that created it, and anything else is a bug: it throws.
+ * The charter the binding recorded the version of, built from that version of
+ * the topology, which keeps every version it applied: a report-in retried
+ * after another version applied gets back the charter it was first given. A
+ * version the topology never applied is a bug: it throws.
  */
 function charterAt(topology: Topology, membership: RoleInTeam, version: number): Charter {
   if (topology.state.status !== "applied") {
     throw new Error(`A session was bound to a position of a topology never applied, at charter version ${version}`);
   }
-  if (topology.state.version !== version) {
+  const applied = topology.at(version);
+  if (applied === undefined) {
     throw new Error(
-      `Topology ${topology.state.document.topology} is at version ${topology.state.version}, but the binding recorded charter version ${version}`,
+      `Topology ${topology.state.document.topology} never applied version ${version}, which the binding recorded as its charter version`,
     );
   }
-  return buildCharter(topology.state, membership);
+  return buildCharter(applied, membership);
 }
 
 /** A retry under a command id whose stored outcome belongs to another code: a bug in the caller. */
