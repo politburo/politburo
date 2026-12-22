@@ -237,11 +237,12 @@ const headOf = (position: string, opening: "joined" | "this session joined"): st
     `Politburo: ${opening} workspace acme at ${new URL(server.url).origin}.`,
     `It is position ${position} (payments/lead): role lead in team payments of topology build, generation 1.`,
     `Now arm the listener: run \`${CLI} listen --once --position ${position}\` under the Monitor tool.`,
-    opening === "joined"
-      ? "No mail was waiting when this session joined."
-      : reportInMailLine((text) => sessionCommand(CLI, text, position)),
     "",
-    standingInstructions(CLI, position),
+    standingInstructions(CLI, position) +
+      (opening === "joined"
+        ? "No mail was waiting when this session joined."
+        : reportInMailLine((text) => sessionCommand(CLI, text, position))),
+    "",
   ].join("\n");
 
 /** The last line join prints, naming the position. */
@@ -645,10 +646,10 @@ describe("join", () => {
       expect(printed.slice(1, -1)).toEqual(all.stdout.trimEnd().split("\n"));
       expect(printed.slice(1, -1).every((line) => NOTICE.test(line))).toBe(true);
       expect(printed.at(-1)).toBe(
-        `Read each of those deliveries with \`${CLI} read <delivery> --position ${lead}\` and ack it as the standing instructions say; \`${CLI} inbox --all --position ${lead}\` lists them again.`,
+        `Read each of those deliveries with \`${CLI} read <delivery> --position ${lead}\` and ack it as the standing instructions say; \`${CLI} inbox --all --position ${lead}\` lists them again, among every delivery from the start.`,
       );
-      // The lines come before the standing instructions, which an agent reads after them.
-      expect(ran.stdout.indexOf(printed[0] ?? "")).toBeLessThan(ran.stdout.indexOf("Standing instructions"));
+      // The lines come after the standing instructions, so a page of them cannot push those out of an agent's view.
+      expect(ran.stdout.indexOf(printed[0] ?? "")).toBeGreaterThan(ran.stdout.indexOf("Standing instructions"));
       // Each delivery named reads as the message sent.
       const bodies = [];
       for (const line of printed.slice(1, -1)) {

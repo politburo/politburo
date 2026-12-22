@@ -282,6 +282,37 @@ describe("enrol", () => {
     });
   });
 
+  it("says the listener may print the mail too when the same session is given back with its listener's cursor", async () => {
+    const { world, positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const code = await issue("payments/lead");
+    expect((await enrolWith(code)).stdout).toContain("\nNo mail is waiting.\n");
+    const before = stateOf("acme", lead).cursor;
+    const sent = await world.post(
+      "send",
+      {
+        commandId: commandId("send"),
+        topology: "build",
+        to: { kind: "position", position: lead },
+        kind: "direct",
+        body: "Not yet printed.",
+      },
+      ADA,
+    );
+    expect(sent.status).toBe(200);
+
+    const again = await enrolWith(code);
+
+    expect(again.exit).toBe(EXIT.ok);
+    expect(again.stdout).toContain(
+      "\n1 delivery is waiting. Report-in handed it over, and the listener may print it too, since this session's listener had not reached it: handle each once; one line each, as the listener prints a notice (<delivery> <message> <cursor>):\n",
+    );
+    // The listener's cursor stays, so it still prints the delivery.
+    expect(stateOf("acme", lead).cursor).toBe(before);
+    const listened = await cli(["listen", "--once"]);
+    expect(listened.stdout.trimEnd().split("\n")).toHaveLength(1);
+  });
+
   it("says one delivery is waiting in the singular", async () => {
     const { world, positionOf, issue } = await workspaceWithTopology();
     const sent = await world.post(
