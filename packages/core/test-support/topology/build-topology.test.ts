@@ -4,9 +4,10 @@ import { parse } from "yaml";
 import { buildCharter, type Charter } from "../../src/charter/charter.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
 import { err } from "../../src/result/result.ts";
+import { instant } from "../../src/time/time.ts";
 import type { ApplyTopology } from "../../src/topology/topology.ts";
 import { parseTeamPath, roleName, topologyName } from "../../src/topology-document/topology-names.ts";
-import { at, command, made, noNewIds, type TopologyWorld, topologyWorld } from "./topology-world.ts";
+import { at, command, idsFrom, made, noNewIds, type TopologyWorld, topologyWorld } from "./topology-world.ts";
 
 // Given no events, when this project's own topology file is applied, then its
 // positions, a stream for each, the built-in roles' grants for its one team
@@ -14,6 +15,18 @@ import { at, command, made, noNewIds, type TopologyWorld, topologyWorld } from "
 // here, as the CLI will read it: the core takes only the parsed value.
 
 const FILE = new URL("../../../../topology/build.yaml", import.meta.url);
+
+/** The file before the reviewer, which a running workspace applied at version 1. */
+const FOUR_POSITIONS = {
+  topology: "build",
+  teams: { politburo: { lead: { role: "lead" }, builders: { role: "worker", count: 3 } } },
+};
+const FOUR_IDS = [
+  { key: "politburo/builders-1", id: "position-1" },
+  { key: "politburo/builders-2", id: "position-2" },
+  { key: "politburo/builders-3", id: "position-3" },
+  { key: "politburo/lead", id: "position-4" },
+];
 
 let world: TopologyWorld;
 beforeEach(() => {
@@ -83,26 +96,74 @@ describe("this project's topology, topology/build.yaml", () => {
     ]);
   });
 
-  it("leaves a workspace already at the four-position file as it was, since re-apply is not built", async () => {
-    // The file before the reviewer: a workspace that applied it is at version 1.
-    const fourPositions = {
-      topology: "build",
-      teams: { politburo: { lead: { role: "lead" }, builders: { role: "worker", count: 3 } } },
-    };
-    await world.when(applyBuild({ document: fourPositions }), at(5_000));
+  it("adds the reviewer to a workspace at the four-position file, keeping the four positions and their ids", async () => {
+    await world.when(applyBuild({ document: FOUR_POSITIONS }), at(5_000));
     const before = await world.log();
 
-    const result = await world.when(applyBuild({ commandId: command("reapply"), baseVersion: 1 }), noNewIds(6_000));
+    const result = await world.when(
+      applyBuild({ commandId: command("reapply"), baseVersion: 1 }),
+      idsFrom("added", 6_000),
+    );
 
-    expect(result).toEqual(err({ code: "topology_reapply_not_supported" }));
-    expect(await world.log()).toEqual(before);
+    expect(result.ok).toBe(true);
+    expect((await world.log()).slice(0, before.length)).toEqual(before);
     const { state } = (await world.load(made(topologyName("build")))).model;
     if (state.status !== "applied") throw new Error("Expected the topology to be applied");
-    expect(state.positions.map((position) => position.key)).toEqual([
-      "politburo/builders-1",
-      "politburo/builders-2",
-      "politburo/builders-3",
-      "politburo/lead",
+    expect([state.version, state.positions, state.added, state.kept]).toEqual([
+      2,
+      [...FOUR_IDS, { key: "politburo/reviewer", id: "added-1" }],
+      ["politburo/reviewer"],
+      FOUR_IDS.map((entry) => entry.key),
+    ]);
+  });
+
+  it("adds the reviewer to a log written before re-apply, whose apply is a version 1 TopologyApplied", async () => {
+    // The log a running workspace holds: the four-position file applied by
+    // the code before re-apply, which wrote TopologyApplied version 1, whose
+    // payload has no added or kept keys.
+    const earlier = topologyWorld();
+    try {
+      await earlier.when(applyBuild({ document: FOUR_POSITIONS }), at(5_000));
+      const written = (await earlier.log()).map(
+        ({ streamVersion: _v, sequence: _s, recordedAt: _r, ...event }) => event,
+      );
+      const asVersion1 = written.map((event) => {
+        if (event.type !== "TopologyApplied") return event;
+        const payload = Object.entries(event.payload ?? {}).filter(([key]) => key !== "added" && key !== "kept");
+        return { ...event, v: 1, payload: Object.fromEntries(payload) };
+      });
+      expect(asVersion1.map((event) => [event.type, event.v])).toEqual([
+        ["TopologyApplied", 1],
+        ["PositionCreated", 1],
+        ["PositionCreated", 1],
+        ["PositionCreated", 1],
+        ["PositionCreated", 1],
+        ["RoleBound", 1],
+      ]);
+      await world.record(asVersion1, made(instant(5_000)));
+    } finally {
+      earlier.dispose();
+    }
+    const before = await world.log();
+
+    const result = await world.when(
+      applyBuild({ commandId: command("reapply"), baseVersion: 1 }),
+      idsFrom("added", 6_000),
+    );
+
+    expect(result.ok).toBe(true);
+    const appended = (await world.log()).slice(before.length);
+    expect(appended.map((event) => [event.type, event.v, event.stream.id])).toEqual([
+      ["TopologyApplied", 2, "build"],
+      ["PositionCreated", 1, "added-1"],
+      ...FOUR_IDS.map((entry) => ["PositionVersionApplied", 1, entry.id]),
+    ]);
+    const { state } = (await world.load(made(topologyName("build")))).model;
+    if (state.status !== "applied") throw new Error("Expected the topology to be applied");
+    expect([state.version, state.added, state.kept]).toEqual([
+      2,
+      ["politburo/reviewer"],
+      FOUR_IDS.map((entry) => entry.key),
     ]);
   });
 

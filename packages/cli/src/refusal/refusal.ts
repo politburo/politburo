@@ -106,7 +106,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_version_conflict:
     "The topology is at another version than --base-version names, shown as current: pass the current version as --base-version.",
   topology_reapply_not_supported:
-    "The topology has been applied already, and applying it again over a running topology is not built yet.",
+    "Applying a topology again may only add positions for now: the change shown as detail, a position removed or its role changed, or the teams, roles or memberships changed, is not built yet.",
   topology_name_mismatch:
     "The topology file names another topology than the one applied, which this CLI does not send: report it as a bug.",
   enrolment_code_not_owner:

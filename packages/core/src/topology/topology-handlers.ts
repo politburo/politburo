@@ -1,13 +1,13 @@
 import type { Handler } from "../handler/handler.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { type ApplyTopology, Topology, type TopologyError, topologyError } from "./topology.ts";
-import { bindFirstOwner, createPositions } from "./topology-policies.ts";
+import { applyPositionVersions, bindFirstOwner, createPositions } from "./topology-policies.ts";
 
 // Thin: declare the topology's stream and its role bindings, load both and
 // ask the topology to decide, the bindings telling it who owns it. The
 // kernel appends what it returns, then, in the same transaction, creates the
-// positions the apply names and binds the first owner, through the policies,
-// in that order.
+// positions the apply adds, binds the first owner of a first apply and carries
+// the positions it keeps to its version, through the policies, in that order.
 
 export const applyTopology: Handler<ApplyTopology, TopologyError> = {
   name: "ApplyTopology",
@@ -21,5 +21,5 @@ export const applyTopology: Handler<ApplyTopology, TopologyError> = {
     const { model: bindings } = await models.load(RoleBindings, command.topology);
     return topology.apply(command, bindings, context);
   },
-  policies: [createPositions, bindFirstOwner],
+  policies: [createPositions, bindFirstOwner, applyPositionVersions],
 };

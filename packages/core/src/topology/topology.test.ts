@@ -1,8 +1,11 @@
+import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { asFile, roles, type TeamTrees, trees } from "../../test-support/topology/arbitrary-topology.ts";
 import {
   at,
   command,
   firstOwnerBound,
+  idsFrom,
   made,
   noNewIds,
   type TopologyWorld,
@@ -10,13 +13,14 @@ import {
 } from "../../test-support/topology/topology-world.ts";
 import type { CommandId } from "../event/event.ts";
 import { type GrantSet, grantSet } from "../grant-set/grant-set.ts";
+import type { CallContext } from "../handler/call-context.ts";
 import { ID_MAX_LENGTH } from "../id/id.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { err } from "../result/result.ts";
 import { instant } from "../time/time.ts";
 import { type NormalisedTopology, normaliseTopology } from "../topology-document/topology-document.ts";
 import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
-import type { Applier, ApplyTopology, TopologyApplied, TopologyAppliedPayload } from "./topology.ts";
+import type { Applier, ApplyTopology, ReapplyDetail, TopologyApplied, TopologyAppliedPayload } from "./topology.ts";
 
 // Given events, when ApplyTopology, then events or an error.
 
@@ -55,6 +59,7 @@ function apply(overrides: Partial<ApplyTopology> = {}): ApplyTopology {
   };
 }
 
+/** A call context at a time whose new ids are `<prefix>-1`, `<prefix>-2` and so on, apart from those `at` makes. */
 function normalised(value: unknown): NormalisedTopology {
   return made(normaliseTopology(value));
 }
@@ -223,22 +228,27 @@ describe("the base version", () => {
     expect(await world.log()).toHaveLength(2);
   });
 
-  it("is refused as a re-apply when it names the applied version, until re-apply is built", async () => {
-    await world.given(applied(), firstOwnerBound("ada"));
+  it("goes through when it names the applied version", async () => {
+    await world.when(apply(), at(5_000));
 
-    const result = await world.when(apply({ baseVersion: 1 }), noNewIds(5_000));
+    const result = await world.when(apply({ commandId: command("again"), baseVersion: 1 }), idsFrom("later", 6_000));
 
-    expect(result).toEqual(err({ code: "topology_reapply_not_supported" }));
-    expect(await world.log()).toHaveLength(2);
+    expect(result.ok && result.value[0]?.type).toBe("TopologyApplied");
+    expect((await world.load(BUILD)).model.version).toBe(2);
   });
 
-  it("is refused as a re-apply over a later version too, which only a given event can make while re-apply is not built", async () => {
-    await world.given(applied(), applied({ version: 2 }, command("later")), firstOwnerBound("ada"));
+  it("is a conflict, one behind or one ahead, once a re-apply has moved the version", async () => {
+    await world.when(apply(), at(5_000));
+    await world.when(apply({ commandId: command("again"), baseVersion: 1 }), idsFrom("later", 6_000));
+    const before = await world.log();
 
-    const result = await world.when(apply({ baseVersion: 2 }), noNewIds(5_000));
+    // The second apply on the base the first re-apply took is stale.
+    const behind = await world.when(apply({ commandId: command("behind"), baseVersion: 1 }), noNewIds(7_000));
+    const ahead = await world.when(apply({ commandId: command("ahead"), baseVersion: 3 }), noNewIds(7_000));
 
-    expect(result).toEqual(err({ code: "topology_reapply_not_supported" }));
-    expect(await world.log()).toHaveLength(3);
+    expect(behind).toEqual(err({ code: "topology_version_conflict", current: 2 }));
+    expect(ahead).toEqual(err({ code: "topology_version_conflict", current: 2 }));
+    expect(await world.log()).toEqual(before);
   });
 });
 
@@ -287,7 +297,7 @@ describe("who may apply a topology", () => {
   });
 
   it("is any owner, not only the first: a person an owner bound may apply", async () => {
-    await world.given(applied(), firstOwnerBound("ada"));
+    await world.when(apply(), at(3_000));
     await world.bind(
       { commandId: command("bind"), topology: BUILD, person: "bo", role: "owner", boundBy: ADA },
       noNewIds(4_000),
@@ -298,8 +308,8 @@ describe("who may apply a topology", () => {
       noNewIds(5_000),
     );
 
-    // Past the owner check, to the answer an owner gets until re-apply is built.
-    expect(result).toEqual(err({ code: "topology_reapply_not_supported" }));
+    // Past the owner check, to the re-apply an owner may make.
+    expect(result.ok).toBe(true);
   });
 
   it("is no one for a topology with no bindings, such as one applied before role bindings existed", async () => {
@@ -348,6 +358,270 @@ describe("a retried apply", () => {
 
     expect(first.ok).toBe(false);
     expect(again).toEqual(first);
+  });
+});
+
+// The document above with a third worker and an assistant added, in teams
+// and roles it already holds: an apply that only adds positions.
+const GROWN = {
+  topology: "build",
+  teams: {
+    payments: {
+      workers: { role: "worker", count: 3 },
+      assistant: { role: "worker" },
+      lead: { role: "lead" },
+      teams: { api: { reviewer: { role: "worker" } } },
+    },
+  },
+};
+
+/** DOCUMENT applied by Ada, then a re-apply of `document` on base 1 under the command `again`, its new ids from `added`. */
+async function reapply(document: unknown, context: CallContext = idsFrom("added", 6_000)) {
+  await world.when(apply(), at(5_000));
+  return world.when(apply({ commandId: command("again"), baseVersion: 1, document }), context);
+}
+
+describe("re-applying a topology that only adds positions", () => {
+  it("records the next version, keeping each kept key's id and giving each added key a new one, in key order", async () => {
+    const result = await reapply(GROWN);
+
+    const payload = {
+      version: 2,
+      document: normalised(GROWN),
+      grants: grantSet(normalised(GROWN)),
+      positions: [
+        { key: "payments/api/reviewer", id: "position-1" },
+        { key: "payments/assistant", id: "added-1" },
+        { key: "payments/lead", id: "position-2" },
+        { key: "payments/workers-1", id: "position-3" },
+        { key: "payments/workers-2", id: "position-4" },
+        { key: "payments/workers-3", id: "added-2" },
+      ],
+      added: ["payments/assistant", "payments/workers-3"],
+      kept: ["payments/api/reviewer", "payments/lead", "payments/workers-1", "payments/workers-2"],
+      appliedBy: ADA,
+    };
+    expect(result.ok && result.value[0]?.payload).toEqual(payload);
+    const { state } = (await world.load(BUILD)).model;
+    if (state.status !== "applied") throw new Error("Expected the topology to be applied");
+    expect(state.version).toBe(2);
+    expect(state.earlier.map((version) => version.version)).toEqual([1]);
+  });
+
+  it("creates only the added positions, then carries each kept one to the new version, in key order, in the same command", async () => {
+    const result = await reapply(GROWN);
+
+    expect(result.ok && result.value.map((event) => [event.type, event.stream.id, event.commandId])).toEqual([
+      ["TopologyApplied", "build", "again"],
+      ["PositionCreated", "added-1", "again"],
+      ["PositionCreated", "added-2", "again"],
+      ["PositionVersionApplied", "position-1", "again"],
+      ["PositionVersionApplied", "position-2", "again"],
+      ["PositionVersionApplied", "position-3", "again"],
+      ["PositionVersionApplied", "position-4", "again"],
+    ]);
+    for (const id of ["position-1", "position-2", "position-3", "position-4", "added-1", "added-2"]) {
+      const { state } = (await world.loadPosition(made(positionId(id)))).model;
+      expect(state.status !== "absent" && state.topologyVersion).toBe(2);
+    }
+  });
+
+  it("takes the same document again, adding none and keeping every key", async () => {
+    const result = await reapply(DOCUMENT, noNewIds(6_000));
+
+    expect(result.ok && result.value[0]?.payload).toMatchObject({ version: 2, positions: IDS, added: [], kept: KEYS });
+    expect(result.ok && result.value.slice(1).map((event) => event.type)).toEqual(
+      KEYS.map(() => "PositionVersionApplied"),
+    );
+  });
+
+  it("returns its first answer to a retry, and makes no new ids", async () => {
+    const first = await reapply(GROWN);
+    const log = await world.log();
+
+    const again = await world.when(
+      apply({ commandId: command("again"), baseVersion: 1, document: GROWN }),
+      noNewIds(7_000),
+    );
+
+    expect(again).toEqual(first);
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("leaves the role bindings as they were, binding no one", async () => {
+    await world.when(apply(), at(5_000));
+    const before = (await world.loadRoleBindings(BUILD)).model.state;
+
+    await world.when(apply({ commandId: command("again"), baseVersion: 1, document: GROWN }), idsFrom("added", 6_000));
+
+    expect((await world.loadRoleBindings(BUILD)).model.state).toEqual(before);
+  });
+
+  it("refuses a document with faults on the current base as topology_invalid, before judging what it changes", async () => {
+    await world.when(apply(), at(5_000));
+
+    const result = await world.when(
+      apply({ commandId: command("again"), baseVersion: 1, document: {} }),
+      noNewIds(6_000),
+    );
+
+    expect(result.ok === false && result.error.code).toBe("topology_invalid");
+  });
+
+  it("leaves every position of the topology at the topology's version, after any apply that only adds positions", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        trees,
+        roles,
+        fc.array(fc.integer({ min: 0, max: 2 }), { maxLength: 40 }),
+        async (teams, declared, growth) => {
+          const own = topologyWorld();
+          try {
+            // The roles the generator names that are not built in are declared.
+            const first = { topology: "build", teams: asFile(teams), roles: declared };
+            const grown = { topology: "build", teams: asFile(grow(teams, [...growth])), roles: declared };
+            const applied = await own.when(apply({ document: first }), idsFrom("first", 5_000));
+            if (!applied.ok) throw new Error(`The first apply was refused: ${applied.error.code}`);
+            const result = await own.when(
+              apply({ commandId: command("again"), baseVersion: 1, document: grown }),
+              idsFrom("added", 6_000),
+            );
+            if (!result.ok) throw new Error(`The re-apply was refused: ${JSON.stringify(result.error)}`);
+            const { state } = (await own.load(BUILD)).model;
+            if (state.status !== "applied") throw new Error("Expected the topology to be applied");
+            // The last event of each position's stream says the version it is at.
+            const last = new Map<string, unknown>();
+            for (const event of await own.log()) {
+              if (event.stream.kind === "position") last.set(event.stream.id, event.payload);
+            }
+            expect([...last.keys()].sort()).toEqual(state.positions.map((entry) => entry.id).sort());
+            for (const payload of last.values()) expect(payload).toMatchObject({ topologyVersion: 2 });
+          } finally {
+            own.dispose();
+          }
+        },
+      ),
+      { numRuns: 40 },
+    );
+  }, 120_000);
+});
+
+/**
+ * The tree with positions added in the teams and roles it holds: each entry
+ * given a count gets `growth`'s next number more, and each entry, when that
+ * number is 2, a copy under a name no generated entry has. Neither removes a
+ * key or holds a role in a team where it was not held.
+ */
+function grow(teams: TeamTrees, growth: number[]): TeamTrees {
+  return Object.fromEntries(
+    Object.entries(teams).map(([name, tree]) => {
+      const positions: Record<string, { role: string; count?: number }> = {};
+      for (const [entry, position] of Object.entries(tree.positions)) {
+        const more = growth.shift() ?? 0;
+        positions[entry] = position.count === undefined ? position : { ...position, count: position.count + more };
+        if (more === 2) positions[`q${entry}`] = { role: position.role };
+      }
+      return [name, tree.teams === undefined ? { positions } : { positions, teams: grow(tree.teams, growth) }];
+    }),
+  );
+}
+
+describe("what a re-apply does not take yet", () => {
+  const cases: readonly { readonly name: string; readonly document: unknown; readonly detail: unknown }[] = [
+    {
+      name: "a key removed, the first in key order named",
+      document: {
+        topology: "build",
+        teams: { payments: { workers: { role: "worker", count: 1 }, lead: { role: "lead" } } },
+      },
+      detail: { change: "position_removed", key: "payments/api/reviewer" },
+    },
+    {
+      name: "a kept key whose role changed",
+      document: {
+        topology: "build",
+        teams: {
+          payments: {
+            workers: { role: "worker", count: 2 },
+            lead: { role: "worker" },
+            teams: { api: { reviewer: { role: "worker" } } },
+          },
+        },
+      },
+      detail: { change: "position_role_changed", key: "payments/lead" },
+    },
+    {
+      name: "a team added",
+      document: {
+        topology: "build",
+        teams: {
+          payments: {
+            workers: { role: "worker", count: 2 },
+            lead: { role: "lead" },
+            teams: { api: { reviewer: { role: "worker" } }, web: { builder: { role: "worker" } } },
+          },
+        },
+      },
+      detail: { change: "teams" },
+    },
+    {
+      name: "a role's grants changed",
+      document: { ...DOCUMENT, roles: { worker: { grants: [] } } },
+      detail: { change: "roles" },
+    },
+    {
+      name: "a role held in a team where it was not",
+      document: {
+        topology: "build",
+        teams: {
+          payments: {
+            workers: { role: "worker", count: 2 },
+            lead: { role: "lead" },
+            teams: { api: { reviewer: { role: "worker" }, lead: { role: "lead" } } },
+          },
+        },
+      },
+      detail: { change: "memberships" },
+    },
+  ];
+
+  for (const { name, document, detail } of cases) {
+    it(`is topology_reapply_not_supported for ${name}, appending nothing and making no ids`, async () => {
+      await world.when(apply(), at(5_000));
+      const before = await world.log();
+
+      const result = await world.when(
+        apply({ commandId: command("again"), baseVersion: 1, document }),
+        noNewIds(6_000),
+      );
+
+      expect(result).toEqual(err({ code: "topology_reapply_not_supported", detail }));
+      expect(await world.log()).toEqual(before);
+    });
+  }
+
+  it("names a key removed or changed before a change to the teams", async () => {
+    await world.when(apply(), at(5_000));
+    // A worker is removed and a team is added.
+    const document = {
+      topology: "build",
+      teams: {
+        payments: {
+          workers: { role: "worker", count: 1 },
+          lead: { role: "lead" },
+          teams: { api: { reviewer: { role: "worker" } }, web: { builder: { role: "worker" } } },
+        },
+      },
+    };
+
+    const result = await world.when(apply({ commandId: command("again"), baseVersion: 1, document }), noNewIds(6_000));
+
+    expect(result).toEqual(
+      err({
+        code: "topology_reapply_not_supported",
+        detail: { change: "position_removed", key: "payments/workers-2" },
+      }),
+    );
   });
 });
 

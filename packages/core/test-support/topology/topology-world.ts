@@ -118,6 +118,18 @@ export function at(milliseconds: number): CallContext {
   };
 }
 
+/** A call context at a time whose new ids are `<prefix>-1`, `<prefix>-2` and on, for a later call whose ids must not meet an earlier one's. */
+export function idsFrom(prefix: string, milliseconds: number): CallContext {
+  let issued = 0;
+  return {
+    now: made(instant(milliseconds)),
+    newId: () => {
+      issued += 1;
+      return `${prefix}-${issued}`;
+    },
+  };
+}
+
 /** A call context at a time that fails the test if the core asks it for a new id. */
 export function noNewIds(milliseconds: number): CallContext {
   return {
