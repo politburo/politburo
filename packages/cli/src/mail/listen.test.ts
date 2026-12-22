@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -485,20 +485,79 @@ describe("listen", () => {
     expect(existsSync(dueFile(worker))).toBe(false);
   });
 
-  it("leaves a charter due when the fetch it was told of fails, and fetches it first on the next run", async () => {
+  it("backs off from a charter fetch that fails in passing, as from a receive, and tells the charter once kept", async () => {
     const { worker } = await team();
     interceptions.push(toldOnce());
-    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, 4));
+    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, 2));
 
-    const failed = await worker.as(["listen", "--once"]);
-    const again = await worker.as(["listen", "--once"]);
+    const heard = await worker.as(["listen", "--once"]);
 
-    expect(failed.exit).toBe(EXIT.fault);
-    expect(failed.stdout).toBe("");
-    expect(again.exit).toBe(EXIT.ok);
-    expect(again.stdout).toContain("charter changed: the charter at topology version 1 is kept");
-    expect(callsTo("fetch_charter")).toHaveLength(5);
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toBe(
+      "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+    expect(heard.waits).toEqual([1_000, 2_000]);
+    expect(callsTo("fetch_charter")).toHaveLength(3);
     expect(existsSync(dueFile(worker))).toBe(false);
+  });
+
+  it("backs off from a charter left due that it cannot fetch for now, instead of ending", async () => {
+    const { worker } = await team();
+    writeFileSync(dueFile(worker), "{}\n");
+    // More failures than a command's own retries would outlast.
+    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, 3));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toBe(
+      "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+    expect(heard.waits).toEqual([1_000, 2_000, 4_000]);
+    expect(callsTo("fetch_charter")).toHaveLength(4);
+    expect(callsTo("receive")).toEqual([]);
+  });
+
+  it("ends cleanly on an interrupt during a charter's fetch, asking no more and leaving it due", async () => {
+    const { worker } = await team();
+    writeFileSync(dueFile(worker), "{}\n");
+    const interrupt = new AbortController();
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/fetch_charter")) return undefined;
+      interrupt.abort();
+      return { kind: "drop" };
+    });
+
+    const heard = await worker.as(["listen"], { interrupt });
+
+    expect([heard.exit, heard.stdout, heard.stderr]).toEqual([EXIT.ok, "", ""]);
+    expect(heard.waits).toEqual([]);
+    expect(callsTo("fetch_charter")).toHaveLength(1);
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("leaves the charter due when standard output closed before its line was written", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+
+    const heard = await worker.as(["listen", "--once"], { printsBeforeClosing: 0 });
+
+    expect([heard.exit, heard.stdout]).toEqual([EXIT.fault, ""]);
+    expect(callsTo("fetch_charter")).toHaveLength(1);
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("reads a due file the file system will not say is there as none due, and receives", async () => {
+    const { lead, worker } = await team();
+    const message = await send(lead, worker);
+    // A link to itself, which the file system refuses to follow.
+    symlinkSync(dueFile(worker), dueFile(worker));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toContain(message);
+    expect(callsTo("fetch_charter")).toEqual([]);
   });
 
   it("leaves no charter due once it has fetched and kept one", async () => {

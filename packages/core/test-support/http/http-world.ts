@@ -1,7 +1,26 @@
+import { isDeepStrictEqual } from "node:util";
+import type { z } from "zod";
 import type { StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
 import type { Host } from "../../src/host/host.ts";
 import type { RefusalCode, Served } from "../../src/http-boundary/http-boundary.ts";
+import {
+  ackedAnswer,
+  appliedTopologyAnswer,
+  fetchedAnswer,
+  fetchedCharterAnswer,
+  heartbeatAnswer,
+  issuedEnrolmentCodeAnswer,
+  issuedMailboxTokenAnswer,
+  issuedRoleInviteAnswer,
+  listedPositionsAnswer,
+  type OperationName,
+  receivedAnswer,
+  reportedInAnswer,
+  roleBindingAnswer,
+  sentAnswer,
+  topologyPlanAnswer,
+} from "../../src/http-operations/http-operations.ts";
 import type { Route } from "../../src/http-route/http-route.ts";
 import type { Caller } from "../../src/identity/identity.ts";
 import type { DomainError } from "../../src/result/result.ts";
@@ -150,11 +169,11 @@ export function httpWorld(): HttpWorld {
     return call(core, (_loaded, { storage }) => storage.transaction((tx) => tx.query(sql, [])));
   }
 
-  function post(operation: string, body: unknown, options: PostOptions = {}): Promise<Answer> {
+  async function post(operation: string, body: unknown, options: PostOptions = {}): Promise<Answer> {
     const headers: Record<string, string> = { ...options.headers, "content-type": "application/json" };
     if (options.authorization !== undefined) headers.authorization = options.authorization;
     if (options.person !== undefined) headers.authorization = personAuthorization(options.person);
-    return send(
+    const answer = await send(
       () =>
         new Request(`${ORIGIN}/v1/${operation}`, {
           method: options.method ?? "POST",
@@ -163,6 +182,8 @@ export function httpWorld(): HttpWorld {
         }),
       options.now,
     );
+    readsWhole(operation, answer);
+    return answer;
   }
 
   return {
@@ -224,6 +245,46 @@ export function httpWorld(): HttpWorld {
       ),
     dispose: () => harness.dispose(),
   };
+}
+
+// The schema each route's answer is read by. They pass over a key they do not
+// know, so a published CLI meets a key a later server adds as nothing, which
+// would also let a key a route leaks by mistake through a test that parses
+// the answer: every answer the world gives is checked to hold no key its
+// schema does not read.
+const ANSWERS: { readonly [Name in OperationName]: z.ZodType } = {
+  apply_topology: appliedTopologyAnswer,
+  plan_topology: topologyPlanAnswer,
+  issue_enrolment_code: issuedEnrolmentCodeAnswer,
+  issue_role_invite: issuedRoleInviteAnswer,
+  report_in: reportedInAnswer,
+  bind_role: roleBindingAnswer,
+  unbind_role: roleBindingAnswer,
+  send: sentAnswer,
+  receive: receivedAnswer,
+  fetch: fetchedAnswer,
+  ack_receipt: ackedAnswer,
+  ack_processing: ackedAnswer,
+  issue_mailbox_token: issuedMailboxTokenAnswer,
+  heartbeat: heartbeatAnswer,
+  fetch_charter: fetchedCharterAnswer,
+  list_positions: listedPositionsAnswer,
+};
+
+/** Throws when a route's result holds what its answer's schema passes over. */
+export function readsWhole(operation: string, answer: Answer): void {
+  if (!isOperation(operation) || answer.status !== 200) return;
+  const body = answer.body;
+  if (typeof body !== "object" || body === null || !("result" in body)) return;
+  const read = ANSWERS[operation].safeParse(body.result);
+  // A result its schema refuses is the test's to see; only what it would drop is a leak.
+  if (read.success && !isDeepStrictEqual(read.data, body.result)) {
+    throw new Error(`The answer to ${operation} holds what its schema does not read: ${JSON.stringify(body.result)}`);
+  }
+}
+
+function isOperation(name: string): name is OperationName {
+  return Object.hasOwn(ANSWERS, name);
 }
 
 /** A topology document with one team, `payments`, holding one lead. */

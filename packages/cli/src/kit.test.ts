@@ -454,6 +454,18 @@ describe("fetch-charter", () => {
     ]);
   });
 
+  it("leaves a charter due it was asked for until it has printed it, and none once it has", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const due = join(lead.home, "sessions", "acme", `${lead.position}.charter-due.json`);
+    writeFileSync(due, "{}\n");
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(existsSync(due)).toBe(false);
+  });
+
   it("prints the session, the version and the charters with --json", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");

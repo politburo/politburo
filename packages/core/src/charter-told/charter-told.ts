@@ -11,11 +11,17 @@ import { Topology } from "../topology/topology.ts";
 // has now. A session that fetched the new charter, and one whose charter
 // changed and changed back, is told nothing, with no event to retract.
 
-/** A membership's charter as a session was given it, and as the charter it would be given now. */
+/**
+ * A membership's charter as a session was given it, and as the charter it
+ * would be given now: for the same membership, or for `currentMembership`
+ * when the charter compared is one a plan would give a position whose team
+ * or role the plan changes.
+ */
 export type HeldCharter = {
   readonly given: CharterSource;
   readonly current: CharterSource;
   readonly membership: RoleInTeam;
+  readonly currentMembership?: RoleInTeam;
 };
 
 /**
@@ -27,7 +33,8 @@ export type HeldCharter = {
 export function holdsOlderCharter(held: HeldCharter): boolean {
   const { given, current, membership } = held;
   return (
-    buildCharter({ ...given, version: current.version }, membership).text !== buildCharter(current, membership).text
+    buildCharter({ ...given, version: current.version }, membership).text !==
+    buildCharter(current, held.currentMembership ?? membership).text
   );
 }
 
@@ -56,7 +63,11 @@ export async function charterChanged(
  */
 export async function sessionHoldingOlder(
   tx: StorageTransaction,
-  asked: { readonly position: PositionId; readonly current?: CharterSource },
+  asked: {
+    readonly position: PositionId;
+    /** A plan's charter, and the membership the plan gives the position, which a refused change can make another. */
+    readonly current?: { readonly charter: CharterSource; readonly membership: RoleInTeam };
+  },
 ): Promise<{ readonly generation: number } | undefined> {
   const { model: position } = await load(tx, Position, asked.position);
   if (position.state.status !== "bound") return undefined;
@@ -64,14 +75,15 @@ export async function sessionHoldingOlder(
   if (last === undefined) return undefined;
   const { model: topology } = await load(tx, Topology, position.state.topology);
   const given = topology.at(last);
-  const current = asked.current ?? topology.at(position.state.topologyVersion);
+  const current = asked.current?.charter ?? topology.at(position.state.topologyVersion);
   if (given === undefined || current === undefined) {
     throw new Error(
       `Topology ${position.state.topology} lacks a version position ${asked.position} was given or is at`,
     );
   }
   const membership = { team: position.state.team, role: position.state.role };
-  return holdsOlderCharter({ given, current, membership })
+  const held = asked.current === undefined ? {} : { currentMembership: asked.current.membership };
+  return holdsOlderCharter({ given, current, membership, ...held })
     ? { generation: position.state.session.generation }
     : undefined;
 }

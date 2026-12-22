@@ -1,10 +1,12 @@
+import { unreachable } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
-import type { ExitCode } from "../exit-code/exit-code.ts";
-import { failUsage } from "../failure/failure.ts";
+import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import { failCall, failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
-import type { KeptCharters } from "../state/kept-charter.ts";
+import { clearCharterDue, type KeptCharters } from "../state/kept-charter.ts";
+import { keepStopTold } from "../state/kept-heartbeat.ts";
 import { visibleJson } from "../visible/visible.ts";
 
 const OPTIONS = SESSION_OPTIONS;
@@ -27,9 +29,24 @@ export async function fetchCharter(io: Io, args: readonly string[]): Promise<Exi
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const session = await openSession(io, options.value);
   if (!session.ok) return failUsage(io, { json, message: session.error.message });
-  const obtained = await obtainCharter(io, { session: session.value, json });
-  if (obtained.charters !== undefined) io.stdout(printed(obtained.charters, obtained.version, json));
-  return obtained.exit;
+  const { home, state } = session.value;
+  const obtained = await obtainCharter(io, { session: session.value, json, attempts: { kind: "retried" } });
+  switch (obtained.kind) {
+    case "failed": {
+      const failure = obtained.failure;
+      if (failure.kind === "stop") await keepStopTold(io, { home, session: state, code: failure.code, json });
+      return failCall(io, { json, failure, caller: "session" });
+    }
+    case "obtained":
+      io.stdout(printed(obtained.charters, obtained.version, json));
+      // Printed, so the charter is no longer due; one not kept stays due, for the next run to keep.
+      if (obtained.exit === EXIT.ok) await clearCharterDue(home, state);
+      return obtained.exit;
+    case "ended":
+      return obtained.exit;
+    default:
+      return unreachable(obtained);
+  }
 }
 
 // What is printed of the charters: their text, or for a script the session, the version and the charters.

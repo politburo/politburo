@@ -63,7 +63,12 @@ export async function markCharterDue(home: string, at: SessionState): Promise<vo
   await keepFile({ home, workspace: at.workspace, file: charterDueFile(home, at), text: "{}\n" });
 }
 
-/** Whether a charter is due: the file that says so is there. */
+/**
+ * Whether a charter is due: the file that says so is there. A folder that
+ * refuses to say is read as none due, as a file that cannot be kept or
+ * removed is passed over: what fetching would keep could not be kept there
+ * either.
+ */
 export async function charterDue(
   home: string,
   at: { readonly workspace: string; readonly position: string },
@@ -72,7 +77,7 @@ export async function charterDue(
     await access(charterDueFile(home, at));
     return true;
   } catch (error) {
-    if (isAbsent(error)) return false;
+    if (isAbsent(error) || isFileSystemError(error)) return false;
     throw error;
   }
 }

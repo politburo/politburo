@@ -150,6 +150,37 @@ async function givenApplied(world: HttpWorld, document: object): Promise<void> {
 }
 
 describe("a plan's list of sessions holding an older charter", () => {
+  it("judges a kept position by the role the document gives it, a change a re-apply refuses included", async () => {
+    const world = httpWorld();
+    try {
+      world.host.identity.signIn("ada-credential", "ada");
+      await staffed(world);
+      // The same keys, with payments' second worker made a lead. A worker's
+      // charter in this document is the one worker-2 holds, so only a plan
+      // that judges worker-2 by the role it gives it lists worker-2.
+      const document = {
+        topology: "build",
+        teams: {
+          payments: { lead: { role: "lead" }, "worker-1": { role: "worker" }, "worker-2": { role: "lead" } },
+          ops: { lead: { role: "lead" } },
+        },
+      };
+
+      const plan = topologyPlanAnswer.parse(
+        resultOf(await world.post("plan_topology", { topology: "build", document }, ADA)),
+      );
+
+      expect(plan.consequences.positions.map(({ key, fate }) => [key, fate])).toContainEqual([
+        "payments/worker-2",
+        "kept",
+      ]);
+      expect(plan.consequences.olderCharters).toContainEqual({ key: "payments/worker-2", generation: 1 });
+      expect(plan.consequences.olderCharters).not.toContainEqual({ key: "payments/worker-1", generation: 1 });
+    } finally {
+      world.dispose();
+    }
+  });
+
   it("is the set of sessions told their charter changed once the plan is applied", async () => {
     const seen = { told: 0, untold: 0 };
     await fc.assert(

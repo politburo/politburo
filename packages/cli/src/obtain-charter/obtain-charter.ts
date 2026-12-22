@@ -1,19 +1,18 @@
 import { fetchedCharterAnswer } from "@politburo/core";
-import { type Credential, callRetrying } from "../client/client.ts";
+import { type Credential, call, callRetrying } from "../client/client.ts";
 import type { Server } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
-import { failCall } from "../failure/failure.ts";
+import type { CallFailure } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import {
   CHARTER_FORMAT,
-  clearCharterDue,
   type KeptCharters,
   markCharterDue,
   readKeptCharters,
   writeCharters,
 } from "../state/kept-charter.ts";
-import { isFileSystemError, keepStopTold } from "../state/kept-heartbeat.ts";
+import { isFileSystemError } from "../state/kept-heartbeat.ts";
 import { errorCode, readState, type SessionState, stateFile } from "../state/state.ts";
 
 // Fetching a session's charter and keeping it, for `fetch-charter` and for
@@ -30,30 +29,40 @@ export type ChartedSession = {
 };
 
 /**
- * How fetching a charter ended: the exit code, and the charters to print
- * when there are any, which there are whenever the server handed them over,
- * kept or not. Every other word is on standard error already.
+ * How fetching a charter ended. `failed` is a call that did not end in a
+ * charter, with nothing said of it yet: `fetch-charter` reports it and
+ * `listen` backs off from a passing one, as from a failed receive.
+ * `obtained` holds the charters to print, which there are whenever the server
+ * handed them over, kept or not; `ended` is a run that has nothing to print.
+ * Any other word is on standard error already. The file that says a charter
+ * is due stays until the caller has printed what it obtained and removes it
+ * with `clearCharterDue`, so a line that never reached anyone leaves
+ * the charter due.
  */
 export type ObtainedCharter =
-  | { readonly exit: ExitCode; readonly charters: KeptCharters; readonly version: number }
-  | { readonly exit: ExitCode; readonly charters?: undefined };
+  | { readonly kind: "failed"; readonly failure: CallFailure }
+  | { readonly kind: "obtained"; readonly exit: ExitCode; readonly charters: KeptCharters; readonly version: number }
+  | { readonly kind: "ended"; readonly exit: ExitCode };
 
 /**
  * Asks the server for the session's charter and keeps it beside the state,
- * as `fetch-charter` does, writing what went wrong to standard error and
- * printing nothing on standard output: `listen` uses it when it is told the
- * charter changed, and prints a line of its own.
+ * as `fetch-charter` does, printing nothing on standard output: `listen`
+ * uses it when it is told the charter changed, and prints a line of its own.
  */
 export async function obtainCharter(
   io: Io,
   given: {
     readonly session: ChartedSession;
     readonly json: boolean;
-    /** Ends the call early, as `listen`'s interrupt does its receive. */
-    readonly signal?: AbortSignal;
+    /**
+     * `retried` asks again after a passing failure, as a command run once
+     * does; `single` asks once, for `listen`, which backs off itself and
+     * whose interrupt ends the call, as it does a receive.
+     */
+    readonly attempts: { readonly kind: "retried" } | { readonly kind: "single"; readonly signal: AbortSignal };
   },
 ): Promise<ObtainedCharter> {
-  const { session, json, signal } = given;
+  const { session, json, attempts } = given;
   const { server, home, state, credential } = session;
 
   // Kept before the call, so a run cut off once the server has recorded the
@@ -62,21 +71,18 @@ export async function obtainCharter(
   await markCharterDue(home, state).catch((error: unknown) => {
     if (!isFileSystemError(error)) throw error;
   });
-  const result = await callRetrying(
-    {
-      server,
-      operation: "fetch_charter",
-      body: { commandId: io.newCommandId() },
-      credential,
-      answer: fetchedCharterAnswer,
-      ...(signal === undefined ? {} : { signal }),
-    },
-    io.sleep,
-  );
-  if (result.kind !== "ok") {
-    if (result.kind === "stop") await keepStopTold(io, { home, session: state, code: result.code, json });
-    return { exit: failCall(io, { json, failure: result, caller: "session" }) };
-  }
+  const request = {
+    server,
+    operation: "fetch_charter",
+    body: { commandId: io.newCommandId() },
+    credential,
+    answer: fetchedCharterAnswer,
+  } as const;
+  const result =
+    attempts.kind === "retried"
+      ? await callRetrying(request, io.sleep)
+      : await call({ ...request, signal: attempts.signal });
+  if (result.kind !== "ok") return { kind: "failed", failure: result };
 
   const kept: KeptCharters = {
     format: CHARTER_FORMAT,
@@ -101,7 +107,7 @@ export async function obtainCharter(
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason: now.error.code } })}\n`
         : `politburo: the charter was fetched and is printed, but this session's state can no longer be read (${now.error.code}), so it was not kept: to keep it, ${REPORT_IN_AGAIN}.\n`,
     );
-    return { exit: EXIT.fault, charters: kept, version };
+    return { kind: "obtained", exit: EXIT.fault, charters: kept, version };
   }
   // Enrol writes the charter before the state, so between the two the
   // charter file can name the later session while the state still names
@@ -124,12 +130,11 @@ export async function obtainCharter(
         ? `${JSON.stringify({ error: { code: "state_replaced" } })}\n`
         : "politburo: the charter was fetched, but this session's state was replaced while the call ran, so it was not kept: run the command again as the session now kept.\n",
     );
-    return { exit: EXIT.fault };
+    return { kind: "ended", exit: EXIT.fault };
   }
   if (ours && before.generation === state.generation && newerThan(before, kept)) {
     // A later run kept the version the server last handed over: that one stands, and is what is printed.
-    await clearCharterDue(home, state);
-    return { exit: EXIT.ok, charters: before, version: latestVersion(before) };
+    return { kind: "obtained", exit: EXIT.ok, charters: before, version: latestVersion(before) };
   }
   try {
     await writeCharters(home, kept);
@@ -143,10 +148,9 @@ export async function obtainCharter(
         ? `${JSON.stringify({ error: { code: "charter_not_kept", reason } })}\n`
         : `politburo: the charter was fetched and is printed, but it could not be kept in ${home} (${reason}). Make the folder writable and run the command again.\n`,
     );
-    return { exit: EXIT.fault, charters: kept, version };
+    return { kind: "obtained", exit: EXIT.fault, charters: kept, version };
   }
-  await clearCharterDue(home, state);
-  return { exit: EXIT.ok, charters: kept, version };
+  return { kind: "obtained", exit: EXIT.ok, charters: kept, version };
 }
 
 // Whether the charters kept hold a later version, of a topology fetched, than the ones fetched.

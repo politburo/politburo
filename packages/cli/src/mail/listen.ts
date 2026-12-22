@@ -16,7 +16,7 @@ import type { Io } from "../io/io.ts";
 import { charterChangedLine, charterNotKeptLine, type Notice, noticeLine } from "../notice/notice.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
-import { charterDue } from "../state/kept-charter.ts";
+import { charterDue, clearCharterDue } from "../state/kept-charter.ts";
 import { keepStopTold } from "../state/kept-heartbeat.ts";
 import { keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
 import { visibleJson } from "../visible/visible.ts";
@@ -133,6 +133,10 @@ class Listener {
   #fresh = false;
   // Whether the server refused the mailbox token, whatever the clock says of it.
   #refused = false;
+  // Whether a charter is to be fetched and told before the next receive: the
+  // server said it changed, or an earlier run left it due, and no line has
+  // told it yet.
+  #charterDue = false;
 
   constructor(
     io: Io,
@@ -152,15 +156,19 @@ class Listener {
   }
 
   async run(): Promise<ExitCode> {
-    // A charter asked for by an earlier run that was cut off before keeping it:
-    // the server has stopped telling, so it is fetched before anything else.
-    if (await charterDue(this.#session.home, this.#state)) {
-      const told = await this.#charterChanged();
-      if (told.kind === "end") return told.exit;
-      if (this.#once) return EXIT.ok;
-    }
+    // A charter asked for by an earlier run and never told, or told on a line
+    // that may not have reached anyone: the server has stopped telling, so it
+    // is fetched before anything else.
+    this.#charterDue = await charterDue(this.#session.home, this.#state);
     for (;;) {
       if (this.#io.interrupt.aborted) return EXIT.ok;
+      if (this.#charterDue) {
+        const told = await this.#charterChanged();
+        if (told.kind === "end") return told.exit;
+        // A line was printed, which ends a run made to end at the first.
+        if (!this.#charterDue && this.#once) return EXIT.ok;
+        continue;
+      }
       const turn = this.#needsToken() ? await this.#renew() : await this.#receive();
       if (turn.kind === "end") return turn.exit;
     }
@@ -223,11 +231,13 @@ class Listener {
     }
     const { notices, next } = result.value;
     // The charter first, so mail in the same answer is read under the charter
-    // it was sent under; a fetch that ends listen keeps no cursor, so the
-    // notices are printed by the next run.
+    // it was sent under. A fetch that ends listen, or one that failed and is
+    // to be asked again, keeps no cursor, so the notices come again with the
+    // next receive, after the charter.
     if (result.charterChanged === true) {
+      this.#charterDue = true;
       const told = await this.#charterChanged();
-      if (told.kind === "end") return told;
+      if (told.kind === "end" || this.#charterDue) return told;
     }
     for (const notice of notices) {
       if ((await this.#print(notice)) === "closed") return this.#closed();
@@ -253,28 +263,45 @@ class Listener {
     });
   }
 
-  // The server told the session its charter changed: fetch and keep the new
-  // one, as fetch-charter does, and print a line that says so. A charter
-  // that was handed over is told even when it could not be kept, since the
-  // server will not tell it again; a fetch that failed ends listen, so it
-  // is not asked for again and again.
+  // The server told the session its charter changed, or an earlier run left
+  // it due: fetch and keep the new one, as fetch-charter does, and print a
+  // line that says so. A charter that was handed over is told even when it
+  // could not be kept, since the server will not tell it again, and stays
+  // due; one that could not be kept ends listen, so it is not asked for
+  // again and again. A passing failure backs off as a failed receive does,
+  // and leaves the charter due, to be asked for again before the next
+  // receive. It is no longer due only once its line is written.
   async #charterChanged(): Promise<Turn> {
+    const { home } = this.#session;
+    const started = this.#io.now();
     const obtained = await obtainCharter(this.#io, {
       session: this.#session,
       json: this.#json,
-      signal: this.#io.interrupt,
+      attempts: { kind: "single", signal: this.#io.interrupt },
     });
-    if (obtained.charters !== undefined) {
-      const { version } = obtained;
-      const kept = obtained.exit === EXIT.ok;
-      const line = this.#json
-        ? visibleJson({ charter: { changed: true, version, kept } })
-        : kept
-          ? charterChangedLine(version)
-          : charterNotKeptLine(version);
-      if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
+    switch (obtained.kind) {
+      case "failed":
+        return this.#failed(obtained.failure, this.#timing(started));
+      case "obtained": {
+        const { version } = obtained;
+        const kept = obtained.exit === EXIT.ok;
+        const line = this.#json
+          ? visibleJson({ charter: { changed: true, version, kept } })
+          : kept
+            ? charterChangedLine(version)
+            : charterNotKeptLine(version);
+        if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
+        if (!kept) return { kind: "end", exit: obtained.exit };
+        await clearCharterDue(home, this.#state);
+        this.#charterDue = false;
+        this.#failures = 0;
+        return AGAIN;
+      }
+      case "ended":
+        return { kind: "end", exit: obtained.exit };
+      default:
+        return unreachable(obtained);
     }
-    return obtained.exit === EXIT.ok ? AGAIN : { kind: "end", exit: obtained.exit };
   }
 
   // When a call that began at `started` ended, by this machine's clock, and how long it ran.
