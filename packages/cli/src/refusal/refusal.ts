@@ -105,13 +105,13 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_not_owner:
     "Only an owner of the topology may apply it once it exists: ask an owner to bind you with bind-role, then apply again with --fresh.",
   topology_version_conflict:
-    "The topology is at another version than --base-version names, shown as current: pass the current version as --base-version. If you sent --plan-hash, run politburo plan again and apply with the base version and the hash it prints.",
+    "The topology is at another version than --base-version names, shown as current. Running the same file again with the same --base-version, and the same --plan-hash or none, gives back the first run's answer, so the version shown is the one at that first run: add --fresh to see the version now, then pass it as --base-version. If you sent --plan-hash, run politburo plan again and apply with the base version and the hash it prints.",
   topology_reapply_not_supported:
     "Applying a topology again may only add positions for now: the change shown as detail, a position removed or its role changed, or the teams, memberships or roles changed, is not built yet. With no detail, the refusal was stored before an apply could add positions: apply again with --fresh.",
   topology_name_mismatch:
     "The topology file names another topology than the one the command sent it for, which this CLI does not send: report it as a bug.",
   topology_plan_stale:
-    "The topology or the file has changed since plan printed that hash, the hash it would print now shown as current: run plan again, read what it says, and apply with the hash it prints.",
+    "The topology or the file has changed since plan printed that hash, or the plan was made in another workspace; the hash shown as current is the one plan would have printed at this apply's first run, since running the same file, --base-version and --plan-hash again gives back the first answer. Check that this command calls the server and workspace you planned in, then run plan again, read what it says, and apply with the base version and the hash it prints.",
   topology_plan_not_owner:
     "Only an owner of the topology may plan an apply over it, and only once it is applied: check the topology the file names, or ask an owner to bind you with bind-role. A first apply needs no plan.",
   enrolment_code_not_owner:

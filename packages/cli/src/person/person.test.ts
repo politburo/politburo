@@ -292,6 +292,33 @@ describe("apply", () => {
     ]);
   });
 
+  it("shows a replayed conflict's version as at the first run of the file on that base, and the version now with --fresh", async () => {
+    await applied();
+    const stale = file("stale.yaml", `${YAML_TEAM}    reviewer: { role: worker }\n`);
+    const first = await cli(["apply", stale, "--base-version", "0"]);
+    const moved = await cli([
+      "apply",
+      file("moved.yaml", `${YAML_TEAM}    tester: { role: worker }\n`),
+      "--base-version",
+      "1",
+    ]);
+
+    const replayed = await cli(["apply", stale, "--base-version", "0"]);
+    const fresh = await cli(["apply", stale, "--base-version", "0", "--fresh"]);
+
+    expect(moved.exit).toBe(EXIT.ok);
+    expect([first, replayed, fresh].map(({ exit, stdout, stderr }) => [exit, stdout, stderr])).toEqual(
+      [1, 1, 2].map((current) => [
+        EXIT.refused,
+        "",
+        `politburo: refused: topology_version_conflict {"current":${current}}\n${REFUSAL_SENTENCES.topology_version_conflict}\n`,
+      ]),
+    );
+    expect(REFUSAL_SENTENCES.topology_version_conflict).toContain(
+      "Running the same file again with the same --base-version, and the same --plan-hash or none, gives back the first run's answer, so the version shown is the one at that first run: add --fresh to see the version now",
+    );
+  });
+
   it("sends the base --base-version names", async () => {
     const ran = await cli(["apply", file("team.yaml", YAML_TEAM), "--base-version", "7"]);
 
@@ -743,6 +770,11 @@ describe("plan", () => {
       "",
       `politburo: refused: topology_plan_stale {"current":"${current}"}\n${REFUSAL_SENTENCES.topology_plan_stale}\n`,
     ]);
+    expect(REFUSAL_SENTENCES.topology_plan_stale).toContain("or the plan was made in another workspace");
+    expect(REFUSAL_SENTENCES.topology_plan_stale).toContain(
+      "the one plan would have printed at this apply's first run",
+    );
+    expect(REFUSAL_SENTENCES.topology_plan_stale).toContain("apply with the base version and the hash it prints.");
   });
 
   it("is a version conflict, which tells an owner with a plan to plan again, when the plan's base has moved", async () => {
