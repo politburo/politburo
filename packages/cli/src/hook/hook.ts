@@ -165,7 +165,6 @@ type Found =
       readonly server: Server;
       readonly home: string;
       readonly state: SessionState;
-      readonly named: boolean;
       /** Other positions of the home this session held and has lost, each told to stop as a stop is. */
       readonly lost: Lost;
       readonly input: HookInput;
@@ -286,7 +285,6 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
     server: server.value,
     home,
     state: found.value,
-    named: named !== undefined && named !== "",
     lost: NONE_LOST,
     input,
   };
@@ -332,7 +330,7 @@ async function chooseAmong(given: {
   // One for this server, the rest read and kept for another: a home of one, as findSession gives it.
   const [only] = states;
   if (states.length === 1 && only !== undefined && !unreadable) {
-    return { kind: "kept", server, home, state: only.state, named: false, lost: NONE_LOST, input };
+    return { kind: "kept", server, home, state: only.state, lost: NONE_LOST, input };
   }
   // A position this session held and lost: replaced there, which a command it ran kept as a stop, or bound
   // to another session after this one was told it. One bound to no session is every sharing session's, so a
@@ -353,7 +351,6 @@ async function chooseAmong(given: {
     server,
     home,
     state,
-    named: false,
     lost: {
       positions: lost.filter(({ position }) => position !== state.position),
       held: lost.includes(state) ? [] : [state.position],
@@ -378,10 +375,13 @@ async function chooseAmong(given: {
     };
   }
   if (own[0] !== undefined) return kept(own[0].state);
+  // An unbound position not lost, or one whose state did not read, may be this session's: the hooks act as
+  // none, and still tell the positions it lost.
+  const open = states.some(({ state, bound }) => bound === undefined && !lost.includes(state));
+  if (unreadable || open)
+    return lost.length === 0 ? severalLine : { ...severalLine, lost: { positions: lost, held: [] } };
   // Nothing remains: the first lost position tells its stop, as in a home of one, and the rest as lost.
   if (lost[0] !== undefined) return kept(lost[0]);
-  // An unbound position, or one whose state did not read, may be this session's.
-  if (unreadable || states.some(({ bound }) => bound === undefined)) return severalLine;
   const rejoin =
     input.source === "clear"
       ? "A session that was cleared is a new session: to take a position, ask an owner of the topology for a fresh invite and join with it."
@@ -627,8 +627,9 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       if (untold === undefined) {
         const ended = await afterBinding(io, { ...found, untidy, now });
         if (found.lost.positions.length === 0) return ended;
-        // Told after every tool call, as a stop is, while the session acts as the position that remains.
-        io.stderr(lostLines(found.lost));
+        // Told after every tool call, as a stop is, while the session acts as the position that remains. A
+        // stop afterBinding told for that position too, read since the lost were chosen, leaves none to carry on as.
+        io.stderr(lostLines(ended === HOOK_TELLS_AGENT ? { ...found.lost, held: [] } : found.lost));
         return HOOK_TELLS_AGENT;
       }
       io.stderr(lostLines(found.lost));

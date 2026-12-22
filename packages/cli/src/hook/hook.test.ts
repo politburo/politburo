@@ -2315,6 +2315,55 @@ describe("a home that keeps several positions, none named", () => {
     expect((await start(home, "session-other")).stdout).not.toContain("is no longer this session's");
   });
 
+  it("acts as none and still tells the lost position when another position bound to no session may be this session's", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    const lead = await enrol("payments/lead", home);
+    expect((await start(home, "session-a")).stdout).toContain(lead.charter);
+    now += 1_000;
+    await enrol("payments/lead", join(root, "later"));
+    expect((await cli(home, ["listen", "--once", "--position", lead.position])).exit).toBe(EXIT.stop);
+    now += 1_000;
+    // Enrolled from a terminal, so bound to no session: it may be session-a's.
+    const worker = await enrol("payments/worker", home);
+
+    const started = await start(home, "session-a");
+
+    expect(started.stdout).toBe(`${lostLine(lead.position)}${severalLine([lead.position, worker.position])}`);
+  });
+
+  it("names no position to carry on as when the one it binds was stopped while the hook bound it", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    const lead = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", lead.stdout));
+    now += 1_000;
+    await enrol("payments/lead", join(root, "later"));
+    expect((await cli(home, ["heartbeat", "--position", lead.position])).exit).toBe(EXIT.stop);
+    now += 1_000;
+    const worker = await enrol("payments/worker", home);
+    // A stop for the worker, kept and taken away again, to be written back while the hook waits on the told list.
+    now += 1_000;
+    await enrol("payments/worker", join(root, "later-worker"));
+    expect((await cli(home, ["heartbeat", "--position", worker.position])).exit).toBe(EXIT.stop);
+    const stopFile = join(home, "sessions", "acme", `${worker.position}.stop.json`);
+    const stop = readFileSync(stopFile, "utf8");
+    rmSync(stopFile);
+    const told = join(home, "sessions", "acme", `${worker.position}.binding-told.json`);
+    writeFileSync(`${told}.claim`, `${now}\n`);
+    atSleep = () => {
+      writeFileSync(stopFile, stop);
+      rmSync(`${told}.claim`);
+    };
+
+    const joined = await toolUseAs(home, bashCall("session-a", worker.stdout));
+
+    expect(joined.exit).toBe(HOOK_TELLS_AGENT);
+    expect(joined.stderr).toContain("politburo: this session was replaced");
+    expect(joined.stderr).toContain(lostLine(lead.position));
+    expect(joined.stderr).not.toContain("Carry on as");
+  });
+
   it("counts the lines for a lost position towards the output's bound: the charter whole at it, a pointer one past", async () => {
     const { enrol } = await workspace();
     const home = join(root, "both");
