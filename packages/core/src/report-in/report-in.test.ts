@@ -228,26 +228,46 @@ describe("the charter a report-in returns", () => {
     expect(values.filter((value) => typeof value === "string" && value.includes(charter.text))).toEqual([]);
   });
 
-  it("throws, after the binding is stored, when the topology has moved past the version the binding records", async () => {
-    // Re-apply is not built, so only a bug or corruption puts a topology past
-    // the version its positions were created by.
-    const moved = enrolmentCodeWorld();
+  it("is the charter it was first given when retried after the topology applied another version", async () => {
+    const first = await reportIn(text, 6_000);
+    // Re-apply is not built, so the second version is a given event, with a
+    // grant set that would make another charter, to show which one is built.
+    const applied = topologyApplied();
+    await world.given({
+      ...applied,
+      commandId: command("again"),
+      payload: { ...applied.payload, version: 2, grants: [] },
+    });
+
+    const again = await reportIn(text, 7_000);
+
+    if (!first.ok || !again.ok) throw new Error("Expected both to give an answer");
+    expect(again.value.charters.map((charter) => charter.version)).toEqual([1]);
+    expect(again.value.charters.map((charter) => charter.text)).toEqual(
+      first.value.charters.map((charter) => charter.text),
+    );
+    const latest = buildCharter({ ...applied.payload, version: 2, grants: [] }, membership);
+    expect(again.value.charters.map((charter) => charter.text)).not.toEqual([latest.text]);
+  });
+
+  it("throws, after the binding is stored, when the binding records a version the topology never applied", async () => {
+    // Only a bug or corruption puts a position past every version its
+    // topology applied.
+    const ahead = enrolmentCodeWorld();
     try {
-      const applied = topologyApplied();
-      await moved.given(
-        applied,
-        { ...applied, commandId: command("again"), payload: { ...applied.payload, version: 2 } },
-        positionCreated("position-1"),
+      await ahead.given(
+        topologyApplied(),
+        { ...positionCreated("position-1"), payload: { ...positionCreated("position-1").payload, topologyVersion: 2 } },
         firstOwnerBound("ada"),
       );
-      const code = await issue("issue", moved);
+      const code = await issue("issue", ahead);
 
-      await expect(moved.reportIn({ commandId: command("report"), code }, noNewIds(6_000))).rejects.toThrow(
-        /Topology build is at version 2, but the binding recorded charter version 1/,
+      await expect(ahead.reportIn({ commandId: command("report"), code }, noNewIds(6_000))).rejects.toThrow(
+        /Topology build never applied version 2, which the binding recorded as its charter version/,
       );
-      expect((await moved.log()).map((event) => event.type).at(-1)).toBe("SessionBound");
+      expect((await ahead.log()).map((event) => event.type).at(-1)).toBe("SessionBound");
     } finally {
-      moved.dispose();
+      ahead.dispose();
     }
   });
 

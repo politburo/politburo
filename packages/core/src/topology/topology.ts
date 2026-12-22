@@ -23,6 +23,8 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // apply records what it decided and what it computed: the normalised
 // document, the grant set worked out from it and a new id for every position
 // key. Replay reads all three from the event and never works them out again.
+// It keeps every version it applied, not only the latest, since a session
+// bound at one version is given that version's charter after another applies.
 
 /** Who applied a topology: a person the host identified. */
 export type Applier = Extract<Caller, { readonly kind: "person" }>;
@@ -68,10 +70,17 @@ const topologyEvents = z.discriminatedUnion("type", [
   }),
 ]);
 
-/** Each status carries only what exists in it: a topology never applied has no document. */
+/**
+ * Each status carries only what exists in it: a topology never applied has no
+ * document. An applied one is its latest version, with each version before it,
+ * oldest first, in `earlier`: version N at index N - 1. The latest is kept
+ * once, in the state's own fields, so the two can never disagree.
+ */
 export type TopologyState =
   | { readonly status: "not_applied" }
-  | ({ readonly status: "applied" } & TopologyAppliedPayload);
+  | ({ readonly status: "applied" } & TopologyAppliedPayload & {
+        readonly earlier: readonly TopologyAppliedPayload[];
+      });
 
 export type TopologyError =
   | TopologyInvalid
@@ -137,6 +146,21 @@ export class Topology {
     }
   }
 
+  /** The version applied as `version`, or undefined for one it never applied. */
+  at(version: number): TopologyAppliedPayload | undefined {
+    switch (this.state.status) {
+      case "not_applied":
+        return undefined;
+      case "applied": {
+        const { status: _status, earlier, ...latest } = this.state;
+        if (version === latest.version) return latest;
+        return earlier[version - 1];
+      }
+      default:
+        return unreachable(this.state);
+    }
+  }
+
   /**
    * Apply a version of this topology. Once the topology exists only one of
    * its owners, whom `bindings` (its role bindings) name, may apply it; that
@@ -196,7 +220,9 @@ export class Topology {
           payload.positions.length === keys.length &&
           payload.positions.every((entry, index) => entry.key === keys[index]);
         if (!covered) throw new Error(`TopologyApplied in ${at} does not give one id per position key, in key order`);
-        return new Topology({ status: "applied", ...payload });
+        if (this.state.status === "not_applied") return new Topology({ status: "applied", ...payload, earlier: [] });
+        const { status: _status, earlier, ...latest } = this.state;
+        return new Topology({ status: "applied", ...payload, earlier: [...earlier, latest] });
       }
       default:
         return unreachable(event.type);

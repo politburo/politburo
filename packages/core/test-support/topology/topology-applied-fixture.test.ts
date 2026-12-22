@@ -70,7 +70,7 @@ describe("the stored TopologyApplied v1", () => {
 
     expect(await world.log()).toEqual([fixture]);
     const { state } = (await world.load(BUILD)).model;
-    expect(state).toEqual({ status: "applied", ...fixture.payload });
+    expect(state).toEqual({ status: "applied", ...fixture.payload, earlier: [] });
     expect(state.status === "applied" && state.positions).toEqual([
       { key: "payments/api/reviewer", id: "position-1" },
       { key: "payments/lead", id: "position-2" },
