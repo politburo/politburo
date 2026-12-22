@@ -15,15 +15,14 @@ import { runSmoke, type SmokeFetch } from "./smoke-run.ts";
 const ORIGIN = "https://politburo.invalid";
 /**
  * The pause for the runs other than the first, shorter than the deployed
- * run's 1 second. The run refuses a round trip of more than half its pause,
- * so this leaves a loaded runner 375 ms, where 200 ms once failed at 110 ms
- * (issue #170). It must also fit the tests' hold limit of 3 seconds: the
- * first receive asks to be held for twice the pause, and a listener's hold
- * must outlast a pause and a round trip.
+ * run's 1 second. Step 6 reads a round trip the test sets (see `setClock`),
+ * but the later steps still rely on a pause covering a request reaching its
+ * hold, which 200 ms left a loaded runner too little of (issue #170). It must
+ * also fit the tests' hold limit of 3 seconds: the first receive asks to be
+ * held for twice the pause, and a listener's hold must outlast a pause and a
+ * round trip.
  */
 const QUICK_PAUSE_MS = 750;
-/** The request the run sends at step 6: the receive with no mail whose round trip the bound is judged on. */
-const MEASURED_REQUEST = 5;
 
 function setting(value: string | undefined, name: string): string {
   if (value === undefined) throw new Error(`The test configuration sets ${name}`);
@@ -43,30 +42,38 @@ type Change =
   | { readonly kind: "rewrite"; readonly index: number; readonly body: (body: Body) => unknown };
 
 /**
- * A clock that stands still but where the measured receive moves it: by the
- * wait it asked and then `roundTrip`, so step 6 judges the round trip the
- * test set, whatever the runner's speed.
+ * The run's clock in every test: the real one, except that step 6 reads the
+ * round trip the test set, so no test of the run hangs on the runner's speed.
+ * The measured receive is the run's first receive. Once it is answered, the
+ * clock reads its start plus the wait it asked plus `roundTrip` until the
+ * run's next request, then runs on from there, so every other time the run
+ * reads stays real: a receive answered before its wait, or a listener
+ * answered before the send, still fails as it would.
  */
 type SetClock = { readonly now: () => number; readonly fetch: (inner: SmokeFetch) => SmokeFetch };
 
 function setClock(roundTrip: number): SetClock {
-  let time = 0;
+  let offset = 0;
+  let held: number | undefined;
+  let measured = false;
+  const real = (): number => performance.now() + offset;
   return {
-    now: () => time,
-    fetch: (inner) => {
-      let count = 0;
-      return async (url, init) => {
-        const index = count;
-        count += 1;
-        const response = await inner(url, init);
-        if (index === MEASURED_REQUEST) {
-          const sent: unknown = JSON.parse(String(init.body));
-          const wait = typeof sent === "object" && sent !== null ? Reflect.get(sent, "wait") : undefined;
-          if (typeof wait !== "number") throw new Error("The measured request is not a receive that asks to wait");
-          time += wait + roundTrip;
-        }
-        return response;
-      };
+    now: () => held ?? real(),
+    fetch: (inner) => async (url, init) => {
+      if (held !== undefined) {
+        offset += held - real();
+        held = undefined;
+      }
+      if (measured || !url.endsWith("/v1/receive")) return inner(url, init);
+      measured = true;
+      const sent: unknown = JSON.parse(String(init.body));
+      const wait = typeof sent === "object" && sent !== null ? Reflect.get(sent, "wait") : undefined;
+      if (typeof wait !== "number") throw new Error("The run's first receive does not ask to wait");
+      const started = real();
+      const response = await inner(url, init);
+      // A receive answered before its wait is left as it came, for the run's own check of the hold.
+      if (real() - started >= wait) held = started + wait + roundTrip;
+      return response;
     },
   };
 }
@@ -118,10 +125,10 @@ async function smoke(
 ): Promise<Ran> {
   const answers: string[] = [];
   const lines: string[] = [];
-  const fetch = through(answers, options.change);
+  const clock = options.clock ?? setClock(0);
   const outcome = await runSmoke({
-    fetch: options.clock === undefined ? fetch : options.clock.fetch(fetch),
-    ...(options.clock === undefined ? {} : { now: options.clock.now }),
+    fetch: clock.fetch(through(answers, options.change)),
+    now: clock.now,
     baseUrl: `${ORIGIN}/`,
     workspace,
     ownerToken: OWNER_TOKEN,
