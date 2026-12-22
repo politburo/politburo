@@ -373,7 +373,7 @@ describe("send", () => {
     expect(ran.stderr).toBe(
       'politburo: refused: send_not_authorised {"grantKind":"direct"}\n' +
         "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol printed. " +
-        "A message to the owners, or to a position `positions` marks `may message`, is an inform: send it with `--kind inform`.\n",
+        "Only an inform may go to the owners or to a position `positions` marks `may message`, and nothing to a position it does not list.\n",
     );
   });
 
