@@ -330,12 +330,7 @@ export async function bindIfClaimed(given: {
   const gone = (read: KeptBindingClaim | undefined): boolean =>
     read === undefined || lapsed(read.keptAt, now, BINDING_CLAIM_LIFETIME_MS);
   if (claim === undefined || gone(claim)) {
-    return withUntidy(
-      { kind: "not_claimed" },
-      {
-        untidyClaim: await tidyStep(() => removeIfStill(file, claimSchema, gone)),
-      },
-    );
+    return notClaimed(await tidyStep(() => removeIfStill(file, claimSchema, gone)));
   }
   if (!sameSession(claim, session)) return { kind: "not_claimed" };
   if (call === undefined || !call.output.includes(claim.claim)) return { kind: "not_claimed" };
@@ -351,14 +346,16 @@ export async function bindIfClaimed(given: {
   // The claim is kept, so the same join or enrol run again keeps it as told.
   if (untold !== undefined) return { kind: "bound", untold };
   const taken = (read: KeptBindingClaim | undefined): boolean => read?.claim === claim.claim;
-  // Two steps, so a claim that cannot be taken away still lets the earlier bindings go, and each is told apart.
-  return withUntidy(
-    { kind: "bound" },
-    {
-      untidyClaim: await tidyStep(() => removeIfStill(file, claimSchema, taken)),
-      untidyBindings: await tidyStep(() => removeEarlierBindings(home, session)),
-    },
-  );
+  // Two steps, so an earlier binding that cannot be taken away still lets the claim go, and each is told apart.
+  // The bindings go first: a claim this call matched sits in the folder the binding was just written to,
+  // so its removal fails only where the binding's write would have, and the step that fails is the bindings'.
+  const untidyBindings = await tidyStep(() => removeEarlierBindings(home, session));
+  const untidyClaim = await tidyStep(() => removeIfStill(file, claimSchema, taken));
+  return {
+    kind: "bound",
+    ...(untidyClaim === undefined ? {} : { untidyClaim }),
+    ...(untidyBindings === undefined ? {} : { untidyBindings }),
+  };
 }
 
 /** Takes away the bindings of the position's earlier generations, which no hook reads again. */
@@ -431,14 +428,11 @@ export type BindOutcome =
     }
   | { readonly kind: "not_claimed"; readonly untidyClaim?: string };
 
-type Untidy = { readonly untidyClaim?: string | undefined; readonly untidyBindings?: string | undefined };
-
-function withUntidy(outcome: BindOutcome, untidy: Untidy): BindOutcome {
-  return {
-    ...outcome,
-    ...(untidy.untidyClaim === undefined ? {} : { untidyClaim: untidy.untidyClaim }),
-    ...(untidy.untidyBindings === undefined ? {} : { untidyBindings: untidy.untidyBindings }),
-  };
+/** A claim not this call's, with the code of its removal if that failed: never an earlier binding's, which only a bind takes away. */
+function notClaimed(untidyClaim: string | undefined): BindOutcome {
+  // Written out, not spread: the compiler refuses a key a spread would let through.
+  if (untidyClaim === undefined) return { kind: "not_claimed" };
+  return { kind: "not_claimed", untidyClaim };
 }
 
 /** Runs a clean-up: `undefined` when it worked, or the file system's code; anything else is a bug and throws. */
