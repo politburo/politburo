@@ -3,8 +3,10 @@ import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
+import { sessionCommand } from "../hook/standing-instructions.ts";
 import type { Io } from "../io/io.ts";
 import { SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
+import { BINDING_CLAIM_LIFETIME_MS, type BindingStanding, bindingStanding } from "../state/kept-binding.ts";
 import { findState } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 
@@ -18,7 +20,11 @@ export const STATUS_OPTIONS: Options = OPTIONS;
 // can branch on its exit code: 0 a session is kept, 1 none is kept for this
 // server and workspace, 2 a usage error, which includes no server configured.
 // Several positions kept and none named is a usage error, as for a session's
-// other commands. It never prints a token.
+// other commands. It never prints a token. For a session kept it also says
+// whether the position is bound to a session, and for a claim no hook bound,
+// that no hook ran after the command that printed it and what to do, since a
+// session that joined where no hooks run is told nothing else (22 Dec 2026,
+// #227).
 
 /** The exit code of `status` when no session is kept for the server and workspace. */
 export const STATUS_NONE_KEPT: ExitCode = EXIT.refused;
@@ -62,6 +68,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
     );
     return STATUS_NONE_KEPT;
   }
+  const binding = await bindingStanding(home, state, io.now());
   io.stdout(
     json
       ? `${visibleJson({
@@ -74,10 +81,28 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
           team: state.team,
           role: state.role,
           generation: state.generation,
+          binding,
         })}\n`
       : `${visibleLine(
           `Enrolled as position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}, at ${base} in workspace ${workspace}.`,
-        )}\n`,
+        )}\n${bindingLine(binding, sessionCommand(io.cli, "join --again", state.position))}\n`,
   );
   return EXIT.ok;
+}
+
+/** What `status` says of where the binding stands; `again` prints what join printed, from the state kept. */
+function bindingLine(binding: BindingStanding, again: string): string {
+  const noHooks = `A harness runs the hooks of the folder a session runs in, not of the repository it works on, and that folder has none of the kit's. Until it has, nothing binds the session, and after a restart or a compaction nothing tells it its charter or to arm its listener: run \`${again}\` then. To bind it, give that folder the kit's hooks with init, adding --here where the folder is no repository, then run the same join or enrol again as a tool call of this session: it gives the same session back and keeps a new claim.`;
+  switch (binding) {
+    case "bound":
+      return "It is bound to one session, by the tool call that enrolled or joined as it.";
+    case "claimed":
+      return `It is not bound to a session yet: a binding claim waits for the kit's tool-use hook, which binds the session whose tool call printed it as that call ends. If that call has ended, no hook ran after it. ${noHooks}`;
+    case "claim_lapsed":
+      return `It is not bound to a session: the binding claim enrol or join printed lapsed after ${BINDING_CLAIM_LIFETIME_MS / 60_000} minutes with no hook to bind it, so no hook ran after the command that printed it. ${noHooks}`;
+    case "unbound":
+      return "It is bound to no session, so every session that shares this home can act as it.";
+    default:
+      return unreachable(binding);
+  }
 }

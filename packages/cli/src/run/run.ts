@@ -127,9 +127,11 @@ const SESSION_SECTIONS: readonly Section[] = [
   {
     commands: ["status"],
     text: `  status    Say, without a call, whether a session is kept here for the
-            server and workspace, and for which position. Exits 0 when
-            one is, 1 when none is, 2 for a usage error, which includes
-            no server configured.
+            server and workspace, for which position, and whether it is
+            bound to a session; for a binding claim no hook bound, that
+            no hook ran and what to do. Exits 0 when one is kept, 1 when
+            none is, 2 for a usage error, which includes no server
+            configured.
 `,
   },
   {
@@ -168,6 +170,10 @@ const SESSION_SECTIONS: readonly Section[] = [
               --write              Write the file instead of printing it.
               --replace            Put this version's hooks in place of
                                    the ones an init wrote.
+              --here               Write into the folder init runs in,
+                                   which need not be a repository: a
+                                   harness runs the hooks of the folder
+                                   a session runs in.
               --cli-version <v>    The CLI version the hooks run.
                                    Default: this CLI's own, which run
                                    from source is none: then give it.

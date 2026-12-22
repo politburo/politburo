@@ -149,6 +149,24 @@ export async function readBinding(home: string, session: Session): Promise<strin
 }
 
 /**
+ * Where a session's binding stands, as `status` tells it: bound to a harness
+ * session; not yet bound, with a claim waiting for the tool-use hook after the
+ * call that printed it; not bound, with a claim that lapsed, which only a
+ * hook takes away, so none ran since; or bound to none, with no claim kept
+ * for this session. A binding comes first: a claim kept beside one waits to
+ * bind the session again.
+ */
+export type BindingStanding = "bound" | "claimed" | "claim_lapsed" | "unbound";
+
+/** Reads where the binding of this session of the position stands at `now`, as `BindingStanding` says. */
+export async function bindingStanding(home: string, session: Session, now: number): Promise<BindingStanding> {
+  if ((await readBinding(home, session)) !== undefined) return "bound";
+  const claim = await readKeptJson(bindingClaimFile(home, session), claimSchema);
+  if (claim === undefined || !sameSession(claim, session)) return "unbound";
+  return lapsed(claim.keptAt, now, BINDING_CLAIM_LIFETIME_MS) ? "claim_lapsed" : "claimed";
+}
+
+/**
  * Whether a harness session was told the position in this home, at its start
  * or by the call that bound it, in any generation: a session told an earlier
  * generation's position acts as whatever state the home holds now.

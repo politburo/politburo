@@ -73,7 +73,7 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
   // JSON on standard error beside any warning, since standard output holds the answer alone.
   if (claim !== undefined) {
     if (json) io.stderr(`${JSON.stringify({ bindingClaim: claim })}\n`);
-    else io.stdout(`${claimLine(claim)}\n`);
+    else io.stdout(`${claimLine(claim, { cli: io.cli, position: state.position })}\n`);
   }
   io.stdout(json ? `${visibleJson(withoutTokens(answer))}\n` : describe(io.cli, answer, state, file));
   return EXIT.ok;
@@ -94,9 +94,15 @@ export type Redeemed =
     }
   | { readonly kind: "ended"; readonly exit: ExitCode };
 
-/** The line that prints a binding claim in a command's plain output. */
-export function claimLine(claim: string): string {
-  return `Politburo: binding claim ${claim}, which binds this position to the session that ran this command.`;
+/**
+ * The line that prints a binding claim in a command's plain output. It says
+ * what is still to happen, not what has: the claim binds nothing by itself,
+ * and only the kit's tool-use hook after the command binds the session, which
+ * runs only where the folder the session runs in has the kit's hooks. `status`
+ * says whether it did (22 Dec 2026, #227).
+ */
+export function claimLine(claim: string, given: { readonly cli: string; readonly position: string }): string {
+  return `Politburo: binding claim ${claim}, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. \`${sessionCommand(given.cli, "status", given.position)}\` says whether it was.`;
 }
 
 function ended(exit: ExitCode): Redeemed {
