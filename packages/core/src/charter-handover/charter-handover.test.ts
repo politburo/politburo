@@ -162,6 +162,26 @@ describe("a session fetching its charter", () => {
     expect(again).toEqual(first);
   });
 
+  it("throws when a command id refused for one session comes again from another", async () => {
+    await world.given(topologyApplied(), positionCreated("position-1"), bound(1, 1), bound(2, 1));
+    expect(await fetch(1)).toEqual({ ok: false, error: { code: "charter_session_not_current" } });
+
+    await expect(fetch(2)).rejects.toThrow(/handled for another session/);
+  });
+
+  it("stores a refusal with the session it was judged for, and nothing more", async () => {
+    await world.given(topologyApplied(), positionCreated("position-1"), bound(1, 1), bound(2, 1));
+
+    await fetch(1);
+
+    const stored = (await world.everyValue()).filter(
+      (value): value is string => typeof value === "string" && value.includes("charter_session_not_current"),
+    );
+    expect(stored.map((value) => JSON.parse(value))).toEqual([
+      { kind: "error", error: { code: "charter_session_not_current", position: "position-1", generation: 1 } },
+    ]);
+  });
+
   it("throws when a command id handled for one session comes again from another", async () => {
     await world.given(topologyApplied(), positionCreated("position-1"), bound(1, 1));
     await fetch(1);

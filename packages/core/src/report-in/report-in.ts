@@ -285,7 +285,7 @@ function charterAt(topology: Topology, membership: RoleInTeam, version: number):
   const applied = topology.at(version);
   if (applied === undefined) {
     throw new Error(
-      `Topology ${topology.state.document.topology} never applied version ${version}, which the binding recorded as its charter version`,
+      `Topology ${topology.state.document.topology} never applied version ${version}, which was handed over to the binding as its charter version`,
     );
   }
   return buildCharter(applied, membership);

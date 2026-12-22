@@ -12,7 +12,7 @@ const OPTIONS = SESSION_OPTIONS;
 /** The options the command parses, which its help is made from. */
 export const CHARTER_OPTIONS: Options = OPTIONS;
 
-// `politburo charter`: prints the charter enrol kept for the session, without
+// `politburo charter`: prints the charter kept for the session, by enrol or fetch-charter, without
 // a call, so a session can read its charter again after a restart. The text
 // is the control plane's own, generated from the applied topology, and is
 // printed as it is. A session enrolled before the CLI kept charters has none,
@@ -38,7 +38,7 @@ function answerOf(kept: KeptCharters): object {
   return rest;
 }
 
-// Each charter's text, as report-in gave it, ending with a newline, and a blank line between two.
+// Each charter's text, as the control plane gave it, ending with a newline, and a blank line between two.
 function textOf(kept: KeptCharters): string {
   return kept.charters.map((each) => (each.text.endsWith("\n") ? each.text : `${each.text}\n`)).join("\n");
 }

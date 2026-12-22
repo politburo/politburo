@@ -4,6 +4,7 @@ import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
+import { storedPositionId } from "../message-party/message-party.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
@@ -26,15 +27,27 @@ export type FetchCharter = Command & { readonly position: PositionId; readonly g
  */
 export type CharterRefusal = { readonly code: "charter_session_not_current" };
 
-const charterRefusal: z.ZodType<CharterRefusal> = z.strictObject({ code: z.literal("charter_session_not_current") });
+/**
+ * The refusal as it is stored: the error, with the session it was judged
+ * for, so a retry is checked against it as a handover is through its event.
+ * None of it is secret.
+ */
+type StoredCharterRefusal = CharterRefusal & { readonly position: PositionId; readonly generation: number };
+
+const charterRefusal: z.ZodType<StoredCharterRefusal> = z.strictObject({
+  code: z.literal("charter_session_not_current"),
+  position: storedPositionId,
+  generation: z.int().min(1),
+});
 
 /** What a session that fetched its charter learns: the version handed over, and one charter per membership. */
 export type HandedOverCharter = { readonly version: number; readonly charters: readonly Charter[] };
 
-// Thin: declare the position's one stream, load it and ask it to decide. The
-// other refusals a position gives cannot meet a session whose token checked,
-// which names a position created and bound, so they are bugs here.
-const handOverCharterHandler: Handler<FetchCharter, CharterRefusal> = {
+// Thin: declare the position's one stream, load it and ask it to decide; a
+// refusal keeps the session it was judged for. The other refusals a position
+// gives cannot meet a session whose token checked, which names a position
+// created and bound, so they are bugs here.
+const handOverCharterHandler: Handler<FetchCharter, StoredCharterRefusal> = {
   name: "HandOverCharter",
   error: charterRefusal,
   streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
@@ -42,7 +55,9 @@ const handOverCharterHandler: Handler<FetchCharter, CharterRefusal> = {
     const { model } = await models.load(Position, command.position);
     const decided = model.handOverCharter(command, context);
     if (decided.ok) return decided;
-    if (decided.error.code === "charter_session_not_current") return err({ code: decided.error.code });
+    if (decided.error.code === "charter_session_not_current") {
+      return err({ code: decided.error.code, position: command.position, generation: command.generation });
+    }
     throw new Error(`A session's charter was refused as ${decided.error.code} for position ${command.position}`);
   },
 };
@@ -53,8 +68,10 @@ const handOverCharterHandler: Handler<FetchCharter, CharterRefusal> = {
  * handover and builds the same charter again, whatever has applied since.
  *
  * Throws when the stored outcome is not one `CharterHandedOver` for the
- * session the command names: a command id is scoped to the session at the
- * boundary, so another session's outcome under it is a bug.
+ * session the command names, or a refusal judged for another session: a
+ * command id is not secret, and a later session given an earlier one's stop
+ * would read itself as replaced. The boundary scopes a command id to the
+ * session, so at the boundary this is a bug.
  */
 export async function fetchCharter(
   host: Pick<Host, "storage">,
@@ -62,7 +79,11 @@ export async function fetchCharter(
 ): Promise<Result<HandedOverCharter, CharterRefusal>> {
   const { command, context } = call;
   const handled = await handle(host.storage, { handler: handOverCharterHandler, command, context });
-  if (!handled.ok) return handled;
+  if (!handled.ok) {
+    const { position, generation, ...error } = handled.error;
+    if (position !== command.position || generation !== command.generation) throw handledForAnother(command);
+    return err(error);
+  }
   const version = handedOverVersion(command, handled.value);
   return host.storage.transaction(async (tx) => {
     const { model: position } = await load(tx, Position, command.position);
@@ -92,9 +113,13 @@ function handedOverVersion(command: FetchCharter, stored: readonly StoredEvent[]
     event.stream.id !== command.position ||
     event.payload.generation !== command.generation
   ) {
-    throw new Error(
-      `Command id ${command.commandId} was handled for another session or event than ${command.position}.${command.generation}`,
-    );
+    throw handledForAnother(command);
   }
   return event.payload.charterVersion;
+}
+
+function handledForAnother(command: FetchCharter): Error {
+  return new Error(
+    `Command id ${command.commandId} was handled for another session or event than ${command.position}.${command.generation}`,
+  );
 }

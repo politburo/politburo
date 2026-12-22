@@ -444,7 +444,7 @@ describe("hook session-start", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stdout).toBe(
-      `${beforeCharter(position)}The charter kept for this session cannot be printed (charter_absent): run \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new code.\n`,
+      `${beforeCharter(position)}The charter kept for this session cannot be printed (charter_absent): run \`${CLI} fetch-charter --position ${position}\`, which asks the server for it and keeps it, or \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter.\n`,
     );
     expect(ran.stdout).toContain(standingInstructions(CLI, position));
     expect(ran.stdout).toContain(listenerCommand(CLI, position));

@@ -6,7 +6,7 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
 import { CHARTER_FORMAT, type KeptCharters, writeCharters } from "../state/kept-charter.ts";
-import { keepStopTold } from "../state/kept-heartbeat.ts";
+import { isFileSystemError, keepStopTold } from "../state/kept-heartbeat.ts";
 import { errorCode, readState, stateFile } from "../state/state.ts";
 import { visibleJson } from "../visible/visible.ts";
 
@@ -70,6 +70,8 @@ export async function fetchCharter(io: Io, args: readonly string[]): Promise<Exi
   try {
     await writeCharters(home, kept);
   } catch (error) {
+    // Only a refusal of the file system is a charter not kept; anything else is a bug.
+    if (!isFileSystemError(error)) throw error;
     const reason = errorCode(error);
     io.stderr(
       json

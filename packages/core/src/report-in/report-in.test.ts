@@ -318,7 +318,7 @@ describe("the charter a report-in returns", () => {
       const code = await issue("issue", ahead);
 
       await expect(ahead.reportIn({ commandId: command("report"), code }, noNewIds(6_000))).rejects.toThrow(
-        /Topology build never applied version 2, which the binding recorded as its charter version/,
+        /Topology build never applied version 2, which was handed over to the binding as its charter version/,
       );
       expect((await ahead.log()).map((event) => event.type).at(-1)).toBe("SessionBound");
     } finally {

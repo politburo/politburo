@@ -4,11 +4,12 @@ import { err, ok, type Result } from "@politburo/core";
 import { z } from "zod";
 import { isAbsent, keepFile, type SessionState, workspaceFolder } from "./state.ts";
 
-// The charters a session was given at report-in, kept beside its state so
-// `politburo charter` can print them again, after a restart, without a call.
-// They hold nothing secret: the control plane generates each from the
-// applied topology, and until re-apply (package 13) a binding's charter does
-// not change. The file names the session it was kept for, so a charter is
+// The charters last handed over to a session, by report-in or by
+// `politburo fetch-charter`, kept beside its state so `politburo charter` can
+// print them again, after a restart, without a call. They hold nothing
+// secret: the control plane generates each from the applied topology. A
+// fetch after a re-apply replaces them with a later version for the same
+// binding, so the version kept is not always the one enrol kept. The file names the session it was kept for, so a charter is
 // never printed for a later session than the one it was given to.
 
 /** The version of the file's shape. */

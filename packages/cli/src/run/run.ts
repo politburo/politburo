@@ -103,7 +103,7 @@ const SESSION_SECTIONS: readonly Section[] = [
   },
   {
     commands: ["charter"],
-    text: `  charter   Print the charter enrol kept, without a call.
+    text: `  charter   Print the charter kept, by enrol or fetch-charter, without a call.
 `,
   },
   {
