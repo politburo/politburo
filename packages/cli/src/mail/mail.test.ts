@@ -1093,7 +1093,7 @@ describe("a session's commands", () => {
 
         expect(ran.exit).toBe(EXIT.usage);
         expect(ran.stderr).toBe(
-          `politburo: This position's session reported in at ${server.url}, not ${other.url}: point POLITBURO_URL or --url at the server it reported in at, or join or enrol for the one they name.\n`,
+          `politburo: This position's session reported in at ${server.url}, not ${other.url}: point POLITBURO_URL or --url at the server it reported in at, or join or enrol for the one they name from a state folder of its own.\n`,
         );
         expect(other.seen).toEqual([]);
       } finally {

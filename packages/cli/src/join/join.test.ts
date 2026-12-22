@@ -633,7 +633,7 @@ describe("join", () => {
     expect([otherServer.exit, otherServer.stdout]).toEqual([EXIT.usage, ""]);
     // The state kept for the workspace names its server; the CLI cannot tell this session joined, so it names both ways.
     expect(otherServer.stderr).toBe(
-      `politburo: This position's session reported in at ${server.url}, not https://politburo.example.org: point POLITBURO_URL or --url at the server it reported in at, or join or enrol for the one they name.\n`,
+      `politburo: This position's session reported in at ${server.url}, not https://politburo.example.org: point POLITBURO_URL or --url at the server it reported in at, or join or enrol for the one they name from a state folder of its own.\n`,
     );
     expect(callsRefused).toBe(calls);
     expect(named.exit).toBe(EXIT.ok);

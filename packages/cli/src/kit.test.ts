@@ -668,6 +668,20 @@ describe("fetch-charter", () => {
     expect(readFileSync(lead.charterFile, "utf8")).toBe(kept);
   });
 
+  it("says to report in again either way, as it cannot tell which, when the state went while the call ran", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const change = whileFetching(() => unlinkSync(lead.file));
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect(change.changed()).toBe(true);
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toBe(
+      "politburo: the charter was fetched and is printed above, but this session's state can no longer be read (state_absent), so it was not kept: to keep it, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+    );
+  });
+
   it("is a usage error, with no call, for a home with no session", async () => {
     await workspace();
 
