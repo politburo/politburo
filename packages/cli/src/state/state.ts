@@ -251,6 +251,28 @@ async function readStateOf(
   return read;
 }
 
+/**
+ * Reads a small JSON file kept beside a state, as `schema` reads it: one that
+ * is absent, unreadable or not what it should be reads as nothing kept.
+ */
+export async function readKeptJson<T>(file: string, schema: z.ZodType<T>): Promise<T | undefined> {
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch {
+    // Absent or not readable alike: nothing kept that can be used.
+    return undefined;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
 /** Whether a file system error is "no such file": any other failure to read is a file that cannot be used. */
 export function isAbsent(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";

@@ -86,6 +86,7 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     );
     return EXIT.fault;
   }
+  if (redeemed.claimLine !== undefined) io.stdout(`${redeemed.claimLine}\n`);
   if (redeemed.earlier) io.stdout(`${EARLIER}\n`);
   // Said once, as join writes into a home that already held this session (its
   // server and position) and still holds it alone; a home of several

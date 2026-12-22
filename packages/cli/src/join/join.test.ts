@@ -279,7 +279,7 @@ describe("join", () => {
       topology: "build",
     });
     expect(statSync(join(home, "joined.json")).mode & 0o777).toBe(0o600);
-    expect(ran.stdout).toBe(
+    expect(withoutClaim(ran.stdout)).toBe(
       `${headOf(lead, "joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${againOf(lead)}`,
     );
     expect(ran.stdout).toContain("Role charter: lead in payments");
@@ -748,10 +748,12 @@ describe("join", () => {
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(server.seen.length).toBe(calls);
     expect(again.stdout).toBe(
-      joined.stdout.replace("Politburo: joined workspace", "Politburo: this session joined workspace").replace(
-        "No mail was waiting when this session joined.",
-        reportInMailLine((text) => sessionCommand(CLI, text, lead)),
-      ),
+      withoutClaim(joined.stdout)
+        .replace("Politburo: joined workspace", "Politburo: this session joined workspace")
+        .replace(
+          "No mail was waiting when this session joined.",
+          reportInMailLine((text) => sessionCommand(CLI, text, lead)),
+        ),
     );
     expect(again.stdout).toBe(
       `${headOf(lead, "this session joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${againOf(lead)}`,
@@ -858,13 +860,13 @@ describe("join with a role invite", () => {
     // The first join was new; the second says it gave the same session back, and that sessions sharing this home are one.
     expect(ran.stdout).not.toContain("joined with this invite before");
     const position = /^It is position (\S+) /m.exec(ran.stdout)?.[1] ?? "";
-    expect(again.stdout.split("\n").slice(0, 3)).toEqual([
+    expect(withoutClaim(again.stdout).split("\n").slice(0, 3)).toEqual([
       "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
       "That is what running join again is for. But if another session joined by this invite from this home, both are now one session.",
       `Politburo: ${sharedHomeLine(position)}`,
     ]);
     expect(again.stdout).not.toContain("POLITBURO_HOME");
-    expect(again.stdout.split("\n").slice(4).join("\n")).toBe(ran.stdout);
+    expect(withoutClaim(again.stdout).split("\n").slice(4).join("\n")).toBe(withoutClaim(ran.stdout));
   });
 
   it("says once that the home's position is every sharing session's, when it joins into a home that held that session alone", async () => {
@@ -1083,3 +1085,12 @@ afterAll(() => {
     }
   }
 });
+
+/** Enrol's and join's output without the binding claim's line, which they print first, once it is checked to be there. */
+function withoutClaim(stdout: string): string {
+  const [first, ...rest] = stdout.split("\n");
+  expect(first).toMatch(
+    /^Politburo: binding claim [0-9a-f]{32}, which binds this position to the session that ran this command\.$/,
+  );
+  return rest.join("\n");
+}

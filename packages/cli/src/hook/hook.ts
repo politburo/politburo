@@ -1,10 +1,12 @@
 import { link } from "node:fs/promises";
 import { unreachable } from "@politburo/core";
+import { z } from "zod";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import { type Io, utf8Text } from "../io/io.ts";
+import { bindIfClaimed, isSessionId, readBinding } from "../state/kept-binding.ts";
 import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
 import {
   keepHeartbeatStarted,
@@ -55,9 +57,15 @@ export const HOOK_TELLS_AGENT: ExitCode = EXIT.usage;
  */
 export const HOOK_OUTPUT_MAX = 10_000;
 
-const OPTIONS = {} as const;
+const OPTIONS = { "hook-input": { type: "boolean" } } as const;
 
-/** The options the command parses, which its help is made from: none. */
+/**
+ * The options the command parses, which its help is made from:
+ * `--hook-input`, set by the hook lines the kit writes, reads the harness's
+ * input for the hook from standard input. It is never read without it: an
+ * agent's shell gives a command an open standard input, so a hook run there
+ * by hand would wait for ever.
+ */
 export const HOOK_OPTIONS: Options = OPTIONS;
 
 export async function hook(io: Io, args: readonly string[]): Promise<ExitCode> {
@@ -105,7 +113,43 @@ type Found =
       readonly home: string;
       readonly state: SessionState;
       readonly named: boolean;
+      readonly input: HookInput;
     };
+
+/**
+ * What the harness told the hook, as far as the kit uses it: the session's id,
+ * a session start's source, and a tool call's output. All absent when the hook
+ * was run without `--hook-input`, or the input did not read.
+ */
+type HookInput = { readonly session?: string; readonly source?: string; readonly output?: string };
+
+// Each key is read on its own, and one of another type is left out, not a
+// reason to read none: the harness's input grows by event and by version.
+const hookInputSchema = z.looseObject({
+  session_id: z.unknown().exactOptional(),
+  source: z.unknown().exactOptional(),
+  tool_response: z.unknown().exactOptional(),
+});
+
+async function readHookInput(io: Io, wanted: boolean): Promise<HookInput> {
+  if (!wanted || io.stdinIsTerminal) return {};
+  const text = utf8Text(await io.stdin());
+  if (text === undefined) return {};
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  const parsed = hookInputSchema.safeParse(value);
+  if (!parsed.success) return {};
+  const { session_id, source, tool_response } = parsed.data;
+  return {
+    ...(isSessionId(session_id) ? { session: session_id } : {}),
+    ...(typeof source === "string" ? { source } : {}),
+    ...(tool_response === undefined ? {} : { output: JSON.stringify(tool_response) }),
+  };
+}
 
 async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   const home = stateHome({ env: io.env, home: io.home });
@@ -171,8 +215,16 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   }
   // Kept for another server: no session for this one, and its token is never sent here.
   if (found.value.server !== server.value.base) return { kind: "none", server: server.value };
+  const input = await readHookInput(io, options.value["hook-input"] === true);
   // With no position named, the one the home holds is every sharing session's.
-  return { kind: "kept", server: server.value, home, state: found.value, named: named !== undefined && named !== "" };
+  return {
+    kind: "kept",
+    server: server.value,
+    home,
+    state: found.value,
+    named: named !== undefined && named !== "",
+    input,
+  };
 }
 
 /**
@@ -192,12 +244,35 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
     case "none":
       io.stdout(reportInText(io.cli, found.server, found.unreadable));
       return EXIT.ok;
-    case "kept":
-      io.stdout(await keptText(io.cli, found));
+    case "kept": {
+      const other = await otherSessionLine(found);
+      io.stdout(other ?? (await keptText(io.cli, found)));
       return EXIT.ok;
+    }
     default:
       return unreachable(found);
   }
+}
+
+/**
+ * The one line a session gets when the state is bound to another session, or
+ * `undefined` when it is this session's: bound to its id, or bound to none, as
+ * every state was before bindings, or the harness gave no id to compare.
+ */
+async function otherSessionLine(found: {
+  readonly home: string;
+  readonly state: SessionState;
+  readonly input: HookInput;
+}): Promise<string | undefined> {
+  const { home, state, input } = found;
+  if (input.session === undefined) return undefined;
+  const bound = await readBinding(home, state);
+  if (bound === undefined || bound === input.session) return undefined;
+  const rejoin =
+    input.source === "clear"
+      ? "A session that was cleared is a new session: to take the position again, ask an owner of the topology for a fresh invite and join with it."
+      : "To take the position, ask an owner of the topology for a fresh invite and join with it.";
+  return `Politburo: position ${state.position} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${rejoin}\n`;
 }
 
 function reportInText(cli: string, server: Server, unreadable: string | undefined): string {
@@ -271,8 +346,23 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
     case "line":
       io.stdout(`politburo: ${visibleLine(found.line)}\n`);
       return EXIT.ok;
-    case "kept":
+    case "kept": {
+      const { home, state, input } = found;
+      const { session, output } = input;
+      // The agent's own call of join or enrol printed the claim: this session is the one that joined.
+      const call = session !== undefined && output !== undefined ? { harnessSession: session, output } : undefined;
+      const bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now: io.now() }));
+      if (bound.kind === "not_kept") {
+        io.stdout(`politburo: this session could not be bound to its position (${bound.reason}).\n`);
+      }
+      const other = await otherSessionLine(found);
+      if (other !== undefined) {
+        // For a person reading the transcript: the agent was told at the session's start.
+        io.stdout(other);
+        return EXIT.ok;
+      }
       return keepPresent(io, found);
+    }
     default:
       return unreachable(found);
   }

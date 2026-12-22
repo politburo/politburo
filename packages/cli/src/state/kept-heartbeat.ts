@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { keepFile, type SessionState, workspaceFolder } from "./state.ts";
+import { keepFile, readKeptJson, type SessionState, workspaceFolder } from "./state.ts";
 
 // What the session kit keeps beside a session's state between hooks: when
 // the tool-use hook last started a heartbeat, so it starts at most one a
@@ -80,7 +80,7 @@ export function stopFile(home: string, at: At): string {
  * heartbeat more.
  */
 export async function readHeartbeatStarted(home: string, session: Session): Promise<number | undefined> {
-  const read = await readKept(heartbeatFile(home, session), startedSchema);
+  const read = await readKeptJson(heartbeatFile(home, session), startedSchema);
   return read !== undefined && sameSession(read, session) ? read.startedAt : undefined;
 }
 
@@ -219,7 +219,7 @@ export function isFileSystemError(error: unknown): boolean {
 
 /** The stop kept for this session, if a heartbeat learned one; one kept for another session is none. */
 export async function readStop(home: string, session: Session): Promise<KeptStop | undefined> {
-  const read = await readKept(stopFile(home, session), stopSchema);
+  const read = await readKeptJson(stopFile(home, session), stopSchema);
   return read !== undefined && sameSession(read, session) ? read : undefined;
 }
 
@@ -263,23 +263,4 @@ async function write<T extends Kept>(given: {
   // The store never writes what it could not read back.
   if (!schema.safeParse(value).success) throw new Error("The value does not read as what the file keeps");
   await keepFile({ home, workspace: value.workspace, file, text: `${JSON.stringify(value, null, 2)}\n` });
-}
-
-// A file that is absent, unreadable or not what it should be reads as nothing kept.
-async function readKept<T>(file: string, schema: z.ZodType<T>): Promise<T | undefined> {
-  let text: string;
-  try {
-    text = await readFile(file, "utf8");
-  } catch {
-    // Absent or not readable alike: nothing kept that can be used.
-    return undefined;
-  }
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-  const parsed = schema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
 }

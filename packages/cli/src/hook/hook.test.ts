@@ -20,6 +20,7 @@ import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { run } from "../run/run.ts";
+import { BINDING_CLAIM_LIFETIME_MS } from "../state/kept-binding.ts";
 import { withHeartbeatClaim } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
@@ -93,6 +94,7 @@ async function cli(
   home: string,
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>> = {},
+  ...input: readonly [unknown?]
 ): Promise<Ran> {
   let stdout = "";
   let stderr = "";
@@ -108,7 +110,11 @@ async function cli(
       ...env,
     },
     stdinIsTerminal: false,
-    stdin: () => Promise.reject(new Error("A hook never reads standard input")),
+    // Only a hook given --hook-input reads it, and only the input a test gives.
+    stdin: () =>
+      input.length === 0
+        ? Promise.reject(new Error("A hook never reads standard input without --hook-input"))
+        : Promise.resolve(new TextEncoder().encode(JSON.stringify(input[0]))),
     stdout: (text) => {
       stdout += text;
       written.push(text);
@@ -143,6 +149,23 @@ const sessionStart = (home: string, env?: Readonly<Record<string, string | undef
   cli(home, ["hook", "session-start"], env);
 const toolUse = (home: string, env?: Readonly<Record<string, string | undefined>>): Promise<Ran> =>
   cli(home, ["hook", "tool-use"], env);
+
+/** The hooks as the kit's lines run them, with the harness's input for the hook on standard input. */
+const sessionStartAs = (home: string, input: unknown): Promise<Ran> =>
+  cli(home, ["hook", "session-start", "--hook-input"], {}, input);
+const toolUseAs = (home: string, input: unknown): Promise<Ran> =>
+  cli(home, ["hook", "tool-use", "--hook-input"], {}, input);
+
+/** Claude Code's input to a tool-use hook after a Bash call that printed `stdout`. */
+const bashCall = (session: string, stdout: string): Readonly<Record<string, unknown>> => ({
+  session_id: session,
+  transcript_path: "/transcripts/t.jsonl",
+  cwd: "/checkout",
+  hook_event_name: "PostToolUse",
+  tool_name: "Bash",
+  tool_input: { command: "politburo enrol" },
+  tool_response: { stdout, stderr: "", interrupted: false },
+});
 
 function resultOf(answer: { readonly status: number; readonly body: unknown }): unknown {
   const body = answer.body;
@@ -182,7 +205,10 @@ async function workspace() {
     secrets.add(issued.code);
     return issued.code;
   };
-  const enrol = async (key: string, home: string): Promise<{ readonly position: string; readonly charter: string }> => {
+  const enrol = async (
+    key: string,
+    home: string,
+  ): Promise<{ readonly position: string; readonly charter: string; readonly stdout: string }> => {
     const enrolled = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: await issue(key) });
     expect([enrolled.exit, enrolled.stderr]).toEqual([EXIT.ok, ""]);
     const position = positionOf(key);
@@ -192,7 +218,7 @@ async function workspace() {
       .parse(JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.charter.json`), "utf8")))
       .charters[0].text;
     printedCharters.add(charter);
-    return { position, charter };
+    return { position, charter, stdout: enrolled.stdout };
   };
   return { positionOf, issue, enrol };
 }
@@ -961,4 +987,200 @@ afterAll(() => {
       expect(everything).not.toContain(mac.slice(start, start + 16));
     }
   }
+});
+
+describe("binding a session to its position", () => {
+  const otherLine = (position: string, cleared: boolean): string =>
+    `Politburo: position ${position} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${
+      cleared
+        ? "A session that was cleared is a new session: to take the position again, ask an owner of the topology for a fresh invite and join with it."
+        : "To take the position, ask an owner of the topology for a fresh invite and join with it."
+    }\n`;
+  const bindingIn = (home: string, position: string): string =>
+    join(home, "sessions", "acme", `${position}.binding.json`);
+  const claimIn = (home: string, position: string): string =>
+    join(home, "sessions", "acme", `${position}.binding-claim.json`);
+
+  it("leaves a state with no binding, as 0.1.0 and 0.2.0 kept, working as before for every session", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, charter } = await enrol("payments/lead", home);
+    // A home an earlier version wrote holds the state and no binding or claim.
+    rmSync(claimIn(home, position));
+
+    const tool = await toolUseAs(home, bashCall("session-a", "anything"));
+    const start = await sessionStartAs(home, {
+      session_id: "session-b",
+      hook_event_name: "SessionStart",
+      source: "resume",
+    });
+
+    expect(tool).toEqual({
+      exit: EXIT.ok,
+      stdout: "",
+      stderr: "",
+      calls: 0,
+      started: [["heartbeat", "--position", position]],
+    });
+    expect([start.exit, start.stdout, start.stderr]).toEqual([EXIT.ok, enrolledText(charter, position), ""]);
+    expect(existsSync(bindingIn(home, position))).toBe(false);
+  });
+
+  it("binds the state to the session whose own call of enrol printed the claim, once, and starts its heartbeat", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    const claim = /^Politburo: binding claim ([0-9a-f]{32}),/.exec(stdout)?.[1] ?? "";
+    expect(JSON.parse(readFileSync(claimIn(home, position), "utf8")).claim).toBe(claim);
+
+    // Another session's tool call, whose output does not hold the claim, binds nothing.
+    const other = await toolUseAs(home, bashCall("session-b", "ls"));
+    const own = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect(other.started).toEqual([["heartbeat", "--position", position]]);
+    expect(existsSync(claimIn(home, position))).toBe(false);
+    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8"))).toMatchObject({
+      position,
+      session: "session-a",
+    });
+    expect([own.exit, own.stdout, own.stderr]).toEqual([EXIT.ok, "", ""]);
+    // The heartbeat window session-b's call opened holds this one's off; the next due is session-a's.
+    now += HEARTBEAT_INTERVAL;
+    expect((await toolUseAs(home, bashCall("session-a", "ls"))).started).toEqual([
+      ["heartbeat", "--position", position],
+    ]);
+  });
+
+  it("gives a session with another id one line from each hook and nothing else: no heartbeat, no stop told", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout, charter } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", stdout));
+    // A later session of the position elsewhere, so this home's state holds a stop once a heartbeat learns it.
+    now += HEARTBEAT_INTERVAL;
+    await enrol("payments/lead", join(root, "later"));
+    expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.stop);
+
+    const tool = await toolUseAs(home, bashCall("session-b", "ls"));
+    const start = await sessionStartAs(home, { session_id: "session-b", source: "startup" });
+    const own = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
+
+    expect(tool).toEqual({ exit: EXIT.ok, stdout: otherLine(position, false), stderr: "", calls: 0, started: [] });
+    expect([start.exit, start.stdout, start.stderr, start.calls]).toEqual([EXIT.ok, otherLine(position, false), "", 0]);
+    // The bound session is still told it was replaced.
+    expect(own.stdout).not.toBe(enrolledText(charter, position));
+    expect((await toolUseAs(home, bashCall("session-a", "ls"))).exit).toBe(HOOK_TELLS_AGENT);
+  });
+
+  it("tells a cleared session that it is a new one, which takes the position again by a fresh invite", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", stdout));
+
+    const cleared = await sessionStartAs(home, {
+      session_id: "session-c",
+      hook_event_name: "SessionStart",
+      source: "clear",
+    });
+
+    expect([cleared.exit, cleared.stdout, cleared.stderr]).toEqual([EXIT.ok, otherLine(position, true), ""]);
+  });
+
+  it("acts for a subagent as for its parent, whose session id it is given", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", stdout));
+    now += HEARTBEAT_INTERVAL;
+
+    const subagent = await toolUseAs(home, { ...bashCall("session-a", "ls"), agent_id: "agent-1" });
+
+    expect(subagent).toEqual({
+      exit: EXIT.ok,
+      stdout: "",
+      stderr: "",
+      calls: 0,
+      started: [["heartbeat", "--position", position]],
+    });
+  });
+
+  it("reads a binding that does not read, or one of an earlier session of the position, as none", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", stdout));
+    const bound = readFileSync(bindingIn(home, position), "utf8");
+
+    writeFileSync(bindingIn(home, position), "{not json");
+    now += HEARTBEAT_INTERVAL;
+    const unreadable = await toolUseAs(home, bashCall("session-b", "ls"));
+    writeFileSync(bindingIn(home, position), bound.replace('"generation": 1', '"generation": 2'));
+    now += HEARTBEAT_INTERVAL;
+    const earlier = await toolUseAs(home, bashCall("session-b", "ls"));
+
+    expect([unreadable.stdout, unreadable.started]).toEqual(["", [["heartbeat", "--position", position]]]);
+    expect([earlier.stdout, earlier.started]).toEqual(["", [["heartbeat", "--position", position]]]);
+  });
+
+  it("takes away a claim past its lifetime without binding, so the shell's skip comes back for a home a person enrolled from a terminal", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    now += BINDING_CLAIM_LIFETIME_MS;
+    await toolUse(home);
+    expect(existsSync(claimIn(home, position))).toBe(true);
+
+    now += 1;
+    await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect(existsSync(claimIn(home, position))).toBe(false);
+    expect(existsSync(bindingIn(home, position))).toBe(false);
+  });
+
+  it("binds nothing by a claim kept for another session of the position, and takes it away", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    const claim = readFileSync(claimIn(home, position), "utf8");
+    writeFileSync(claimIn(home, position), claim.replace('"generation": 1', '"generation": 2'));
+
+    await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect(existsSync(bindingIn(home, position))).toBe(false);
+    expect(existsSync(claimIn(home, position))).toBe(false);
+  });
+
+  it("reads nothing and binds nothing without --hook-input, as a hook run by hand", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", stdout));
+    now += HEARTBEAT_INTERVAL;
+
+    // The test's standard input throws when read without --hook-input.
+    const byHand = await toolUse(home);
+
+    expect(byHand).toEqual({
+      exit: EXIT.ok,
+      stdout: "",
+      stderr: "",
+      calls: 0,
+      started: [["heartbeat", "--position", position]],
+    });
+  });
+
+  it("acts as with no input when the input does not read or names no session", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", stdout));
+    now += HEARTBEAT_INTERVAL;
+
+    const noSession = await toolUseAs(home, { tool_response: { stdout: "ls" } });
+    const notAnId = await sessionStartAs(home, { session_id: "has a space", source: "startup" });
+
+    expect(noSession.started).toEqual([["heartbeat", "--position", position]]);
+    expect(notAnId.stdout).not.toContain("belongs to another session");
+  });
 });

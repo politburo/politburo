@@ -397,7 +397,9 @@ describe("the hooks' command lines", () => {
         rmSync(record, { force: true });
 
         expect(await shell(command, env)).toEqual({ exit: 0, stdout: "npx started\n", stderr: "" });
-        expect(readFileSync(record, "utf8")).toBe(`--prefer-offline\n-y\n@politburo/cli@${VERSION}\nhook\n${hook}\n`);
+        expect(readFileSync(record, "utf8")).toBe(
+          `--prefer-offline\n-y\n@politburo/cli@${VERSION}\nhook\n${hook}\n--hook-input\n`,
+        );
       }
     }
   });
@@ -524,6 +526,15 @@ describe("the hooks' command lines", () => {
 
       expect(await startsNpx()).toBe(true);
       expect(await startsNpx()).toBe(true);
+    });
+
+    it("starts the CLI inside the window while a binding claim is kept, so the call that printed it binds the session", async () => {
+      const folder = keep({ position: "p-lead", window: fresh() });
+      writeFileSync(join(folder, "p-lead.binding-claim.json"), "{}\n");
+
+      expect(await startsNpx()).toBe(true);
+      rmSync(join(folder, "p-lead.binding-claim.json"));
+      expect(await startsNpx()).toBe(false);
     });
 
     it("with several sessions kept, starts nothing only for the one POLITBURO_POSITION names, inside its window", async () => {

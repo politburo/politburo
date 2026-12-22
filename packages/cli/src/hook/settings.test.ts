@@ -170,10 +170,19 @@ describe("the repository's Claude Code settings", () => {
     const noWindow = await shell(command, env);
     writeFileSync(join(workspace, "p-lead.heartbeat.window"), `${seconds - 1} ${seconds + 60}\n`);
     const inside = await shell(command, env);
+    // A claim kept by join or enrol waits for the tool call whose output holds it, so the line must start the CLI.
+    writeFileSync(join(workspace, "p-lead.binding-claim.json"), "{}\n");
+    const claimed = await shell(command, env);
+    rmSync(join(workspace, "p-lead.binding-claim.json"));
     writeFileSync(join(workspace, "p-lead.stop.json"), "{}\n");
     const stopped = await shell(command, env);
 
-    expect([noWindow, inside, stopped]).toEqual([started, { exit: EXIT.ok, stdout: "", stderr: "" }, started]);
+    expect([noWindow, inside, claimed, stopped]).toEqual([
+      started,
+      { exit: EXIT.ok, stdout: "", stderr: "" },
+      started,
+      started,
+    ]);
   });
 
   it("start the CLI from the checkout with a server configured: session-start says how to report in", async () => {
