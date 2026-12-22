@@ -1447,7 +1447,7 @@ describe("binding a session to its position", () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position, stdout } = await enrol("payments/lead", home);
-    // A folder where the told list goes: the rename onto it fails after the binding is written.
+    // A folder where the told list goes: the rename onto it fails before the binding is written.
     mkdirSync(join(home, "sessions", "acme", `${position}.binding-told.json`, "inside"), { recursive: true });
 
     const own = await toolUseAs(home, bashCall("session-a", stdout));

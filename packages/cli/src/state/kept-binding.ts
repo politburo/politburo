@@ -267,9 +267,10 @@ export async function keepBindingClaim(given: {
  * hook read the state before a join that is writing a newer one, and the
  * join's own hook binds it.
  *
- * It throws only when this call's claim matched and the marker, the binding
- * or the bound session kept as told could not be written, which is this
- * session's own failure to be bound. Taking a claim away runs in every
+ * It throws only when this call's claim matched and the bound session kept
+ * as told, the marker or the binding could not be written, which is this
+ * session's own failure to be bound, or as a `BindingBug` for a bug met
+ * while writing them. Taking a claim away runs in every
  * session's hook, so its failure is returned as `untidy`, with its code, for
  * the hook to tell without stopping.
  */
@@ -290,6 +291,36 @@ export async function bindIfClaimed(given: {
   if (!sameSession(claim, session)) return { kind: "not_claimed" };
   if (call === undefined || !call.output.includes(claim.claim)) return { kind: "not_claimed" };
   const { harnessSession } = call;
+  try {
+    await bindClaimed({ home, session, harnessSession, now, sleep });
+  } catch (error) {
+    // The file system's refusal is this session's failure to be bound; anything else is a bug while binding it.
+    if (isFileSystemError(error)) throw error;
+    throw new BindingBug(error);
+  }
+  return withUntidy({ kind: "bound" }, await tidyStep(() => rm(file, { force: true })));
+}
+
+/**
+ * A bug met while binding a session whose own call held the claim. Its join
+ * or enrol has just told the agent that it holds the position, so the hook
+ * tells the agent, where a bug anywhere else is told only to a person.
+ */
+export class BindingBug extends Error {
+  constructor(cause: unknown) {
+    super("a bug while binding a session to its position", { cause });
+    this.name = "BindingBug";
+  }
+}
+
+async function bindClaimed(given: {
+  readonly home: string;
+  readonly session: Session;
+  readonly harnessSession: string;
+  readonly now: number;
+  readonly sleep: (milliseconds: number) => Promise<void>;
+}): Promise<void> {
+  const { home, session, harnessSession, now, sleep } = given;
   const moved = (await readTold(home, session)).some((each) => each !== harnessSession);
   // Part of binding it, and first, so a failure leaves nothing bound: a session not kept as told is never told
   // a later binding moved the position away.
@@ -306,7 +337,6 @@ export async function bindIfClaimed(given: {
   }
   const value: KeptBinding = { ...keptOf(session), session: harnessSession };
   await write({ workspace: session.workspace, home, file: bindingFile(home, session), schema: bindingSchema, value });
-  return withUntidy({ kind: "bound" }, await tidyStep(() => rm(file, { force: true })));
 }
 
 /** What `bindIfClaimed` did, and the code of the claim's removal, if it failed. */

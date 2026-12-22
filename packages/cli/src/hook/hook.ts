@@ -7,6 +7,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import {
+  BindingBug,
   type BindOutcome,
   bindIfClaimed,
   isSessionId,
@@ -404,8 +405,10 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       try {
         bound = await tryKeeping(() => bindIfClaimed({ home, session: state, call, now, sleep: io.sleep }));
       } catch (error) {
-        // The agent's own join or enrol may have told it that it holds the position: a bug here reaches it too.
-        io.stderr(bugLine("tool-use", error));
+        // Any other bug, as in taking away a lapsed claim, which every session's hook does, is told to a person.
+        if (!(error instanceof BindingBug)) throw error;
+        // The agent's own join or enrol just told it that it holds the position, so the bug reaches it too.
+        io.stderr(bugLine("tool-use", error.cause));
         return HOOK_TELLS_AGENT;
       }
       if (bound.kind === "not_kept") {
