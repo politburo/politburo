@@ -7,6 +7,7 @@ import { callRetrying } from "../client/client.ts";
 import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
+import { sessionCommand } from "../hook/standing-instructions.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { noticeLine } from "../notice/notice.ts";
 import { keepBindingClaim } from "../state/kept-binding.ts";
@@ -74,7 +75,7 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
     if (json) io.stderr(`${JSON.stringify({ bindingClaim: claim })}\n`);
     else io.stdout(`${claimLine(claim)}\n`);
   }
-  io.stdout(json ? `${visibleJson(withoutTokens(answer))}\n` : describe(answer, state, file));
+  io.stdout(json ? `${visibleJson(withoutTokens(answer))}\n` : describe(io.cli, answer, state, file));
   return EXIT.ok;
 }
 
@@ -292,7 +293,7 @@ function withoutTokens(answer: SessionAnswer): object {
 // the mail waiting. The names come from a topology file a person wrote, so
 // every control in them is shown, as `charter --json` shows it; the charter
 // keeps its own newlines and tabs.
-function describe(answer: SessionAnswer, state: SessionState, file: string): string {
+function describe(cli: string, answer: SessionAnswer, state: SessionState, file: string): string {
   return [
     visibleLine(
       `Enrolled as position ${answer.position} (${answer.key}): role ${answer.role} in team ${answer.team} of topology ${state.topology}, generation ${answer.generation}.`,
@@ -302,7 +303,8 @@ function describe(answer: SessionAnswer, state: SessionState, file: string): str
     "",
     ...waitingLines(answer.mail, state.cursor),
     `State kept in ${file}.`,
-    "The charter is kept beside it: politburo charter prints it again.",
+    // Named, so the command still works once another position is kept in the same home.
+    `The charter is kept beside it: \`${sessionCommand(cli, "charter", answer.position)}\` prints it again.`,
     "",
   ].join("\n");
 }

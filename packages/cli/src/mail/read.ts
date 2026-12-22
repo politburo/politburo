@@ -2,10 +2,10 @@ import { deliveryId, type FetchedAnswer, fetchedAnswer, unreachable } from "@pol
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
-import { failCall, failUsage } from "../failure/failure.ts";
+import { failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
-import { callerOf, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
+import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
 const OPTIONS = MAIL_OPTIONS;
 
@@ -38,7 +38,7 @@ export async function read(io: Io, args: readonly string[]): Promise<ExitCode> {
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: callerOf(options.value.values) });
+  if (result.kind !== "ok") return failMailCall(io, mailbox.value, { json, failure: result });
   io.stdout(
     json ? `${visibleJson(result.value)}\n` : describe(result.value, io.stdoutIsTerminal ? "terminal" : "pipe_or_file"),
   );

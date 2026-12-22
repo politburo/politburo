@@ -1916,6 +1916,32 @@ describe("a home that keeps several positions, none named", () => {
     ]);
   });
 
+  for (const told of [
+    { by: "its listener", argv: ["listen", "--once"] },
+    { by: "a mail command", argv: ["inbox", "--all"] },
+  ] as const) {
+    it(`keeps a stop ${told.by} was told, so a session that then joins another position before a heartbeat acts as that one`, async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "both");
+      const lead = await enrol("payments/lead", home);
+      await toolUseAs(home, bashCall("session-a", lead.stdout));
+      now += 1_000;
+      await enrol("payments/lead", join(root, "later"));
+      // The session learns it was replaced from the command, before any heartbeat has run.
+      const stopped = await cli(home, [...told.argv, "--position", lead.position]);
+      expect(stopped.exit).toBe(EXIT.stop);
+      now += 1_000;
+      const worker = await enrol("payments/worker", home);
+      const joined = await toolUseAs(home, bashCall("session-a", worker.stdout));
+      expect([joined.exit, joined.stderr]).toEqual([HOOK_TELLS_AGENT, lostLine(lead.position)]);
+
+      const started = await start(home, "session-a");
+      expect(started.stdout).not.toContain("joined as several positions");
+      expect(started.stdout.startsWith(lostLine(lead.position))).toBe(true);
+      expect(started.stdout).toContain(worker.charter);
+    });
+  }
+
   it("gives a session that started alone in the home commands that still work once another position joins it", async () => {
     const { enrol } = await workspace();
     const home = join(root, "both");
@@ -1932,6 +1958,29 @@ describe("a home that keeps several positions, none named", () => {
     if (inbox === undefined) throw new Error("The start names an inbox command");
     const ran = await cli(home, inbox.slice(CLI.length + 1).split(" "));
     expect(inbox.endsWith(` --position ${lead.position}`)).toBe(true);
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, "politburo: no mail: this mailbox has had no delivery.\n"]);
+  });
+
+  it("gives a session that followed the report-in steps in a home where another position is bound commands that name its own", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    const lead = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-lead", lead.stdout));
+    now += 1_000;
+    const worker = await enrol("payments/worker", home);
+    // Step 3 of the report-in text, with the position in that one command's environment and nowhere else.
+    const step3 = await sessionStart(home, { POLITBURO_POSITION: worker.position });
+    expect(step3.stdout).toContain(worker.charter);
+
+    const commands = step3.stdout
+      .split("`")
+      .filter((span, index) => index % 2 === 1 && span.startsWith(`${CLI} `))
+      .filter((span) => !span.includes("<"));
+    expect(commands.length).toBeGreaterThan(0);
+    for (const command of commands) expect(command.endsWith(` --position ${worker.position}`)).toBe(true);
+    const inbox = commands.find((command) => command.startsWith(`${CLI} inbox --all`));
+    if (inbox === undefined) throw new Error("The start names an inbox command");
+    const ran = await cli(home, inbox.slice(CLI.length + 1).split(" "));
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, "politburo: no mail: this mailbox has had no delivery.\n"]);
   });
 

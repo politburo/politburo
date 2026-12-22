@@ -402,8 +402,9 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
             : undefined;
       // Printed first, so a bug in keeping the session as told costs it no more than the told list.
       io.stdout(
-        // Named whatever the home holds now, so a later join of another position into it refuses none of them.
-        await keptText(io.cli, { ...found, homeLine, position: found.named ? undefined : found.state.position }),
+        // Named whatever the home holds now, and whether or not the environment named it, since the report-in
+        // steps name it for one command alone: so a later join of another position into it refuses none of them.
+        await keptText(io.cli, { ...found, homeLine, position: found.state.position }),
       );
       const { session } = found.input;
       // Kept so that, if a later join binds the state to another session, this one is told to stop.
@@ -483,8 +484,8 @@ async function keptText(
     readonly home: string;
     readonly state: SessionState;
     readonly homeLine: string | undefined;
-    /** The position the printed commands name, where the home keeps several. */
-    readonly position: string | undefined;
+    /** The position the printed commands name, so they work whatever else the home comes to keep. */
+    readonly position: string;
   },
 ): Promise<string> {
   const { server, home, state, homeLine, position } = found;

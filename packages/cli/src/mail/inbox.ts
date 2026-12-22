@@ -6,7 +6,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { keepCursor } from "../state/state.ts";
-import { callerOf, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
+import { callerOf, failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
 // `politburo inbox`: lists the notices in the session's mailbox after its
 // saved cursor, without waiting. It reads; `listen` owns the cursor, so the
@@ -37,7 +37,6 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const values = options.value;
-  const caller = callerOf(values);
   const start = startOf(values);
   if (!start.ok) return failUsage(io, { json, message: start.error.message });
   const mailbox = await openMailbox(io, values);
@@ -60,7 +59,7 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
       io.sleep,
     );
     // What was received before a failure is not printed: the cursor did not move, and inbox again shows it.
-    if (result.kind !== "ok") return failCall(io, { json, failure: result, caller });
+    if (result.kind !== "ok") return failMailCall(io, mailbox.value, { json, failure: result });
     notices.push(...result.value.notices);
     next = result.value.next;
     if (result.value.notices.length === 0) break;
