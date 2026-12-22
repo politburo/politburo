@@ -254,8 +254,8 @@ const SERVER_OPTIONS_TEXT = `Options for the server, the workspace and the outpu
 const SESSION_OPTIONS_TEXT = `Options for a command a session runs:
   --position <id>     Which enrolled position to act as, when a workspace
                       has several. Default: POLITBURO_POSITION. An owner
-                      token in the environment changes nothing without the
-                      option --as-person.
+                      token in the environment never makes it act as a
+                      person.
 `;
 
 const ENDING = `State is kept in POLITBURO_HOME, else ~/.politburo.
@@ -306,7 +306,9 @@ function commandUsage(command: string): string | undefined {
     // The shared parts follow from the options the command parses, so its help
     // cannot name one it refuses or leave out one it takes.
     takes("url") && takes("workspace") && takes("json") ? `\n${SERVER_OPTIONS_TEXT}` : "",
-    takes("position") && !`${own}${person}`.includes("--position") ? `\n${SESSION_OPTIONS_TEXT}` : "",
+    // A section that gives --position an option line of its own, as join's does, describes it itself;
+    // a prose line never begins with an option, so a mention in prose does not count.
+    takes("position") && !/^ +--position /m.test(`${own}${person}`) ? `\n${SESSION_OPTIONS_TEXT}` : "",
     "\nRun politburo help for every command, where state is kept and the exit codes.\n",
   ].join("");
 }
@@ -375,6 +377,11 @@ const COMMANDS: { readonly [command: string]: Command } = {
   hook: { run: hook, options: HOOK_OPTIONS },
   init: { run: init, options: INIT_OPTIONS },
 };
+
+/** The names of the commands the dispatch runs, so the help tests can check they cover every one. */
+export function commandNames(): readonly string[] {
+  return Object.keys(COMMANDS);
+}
 
 /** The command a name runs, looked up through `Object.hasOwn`, since the name comes from the command line. */
 function commandNamed(name: string): Command | undefined {

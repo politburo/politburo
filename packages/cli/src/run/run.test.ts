@@ -18,7 +18,7 @@ import { ISSUE_CODE_OPTIONS } from "../person/issue-code.ts";
 import { ROLE_OPTIONS } from "../person/role.ts";
 import { POSITIONS_OPTIONS } from "../positions/positions.ts";
 import { STATUS_OPTIONS } from "../status/status.ts";
-import { run } from "./run.ts";
+import { commandNames, run } from "./run.ts";
 
 // The dispatch's own answers: help, for every command and for one, before
 // any command reads its options. Nothing here calls a server: no server is
@@ -134,6 +134,18 @@ describe("help", () => {
     help: {},
   };
 
+  it("covers every command the dispatch runs", () => {
+    expect([...commandNames()].sort()).toEqual(COMMANDS.filter((c) => c !== "version" && c !== "help").sort());
+  });
+
+  it("gives send the shared --position text, and join, whose section gives the option a line of its own, none", async () => {
+    const send = (await cli(["send", "--help"])).stdout;
+    const join = (await cli(["join", "--help"])).stdout;
+
+    expect(send).toContain("Options for a command a session runs:");
+    expect(join).not.toContain("Options for a command a session runs:");
+  });
+
   it.each(COMMANDS)(
     "names in %s's help every option it parses, and on its option lines only those",
     async (command) => {
@@ -146,6 +158,7 @@ describe("help", () => {
 
       expect(parses.filter((name) => !new RegExp(`--${name}(?![\\w-])`).test(help))).toEqual([]);
       expect(listed.filter((name) => name === undefined || !parses.includes(name))).toEqual([]);
+      if (!parses.includes("as-person")) expect(help).not.toContain("--as-person");
     },
   );
 
