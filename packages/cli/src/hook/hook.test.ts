@@ -27,7 +27,8 @@ import {
   BINDING_TOLD_MAX,
   KEPT_AHEAD_TOLERANCE_MS,
   NOTE_TOLD_CLAIM_STALE_MS,
-  NOTE_TOLD_WAIT_LIMIT_MS,
+  NOTE_TOLD_SESSION_START_LIMIT_MS,
+  NOTE_TOLD_TOOL_USE_LIMIT_MS,
   NOTE_TOLD_WAIT_MS,
   TOLD_CLAIM_HELD,
 } from "../state/kept-binding.ts";
@@ -1280,7 +1281,11 @@ describe("binding a session to its position", () => {
     // A claim the schema reads, so the comparison of claim texts decides, not a failed read.
     const newer = kept.replace(/"claim": "[^"]*"/, `"claim": "${"b".repeat(32)}"`);
     expect(newer).not.toBe(kept);
-    atSleep = () => writeFileSync(claimIn(home, position), newer);
+    // The told list's claim is let go at the same wait, so binding goes on to take its own claim away.
+    atSleep = () => {
+      writeFileSync(claimIn(home, position), newer);
+      rmSync(`${join(home, "sessions", "acme", `${position}.binding-told.json`)}.claim`);
+    };
 
     await toolUseAs(home, bashCall("session-a", stdout));
 
@@ -1434,21 +1439,25 @@ describe("binding a session to its position", () => {
    * A hook holding the told list's claim, played by the test: it read the list
    * before the hook under test started, and writes back what it read, with its
    * own id already in it, and takes its claim away at the first wait at or past
-   * `releaseAt` on the clock. A hook that wrote without the claim meanwhile loses
-   * its id to that write, as one did on a slow machine.
+   * `releaseAt` on the clock. Until then it makes its claim again at each wait,
+   * so the claim never turns stale and only the hook's own limit ends the wait.
+   * A hook that wrote without the claim meanwhile loses its id to that write, as
+   * one did on a slow machine.
    */
   async function toldWhileHeld(
+    hook: "session-start" | "tool-use",
     releaseAt: number,
-  ): Promise<{ readonly told: readonly string[]; readonly held: boolean; readonly stdout: string }> {
+  ): Promise<{ readonly told: readonly string[]; readonly held: boolean; readonly ran: Ran; readonly waited: number }> {
     const { enrol } = await workspace();
     const home = join(root, "lead");
-    const { position } = await enrol("payments/lead", home);
+    const { position, stdout } = await enrol("payments/lead", home);
     const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
     await sessionStartAs(home, { session_id: "session-holder", source: "startup" });
     const holderRead = readFileSync(told, "utf8");
     writeFileSync(`${told}.claim`, `${now}\n`);
     const release = (): void => {
       if (now < releaseAt) {
+        writeFileSync(`${told}.claim`, `${now}\n`);
         atSleep = release;
         return;
       }
@@ -1456,57 +1465,119 @@ describe("binding a session to its position", () => {
       rmSync(`${told}.claim`);
     };
     atSleep = release;
+    const started = now;
 
-    const { stdout } = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+    const ran =
+      hook === "session-start"
+        ? await sessionStartAs(home, { session_id: "session-a", source: "startup" })
+        : await toolUseAs(home, bashCall("session-a", stdout));
 
+    const waited = now - started;
     const held = existsSync(`${told}.claim`);
     // A holder still holding it when the hook ended writes then.
     if (held) writeFileSync(told, holderRead);
-    return { told: [...JSON.parse(readFileSync(told, "utf8")).told].sort(), held, stdout };
+    return { told: [...JSON.parse(readFileSync(told, "utf8")).told].sort(), held, ran, waited };
   }
 
   it("keeps a session told the position while another hook holds the list's claim for many waits", async () => {
     // Three times the fifty tries the hook once counted, well inside its time limit.
-    const { told } = await toldWhileHeld(now + 150 * NOTE_TOLD_WAIT_MS);
+    const { told } = await toldWhileHeld("tool-use", now + 150 * NOTE_TOLD_WAIT_MS);
 
     expect(told).toEqual(["session-a", "session-holder"]);
   });
 
-  it(`waits for the told list's claim until ${NOTE_TOLD_WAIT_LIMIT_MS} ms have gone by on its clock`, async () => {
-    const atLimit = await toldWhileHeld(now + NOTE_TOLD_WAIT_LIMIT_MS);
+  describe.each([
+    { hook: "session-start", limit: NOTE_TOLD_SESSION_START_LIMIT_MS },
+    { hook: "tool-use", limit: NOTE_TOLD_TOOL_USE_LIMIT_MS },
+  ] as const)("the $hook hook", ({ hook, limit }) => {
+    it(`waits for the told list's claim until ${limit} ms have gone by on its clock`, async () => {
+      const atLimit = await toldWhileHeld(hook, now + limit);
 
-    expect(atLimit).toMatchObject({ told: ["session-a", "session-holder"], held: false });
-    expect(atLimit.stdout).not.toContain("could not be kept");
+      expect(atLimit).toMatchObject({ told: ["session-a", "session-holder"], held: false });
+      expect(atLimit.ran.stdout + atLimit.ran.stderr).not.toContain("could not be kept");
+    });
+
+    it(`leaves the told list as it was once ${limit} ms have gone by, and says so`, async () => {
+      const pastLimit = await toldWhileHeld(hook, now + limit + NOTE_TOLD_WAIT_MS);
+
+      // Neither the holder's id nor this session's is written over: the holder's write is the list.
+      expect(pastLimit).toMatchObject({ told: ["session-holder"], held: true, waited: limit });
+      expect(pastLimit.ran.stdout + pastLimit.ran.stderr).toContain(`(${TOLD_CLAIM_HELD})`);
+    });
   });
 
-  it(`leaves the told list as it was once ${NOTE_TOLD_WAIT_LIMIT_MS} ms have gone by, and says so`, async () => {
-    const started = now;
-    const pastLimit = await toldWhileHeld(now + NOTE_TOLD_WAIT_LIMIT_MS + NOTE_TOLD_WAIT_MS);
+  it("tells a session left off the told list at its start what it costs and when it is tried again", async () => {
+    const { ran } = await toldWhileHeld("session-start", now + NOTE_TOLD_SESSION_START_LIMIT_MS + NOTE_TOLD_WAIT_MS);
 
-    // Neither the holder's id nor this session's is written over: the holder's write is the list.
-    expect(pastLimit).toMatchObject({ told: ["session-holder"], held: true });
-    expect(pastLimit.stdout).toContain(
-      `politburo: that this session was told its position could not be kept (${TOLD_CLAIM_HELD}).\n`,
+    expect(ran.stdout).toContain(
+      `politburo: that this session was told its position could not be kept (${TOLD_CLAIM_HELD}), so it would not be told to stop if a later join bound the position to another session. Another session's hook held the list of sessions told it; the session's next start tries again.\n`,
     );
-    expect(now - started).toBe(NOTE_TOLD_WAIT_LIMIT_MS);
   });
 
-  it("stops waiting for the told list's claim when the clock is set back while it waits", async () => {
+  it("waits longer for the told list's claim at a session's start than at a tool call", () => {
+    // A claim left by a hook that ended just before is broken within the start's wait, never within the tool call's.
+    expect(NOTE_TOLD_SESSION_START_LIMIT_MS).toBeGreaterThan(NOTE_TOLD_CLAIM_STALE_MS);
+    expect(NOTE_TOLD_TOOL_USE_LIMIT_MS).toBeLessThan(NOTE_TOLD_SESSION_START_LIMIT_MS);
+  });
+
+  it("does not tell a session already on the told list that it was not kept, while the list's claim is held", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+    writeFileSync(`${told}.claim`, `${now}\n`);
+    // Made again at each wait, so it is held for the whole wait.
+    const hold = (): void => {
+      writeFileSync(`${told}.claim`, `${now}\n`);
+      atSleep = hold;
+    };
+    atSleep = hold;
+
+    const { stdout } = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
+
+    expect(existsSync(`${told}.claim`)).toBe(true);
+    expect(stdout).not.toContain("could not be kept");
+  });
+
+  it("keeps a session told when its last wait breaks a claim a hook left behind", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    // Turns stale at the try made once the tool call's wait has reached its limit, the last of the wait.
+    writeFileSync(`${told}.claim`, `${now - (NOTE_TOLD_CLAIM_STALE_MS - NOTE_TOLD_TOOL_USE_LIMIT_MS)}\n`);
+
+    const own = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect(own.stderr).not.toContain("could not be kept");
+    expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a"]);
+  });
+
+  it.each([
+    ["an hour", 60 * 60 * 1000],
+    ["a second", 1000],
+  ])("stops waiting for the told list's claim when the clock is set back %s while it waits", async (_, back) => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position } = await enrol("payments/lead", home);
     const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
     writeFileSync(`${told}.claim`, `${now}\n`);
-    // Set back an hour at the first wait, and the claim made again at that clock, so it is never stale.
-    atSleep = () => {
-      now -= 60 * 60 * 1000;
+    let waits = 0;
+    // Set back at the first wait, and the claim made again at each wait's clock, so it is never stale.
+    const hold = (): void => {
+      if (waits === 0) now -= back;
+      waits += 1;
       writeFileSync(`${told}.claim`, `${now}\n`);
+      atSleep = hold;
     };
+    atSleep = hold;
 
     const { stdout } = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
 
     expect(existsSync(`${told}.claim`)).toBe(true);
     expect(stdout).toContain(`could not be kept (${TOLD_CLAIM_HELD})`);
+    expect(waits).toBe(1);
   });
 
   it("tells a session bound while the told list's claim is held throughout that it was not kept as told, with exit 2", async () => {

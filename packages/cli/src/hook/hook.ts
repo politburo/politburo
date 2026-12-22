@@ -12,6 +12,7 @@ import {
   bindIfClaimed,
   claimedBy,
   isSessionId,
+  NOTE_TOLD_SESSION_START_LIMIT_MS,
   noteTold,
   readBinding,
   TOLD_CLAIM_HELD,
@@ -420,12 +421,15 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
                 harnessSession: session,
                 sleep: io.sleep,
                 clock: io.now,
+                limit: NOTE_TOLD_SESSION_START_LIMIT_MS,
               }),
             );
       // Refused by the file system, or the list's claim held past the wait: either way this session was not kept.
       const notKept = noted?.kind === "not_kept" ? noted.reason : noted?.value;
       if (notKept !== undefined) {
-        io.stdout(`politburo: that this session was told its position could not be kept (${kindText(notKept)}).\n`);
+        io.stdout(
+          `politburo: that this session was told its position could not be kept (${kindText(notKept)}), so it would not be told to stop if a later join bound the position to another session. ${notKept === TOLD_CLAIM_HELD ? "Another session's hook held the list of sessions told it" : "Make the home's sessions folder writable"}; the session's next start tries again.\n`,
+        );
       }
       return EXIT.ok;
     }

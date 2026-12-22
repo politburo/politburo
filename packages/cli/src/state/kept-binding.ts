@@ -183,9 +183,10 @@ export async function wasTold(home: string, session: Session, harnessSession: st
  * dropping the earliest past the bound. The list is read and written back
  * under a claim, so two hooks that start at once do not each write it with
  * only their own id: one that finds the claim held waits and tries again
- * until `NOTE_TOLD_WAIT_LIMIT_MS` has gone by on its clock, and then leaves
- * the list as it was and returns `TOLD_CLAIM_HELD`, for the hook to tell the
- * session it was not kept. It never writes without the claim, which would
+ * until `limit` has gone by on its clock, tries once more, since its last try
+ * may have broken a claim left behind, and then leaves the list as it was and
+ * returns `TOLD_CLAIM_HELD`, for the hook to tell the session it was not kept,
+ * unless the list already holds the session. It never writes without the claim, which would
  * lose the holder's id, or another's, without a word. The wait is bounded by
  * the clock, not by a count of tries: a count ran out while a slow machine's
  * holder was still writing, and the write without the claim that followed
@@ -202,8 +203,10 @@ export async function noteTold(given: {
   readonly sleep: (milliseconds: number) => Promise<void>;
   /** The clock that bounds the waits: `Io.now`. */
   readonly clock: () => number;
+  /** How long the waits may last on that clock: the hook's own limit, `NOTE_TOLD_TOOL_USE_LIMIT_MS` or `NOTE_TOLD_SESSION_START_LIMIT_MS`. */
+  readonly limit: number;
 }): Promise<typeof TOLD_CLAIM_HELD | undefined> {
-  const { home, session, harnessSession, sleep, clock } = given;
+  const { home, session, harnessSession, sleep, clock, limit } = given;
   const keep = async (): Promise<void> => {
     const told = await readTold(home, session);
     if (told.at(-1) === harnessSession) return;
@@ -223,15 +226,21 @@ export async function noteTold(given: {
     });
   };
   const claim = `${bindingToldFile(home, session)}.claim`;
+  const tryKeeping = async (): Promise<boolean> =>
+    (await withFileClaim({ claim, now: clock(), interval: NOTE_TOLD_CLAIM_STALE_MS, decide: keep, link })).kind ===
+    "decided";
   const started = clock();
   for (;;) {
+    if (await tryKeeping()) return undefined;
     const at = clock();
-    const claimed = await withFileClaim({ claim, now: at, interval: NOTE_TOLD_CLAIM_STALE_MS, decide: keep, link });
-    if (claimed.kind === "decided") return undefined;
-    // Either way: a clock set back while waiting ends the wait as one set forward does, never holding the hook.
-    if (Math.abs(at - started) >= NOTE_TOLD_WAIT_LIMIT_MS) return TOLD_CLAIM_HELD;
+    // A clock set back by any amount ends the wait, as the limit does, so the wait is never longer than the limit.
+    if (at < started || at - started >= limit) break;
     await sleep(NOTE_TOLD_WAIT_MS);
   }
+  // The last try may have broken a claim a hook left behind, which leaves the way clear for one more.
+  if (await tryKeeping()) return undefined;
+  // Kept by an earlier hook of the same session: it was told, and is said to be.
+  return (await readTold(home, session)).includes(harnessSession) ? undefined : TOLD_CLAIM_HELD;
 }
 
 /** Why `noteTold` did not keep the session as told: another hook held the list's claim past the wait's limit. */
@@ -240,12 +249,20 @@ export const TOLD_CLAIM_HELD = "told_list_claim_held";
 /** How long `noteTold` waits between tries for the claim. */
 export const NOTE_TOLD_WAIT_MS = 20;
 /**
- * How long, on the hook's clock, `noteTold` waits for the told list's claim
- * before leaving the list as it was: half the shortest time a hook the kit writes is
- * given, the tool-use hook's 10 seconds in this repository's settings, so the
- * rest of the hook still runs inside it.
+ * How long, on the hook's clock, the tool-use hook waits for the told list's
+ * claim before leaving the list as it was: half the shortest time it is given,
+ * 10 seconds in this repository's settings, so the rest of the hook still runs
+ * inside it.
  */
-export const NOTE_TOLD_WAIT_LIMIT_MS = 5_000;
+export const NOTE_TOLD_TOOL_USE_LIMIT_MS = 5_000;
+/**
+ * How long the session-start hook waits for it: half its shortest time, 30
+ * seconds in this repository's settings and 120 in the hooks `init` writes,
+ * and past `NOTE_TOLD_CLAIM_STALE_MS`, so a claim a hook left just before is
+ * broken within the wait. A session left off the list at its start is not
+ * kept again until its next start, so it waits as long as it can.
+ */
+export const NOTE_TOLD_SESSION_START_LIMIT_MS = 15_000;
 /** How far from `now` a told list's claim is taken as one a hook left behind. */
 export const NOTE_TOLD_CLAIM_STALE_MS = 10_000;
 
@@ -466,7 +483,7 @@ async function bindClaimed(given: {
   // Kept as told last: kept first, a session whose binding then failed would be told to stop, as one bound away.
   // A session bound and not kept as told is never told a later binding moved the position away, so it is told.
   try {
-    return await noteTold({ home, session, harnessSession, sleep, clock });
+    return await noteTold({ home, session, harnessSession, sleep, clock, limit: NOTE_TOLD_TOOL_USE_LIMIT_MS });
   } catch (error) {
     if (!isFileSystemError(error)) throw error;
     return errorCode(error);
