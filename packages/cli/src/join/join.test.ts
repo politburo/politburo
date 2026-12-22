@@ -675,7 +675,7 @@ describe("join", () => {
       expect(mailPrinted(second.stdout)).toEqual(mailPrinted(first.stdout));
     });
 
-    it("says the listener may print them too when join gives back a session whose listener had not reached them", async () => {
+    it("says the listener may print it too when join gives back a session whose listener had not reached it", async () => {
       const { world, positionOf, invite } = await workspaceWithTopology();
       const lead = positionOf("payments/lead");
       const text = await invite("payments/lead");
