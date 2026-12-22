@@ -116,6 +116,9 @@ jobs:
   run-published:
     needs: publish
     runs-on: ubuntu-latest
+    # The wait, one try's bound past it and a pause, with room: a try that leaves a process holding its output
+    # past the bound still ends here.
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -130,10 +133,68 @@ jobs:
       - name: Run the published version
         env:
           TAG: ${{ github.ref_name }}
+          # The registry served a new version only after more than two and a half minutes (issue #173).
+          WAIT_SECONDS: "600"
+          PAUSE_SECONDS: "20"
+          # One try's bound: npm's own fetch timeout and retries would let a registry that never answers hold
+          # a single try for about fifteen minutes.
+          TRY_SECONDS: "120"
+          # npm catches the bound's SIGTERM during a download and carries on until its own fetch timeout, so a
+          # try still running this long after the bound is killed.
+          KILL_SECONDS: "10"
         working-directory: ${{ runner.temp }}
+        # Each try asks the registry again, so the wait is bounded by time alone. A version that never
+        # appears fails the job, and so does one that does not run, each with a line of its own.
         run: |
-          for attempt in 1 2 3 4 5; do
-            npx -y "@politburo/cli@${TAG#cli-v}" --version && exit 0
-            sleep 30
+          version="${TAG#cli-v}"
+          # Set once any try passes its bound, so a later try that meets another wait does not hide it.
+          hung=no
+          while :; do
+            status=0
+            started=$SECONDS
+            out=$(timeout --kill-after="$KILL_SECONDS" "$TRY_SECONDS" npx -y "@politburo/cli@$version" --version 2>&1) || status=$?
+            printf '%s\n' "$out"
+            if [ "$status" -eq 0 ]; then
+              echo "@politburo/cli@$version ran from the registry, $SECONDS seconds after this step started."
+              exit 0
+            fi
+            # Waited out: this version or its own tarball not found, or the registry not answering. Anything
+            # else, such as a dependency not found or the command exiting with an error, ends the job at once.
+            # A try past its bound may be the registry not answering or the command itself hanging, which
+            # no line of the try's output tells apart: it is waited out, and the last line names both. `timeout`
+            # gives 124 only once its own bound has passed, so 124 needs no check of the time, which follows the
+            # wall clock and can move back. A 137 is the kill's only once the bound has passed: `npx` killed by
+            # anything else, such as the out-of-memory killer, also gives 137, and ends the job below.
+            if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $((SECONDS - started)) -ge "$TRY_SECONDS" ]; }; then
+              hung=yes
+              reason="did not finish within $TRY_SECONDS seconds, as the registry did not answer or the command itself hung"
+              # A kill can stop npm between unpacking the CLI and linking its command, which it then never
+              # rolls back: the next `npx` would find the folder, skip the install and fail to find the command.
+              # A clean-up that fails is told and the wait goes on, since the step runs under `bash -e`.
+              cache=$(npm config get cache) && [ -n "$cache" ] && rm -rf "$cache/_npx" ||
+                echo "::error::npx's cache could not be cleared after a try past its bound, so a later try may fail to find the command."
+            else
+              case "$out" in
+                *"No matching version found for @politburo/cli@$version."* | *"'@politburo/cli@$version' is not in this registry."* | *"'@politburo/cli@http"*"-$version.tgz' is not in this registry."*)
+                  reason="is not on the registry yet"
+                  ;;
+                *"npm error code E5"[0-9][0-9]* | *"npm error code E408"* | *"npm error code E420"* | *"npm error code E429"* | *"npm error code FETCH_ERROR"* | *"npm error code ECONNRESET"* | *"npm error code ETIMEDOUT"* | *"npm error code EAI_AGAIN"* | *"npm error code ENOTFOUND"* | *"npm error code ECONNREFUSED"* | *"npm error code ENETUNREACH"* | *"npm error code EHOSTUNREACH"* | *"npm error code ECONNECTIONTIMEOUT"* | *"npm error code EIDLETIMEOUT"* | *"npm error code ERESPONSETIMEOUT"* | *"npm error code ETRANSFERTIMEOUT"*)
+                  reason="could not be fetched, as the registry did not answer"
+                  ;;
+                *)
+                  echo "::error::@politburo/cli@$version failed with something other than its own version missing or the registry not answering, after $SECONDS seconds: the release may be broken."
+                  exit 1
+                  ;;
+              esac
+            fi
+            if [ "$SECONDS" -ge "$WAIT_SECONDS" ]; then
+              if [ "$hung" = yes ]; then
+                echo "::error::@politburo/cli@$version was still not run after $SECONDS seconds, and a try did not finish within $TRY_SECONDS seconds: the registry may not have answered, or the command itself may hang, so the release may be broken."
+                exit 1
+              fi
+              echo "::error::@politburo/cli@$version was still not run after $SECONDS seconds, as the registry did not serve it or did not answer: the release is unchecked, not known to be broken."
+              exit 1
+            fi
+            echo "@politburo/cli@$version $reason, $SECONDS seconds after this step started; trying again in $PAUSE_SECONDS seconds."
+            sleep "$PAUSE_SECONDS"
           done
-          exit 1
