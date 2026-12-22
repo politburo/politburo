@@ -1,5 +1,5 @@
 import { deliveryId, type FetchedAnswer, fetchedAnswer, unreachable } from "@politburo/core";
-import { parseOptionsAndOne } from "../arguments/arguments.ts";
+import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
@@ -7,12 +7,17 @@ import type { Io } from "../io/io.ts";
 import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
 import { callerOf, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
+const OPTIONS = MAIL_OPTIONS;
+
+/** The options the command parses, which its help is made from. */
+export const READ_OPTIONS: Options = OPTIONS;
+
 // `politburo read <delivery>`: fetches the message of one delivery in the
 // session's mailbox, or with `--as-person` the person's, and prints a short header, then the body as the sender
 // sent it. Fetching hands the delivery over; it acks nothing.
 
 export async function read(io: Io, args: readonly string[]): Promise<ExitCode> {
-  const options = parseOptionsAndOne({ args, options: MAIL_OPTIONS, what: "a delivery id" });
+  const options = parseOptionsAndOne({ args, options: OPTIONS, what: "a delivery id" });
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const delivery = deliveryId(options.value.argument);

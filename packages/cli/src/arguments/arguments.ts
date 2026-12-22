@@ -15,7 +15,8 @@ export const SERVER_OPTIONS = {
   json: { type: "boolean" },
 } as const;
 
-type Options = NonNullable<ParseArgsConfig["options"]>;
+/** A table of options, as Node's parser takes it. */
+export type Options = NonNullable<ParseArgsConfig["options"]>;
 
 /** The values of the options given, typed by Node's parser from the options' declared types. */
 export type Values<O extends Options> = ReturnType<

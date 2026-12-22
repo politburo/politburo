@@ -1,5 +1,5 @@
 import { type OperationName, roleBindingAnswer } from "@politburo/core";
-import { parseOptions } from "../arguments/arguments.ts";
+import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
@@ -22,6 +22,9 @@ const OPTIONS = {
   person: { type: "string" },
   role: { type: "string" },
 } as const;
+
+/** The options the command parses, which its help is made from. */
+export const ROLE_OPTIONS: Options = OPTIONS;
 
 /** The roles a person can hold, as the core takes them: `owner` alone in the minimum version. */
 const ROLES: ReadonlySet<string> = new Set(["owner"]);

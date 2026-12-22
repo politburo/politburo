@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { ok, positionId, type Result, type SendRequest, sentAnswer } from "@politburo/core";
-import { parseOptions } from "../arguments/arguments.ts";
+import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -26,6 +26,9 @@ const OPTIONS = {
   "body-file": { type: "string" },
   reference: { type: "string" },
 } as const;
+
+/** The options the command parses, which its help is made from. */
+export const SEND_OPTIONS: Options = OPTIONS;
 
 export async function send(io: Io, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);

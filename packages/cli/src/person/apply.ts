@@ -11,7 +11,7 @@ import {
   topologyName,
 } from "@politburo/core";
 import type { Document } from "yaml";
-import { parseOptionsAndOne } from "../arguments/arguments.ts";
+import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -34,6 +34,9 @@ const OPTIONS = {
   "base-version": { type: "string" },
   fresh: { type: "boolean" },
 } as const;
+
+/** The options the command parses, which its help is made from. */
+export const APPLY_OPTIONS: Options = OPTIONS;
 
 /**
  * The largest topology file read, in bytes: the most the server reads of a

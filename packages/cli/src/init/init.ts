@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, parse } from "node:path";
-import { parseOptions } from "../arguments/arguments.ts";
+import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
@@ -23,6 +23,9 @@ import { visibleJson, visibleLine } from "../visible/visible.ts";
 // nothing through a link that could lead outside the repository.
 
 const OPTIONS = { write: { type: "boolean" }, "cli-version": { type: "string" } } as const;
+
+/** The options the command parses, which its help is made from. */
+export const INIT_OPTIONS: Options = OPTIONS;
 
 /** The seconds Claude Code gives the session-start hook, room for `npx` to fetch the CLI the first time. */
 export const SESSION_START_TIMEOUT = 120;

@@ -1,6 +1,23 @@
 import { describe, expect, it } from "vitest";
+import type { Options } from "../arguments/arguments.ts";
+import { CHARTER_OPTIONS } from "../charter/charter.ts";
+import { ENROL_OPTIONS } from "../enrol/enrol.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
+import { HEARTBEAT_OPTIONS } from "../heartbeat/heartbeat.ts";
+import { HOOK_OPTIONS } from "../hook/hook.ts";
+import { INIT_OPTIONS } from "../init/init.ts";
 import type { Io } from "../io/io.ts";
+import { JOIN_OPTIONS } from "../join/join.ts";
+import { ACK_OPTIONS } from "../mail/ack.ts";
+import { INBOX_OPTIONS } from "../mail/inbox.ts";
+import { LISTEN_OPTIONS } from "../mail/listen.ts";
+import { READ_OPTIONS } from "../mail/read.ts";
+import { SEND_OPTIONS } from "../mail/send.ts";
+import { APPLY_OPTIONS } from "../person/apply.ts";
+import { ISSUE_CODE_OPTIONS } from "../person/issue-code.ts";
+import { ROLE_OPTIONS } from "../person/role.ts";
+import { POSITIONS_OPTIONS } from "../positions/positions.ts";
+import { STATUS_OPTIONS } from "../status/status.ts";
 import { run } from "./run.ts";
 
 // The dispatch's own answers: help, for every command and for one, before
@@ -93,17 +110,56 @@ describe("help", () => {
     },
   );
 
+  // Each command's table is the one it parses, read here from its own
+  // module, so a help made from another table, or written by hand, fails.
+  const PARSES: { readonly [command: string]: Options } = {
+    join: JOIN_OPTIONS,
+    enrol: ENROL_OPTIONS,
+    send: SEND_OPTIONS,
+    inbox: INBOX_OPTIONS,
+    read: READ_OPTIONS,
+    ack: ACK_OPTIONS,
+    listen: LISTEN_OPTIONS,
+    heartbeat: HEARTBEAT_OPTIONS,
+    charter: CHARTER_OPTIONS,
+    positions: POSITIONS_OPTIONS,
+    status: STATUS_OPTIONS,
+    hook: HOOK_OPTIONS,
+    init: INIT_OPTIONS,
+    apply: APPLY_OPTIONS,
+    "issue-code": ISSUE_CODE_OPTIONS,
+    "bind-role": ROLE_OPTIONS,
+    "unbind-role": ROLE_OPTIONS,
+    version: {},
+    help: {},
+  };
+
+  it.each(COMMANDS)(
+    "names in %s's help every option it parses, and on its option lines only those",
+    async (command) => {
+      const parses = Object.keys(PARSES[command] ?? {}).sort();
+      const help = (await cli([command, "--help"])).stdout;
+      const optionLines = help.split("\n").filter((line) => line.trimStart().startsWith("--"));
+      const listed = [
+        ...new Set(optionLines.flatMap((line) => [...line.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1]))),
+      ];
+
+      expect(parses.filter((name) => !new RegExp(`--${name}\\b`).test(help))).toEqual([]);
+      expect(listed.filter((name) => name === undefined || !parses.includes(name))).toEqual([]);
+    },
+  );
+
   it("gives a command the options it shares with others, and a person's part where it has one", async () => {
     const inbox = (await cli(["inbox", "--help"])).stdout;
     const apply = (await cli(["apply", "--help"])).stdout;
     const init = (await cli(["init", "--help"])).stdout;
 
-    expect(inbox).toContain("Options for a command that calls the server:");
+    expect(inbox).toContain("Options for the server, the workspace and the output:");
     expect(inbox).toContain("  --position <id>");
-    expect(inbox).toContain("  send, inbox, read, ack --as-person");
-    expect(apply).toContain("Options for a command that calls the server:");
+    expect(inbox).toContain("  inbox --as-person");
+    expect(apply).toContain("Options for the server, the workspace and the output:");
     expect(apply).not.toContain("  --position <id>");
-    expect(init).not.toContain("Options for a command that calls the server:");
+    expect(init).not.toContain("Options for the server, the workspace and the output:");
     expect(init).not.toContain("A person's commands");
   });
 

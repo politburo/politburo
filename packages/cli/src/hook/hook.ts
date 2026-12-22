@@ -1,5 +1,5 @@
 import { unreachable } from "@politburo/core";
-import { parseOptions } from "../arguments/arguments.ts";
+import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
@@ -42,7 +42,10 @@ export const HOOK_TELLS_AGENT: ExitCode = EXIT.usage;
  */
 export const HOOK_OUTPUT_MAX = 10_000;
 
-const NONE = {} as const;
+const OPTIONS = {} as const;
+
+/** The options the command parses, which its help is made from: none. */
+export const HOOK_OPTIONS: Options = OPTIONS;
 
 export async function hook(io: Io, args: readonly string[]): Promise<ExitCode> {
   const [which, ...rest] = args;
@@ -94,7 +97,7 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   // taking part, and the hook is silent.
   const joined = await readJoined(home);
   if (!urlSet && !joined.ok && joined.error.code === "joined_absent") return { kind: "unconfigured" };
-  const options = parseOptions(args, NONE);
+  const options = parseOptions(args, OPTIONS);
   if (!options.ok) return { kind: "line", line: options.error.message };
   const workspaceSet = io.env[ENV.workspace] !== undefined && io.env[ENV.workspace] !== "";
   if ((!urlSet || !workspaceSet) && !joined.ok && joined.error.code === "joined_unreadable") {

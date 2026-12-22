@@ -1,22 +1,23 @@
-import { charter } from "../charter/charter.ts";
-import { enrol } from "../enrol/enrol.ts";
+import type { Options } from "../arguments/arguments.ts";
+import { CHARTER_OPTIONS, charter } from "../charter/charter.ts";
+import { ENROL_OPTIONS, enrol } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import { heartbeat } from "../heartbeat/heartbeat.ts";
-import { hook } from "../hook/hook.ts";
-import { init } from "../init/init.ts";
+import { HEARTBEAT_OPTIONS, heartbeat } from "../heartbeat/heartbeat.ts";
+import { HOOK_OPTIONS, hook } from "../hook/hook.ts";
+import { INIT_OPTIONS, init } from "../init/init.ts";
 import type { Io } from "../io/io.ts";
-import { join } from "../join/join.ts";
-import { ack } from "../mail/ack.ts";
-import { inbox } from "../mail/inbox.ts";
-import { LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN, listen } from "../mail/listen.ts";
-import { read } from "../mail/read.ts";
-import { send } from "../mail/send.ts";
-import { apply } from "../person/apply.ts";
-import { issueCode } from "../person/issue-code.ts";
-import { bindRole, unbindRole } from "../person/role.ts";
-import { positions } from "../positions/positions.ts";
-import { status } from "../status/status.ts";
+import { JOIN_OPTIONS, join } from "../join/join.ts";
+import { ACK_OPTIONS, ack } from "../mail/ack.ts";
+import { INBOX_OPTIONS, inbox } from "../mail/inbox.ts";
+import { LISTEN_OPTIONS, LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN, listen } from "../mail/listen.ts";
+import { READ_OPTIONS, read } from "../mail/read.ts";
+import { SEND_OPTIONS, send } from "../mail/send.ts";
+import { APPLY_OPTIONS, apply } from "../person/apply.ts";
+import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
+import { bindRole, ROLE_OPTIONS, unbindRole } from "../person/role.ts";
+import { POSITIONS_OPTIONS, positions } from "../positions/positions.ts";
+import { STATUS_OPTIONS, status } from "../status/status.ts";
 
 // The command line's dispatch: the first argument names the command, and the
 // rest are its options. The entry point gives the process's own streams and
@@ -38,7 +39,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             must name what the invite does. Afterwards a session's
             commands use where it joined for what the environment leaves
             unset.
-              --again   Print it all again, without a call.
+              --again            Print it all again, without a call.
+              --position <id>    With --again, the position whose session
+                                 to print, when a home keeps several.
 `,
   },
   {
@@ -87,6 +90,7 @@ const SESSION_SECTIONS: readonly Section[] = [
               --wait <ms>     How long each receive may be held, from
                               ${LISTEN_WAIT_MIN} to ${LISTEN_WAIT_MAX}. Default: POLITBURO_LISTEN_WAIT,
                               else ${LISTEN_WAIT_DEFAULT}.
+            A person is never notified, so --as-person is refused.
 `,
   },
   {
@@ -105,8 +109,8 @@ const SESSION_SECTIONS: readonly Section[] = [
     text: `  positions List the positions of the session's topology it may send to,
             and its own, one line each: key, team, role, id,
             generation or unbound, present or not present, when last
-            heard from, and may direct, may message (send with
-            --kind inform) or this session.
+            heard from, and may direct, may message (send to it with
+            the kind inform) or this session.
 `,
   },
   {
@@ -204,15 +208,22 @@ const PERSON_SECTIONS: readonly Section[] = [
 `,
   },
   {
-    commands: ["send", "inbox", "read", "ack"],
-    text: `  send, inbox, read, ack --as-person
+    commands: ["send", "read", "ack"],
+    text: `  send, read, ack --as-person
             Act on the person's own mailbox instead of a session's.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
-              --after <cursor>     inbox lists after it. Default: 0.
-                                   The cursor to pass next goes to
-                                   standard error; nothing is kept.
-            With the token on standard input, send's body comes from
-            --body or --body-file.
+            With the token on standard input, send's body comes from --body
+            or --body-file.
+`,
+  },
+  {
+    commands: ["inbox"],
+    text: `  inbox --as-person
+            List the person's own mailbox instead of a session's.
+              --topology <name>    Default: POLITBURO_TOPOLOGY.
+              --after <cursor>     List after it. Default: 0. The cursor
+                                   to pass next goes to standard error;
+                                   nothing is kept.
 `,
   },
 ];
@@ -234,29 +245,17 @@ const PERSON_HEADING = `A person's commands, with the owner token from POLITBURO
 standard input:
 `;
 
-const SERVER_OPTIONS_TEXT = `Options for a command that calls the server:
+const SERVER_OPTIONS_TEXT = `Options for the server, the workspace and the output:
   --url <base>        The server's base URL. Default: POLITBURO_URL.
   --workspace <id>    The workspace. Default: POLITBURO_WORKSPACE.
   --json              Print JSON for scripts instead of lines for people.
 `;
 
-const SESSION_OPTION_COMMANDS: ReadonlySet<string> = new Set([
-  "send",
-  "inbox",
-  "read",
-  "ack",
-  "listen",
-  "heartbeat",
-  "charter",
-  "status",
-]);
-
-const SESSION_OPTIONS_TEXT = `Options for send, inbox, read, ack, listen, heartbeat, charter and status
-as a session:
+const SESSION_OPTIONS_TEXT = `Options for a command a session runs:
   --position <id>     Which enrolled position to act as, when a workspace
                       has several. Default: POLITBURO_POSITION. An owner
-                      token in the environment changes nothing without
-                      --as-person.
+                      token in the environment changes nothing without the
+                      option --as-person.
 `;
 
 const ENDING = `State is kept in POLITBURO_HOME, else ~/.politburo.
@@ -289,8 +288,8 @@ const USAGE: string = [
 
 /**
  * One command's part of the usage text: its sections, a person's under
- * their heading, and the options it shares with others. `undefined` for a
- * command that has none.
+ * their heading, and the options it shares with others, as the options it
+ * parses say. `undefined` for a command that has none.
  */
 function commandUsage(command: string): string | undefined {
   const about = (sections: readonly Section[]): string =>
@@ -298,12 +297,16 @@ function commandUsage(command: string): string | undefined {
   const own = `${about(SESSION_SECTIONS)}${about(OTHER_SECTIONS)}`;
   const person = about(PERSON_SECTIONS);
   if (own === "" && person === "") return undefined;
+  const options = optionsOf(command);
+  const takes = (name: string): boolean => Object.hasOwn(options, name);
   return [
     `Usage: politburo ${command} [options]\n\n`,
     own,
     person === "" ? "" : `${own === "" ? "" : "\n"}${PERSON_HEADING}${person}`,
-    callsServer(command) ? `\n${SERVER_OPTIONS_TEXT}` : "",
-    SESSION_OPTION_COMMANDS.has(command) ? `\n${SESSION_OPTIONS_TEXT}` : "",
+    // The shared parts follow from the options the command parses, so its help
+    // cannot name one it refuses or leave out one it takes.
+    takes("url") && takes("workspace") && takes("json") ? `\n${SERVER_OPTIONS_TEXT}` : "",
+    takes("position") && !`${own}${person}`.includes("--position") ? `\n${SESSION_OPTIONS_TEXT}` : "",
     "\nRun politburo help for every command, where state is kept and the exit codes.\n",
   ].join("");
 }
@@ -347,6 +350,42 @@ export function endsOnSignal(command: string | undefined): boolean {
   return command === "listen";
 }
 
+/** A command: what runs it, and the options it parses, from which its help is made. */
+type Command = {
+  readonly run: (io: Io, args: readonly string[], version: string) => Promise<ExitCode>;
+  readonly options: Options;
+};
+
+const COMMANDS: { readonly [command: string]: Command } = {
+  join: { run: join, options: JOIN_OPTIONS },
+  enrol: { run: enrol, options: ENROL_OPTIONS },
+  send: { run: send, options: SEND_OPTIONS },
+  inbox: { run: inbox, options: INBOX_OPTIONS },
+  read: { run: read, options: READ_OPTIONS },
+  ack: { run: ack, options: ACK_OPTIONS },
+  listen: { run: listen, options: LISTEN_OPTIONS },
+  apply: { run: apply, options: APPLY_OPTIONS },
+  "issue-code": { run: issueCode, options: ISSUE_CODE_OPTIONS },
+  "bind-role": { run: bindRole, options: ROLE_OPTIONS },
+  "unbind-role": { run: unbindRole, options: ROLE_OPTIONS },
+  heartbeat: { run: heartbeat, options: HEARTBEAT_OPTIONS },
+  charter: { run: charter, options: CHARTER_OPTIONS },
+  status: { run: status, options: STATUS_OPTIONS },
+  positions: { run: positions, options: POSITIONS_OPTIONS },
+  hook: { run: hook, options: HOOK_OPTIONS },
+  init: { run: init, options: INIT_OPTIONS },
+};
+
+/** The command a name runs, looked up through `Object.hasOwn`, since the name comes from the command line. */
+function commandNamed(name: string): Command | undefined {
+  return Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
+}
+
+/** The options a command parses; none for `version` and `help`, which read none. */
+function optionsOf(command: string): Options {
+  return commandNamed(command)?.options ?? {};
+}
+
 export async function run(io: Io, version: string): Promise<ExitCode> {
   const [command, ...args] = io.argv;
   const help = command !== undefined && asksForHelp(args) ? commandUsage(command) : undefined;
@@ -354,41 +393,9 @@ export async function run(io: Io, version: string): Promise<ExitCode> {
     io.stdout(help);
     return EXIT.ok;
   }
+  const named = command === undefined ? undefined : commandNamed(command);
+  if (named !== undefined) return named.run(io, args, version);
   switch (command) {
-    case "join":
-      return join(io, args);
-    case "enrol":
-      return enrol(io, args);
-    case "send":
-      return send(io, args);
-    case "inbox":
-      return inbox(io, args);
-    case "read":
-      return read(io, args);
-    case "ack":
-      return ack(io, args);
-    case "listen":
-      return listen(io, args);
-    case "apply":
-      return apply(io, args);
-    case "issue-code":
-      return issueCode(io, args, version);
-    case "bind-role":
-      return bindRole(io, args);
-    case "unbind-role":
-      return unbindRole(io, args);
-    case "heartbeat":
-      return heartbeat(io, args);
-    case "charter":
-      return charter(io, args);
-    case "status":
-      return status(io, args);
-    case "positions":
-      return positions(io, args);
-    case "hook":
-      return hook(io, args);
-    case "init":
-      return init(io, args, version);
     case "version":
     case "--version":
       io.stdout(`politburo ${version}\n`);

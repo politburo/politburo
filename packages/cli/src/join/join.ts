@@ -1,5 +1,6 @@
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { Secret } from "@politburo/core";
+import type { Options } from "../arguments/arguments.ts";
 import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -36,6 +37,9 @@ import { visibleLine } from "../visible/visible.ts";
 const OPTIONS = { again: { type: "boolean" }, position: { type: "string" } } as const satisfies NonNullable<
   ParseArgsConfig["options"]
 >;
+
+/** The options the command parses, which its help is made from. */
+export const JOIN_OPTIONS: Options = OPTIONS;
 
 const GIVE_ONE =
   "Give the invite: politburo join <invite>, or politburo join - to read it from standard input. With --again, give none, and --position to name the position whose session to print.";
