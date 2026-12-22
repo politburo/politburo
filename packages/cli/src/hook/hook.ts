@@ -9,6 +9,7 @@ import { type Io, utf8Text } from "../io/io.ts";
 import { bindIfClaimed, isSessionId, noteTold, readBinding, tidyBindingMoved, wasTold } from "../state/kept-binding.ts";
 import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
 import {
+  isFileSystemError,
   keepHeartbeatStarted,
   keepHeartbeatWindow,
   readHeartbeatStarted,
@@ -396,7 +397,7 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       if (bound.value.untidy !== undefined) {
         // Every session's hook meets a clean-up, so it is told to a person and the hook carries on.
         io.stdout(
-          `politburo: a binding claim could not be taken away, or the bound session kept as told (${bound.value.untidy}). Make the home's sessions folder writable.\n`,
+          `politburo: a binding claim could not be taken away (${bound.value.untidy}). Make the home's sessions folder writable.\n`,
         );
       }
       const tidied = await tryKeeping(() => tidyBindingMoved(home, state, now));
@@ -480,6 +481,8 @@ async function tryKeeping<T>(
   try {
     value = await keep();
   } catch (error) {
+    // Only the file system's refusals are told; anything else is a bug, and ends the hook as one.
+    if (!isFileSystemError(error)) throw error;
     return { kind: "not_kept", reason: errorCode(error) };
   }
   return { kind: "kept", value };

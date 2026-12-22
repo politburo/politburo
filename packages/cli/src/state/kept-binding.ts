@@ -153,7 +153,8 @@ export async function wasTold(home: string, session: Session, harnessSession: st
  * to `NOTE_TOLD_TRIES` times, and then writes without it, since a list kept
  * that may lose another's id is better than none. A claim left `NOTE_TOLD_CLAIM_STALE_MS`
  * or more away from `now`, by a hook that ended while holding it, is broken
- * as the heartbeat's is.
+ * as the heartbeat's is; each try counts the waits before it as time gone,
+ * so a claim left just before the call turns stale during it.
  */
 export async function noteTold(given: {
   readonly home: string;
@@ -184,7 +185,9 @@ export async function noteTold(given: {
   };
   const claim = `${bindingToldFile(home, session)}.claim`;
   for (let tries = 0; tries < NOTE_TOLD_TRIES; tries += 1) {
-    const claimed = await withFileClaim({ claim, now, interval: NOTE_TOLD_CLAIM_STALE_MS, decide: keep, link });
+    // The time after the waits so far, at the least, so a claim left behind turns stale while this call waits.
+    const at = now + tries * NOTE_TOLD_WAIT_MS;
+    const claimed = await withFileClaim({ claim, now: at, interval: NOTE_TOLD_CLAIM_STALE_MS, decide: keep, link });
     if (claimed.kind === "decided") return;
     await sleep(NOTE_TOLD_WAIT_MS);
   }
@@ -264,11 +267,11 @@ export async function keepBindingClaim(given: {
  * hook read the state before a join that is writing a newer one, and the
  * join's own hook binds it.
  *
- * It throws only when this call's claim matched and the marker or the binding
- * could not be written, which is this session's own failure to be bound. A
- * clean-up that fails (taking a claim away, or keeping the bound session as
- * told once the binding is written) runs in every session's hook, so it is
- * returned as `untidy`, with its code, for the hook to tell without stopping.
+ * It throws only when this call's claim matched and the marker, the binding
+ * or the bound session kept as told could not be written, which is this
+ * session's own failure to be bound. Taking a claim away runs in every
+ * session's hook, so its failure is returned as `untidy`, with its code, for
+ * the hook to tell without stopping.
  */
 export async function bindIfClaimed(given: {
   readonly home: string;
@@ -299,13 +302,12 @@ export async function bindIfClaimed(given: {
   }
   const value: KeptBinding = { ...keptOf(session), session: harnessSession };
   await write({ workspace: session.workspace, home, file: bindingFile(home, session), schema: bindingSchema, value });
-  const told = await tidyStep(() => noteTold({ home, session, harnessSession, now, sleep }));
-  const taken = await tidyStep(() => rm(file, { force: true }));
-  const failed = [told, taken].filter((code) => code !== undefined);
-  return withUntidy({ kind: "bound" }, failed.length === 0 ? undefined : failed.join(", "));
+  // Part of binding it: a session not kept as told is never told a later binding moved the position away.
+  await noteTold({ home, session, harnessSession, now, sleep });
+  return withUntidy({ kind: "bound" }, await tidyStep(() => rm(file, { force: true })));
 }
 
-/** What `bindIfClaimed` did, and the codes of the clean-ups that failed, if any did. */
+/** What `bindIfClaimed` did, and the code of the claim's removal, if it failed. */
 export type BindOutcome = { readonly kind: "bound" | "not_claimed"; readonly untidy?: string };
 
 function withUntidy(outcome: BindOutcome, untidy: string | undefined): BindOutcome {

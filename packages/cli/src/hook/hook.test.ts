@@ -66,11 +66,14 @@ let root: string;
 let now: number;
 let started: (readonly string[])[];
 let startsFail: boolean;
+/** A wait that throws an error with no code, as a bug would. */
+let sleepFails: boolean;
 
 beforeEach(async () => {
   now = START;
   started = [];
   startsFail = false;
+  sleepFails = false;
   server = await loopbackServer({ now: () => now });
   server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
   root = mkdtempSync(join(tmpdir(), "politburo-hook-"));
@@ -135,7 +138,7 @@ async function cli(
     },
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
-    sleep: () => Promise.resolve(),
+    sleep: () => (sleepFails ? Promise.reject(new TypeError("a bug")) : Promise.resolve()),
     now: () => now,
     interrupt: new AbortController().signal,
     cli: CLI,
@@ -1295,13 +1298,44 @@ describe("binding a session to its position", () => {
     const home = join(root, "lead");
     const { position } = await enrol("payments/lead", home);
     const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
-    // Made a moment before this hook's clock, less than the stale time: a claim held, and it waits it out.
-    writeFileSync(`${told}.claim`, `${now - NOTE_TOLD_CLAIM_STALE_MS + 1}\n`);
+    // Made at this hook's clock: held for every try, and it waits it out.
+    writeFileSync(`${told}.claim`, `${now}\n`);
 
     await sessionStartAs(home, { session_id: "session-a", source: "startup" });
 
     expect(existsSync(`${told}.claim`)).toBe(true);
     expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a"]);
+  });
+
+  it("breaks a claim on the told list that turns stale while the hook waits for it", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    // Short of stale at the first try by less than the waits of the tries after it.
+    writeFileSync(`${told}.claim`, `${now - NOTE_TOLD_CLAIM_STALE_MS + 100}\n`);
+
+    await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(existsSync(`${told}.claim`)).toBe(false);
+    expect(JSON.parse(readFileSync(told, "utf8")).told).toEqual(["session-a"]);
+  });
+
+  it("ends as a bug, not as a session it could not bind, when binding throws an error with no code", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position, stdout } = await enrol("payments/lead", home);
+    // A claim on the told list held, so keeping the session as told waits, and the wait throws.
+    writeFileSync(`${join(home, "sessions", "acme", `${position}.binding-told.json`)}.claim`, `${now}\n`);
+    sleepFails = true;
+
+    const own = await toolUseAs(home, bashCall("session-a", stdout));
+
+    expect(own).toMatchObject({
+      exit: EXIT.ok,
+      stderr: "",
+      stdout: "politburo: the tool-use hook failed (TypeError). It is a bug: report it, with this line.\n",
+    });
   });
 
   it("breaks a claim on the told list left behind a stale time ago, and keeps the session under its own", async () => {
@@ -1339,6 +1373,9 @@ describe("binding a session to its position", () => {
     expect([first.exit, second.exit, third.exit]).toEqual([EXIT.ok, EXIT.ok, HOOK_TELLS_AGENT]);
   });
 
+  const notBoundLine =
+    /^politburo: this session could not be bound to its position \((EISDIR|ENOTEMPTY|EEXIST)\), so the hooks may treat another session in this home as holding it\. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back\.\n$/;
+
   it("tells a session whose binding cannot be kept, with exit 2, and binds nothing", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
@@ -1349,13 +1386,11 @@ describe("binding a session to its position", () => {
     const failed = await toolUseAs(home, bashCall("session-a", stdout));
 
     expect([failed.exit, failed.stdout, failed.started]).toEqual([HOOK_TELLS_AGENT, "", []]);
-    expect(failed.stderr).toMatch(
-      /^politburo: this session could not be bound to its position \((EISDIR|ENOTEMPTY|EEXIST)\), so the hooks may treat another session in this home as holding it\. Make the home's sessions folder writable and run the same join or enrol again: it gives the same session back\.\n$/,
-    );
+    expect(failed.stderr).toMatch(notBoundLine);
   });
 
   const untidyLine =
-    /^politburo: a binding claim could not be taken away, or the bound session kept as told \((ERR_FS_EISDIR|EISDIR|ENOTEMPTY|EEXIST|EPERM)\)\. Make the home's sessions folder writable\.\n$/;
+    /^politburo: a binding claim could not be taken away \((ERR_FS_EISDIR|EISDIR|ENOTEMPTY|EEXIST|EPERM)\)\. Make the home's sessions folder writable\.\n$/;
 
   it("tells a lapsed claim it cannot take away on standard output, and carries on for every session", async () => {
     const { enrol } = await workspace();
@@ -1371,7 +1406,7 @@ describe("binding a session to its position", () => {
     expect(other.stdout).toMatch(untidyLine);
   });
 
-  it("keeps the binding when the bound session cannot be kept as told, and tells that on standard output", async () => {
+  it("tells a session it cannot keep as told, with exit 2, as one it cannot bind, and keeps the claim for the run again", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position, stdout } = await enrol("payments/lead", home);
@@ -1380,10 +1415,10 @@ describe("binding a session to its position", () => {
 
     const own = await toolUseAs(home, bashCall("session-a", stdout));
 
-    expect([own.exit, own.stderr]).toEqual([EXIT.ok, ""]);
-    expect(own.stdout).toMatch(untidyLine);
-    expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8"))).toMatchObject({ session: "session-a" });
-    expect(existsSync(claimIn(home, position))).toBe(false);
+    // Not kept as told, a later binding would tell it only on standard output, which the agent never sees.
+    expect([own.exit, own.stdout, own.started]).toEqual([HOOK_TELLS_AGENT, "", []]);
+    expect(own.stderr).toMatch(notBoundLine);
+    expect(existsSync(claimIn(home, position))).toBe(true);
   });
 
   it("reads nothing and binds nothing without --hook-input, as a hook run by hand", async () => {
