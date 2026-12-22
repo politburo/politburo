@@ -1580,6 +1580,29 @@ describe("binding a session to its position", () => {
     expect(waits).toBe(1);
   });
 
+  it("stops waiting for the told list's claim when the clock is set back while it waits but still reads after the start", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
+    writeFileSync(`${told}.claim`, `${now}\n`);
+    let waits = 0;
+    // Forward four seconds at the first wait and back three at the second, so every reading is after the start.
+    const hold = (): void => {
+      now += waits === 0 ? 4000 : waits === 1 ? -3000 : 0;
+      waits += 1;
+      writeFileSync(`${told}.claim`, `${now}\n`);
+      atSleep = hold;
+    };
+    atSleep = hold;
+
+    const { stdout } = await sessionStartAs(home, { session_id: "session-a", source: "startup" });
+
+    expect(existsSync(`${told}.claim`)).toBe(true);
+    expect(stdout).toContain(`could not be kept (${TOLD_CLAIM_HELD})`);
+    expect(waits).toBe(2);
+  });
+
   it("tells a session bound while the told list's claim is held throughout that it was not kept as told, with exit 2", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");

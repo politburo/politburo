@@ -230,11 +230,14 @@ export async function noteTold(given: {
     (await withFileClaim({ claim, now: clock(), interval: NOTE_TOLD_CLAIM_STALE_MS, decide: keep, link })).kind ===
     "decided";
   const started = clock();
+  let last = started;
   for (;;) {
     if (await tryKeeping()) return undefined;
     const at = clock();
-    // A clock set back by any amount ends the wait, as the limit does, so the wait is never longer than the limit.
-    if (at < started || at - started >= limit) break;
+    // A clock set back by any amount ends the wait, as the limit does, so the wait is never longer than the limit:
+    // read against the last reading, not the start, since a step back that leaves the clock past the start lengthens it too.
+    if (at < last || at - started >= limit) break;
+    last = at;
     await sleep(NOTE_TOLD_WAIT_MS);
   }
   // The last try may have broken a claim a hook left behind, which leaves the way clear for one more.
