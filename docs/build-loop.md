@@ -1,12 +1,13 @@
 # The build loop
 
-How Politburo is built, step by step, by a maintainer, a lead session and builder sessions. [AGENTS.md](../AGENTS.md) holds the rules for changing the code; this file holds the loop around them, so a lead on any machine runs it the same way. A lead that learns something about the loop records it here, in the same change, and never only in its own memory.
+How Politburo is built, step by step, by a maintainer, a lead session, builder sessions and, where the topology has one, a reviewer session. [AGENTS.md](../AGENTS.md) holds the rules for changing the code; this file holds the loop around them, so a lead on any machine runs it the same way. A lead that learns something about the loop records it here, in the same change, and never only in its own memory.
 
 ## Who does what
 
 - **The maintainer** is a person. They approve what only a person may: credentials, a registry's settings, a deploy to production, a change to the harness configuration (`.claude/settings.json`), and any change to a decision already recorded in the design.
 - **The lead** is a session. It takes the design decisions inside a package, splits packages into steps, directs builders, merges, deploys and keeps the documents current. It applies the `ready` label only where the maintainer has delegated that to it, as AGENTS.md allows. It escalates to the maintainer only what is difficult or theirs alone.
 - **Builders** are sessions that each take one issue from `ready` to a converged pull request.
+- **The reviewer**, where the topology has one, is a session that reviews pull requests it did not write, posting COMMENT reviews and mailing the lead each review's level and counts. It is the second review when the pull request reviewer cannot review; where the topology has none, or it is busy or not staffed, another builder takes that part.
 
 When the team works through Politburo itself, the lead directs a team lead position by mail, and that position briefs and supervises the builders. The lead keeps its own effort for decisions, reported departures, merges and deploys, and leaves briefing, review loops and waiting on checks to the team.
 
