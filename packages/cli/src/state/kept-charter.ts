@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { access, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { err, ok, type Result } from "@politburo/core";
 import { z } from "zod";
@@ -42,6 +42,59 @@ const keptSchema: z.ZodType<KeptCharters> = z.strictObject({
  */
 export function charterFile(home: string, at: { readonly workspace: string; readonly position: string }): string {
   return join(workspaceFolder(home, at.workspace), `${at.position}.charter.json`);
+}
+
+/**
+ * The file that says a charter is due: `<position>.charter-due.json`, kept
+ * before the CLI asks for a charter and removed once one is kept. The server
+ * stops telling a session its charter changed as soon as it records the
+ * handover, so a run cut off between the handover and keeping the charter
+ * (a kill, a crash, an answer lost) would leave the older one kept with no
+ * word of it again; `listen` fetches the charter first while this file is
+ * there. It holds nothing: an earlier session's costs the next one only a
+ * second handover, which records the same version.
+ */
+export function charterDueFile(home: string, at: { readonly workspace: string; readonly position: string }): string {
+  return join(workspaceFolder(home, at.workspace), `${at.position}.charter-due.json`);
+}
+
+/** Keeps the file that says a charter is due. */
+export async function markCharterDue(home: string, at: SessionState): Promise<void> {
+  await keepFile({ home, workspace: at.workspace, file: charterDueFile(home, at), text: "{}\n" });
+}
+
+/**
+ * Whether a charter is due: the file that says so is there. A folder that
+ * refuses to say is read as none due, as a file that cannot be kept or
+ * removed is passed over: what fetching would keep could not be kept there
+ * either.
+ */
+export async function charterDue(
+  home: string,
+  at: { readonly workspace: string; readonly position: string },
+): Promise<boolean> {
+  try {
+    await access(charterDueFile(home, at));
+    return true;
+  } catch (error) {
+    if (isAbsent(error) || isFileSystemError(error)) return false;
+    throw error;
+  }
+}
+
+/**
+ * Removes the file that says a charter is due, once one is kept. One that
+ * cannot be removed stays, and costs the next `listen` a second handover.
+ */
+export async function clearCharterDue(
+  home: string,
+  at: { readonly workspace: string; readonly position: string },
+): Promise<void> {
+  try {
+    await rm(charterDueFile(home, at), { force: true });
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+  }
 }
 
 /** Writes the charters in place of any the position had, as the state is written. Returns the file's path. */

@@ -1,4 +1,4 @@
-import type { OperationName, Secret } from "@politburo/core";
+import { CHARTER_CHANGED, CHARTER_HEADER, CHARTER_READS, type OperationName, type Secret } from "@politburo/core";
 import { z } from "zod";
 import type { Server } from "../configuration/configuration.ts";
 
@@ -22,14 +22,14 @@ export type Credential =
 /**
  * How a call ended.
  *
- * - `ok`: the answer's `result`, read by the operation's schema.
+ * - `ok`: the answer's `result`, read by the operation's schema, and `charterChanged` when the server told the calling session its charter changed.
  * - `refused`: an `error` with its code and the refusal's other fields, such as `path` or `current`. A code is always of the core's shape, safe to print as it is; the other fields are the server's text, printed only through `visibleJson`.
  * - `stop`: a refusal with `stop: true`: a later session holds this position, and this session must stop.
  * - `fault`: an answer, with its status, that is not a result or a refusal: the server failed (500 or more), or answered with something the schemas do not read; `reason` says which, never what was sent.
  * - `network`: no answer came: the connection failed or the call timed out.
  */
 export type CallResult<T> =
-  | { readonly kind: "ok"; readonly value: T }
+  | { readonly kind: "ok"; readonly value: T; readonly charterChanged?: true }
   | {
       readonly kind: "refused";
       readonly status: number;
@@ -53,10 +53,14 @@ export const ERROR_CODE_MAX_LENGTH = 64;
 // answering in its place, ends as a fault whose reason does not repeat it.
 const errorCode = z.string().regex(new RegExp(`^[a-z0-9_]{1,${ERROR_CODE_MAX_LENGTH}}$`));
 
-const refusal = z.strictObject({
+// A key the client does not know, in an answer or a refusal, is passed over,
+// as the core's answer schemas pass it over inside a result: a server newer
+// than this CLI may add one, and a session that has not moved its pin must
+// keep reading. A key it needs that is missing or wrong is still a fault.
+const refusal = z.object({
   error: z.looseObject({ code: errorCode, stop: z.literal(true).exactOptional() }),
 });
-const answered = z.strictObject({ result: z.unknown() });
+const answered = z.object({ result: z.unknown() });
 
 // The host's own code for a call the platform cut off twice, as a restart of
 // the workspace's object does: a fault like any of 500 or more, retried and
@@ -78,7 +82,12 @@ export async function call<T>(request: {
   readonly signal?: AbortSignal;
 }): Promise<CallResult<T>> {
   const { server, operation, body, credential, answer } = request;
-  const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
+  // Says this CLI reads the charter header, so a receive that tells it is answered at once.
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "application/json",
+    [CHARTER_HEADER]: CHARTER_READS,
+  };
   if (credential.kind === "bearer") headers.authorization = `Bearer ${credential.token.reveal()}`;
   if (credential.kind === "owner") headers.authorization = `Owner ${credential.token.reveal()}`;
   let response: Response;
@@ -110,9 +119,13 @@ export async function call<T>(request: {
   if (status === 200) {
     const envelope = answered.safeParse(parsed);
     const result = envelope.success ? answer.safeParse(envelope.data.result) : undefined;
-    return result?.success === true
-      ? { kind: "ok", value: result.data }
-      : { kind: "fault", status, reason: "the server's answer is not one this command reads" };
+    if (result?.success !== true) {
+      return { kind: "fault", status, reason: "the server's answer is not one this command reads" };
+    }
+    // A header, not a key of the result: a CLI published before it reads results with strict schemas.
+    return response.headers.get(CHARTER_HEADER) === CHARTER_CHANGED
+      ? { kind: "ok", value: result.data, charterChanged: true }
+      : { kind: "ok", value: result.data };
   }
   const refused = refusal.safeParse(parsed);
   if (!refused.success || status < 400) {

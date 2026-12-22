@@ -92,6 +92,9 @@ const SESSION_SECTIONS: readonly Section[] = [
               --wait <ms>     How long each receive may be held, from
                               ${LISTEN_WAIT_MIN} to ${LISTEN_WAIT_MAX}. Default: POLITBURO_LISTEN_WAIT,
                               else ${LISTEN_WAIT_DEFAULT}.
+            When the server says the session's charter changed, fetches and
+            keeps it and prints a line that begins "charter changed:", or
+            with --json {"charter":{"changed":true,"version":N,"kept":K}}.
             A person is never notified, so --as-person is refused.
 `,
   },

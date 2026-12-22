@@ -68,7 +68,11 @@ const nextId = (prefix: string): string => {
 
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string; readonly calls: number };
 
-type Given = { readonly env?: Readonly<Record<string, string>> };
+type Given = {
+  readonly env?: Readonly<Record<string, string>>;
+  /** Standard output closes before the first text written with `print`. */
+  readonly outputClosed?: true;
+};
 
 /** Runs the CLI in-process with the state folder, arguments and environment given, and counts the calls it made. */
 async function cli(home: string, argv: readonly string[], given: Given = {}): Promise<Ran> {
@@ -91,6 +95,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
       written.push(text);
     },
     print: (text) => {
+      if (given.outputClosed === true) return Promise.resolve("closed");
       io.stdout(text);
       return Promise.resolve("written");
     },
@@ -454,6 +459,33 @@ describe("fetch-charter", () => {
     ]);
   });
 
+  it("leaves a charter due it was asked for until it has printed it, and none once it has", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const due = join(lead.home, "sessions", "acme", `${lead.position}.charter-due.json`);
+    writeFileSync(due, "{}\n");
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(existsSync(due)).toBe(false);
+  });
+
+  it("leaves the charter due when standard output closed before it was written", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const due = join(lead.home, "sessions", "acme", `${lead.position}.charter-due.json`);
+    writeFileSync(due, "{}\n");
+
+    const ran = await lead.as(["fetch-charter"], { outputClosed: true });
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    expect(ran.stderr).toBe(
+      "politburo: standard output closed before the charter was written; it is still due. Run fetch-charter again.\n",
+    );
+    expect(existsSync(due)).toBe(true);
+  });
+
   it("prints the session, the version and the charters with --json", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
@@ -537,7 +569,7 @@ describe("fetch-charter", () => {
     const ran = await lead.as(["fetch-charter"]);
 
     expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.fault, printed.stdout, 1]);
-    expect(ran.stderr).toContain("the charter was fetched and is printed above, but it could not be kept in");
+    expect(ran.stderr).toContain("the charter was fetched and is printed, but it could not be kept in");
   });
 
   // Changes a file while the server answers the fetch, as another command in the same home could.
@@ -678,7 +710,7 @@ describe("fetch-charter", () => {
     expect(change.changed()).toBe(true);
     expect(ran.exit).toBe(EXIT.fault);
     expect(ran.stderr).toBe(
-      "politburo: the charter was fetched and is printed above, but this session's state can no longer be read (state_absent), so it was not kept: to keep it, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+      "politburo: the charter was fetched and is printed, but this session's state can no longer be read (state_absent), so it was not kept: to keep it, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
     );
   });
 

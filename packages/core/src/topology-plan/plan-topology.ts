@@ -1,4 +1,5 @@
 import { grantStands } from "../authority/authority.ts";
+import { sessionHoldingOlder } from "../charter-told/charter-told.ts";
 import { type GrantSet, grantSet } from "../grant-set/grant-set.ts";
 import type { Host } from "../host/host.ts";
 import type { Caller } from "../identity/identity.ts";
@@ -54,9 +55,11 @@ export type PlannedPosition = {
 };
 
 /**
- * A session the apply would leave holding an older charter than its
- * position's. No apply that goes through changes a charter yet, so a plan's
- * list of them is empty until charters may change.
+ * A session the apply would leave holding a charter whose words differ from
+ * its position's: the session each contact would then tell its charter
+ * changed, judged by the same function (see `sessionHoldingOlder`). An apply
+ * that goes through changes no charter until changed grants are allowed, so
+ * a plan of one lists none; a log written otherwise can.
  */
 export type OlderCharter = { readonly key: PositionKey; readonly generation: number };
 
@@ -166,6 +169,8 @@ export function planTopology(
     const bound = await boundPositions(tx, topology);
     const positions: PlannedPosition[] = [];
     const standingDirectives: StandingDirective[] = [];
+    const olderCharters: OlderCharter[] = [];
+    const planned = { version: applied.version + 1, document: document.value, grants };
     // One after another: calls on one storage transaction are never made together.
     for (const { key, id } of before.positions) {
       positions.push({
@@ -176,6 +181,11 @@ export function planTopology(
       });
       const recipient = kept.get(key);
       if (recipient === undefined) continue;
+      const older = await sessionHoldingOlder(tx, {
+        position: id,
+        current: { charter: planned, membership: { team: recipient.team, role: recipient.role } },
+      });
+      if (older !== undefined) olderCharters.push({ key, generation: older.generation });
       const standing = await standingTo(tx, { position: id, recipient, grants, keyOf, kept });
       standingDirectives.push(...standing);
     }
@@ -187,7 +197,7 @@ export function planTopology(
         ...change,
         mark: reapplyRefuses(change) ? "refused" : "taken",
       })),
-      consequences: { positions, olderCharters: [], standingDirectives },
+      consequences: { positions, olderCharters, standingDirectives },
     });
   });
 }

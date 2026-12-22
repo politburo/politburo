@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
+import { appliedTopologyAnswer, CHARTER_CHANGED, CHARTER_HEADER, issuedEnrolmentCodeAnswer } from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -275,6 +275,39 @@ const answering =
     return { kind: "answer", status, body: JSON.stringify({ error }) };
   };
 
+/** The file that says a charter is due, beside the session's state. */
+function dueFile(session: { readonly home: string; readonly position: string }): string {
+  return join(session.home, "sessions", "acme", `${session.position}.charter-due.json`);
+}
+
+/** Answers each receive with no mail and the header that says the charter changed, while `telling` says so. */
+function tellingWhile(telling: () => boolean): (seen: SeenRequest) => Interception | undefined {
+  return (seen) =>
+    seen.path.endsWith("/receive") && telling()
+      ? {
+          kind: "answer",
+          status: 200,
+          body: JSON.stringify({ result: { notices: [], next: 0 } }),
+          headers: { [CHARTER_HEADER]: CHARTER_CHANGED },
+        }
+      : undefined;
+}
+
+/** Answers the first receive with no mail and the header that says the session's charter changed. */
+function toldOnce(): (seen: SeenRequest) => Interception | undefined {
+  let told = false;
+  return (seen) => {
+    if (!seen.path.endsWith("/receive") || told) return undefined;
+    told = true;
+    return {
+      kind: "answer",
+      status: 200,
+      body: JSON.stringify({ result: { notices: [], next: 0 } }),
+      headers: { [CHARTER_HEADER]: CHARTER_CHANGED },
+    };
+  };
+}
+
 describe("listen", () => {
   it("prints a line for a notice as mail arrives, with a held receive and the mailbox token", async () => {
     const { lead, worker } = await team();
@@ -347,6 +380,321 @@ describe("listen", () => {
     expect(heard.exit).toBe(EXIT.fault);
     expect(JSON.parse(heard.stderr)).toEqual({ error: { code: "output_closed" } });
     expect(stateIn(worker.file).cursor).toBe(JSON.parse(heard.stdout).cursor);
+  });
+
+  it("fetches and keeps the charter the server says changed, and prints a line that says so", async () => {
+    const { worker } = await team();
+    const charterFile = join(worker.home, "sessions", "acme", `${worker.position}.charter.json`);
+    unlinkSync(charterFile);
+    interceptions.push(toldOnce());
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+    expect(heard.stdout).toBe(
+      "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+    expect(callsTo("fetch_charter")).toHaveLength(1);
+    expect(JSON.parse(readFileSync(charterFile, "utf8"))).toMatchObject({
+      charters: [{ topology: "build", version: 1, text: expect.stringContaining("Take direction only from") }],
+    });
+  });
+
+  it("says the charter changed in a JSON object of its own with --json", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+
+    const heard = await worker.as(["listen", "--once", "--json"]);
+
+    expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(heard.stdout)).toEqual({ charter: { changed: true, version: 1, kept: true } });
+  });
+
+  it("fetches no charter when the server does not say it changed", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).not.toContain("charter changed");
+    expect(callsTo("fetch_charter")).toEqual([]);
+  });
+
+  it("prints the charter line before the notices of the same answer, so its mail is read under it", async () => {
+    const { worker } = await team();
+    interceptions.push((seen) =>
+      seen.path.endsWith("/receive")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: { notices: [{ delivery: "d-told", message: "m-told", cursor: 7 }], next: 7 },
+            }),
+            headers: { [CHARTER_HEADER]: CHARTER_CHANGED },
+          }
+        : undefined,
+    );
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+    expect(heard.stdout).toBe(
+      "charter changed: the charter at topology version 1 is kept; read it with the charter command\nd-told m-told 7\n",
+    );
+    expect(stateIn(worker.file).cursor).toBe(7);
+  });
+
+  it("asks again at once after an answer that told it, without the wait for a host that did not hold", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+    const interrupt = new AbortController();
+    let receivesBeforeSleep = 0;
+
+    // The clock does not move, so every answer came at once: the first told, the second is an empty one that did not hold.
+    const heard = await worker.as(["listen"], {
+      interrupt,
+      onSleep: () => {
+        receivesBeforeSleep = callsTo("receive").length;
+        interrupt.abort();
+      },
+    });
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(receivesBeforeSleep).toBe(2);
+    expect(heard.stderr.split("\n").filter((line) => line.includes("answered at once"))).toHaveLength(1);
+  });
+
+  it("says the charter was fetched but not kept when it could not keep it, and leaves it due", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+    interceptions.push((seen) => {
+      // The state is taken away while the server hands the charter over.
+      if (seen.path.endsWith("/fetch_charter")) unlinkSync(worker.file);
+      return undefined;
+    });
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(heard.stdout).toBe(
+      "charter changed: the charter at topology version 1 was fetched but not kept, and mail waits until it is; fetch and read it with the fetch-charter command\n",
+    );
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("fetches a charter left due by an earlier run before it receives, and then it is no longer due", async () => {
+    const { worker } = await team();
+    writeFileSync(dueFile(worker), "{}\n");
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+    expect(heard.stdout).toBe(
+      "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+    expect(callsTo("fetch_charter")).toHaveLength(1);
+    expect(callsTo("receive")).toEqual([]);
+    expect(existsSync(dueFile(worker))).toBe(false);
+  });
+
+  it("backs off from a charter fetch that fails in passing, as from a receive, and tells the charter once kept", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, 2));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toBe(
+      "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+    expect(heard.waits).toEqual([1_000, 2_000]);
+    expect(callsTo("fetch_charter")).toHaveLength(3);
+    expect(existsSync(dueFile(worker))).toBe(false);
+  });
+
+  it("backs off from a charter left due that it cannot fetch for now, instead of ending", async () => {
+    const { worker } = await team();
+    writeFileSync(dueFile(worker), "{}\n");
+    // More failures than a command's own retries would outlast.
+    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, 3));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toBe(
+      "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+    expect(heard.waits).toEqual([1_000, 2_000, 4_000]);
+    expect(callsTo("fetch_charter")).toHaveLength(4);
+    expect(callsTo("receive")).toEqual([]);
+  });
+
+  it("receives between two fetches of a due charter once their backoff has reached its cap, leaving it due", async () => {
+    const { lead, worker } = await team();
+    const message = await send(lead, worker);
+    writeFileSync(dueFile(worker), "{}\n");
+    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, 100));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toContain(message);
+    expect(heard.waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, BACKOFF_MAX]);
+    expect(callsTo("fetch_charter")).toHaveLength(7);
+    expect(callsTo("receive")).toHaveLength(1);
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("prints the notices of an answer that told it once its fetches have reached the cap", async () => {
+    const { worker } = await team();
+    // Every receive tells, as a server does until the charter is fetched.
+    interceptions.push((seen) =>
+      seen.path.endsWith("/receive")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: { notices: [{ delivery: "d-told", message: "m-told", cursor: 7 }], next: 7 },
+            }),
+            headers: { [CHARTER_HEADER]: CHARTER_CHANGED },
+          }
+        : undefined,
+    );
+    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, 100));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect([heard.exit, heard.stdout]).toEqual([EXIT.ok, "d-told m-told 7\n"]);
+    expect(callsTo("fetch_charter")).toHaveLength(8);
+    expect(callsTo("receive")).toHaveLength(2);
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("keeps to the cap's pace over ten minutes while every receive tells and every fetch fails", async () => {
+    const { worker } = await team();
+    interceptions.push(tellingWhile(() => true));
+    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, Number.POSITIVE_INFINITY));
+    const interrupt = new AbortController();
+    const tenMinutes = 600_000;
+
+    // The test's clock is the sum of the waits, since nothing else moves it.
+    const heard = await worker.as(["listen"], {
+      interrupt,
+      onSleep: (waits) => {
+        // A wait of a second each time, as before the counter was the charter's own, reaches it after some 600.
+        if (waits.reduce((sum, wait) => sum + wait, 0) >= tenMinutes || waits.length > 1_000) interrupt.abort();
+      },
+    });
+
+    expect(heard.exit).toBe(EXIT.ok);
+    // The ramp, 1 s doubling to 60 s, takes seven fetches and one receive;
+    // after it, at most one fetch and one receive come in each 60 s.
+    const atTheCap = Math.ceil(tenMinutes / BACKOFF_MAX);
+    expect(callsTo("fetch_charter").length).toBeLessThanOrEqual(7 + atTheCap);
+    expect(callsTo("receive").length).toBeLessThanOrEqual(1 + atTheCap);
+    expect(heard.waits.reduce((sum, wait) => sum + wait, 0)).toBeGreaterThanOrEqual(tenMinutes);
+    expect(heard.waits.slice(6).every((wait) => wait === BACKOFF_MAX)).toBe(true);
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("goes back to the first wait once a fetch at the cap's pace succeeds", async () => {
+    const { worker } = await team();
+    let failing = 9;
+    let fetched = false;
+    interceptions.push(tellingWhile(() => !fetched));
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/fetch_charter")) return undefined;
+      if (failing === 0) {
+        fetched = true;
+        return undefined;
+      }
+      failing -= 1;
+      return { kind: "answer", status: 500, body: JSON.stringify({ error: { code: "fault" } }) };
+    });
+    const interrupt = new AbortController();
+
+    const heard = await worker.as(["listen"], {
+      interrupt,
+      onSleep: (waits) => {
+        if (fetched || waits.length > 20) interrupt.abort();
+      },
+    });
+
+    expect(heard.exit).toBe(EXIT.ok);
+    // Nine fetches fail, the last three at the cap with a told receive
+    // between; the tenth succeeds, and the next receive, which answers at
+    // once with no mail, waits a second, as a first failure does.
+    expect(heard.waits).toEqual([
+      1_000,
+      2_000,
+      4_000,
+      8_000,
+      16_000,
+      32_000,
+      BACKOFF_MAX,
+      BACKOFF_MAX,
+      BACKOFF_MAX,
+      1_000,
+    ]);
+    expect(callsTo("fetch_charter")).toHaveLength(10);
+    expect(callsTo("receive")).toHaveLength(5);
+    expect(heard.stdout).toBe(
+      "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+    expect(existsSync(dueFile(worker))).toBe(false);
+  });
+
+  it("ends cleanly on an interrupt during a charter's fetch, asking no more and leaving it due", async () => {
+    const { worker } = await team();
+    writeFileSync(dueFile(worker), "{}\n");
+    const interrupt = new AbortController();
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/fetch_charter")) return undefined;
+      interrupt.abort();
+      return { kind: "drop" };
+    });
+
+    const heard = await worker.as(["listen"], { interrupt });
+
+    expect([heard.exit, heard.stdout, heard.stderr]).toEqual([EXIT.ok, "", ""]);
+    expect(heard.waits).toEqual([]);
+    expect(callsTo("fetch_charter")).toHaveLength(1);
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("leaves the charter due when standard output closed before its line was written", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+
+    const heard = await worker.as(["listen", "--once"], { printsBeforeClosing: 0 });
+
+    expect([heard.exit, heard.stdout]).toEqual([EXIT.fault, ""]);
+    expect(callsTo("fetch_charter")).toHaveLength(1);
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("reads a due file the file system will not say is there as none due, and receives", async () => {
+    const { lead, worker } = await team();
+    const message = await send(lead, worker);
+    // A link to itself, which the file system refuses to follow.
+    symlinkSync(dueFile(worker), dueFile(worker));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toContain(message);
+    expect(callsTo("fetch_charter")).toEqual([]);
+  });
+
+  it("leaves no charter due once it has fetched and kept one", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+
+    await worker.as(["listen", "--once"]);
+
+    expect(existsSync(dueFile(worker))).toBe(false);
   });
 
   it("prints one JSON object a line with --json", async () => {

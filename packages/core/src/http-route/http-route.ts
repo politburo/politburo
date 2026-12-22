@@ -45,8 +45,30 @@ export type RouteRefusal =
  */
 export type MailWait = { readonly position: PositionId; readonly longest: Duration };
 
-/** What a route answers: the `result` to send, and the wait to hold first when there is one. */
-export type RouteAnswer = { readonly result: JsonObject; readonly wait?: MailWait };
+/**
+ * The response header that tells a session its charter changed, with the
+ * value {@link CHARTER_CHANGED}. A header, not a key of the result: a CLI
+ * published before it reads every answer with strict schemas and no header,
+ * so a key it does not know would end its every receive.
+ */
+export const CHARTER_HEADER = "politburo-charter";
+
+/** The value of {@link CHARTER_HEADER} on an answer to a session whose charter changed. */
+export const CHARTER_CHANGED = "changed";
+
+/**
+ * The value of {@link CHARTER_HEADER} on a request whose client reads that
+ * header in the answer. A receive answers such a client at once when it is
+ * told, rather than holding: a client that does not read it would never
+ * fetch the new charter, so every receive it made would be answered at once.
+ */
+export const CHARTER_READS = "reads";
+
+/**
+ * What a route answers: the `result` to send, the wait to hold first when
+ * there is one, and whether the calling session is told its charter changed.
+ */
+export type RouteAnswer = { readonly result: JsonObject; readonly wait?: MailWait; readonly charterChanged?: true };
 
 /**
  * One operation, as the boundary serves it. Its refusals are the caller
@@ -71,6 +93,8 @@ export type RouteCall<C, I> = {
   readonly caller: C;
   readonly input: I;
   readonly context: CallContext;
+  /** Whether the request says its client reads {@link CHARTER_HEADER} in the answer. */
+  readonly readsCharter: boolean;
 };
 
 /**
@@ -86,6 +110,8 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
   readonly answer: (value: O) => JsonObject;
   /** The wait the host is to hold before answering, when the value calls for one. */
   readonly wait?: (value: O) => MailWait | undefined;
+  /** Whether the value tells the calling session its charter changed. */
+  readonly charterChanged?: (value: O) => boolean;
 }): Route<R | E> {
   return {
     caller: definition.caller.name,
@@ -96,11 +122,14 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       if (!body.ok) return body;
       const input = definition.input.safeParse(body.value);
       if (!input.success) return err({ code: "request_invalid", path: firstPath(input.error) });
-      const done = await definition.run(host, { operation, caller: caller.value, input: input.data, context });
+      const readsCharter = request.headers.get(CHARTER_HEADER) === CHARTER_READS;
+      const call = { operation, caller: caller.value, input: input.data, context, readsCharter };
+      const done = await definition.run(host, call);
       if (!done.ok) return done;
       const wait = definition.wait?.(done.value);
       const result = definition.answer(done.value);
-      return ok(wait === undefined ? { result } : { result, wait });
+      const told = definition.charterChanged?.(done.value) === true ? { charterChanged: true as const } : {};
+      return ok(wait === undefined ? { result, ...told } : { result, wait, ...told });
     },
   };
 }

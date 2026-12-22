@@ -70,6 +70,8 @@ export interface EnrolmentCodeWorld {
   ): Promise<Result<ReportedIn, ReportInError>>;
   /** Hands a session its charter through the core's own operation. */
   fetchCharter(command: FetchCharter, context: CallContext): Promise<Result<HandedOverCharter, CharterRefusal>>;
+  /** Whether `session` is told its charter changed, as a contact would read it. */
+  charterChanged(session: { readonly position: PositionId; readonly generation: number }): Promise<boolean>;
   /** Authenticates a presented session token through the core's own function. */
   authenticate(text: string): Promise<Result<SessionCaller, SessionTokenError>>;
   /** Loads one code through the shared load function. */
@@ -144,6 +146,11 @@ export function enrolmentCodeWorld(
     reportIn: ({ commandId, code }, context) =>
       call((loaded, host) => loaded.reportIn(host, { command: { commandId, code: new loaded.Secret(code) }, context })),
     fetchCharter: (command, context) => call((loaded, host) => loaded.fetchCharter(host, { command, context })),
+    charterChanged: (session) =>
+      harness.call(
+        () => import("../../src/charter-told/charter-told.ts"),
+        (told, { storage }) => storage.transaction((tx) => told.charterChanged(tx, session)),
+      ),
     authenticate: (text) => call((loaded, host) => loaded.authenticateSessionToken(host, new loaded.Secret(text))),
     load: (id) => call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.EnrolmentCode, id))),
     loadPosition: (id) =>
