@@ -22,7 +22,7 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 describe("this project's topology, topology/build.yaml", () => {
-  it("applies with four positions and the built-in roles' grants for the team", async () => {
+  it("applies with five positions and the built-in roles' grants for the team", async () => {
     const document: unknown = parse(readFileSync(FILE, "utf8"));
     const build = made(topologyName("build"));
 
@@ -45,6 +45,7 @@ describe("this project's topology, topology/build.yaml", () => {
       { key: "politburo/builders-2", id: "position-2" },
       { key: "politburo/builders-3", id: "position-3" },
       { key: "politburo/lead", id: "position-4" },
+      { key: "politburo/reviewer", id: "position-5" },
     ]);
     const team = ["politburo"];
     // No grant over the parent: the lead's team is at the root.
@@ -57,7 +58,7 @@ describe("this project's topology, topology/build.yaml", () => {
     ]);
   });
 
-  it("leaves four position streams, each opened by one PositionCreated", async () => {
+  it("leaves five position streams, each opened by one PositionCreated", async () => {
     await world.when(applyBuild(), at(5_000));
 
     const created = (await world.log()).filter((event) => event.stream.kind === "position");
@@ -66,9 +67,10 @@ describe("this project's topology, topology/build.yaml", () => {
       ["position-2", 1, "PositionCreated"],
       ["position-3", 1, "PositionCreated"],
       ["position-4", 1, "PositionCreated"],
+      ["position-5", 1, "PositionCreated"],
     ]);
     const states: unknown[] = [];
-    for (const id of ["position-1", "position-2", "position-3", "position-4"]) {
+    for (const id of ["position-1", "position-2", "position-3", "position-4", "position-5"]) {
       states.push((await world.loadPosition(made(positionId(id)))).model.state);
     }
     const position = { status: "created", topology: "build", topologyVersion: 1, team: "politburo" };
@@ -77,6 +79,30 @@ describe("this project's topology, topology/build.yaml", () => {
       { ...position, key: "politburo/builders-2", role: "worker" },
       { ...position, key: "politburo/builders-3", role: "worker" },
       { ...position, key: "politburo/lead", role: "lead" },
+      { ...position, key: "politburo/reviewer", role: "worker" },
+    ]);
+  });
+
+  it("leaves a workspace already at the four-position file as it was, since re-apply is not built", async () => {
+    // The file before the reviewer: a workspace that applied it is at version 1.
+    const fourPositions = {
+      topology: "build",
+      teams: { politburo: { lead: { role: "lead" }, builders: { role: "worker", count: 3 } } },
+    };
+    await world.when(applyBuild({ document: fourPositions }), at(5_000));
+    const before = await world.log();
+
+    const result = await world.when(applyBuild({ commandId: command("reapply"), baseVersion: 1 }), noNewIds(6_000));
+
+    expect(result).toEqual(err({ code: "topology_reapply_not_supported" }));
+    expect(await world.log()).toEqual(before);
+    const { state } = (await world.load(made(topologyName("build")))).model;
+    if (state.status !== "applied") throw new Error("Expected the topology to be applied");
+    expect(state.positions.map((position) => position.key)).toEqual([
+      "politburo/builders-1",
+      "politburo/builders-2",
+      "politburo/builders-3",
+      "politburo/lead",
     ]);
   });
 
