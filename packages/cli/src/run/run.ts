@@ -15,6 +15,7 @@ import { READ_OPTIONS, read } from "../mail/read.ts";
 import { SEND_OPTIONS, send } from "../mail/send.ts";
 import { APPLY_OPTIONS, apply } from "../person/apply.ts";
 import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
+import { PLAN_OPTIONS, plan } from "../person/plan.ts";
 import { bindRole, ROLE_OPTIONS, unbindRole } from "../person/role.ts";
 import { POSITIONS_OPTIONS, positions } from "../positions/positions.ts";
 import { STATUS_OPTIONS, status } from "../status/status.ts";
@@ -173,11 +174,27 @@ const PERSON_SECTIONS: readonly Section[] = [
             apply may add positions, keeping every one there and its id,
             and is refused for any other change, which is not built yet.
               --base-version <n>   The version it replaces. Default: 0.
+              --plan-hash <hash>   The hash plan printed: the apply is
+                                   refused if the topology or the file
+                                   has changed since. Default: none, and
+                                   no such check.
               --fresh              Send a new command id, for a re-run
                                    after a refusal whose cause is put
                                    right. Without it the id is made from
-                                   the file and the base, so a re-run of
-                                   the same file is a retry.
+                                   the file, the base and the plan hash
+                                   when one is given, so a re-run of the
+                                   same file with the same hash is a
+                                   retry.
+`,
+  },
+  {
+    commands: ["plan"],
+    text: `  plan <file>
+            Read a topology file as apply does and print, without applying
+            it, every change it makes to the version applied, each
+            position of that version with whether it is kept, whether a
+            session is bound and its outstanding mail, and the plan's hash
+            to give apply. A read: nothing is stored.
 `,
   },
   {
@@ -357,6 +374,7 @@ const SERVER_COMMANDS: ReadonlySet<string> = new Set([
   "ack",
   "listen",
   "apply",
+  "plan",
   "issue-code",
   "bind-role",
   "unbind-role",
@@ -389,6 +407,7 @@ const COMMANDS: { readonly [command: string]: Command } = {
   ack: { run: ack, options: ACK_OPTIONS },
   listen: { run: listen, options: LISTEN_OPTIONS },
   apply: { run: apply, options: APPLY_OPTIONS },
+  plan: { run: plan, options: PLAN_OPTIONS },
   "issue-code": { run: issueCode, options: ISSUE_CODE_OPTIONS },
   "bind-role": { run: bindRole, options: ROLE_OPTIONS },
   "unbind-role": { run: unbindRole, options: ROLE_OPTIONS },

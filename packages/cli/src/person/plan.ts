@@ -1,0 +1,85 @@
+import { type TopologyPlanAnswer, topologyPlanAnswer } from "@politburo/core";
+import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
+import { callRetrying } from "../client/client.ts";
+import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import { failCall, failUsage } from "../failure/failure.ts";
+import type { Io } from "../io/io.ts";
+import { visibleJson, visibleLine } from "../visible/visible.ts";
+import { topologyDocumentFrom } from "./apply.ts";
+import { openOwner } from "./owner.ts";
+
+// `politburo plan <file>`: reads a topology file as apply does and asks the
+// server what applying it over the topology's current version would change
+// and reach, without applying it. A read: it sends no command id, so running
+// it twice asks twice, and stores nothing. It prints the hash an apply may
+// name with --plan-hash, so the apply is refused if the topology or the file
+// moved after the plan was read.
+
+const OPTIONS = {
+  url: { type: "string" },
+  workspace: { type: "string" },
+  json: { type: "boolean" },
+} as const;
+
+/** The options the command parses, which its help is made from. */
+export const PLAN_OPTIONS: Options = OPTIONS;
+
+export async function plan(io: Io, args: readonly string[]): Promise<ExitCode> {
+  const options = parseOptionsAndOne({ args, options: OPTIONS, what: "the topology file's path" });
+  const json = options.ok ? options.value.values.json === true : args.includes("--json");
+  if (!options.ok) return failUsage(io, { json, message: options.error.message });
+  const { values, argument: path } = options.value;
+
+  const document = await topologyDocumentFrom(path);
+  if (!document.ok) return failUsage(io, { json, message: document.error.message });
+  const owner = await openOwner(io, values);
+  if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
+
+  const result = await callRetrying(
+    {
+      server: owner.value.server,
+      operation: "plan_topology",
+      body: { topology: document.value.topology, document: document.value.json },
+      credential: owner.value.credential,
+      answer: topologyPlanAnswer,
+    },
+    io.sleep,
+  );
+  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
+  io.stdout(json ? `${visibleJson(result.value)}\n` : describe(result.value));
+  return EXIT.ok;
+}
+
+/** How each change reads, after the key it names when it names one. */
+const CHANGE_WORDS: Readonly<Record<TopologyPlanAnswer["changes"][number]["change"], string>> = {
+  position_added: "added",
+  position_removed: "removed",
+  position_role_changed: "role changed",
+  teams: "the teams change",
+  memberships: "the roles held in a team change",
+  roles: "the roles or their grants change",
+};
+
+// The version it would replace, the changes, a line per position of that
+// version with what it holds, and last the hash, the one line apply needs.
+function describe(planned: TopologyPlanAnswer): string {
+  const { positions, olderCharters } = planned.consequences;
+  const mail = (count: number) => (count === 1 ? "1 delivery outstanding" : `${count} deliveries outstanding`);
+  return [
+    `Plan for topology ${visibleLine(planned.topology)} over version ${planned.baseVersion}.`,
+    planned.changes.length === 0 ? "No change." : "Changes:",
+    ...planned.changes.map(({ change, key }) =>
+      key === undefined ? `  ${CHANGE_WORDS[change]}` : `  ${visibleLine(key)} ${CHANGE_WORDS[change]}`,
+    ),
+    "Positions of that version:",
+    ...positions.map(
+      ({ key, fate, bound, outstanding }) =>
+        `  ${visibleLine(key)} ${fate}, ${bound ? "a session bound" : "no session bound"}, ${mail(outstanding)}`,
+    ),
+    `Sessions left on an older charter: ${
+      olderCharters.map(({ key, generation }) => `${visibleLine(key)} (generation ${generation})`).join(", ") || "none"
+    }.`,
+    `Plan hash: ${visibleLine(planned.hash)}`,
+    "",
+  ].join("\n");
+}

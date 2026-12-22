@@ -903,7 +903,7 @@ describe("join with a role invite", () => {
     const empty = await cli(["join", text], { env: { POLITBURO_POSITION: "" } });
     // A binding kept for this generation is another session's, or this one's: not every sharing session's.
     writeFileSync(
-      join(folder, `${position}.binding-${String(kept["generation"])}.json`),
+      join(folder, `${position}.binding-${String(kept.generation)}.json`),
       JSON.stringify({ ...kept, session: "session-a" }),
     );
     const bound = await cli(["join", text]);

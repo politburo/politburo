@@ -145,6 +145,23 @@ export async function lastCursor(tx: StorageTransaction, mailbox: Mailbox): Prom
   return rows.map(parseRow).at(0)?.cursor ?? 0;
 }
 
+/**
+ * How many deliveries in `mailbox` are outstanding: those with no processing
+ * ack, whatever else they have, as {@link readOutstanding} reads them.
+ *
+ * Throws on a row that does not parse.
+ */
+export async function countOutstanding(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
+  // The state is written into the text as readOutstanding writes it, so the partial index serves the count.
+  const rows = await tx.query(
+    `SELECT COUNT(*) AS outstanding FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.processing_acked}'`,
+    [mailboxKey(mailbox)],
+  );
+  return countRow.parse(rows[0]).outstanding;
+}
+
+const countRow = z.strictObject({ outstanding: z.int().min(0) });
+
 /** One read of a mailbox: from the cursor `after`, at most `limit` deliveries. */
 export type InboxRead = { readonly mailbox: Mailbox; readonly after: number; readonly limit: number };
 

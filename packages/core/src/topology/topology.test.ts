@@ -20,7 +20,14 @@ import { err } from "../result/result.ts";
 import { instant } from "../time/time.ts";
 import { type NormalisedTopology, normaliseTopology } from "../topology-document/topology-document.ts";
 import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
-import type { Applier, ApplyTopology, TopologyApplied, TopologyAppliedPayload } from "./topology.ts";
+import { type PlanHash, planHash } from "./plan-hash.ts";
+import {
+  type Applier,
+  type ApplyTopology,
+  type TopologyApplied,
+  type TopologyAppliedPayload,
+  topologyDiff,
+} from "./topology.ts";
 
 // Given events, when ApplyTopology, then events or an error.
 
@@ -913,5 +920,167 @@ describe("replaying a topology's stream", () => {
     } finally {
       kept.dispose();
     }
+  });
+});
+
+describe("the diff a plan and an apply share", () => {
+  const normalised = (document: unknown): NormalisedTopology => made(normaliseTopology(document));
+
+  it("gives every change of a document with several, keys added first, then removed and role-changed keys in key order, then teams, memberships and roles", () => {
+    const document = {
+      topology: "build",
+      roles: { auditor: { grants: [] } },
+      teams: {
+        payments: {
+          workers: { role: "worker", count: 1 },
+          lead: { role: "worker" },
+          auditor: { role: "auditor" },
+          teams: { web: { builder: { role: "worker" } } },
+        },
+      },
+    };
+
+    expect(topologyDiff(normalised(DOCUMENT), normalised(document))).toEqual([
+      { change: "position_added", key: "payments/auditor" },
+      { change: "position_added", key: "payments/web/builder" },
+      { change: "position_removed", key: "payments/api/reviewer" },
+      { change: "position_role_changed", key: "payments/lead" },
+      { change: "position_removed", key: "payments/workers-2" },
+      { change: "teams" },
+      { change: "memberships" },
+      { change: "roles" },
+    ]);
+  });
+
+  it("gives no change for the same document", () => {
+    expect(topologyDiff(normalised(DOCUMENT), normalised(DOCUMENT))).toEqual([]);
+  });
+
+  // A later key removed as well: the detail is the first such key in key
+  // order, as it has been since #179, not the first removal.
+  it("is what an apply is refused for: the first change that is not a key added", async () => {
+    await world.when(apply(), at(5_000));
+    const document = {
+      topology: "build",
+      teams: {
+        payments: {
+          ...DOCUMENT.teams.payments,
+          workers: { role: "worker", count: 1 },
+          lead: { role: "worker" },
+          assistant: { role: "worker" },
+        },
+      },
+    };
+
+    const result = await world.when(apply({ commandId: command("again"), baseVersion: 1, document }), noNewIds(6_000));
+
+    expect(result).toEqual(
+      err({
+        code: "topology_reapply_not_supported",
+        detail: { change: "position_role_changed", key: "payments/lead" },
+      }),
+    );
+  });
+});
+
+describe("an apply that names a plan's hash", () => {
+  const hashOf = (version: number, document: unknown): Promise<PlanHash> =>
+    planHash(version, made(normaliseTopology(document)));
+
+  it("goes through when the hash is the one its document has on the current version", async () => {
+    await world.when(apply(), at(5_000));
+
+    const result = await world.when(
+      apply({ commandId: command("again"), baseVersion: 1, document: GROWN, planHash: await hashOf(1, GROWN) }),
+      idsFrom("added", 6_000),
+    );
+
+    expect(result.ok).toBe(true);
+  });
+
+  it("is topology_plan_stale, carrying the current hash, when the document has changed since the plan", async () => {
+    await world.when(apply(), at(5_000));
+    const before = await world.log();
+
+    const result = await world.when(
+      apply({ commandId: command("again"), baseVersion: 1, document: GROWN, planHash: await hashOf(1, DOCUMENT) }),
+      noNewIds(6_000),
+    );
+
+    expect(result).toEqual(err({ code: "topology_plan_stale", current: await hashOf(1, GROWN) }));
+    expect(await world.log()).toEqual(before);
+  });
+
+  it("is topology_plan_stale for a hash of the same document on another version", async () => {
+    await world.when(apply(), at(5_000));
+
+    const result = await world.when(
+      apply({ commandId: command("again"), baseVersion: 1, document: GROWN, planHash: await hashOf(0, GROWN) }),
+      noNewIds(6_000),
+    );
+
+    expect(result).toEqual(err({ code: "topology_plan_stale", current: await hashOf(1, GROWN) }));
+  });
+
+  it("is judged before what the document changes, so a stale plan of a change not taken is stale", async () => {
+    await world.when(apply(), at(5_000));
+    const removed = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
+
+    const result = await world.when(
+      apply({ commandId: command("again"), baseVersion: 1, document: removed, planHash: await hashOf(1, GROWN) }),
+      noNewIds(6_000),
+    );
+
+    expect(result).toEqual(err({ code: "topology_plan_stale", current: await hashOf(1, removed) }));
+  });
+
+  it("goes through as before when no hash is given", async () => {
+    await world.when(apply(), at(5_000));
+
+    const result = await world.when(
+      apply({ commandId: command("again"), baseVersion: 1, document: GROWN }),
+      idsFrom("added", 6_000),
+    );
+
+    expect(result.ok).toBe(true);
+  });
+
+  it("is still a conflict on a stale base, whatever the hash, since the base guards every apply", async () => {
+    await world.when(apply(), at(5_000));
+
+    const result = await world.when(
+      apply({ commandId: command("again"), baseVersion: 0, document: GROWN, planHash: await hashOf(0, GROWN) }),
+      noNewIds(6_000),
+    );
+
+    expect(result).toMatchObject({ ok: false, error: { code: "topology_version_conflict" } });
+  });
+
+  it("is refused as topology_invalid, not stale, for a document with faults", async () => {
+    await world.when(apply(), at(5_000));
+
+    const result = await world.when(
+      apply({ commandId: command("again"), baseVersion: 1, document: {}, planHash: await hashOf(1, GROWN) }),
+      noNewIds(6_000),
+    );
+
+    expect(result).toMatchObject({ ok: false, error: { code: "topology_invalid" } });
+  });
+
+  it("returns a stored topology_plan_stale to a retry of the same command", async () => {
+    await world.when(apply(), at(5_000));
+    const stale = await hashOf(1, DOCUMENT);
+    const first = await world.when(
+      apply({ commandId: command("again"), baseVersion: 1, document: GROWN, planHash: stale }),
+      noNewIds(6_000),
+    );
+
+    const again = await world.when(
+      apply({ commandId: command("again"), baseVersion: 1, document: GROWN, planHash: stale }),
+      noNewIds(7_000),
+    );
+
+    expect(again).toEqual(first);
+    expect(first).toMatchObject({ ok: false, error: { code: "topology_plan_stale" } });
   });
 });
