@@ -984,8 +984,13 @@ describe("the diff a plan and an apply share", () => {
 });
 
 describe("an apply that names a plan's hash", () => {
+  // Every test here applies DOCUMENT as version 1 before it names a hash.
   const hashOf = (version: number, document: unknown): Promise<PlanHash> =>
-    planHash(version, made(normaliseTopology(document)));
+    planHash({
+      baseVersion: version,
+      ...(version === 0 ? {} : { applied: made(normaliseTopology(DOCUMENT)) }),
+      document: made(normaliseTopology(document)),
+    });
 
   it("goes through when the hash is the one its document has on the current version", async () => {
     await world.when(apply(), at(5_000));

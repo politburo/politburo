@@ -28,7 +28,12 @@ export const applyTopology: Handler<ApplyTopology, TopologyError> = {
     const document = normaliseTopology(command.document);
     // A document that does not read has no hash: the decision refuses it first.
     if (!document.ok) return topology.apply(command, { bindings, context });
-    const currentHash = await planHash(topology.version, document.value);
+    const applied = topology.at(topology.version)?.document;
+    const currentHash = await planHash({
+      baseVersion: topology.version,
+      ...(applied === undefined ? {} : { applied }),
+      document: document.value,
+    });
     return topology.apply(command, { bindings, context, currentHash });
   },
   policies: [createPositions, bindFirstOwner, applyPositionVersions],
