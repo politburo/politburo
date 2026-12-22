@@ -622,7 +622,10 @@ describe("what a re-apply does not take yet", () => {
       apply({
         commandId: command("again"),
         baseVersion: 1,
-        document: { topology: "build", teams: { payments: { ...leadsOnly.teams.payments, worker: { role: "worker" } } } },
+        document: {
+          topology: "build",
+          teams: { payments: { ...leadsOnly.teams.payments, worker: { role: "worker" } } },
+        },
       }),
       noNewIds(6_000),
     );
