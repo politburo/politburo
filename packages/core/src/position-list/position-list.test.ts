@@ -12,7 +12,7 @@ import {
 } from "../../test-support/message/message-world.ts";
 import { command, GIVEN_AT, made } from "../../test-support/topology/topology-world.ts";
 import type { NewEvent, StoredEvent } from "../event/event.ts";
-import type { PositionCreated, PositionVersionApplied } from "../position/position.ts";
+import type { PositionCreated, PositionVersionApplied, SessionBound } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { SqlValue } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
@@ -83,6 +83,12 @@ function versionApplied(id: string, topologyVersion: number): PositionVersionApp
     commandId: command(`reapply-${topologyVersion}`),
     payload: { topologyVersion },
   };
+}
+
+/** A binding of `id` as report-in would have recorded it with the position at `charterVersion`. */
+function boundAt(id: string, generation: number, charterVersion: number): SessionBound {
+  const event = bound(id, generation);
+  return { ...event, payload: { ...event.payload, charterVersion } };
 }
 
 /** The sequence number the log gave a position's PositionCreated. */
@@ -201,9 +207,9 @@ describe("a page of a topology's list", () => {
 
 /**
  * Positions with distinct ids, each in one of two topologies, created at
- * increasing sequence numbers with gaps, each then bound up to 4 times
- * among up to 4 applies that carry it to a new version, all later in the log
- * than every creation.
+ * increasing sequence numbers with gaps, each then given up to 8 bindings
+ * and applies that carry it to a new version, in any mix, all later in the
+ * log than every creation; a binding records the version its position is at.
  */
 const positions = fc
   .uniqueArray(
@@ -227,7 +233,7 @@ const positions = fc
       let version = 1;
       return steps.map((isBinding, index): StoredEvent => {
         sequence += 1;
-        const event = isBinding ? bound(id, ++generation) : versionApplied(id, ++version);
+        const event = isBinding ? boundAt(id, ++generation, version) : versionApplied(id, ++version);
         return { ...event, streamVersion: index + 2, sequence, recordedAt: event.occurredAt };
       });
     });
