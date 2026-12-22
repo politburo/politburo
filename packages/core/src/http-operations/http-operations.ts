@@ -666,16 +666,19 @@ export const receivedAnswer: z.ZodType<ReceivedAnswer> = answerObject({
 const receiveRoute: Route<ReceiverRefusal | ReceiveError> = route({
   caller: RECEIVER,
   input: receiveRequest,
-  run: async (host, { caller, input, context }) => {
+  run: async (host, { caller, input, context, readsCharter }) => {
     const received = await receiveMail(host, {
       request: { topology: input.topology, caller: receiverOf(caller), after: input.after },
       context,
     });
     if (!received.ok) return received;
     const told = await toldOfCharter(host, caller);
-    // A session told its charter changed is answered at once, so it hears it before any mail.
+    // A session told its charter changed is answered at once, so it hears it
+    // before any mail, but only when its client reads the header: one that
+    // does not never fetches the charter, and would never be held again.
     const empty = received.value.notices.length === 0;
-    const wait = empty && !told ? waitFor({ caller, asked: input.wait ?? 0, now: context.now }) : undefined;
+    const wait =
+      empty && !(told && readsCharter) ? waitFor({ caller, asked: input.wait ?? 0, now: context.now }) : undefined;
     return ok({ received: received.value, told, ...(wait === undefined ? {} : { wait }) });
   },
   answer: ({ received }: { readonly received: ReceivedMail; readonly told: boolean; readonly wait?: MailWait }) => ({

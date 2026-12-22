@@ -5,7 +5,14 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
-import { CHARTER_FORMAT, type KeptCharters, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
+import {
+  CHARTER_FORMAT,
+  clearCharterDue,
+  type KeptCharters,
+  markCharterDue,
+  readKeptCharters,
+  writeCharters,
+} from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold } from "../state/kept-heartbeat.ts";
 import { errorCode, readState, type SessionState, stateFile } from "../state/state.ts";
 
@@ -39,11 +46,22 @@ export type ObtainedCharter =
  */
 export async function obtainCharter(
   io: Io,
-  given: { readonly session: ChartedSession; readonly json: boolean },
+  given: {
+    readonly session: ChartedSession;
+    readonly json: boolean;
+    /** Ends the call early, as `listen`'s interrupt does its receive. */
+    readonly signal?: AbortSignal;
+  },
 ): Promise<ObtainedCharter> {
-  const { session, json } = given;
+  const { session, json, signal } = given;
   const { server, home, state, credential } = session;
 
+  // Kept before the call, so a run cut off once the server has recorded the
+  // handover leaves word that the charter is still due. A folder that cannot
+  // take it cannot take the charter either, which is said once it fails.
+  await markCharterDue(home, state).catch((error: unknown) => {
+    if (!isFileSystemError(error)) throw error;
+  });
   const result = await callRetrying(
     {
       server,
@@ -51,6 +69,7 @@ export async function obtainCharter(
       body: { commandId: io.newCommandId() },
       credential,
       answer: fetchedCharterAnswer,
+      ...(signal === undefined ? {} : { signal }),
     },
     io.sleep,
   );
@@ -109,6 +128,7 @@ export async function obtainCharter(
   }
   if (ours && before.generation === state.generation && newerThan(before, kept)) {
     // A later run kept the version the server last handed over: that one stands, and is what is printed.
+    await clearCharterDue(home, state);
     return { exit: EXIT.ok, charters: before, version: latestVersion(before) };
   }
   try {
@@ -125,6 +145,7 @@ export async function obtainCharter(
     );
     return { exit: EXIT.fault, charters: kept, version };
   }
+  await clearCharterDue(home, state);
   return { exit: EXIT.ok, charters: kept, version };
 }
 

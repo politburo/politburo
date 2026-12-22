@@ -22,3 +22,13 @@ export function noticeLine(notice: Notice): string {
 export function charterChangedLine(version: number): string {
   return `charter changed: the charter at topology version ${version} is kept; read it with the charter command`;
 }
+
+/**
+ * The line the listener prints when the server told the session its charter
+ * changed and handed the new one over, but it could not be kept: the
+ * `charter` command would print the older one, and the server will not tell
+ * the session again, so it says to fetch it.
+ */
+export function charterNotKeptLine(version: number): string {
+  return `charter changed: the charter at topology version ${version} was fetched but not kept; fetch and read it with the fetch-charter command`;
+}

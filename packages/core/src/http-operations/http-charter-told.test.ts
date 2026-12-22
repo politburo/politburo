@@ -10,7 +10,7 @@ import {
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import type { NewEvent } from "../event/event.ts";
 import { grantSet } from "../grant-set/grant-set.ts";
-import { CHARTER_CHANGED, CHARTER_HEADER } from "../http-route/http-route.ts";
+import { CHARTER_CHANGED, CHARTER_HEADER, CHARTER_READS } from "../http-route/http-route.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { instant } from "../time/time.ts";
 import type { TopologyApplied } from "../topology/topology.ts";
@@ -137,8 +137,10 @@ function bearer(token: string, now = 30_000): PostOptions {
   return { authorization: `Bearer ${token}`, now };
 }
 
-function receive(token: string): Promise<Answer> {
-  return world.post("receive", { topology: "build", after: 0, wait: 60_000 }, bearer(token));
+// A receive from a client that reads the charter header, as this CLI is, unless `reads` says not.
+function receive(token: string, reads: "reads" | "does not read" = "reads"): Promise<Answer> {
+  const headers = reads === "reads" ? { [CHARTER_HEADER]: CHARTER_READS } : {};
+  return world.post("receive", { topology: "build", after: 0, wait: 60_000 }, { ...bearer(token), headers });
 }
 
 function heartbeat(token: string): Promise<Answer> {
@@ -180,6 +182,31 @@ describe("a session's receive and heartbeat answers", () => {
     const received = await receive(token);
 
     expect(received.wait).toBeUndefined();
+  });
+
+  it("hold a receive with no mail when the charter changed, for a client that does not read the header", async () => {
+    const { position, token } = await boundLead();
+    await carriedTo(position, WITH_WORKER);
+
+    const received = await receive(token, "does not read");
+
+    // Told all the same, at the hold's end: a released CLI passes the header over and fetches nothing, so
+    // answering it at once would leave it never held again.
+    expect(received.wait).toMatchObject({ position: expect.any(String) });
+    expect(received.headers.get(CHARTER_HEADER)).toBe(CHARTER_CHANGED);
+  });
+
+  it("hold a request whose charter header names another value, as one that does not read it", async () => {
+    const { position, token } = await boundLead();
+    await carriedTo(position, WITH_WORKER);
+
+    const received = await world.post(
+      "receive",
+      { topology: "build", after: 0, wait: 60_000 },
+      { ...bearer(token), headers: { [CHARTER_HEADER]: "Reads" } },
+    );
+
+    expect(received.wait).toMatchObject({ position: expect.any(String) });
   });
 
   it("hold a receive with no mail as before while the charter has not changed", async () => {

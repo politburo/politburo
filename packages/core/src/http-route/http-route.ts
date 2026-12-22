@@ -57,6 +57,14 @@ export const CHARTER_HEADER = "politburo-charter";
 export const CHARTER_CHANGED = "changed";
 
 /**
+ * The value of {@link CHARTER_HEADER} on a request whose client reads that
+ * header in the answer. A receive answers such a client at once when it is
+ * told, rather than holding: a client that does not read it would never
+ * fetch the new charter, so every receive it made would be answered at once.
+ */
+export const CHARTER_READS = "reads";
+
+/**
  * What a route answers: the `result` to send, the wait to hold first when
  * there is one, and whether the calling session is told its charter changed.
  */
@@ -85,6 +93,8 @@ export type RouteCall<C, I> = {
   readonly caller: C;
   readonly input: I;
   readonly context: CallContext;
+  /** Whether the request says its client reads {@link CHARTER_HEADER} in the answer. */
+  readonly readsCharter: boolean;
 };
 
 /**
@@ -112,7 +122,9 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       if (!body.ok) return body;
       const input = definition.input.safeParse(body.value);
       if (!input.success) return err({ code: "request_invalid", path: firstPath(input.error) });
-      const done = await definition.run(host, { operation, caller: caller.value, input: input.data, context });
+      const readsCharter = request.headers.get(CHARTER_HEADER) === CHARTER_READS;
+      const call = { operation, caller: caller.value, input: input.data, context, readsCharter };
+      const done = await definition.run(host, call);
       if (!done.ok) return done;
       const wait = definition.wait?.(done.value);
       const result = definition.answer(done.value);

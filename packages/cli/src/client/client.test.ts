@@ -3,6 +3,7 @@ import {
   appliedTopologyAnswer,
   CHARTER_CHANGED,
   CHARTER_HEADER,
+  CHARTER_READS,
   issuedMailboxTokenAnswer,
   Secret,
 } from "@politburo/core";
@@ -262,6 +263,12 @@ describe("the client", () => {
       undefined,
       undefined,
     ]);
+  });
+
+  it("says in every request that it reads the charter header, so a receive that tells it is not held", async () => {
+    await apply("c-reads");
+
+    expect(server.seen.at(-1)?.headers[CHARTER_HEADER]).toBe(CHARTER_READS);
   });
 
   it("reads a code of the core's shape, up to the bound, and of digits too", async () => {

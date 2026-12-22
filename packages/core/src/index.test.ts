@@ -8,6 +8,7 @@ import * as core from "./index.ts";
 const VALUES = [
   "CHARTER_CHANGED",
   "CHARTER_HEADER",
+  "CHARTER_READS",
   "CONTACT_GRANULARITY",
   "CREDENTIAL_KEY_MIN_BYTES",
   "CREDENTIAL_KEY_NAME",

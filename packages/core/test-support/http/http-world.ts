@@ -97,6 +97,8 @@ export type PostOptions = {
   readonly method?: string;
   /** The call's time; 10 000 when absent. */
   readonly now?: number;
+  /** More request headers, such as one that says the client reads the charter header. */
+  readonly headers?: Readonly<Record<string, string>>;
 };
 
 /** Where requests are sent. The host routes by workspace, so the core reads only the path. */
@@ -149,7 +151,7 @@ export function httpWorld(): HttpWorld {
   }
 
   function post(operation: string, body: unknown, options: PostOptions = {}): Promise<Answer> {
-    const headers: Record<string, string> = { "content-type": "application/json" };
+    const headers: Record<string, string> = { ...options.headers, "content-type": "application/json" };
     if (options.authorization !== undefined) headers.authorization = options.authorization;
     if (options.person !== undefined) headers.authorization = personAuthorization(options.person);
     return send(

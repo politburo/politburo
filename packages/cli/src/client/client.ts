@@ -1,4 +1,4 @@
-import { CHARTER_CHANGED, CHARTER_HEADER, type OperationName, type Secret } from "@politburo/core";
+import { CHARTER_CHANGED, CHARTER_HEADER, CHARTER_READS, type OperationName, type Secret } from "@politburo/core";
 import { z } from "zod";
 import type { Server } from "../configuration/configuration.ts";
 
@@ -82,7 +82,12 @@ export async function call<T>(request: {
   readonly signal?: AbortSignal;
 }): Promise<CallResult<T>> {
   const { server, operation, body, credential, answer } = request;
-  const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
+  // Says this CLI reads the charter header, so a receive that tells it is answered at once.
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "application/json",
+    [CHARTER_HEADER]: CHARTER_READS,
+  };
   if (credential.kind === "bearer") headers.authorization = `Bearer ${credential.token.reveal()}`;
   if (credential.kind === "owner") headers.authorization = `Owner ${credential.token.reveal()}`;
   let response: Response;

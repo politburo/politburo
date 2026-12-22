@@ -589,6 +589,7 @@ describe("join", () => {
         `status --position ${position}`,
         `listen --once --position ${position}`,
         `charter --position ${position}`,
+        `fetch-charter --position ${position}`,
         `read <delivery> --position ${position}`,
         `ack <delivery> --position ${position}`,
         `inbox --all --position ${position}`,

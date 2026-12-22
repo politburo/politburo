@@ -13,9 +13,10 @@ import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
-import { charterChangedLine, type Notice, noticeLine } from "../notice/notice.ts";
+import { charterChangedLine, charterNotKeptLine, type Notice, noticeLine } from "../notice/notice.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
+import { charterDue } from "../state/kept-charter.ts";
 import { keepStopTold } from "../state/kept-heartbeat.ts";
 import { keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
 import { visibleJson } from "../visible/visible.ts";
@@ -151,6 +152,13 @@ class Listener {
   }
 
   async run(): Promise<ExitCode> {
+    // A charter asked for by an earlier run that was cut off before keeping it:
+    // the server has stopped telling, so it is fetched before anything else.
+    if (await charterDue(this.#session.home, this.#state)) {
+      const told = await this.#charterChanged();
+      if (told.kind === "end") return told.exit;
+      if (this.#once) return EXIT.ok;
+    }
     for (;;) {
       if (this.#io.interrupt.aborted) return EXIT.ok;
       const turn = this.#needsToken() ? await this.#renew() : await this.#receive();
@@ -214,6 +222,13 @@ class Listener {
       return this.#failed(result, timing);
     }
     const { notices, next } = result.value;
+    // The charter first, so mail in the same answer is read under the charter
+    // it was sent under; a fetch that ends listen keeps no cursor, so the
+    // notices are printed by the next run.
+    if (result.charterChanged === true) {
+      const told = await this.#charterChanged();
+      if (told.kind === "end") return told;
+    }
     for (const notice of notices) {
       if ((await this.#print(notice)) === "closed") return this.#closed();
       const kept = await this.#keepCursor(notice.cursor);
@@ -221,11 +236,9 @@ class Listener {
     }
     const kept = await this.#keepCursor(next);
     if (kept.kind === "end") return kept;
-    if (result.charterChanged === true) {
-      const told = await this.#charterChanged();
-      if (told.kind === "end" || this.#once) return told.kind === "end" ? told : { kind: "end", exit: EXIT.ok };
-    }
-    if (notices.length > 0) {
+    // The server answers at once a session it tells, so an answer that told
+    // it is no sign of a busy host, mail or none.
+    if (notices.length > 0 || result.charterChanged === true) {
       this.#failures = 0;
       return this.#once ? { kind: "end", exit: EXIT.ok } : AGAIN;
     }
@@ -246,10 +259,19 @@ class Listener {
   // server will not tell it again; a fetch that failed ends listen, so it
   // is not asked for again and again.
   async #charterChanged(): Promise<Turn> {
-    const obtained = await obtainCharter(this.#io, { session: this.#session, json: this.#json });
+    const obtained = await obtainCharter(this.#io, {
+      session: this.#session,
+      json: this.#json,
+      signal: this.#io.interrupt,
+    });
     if (obtained.charters !== undefined) {
       const { version } = obtained;
-      const line = this.#json ? visibleJson({ charter: { changed: true, version } }) : charterChangedLine(version);
+      const kept = obtained.exit === EXIT.ok;
+      const line = this.#json
+        ? visibleJson({ charter: { changed: true, version, kept } })
+        : kept
+          ? charterChangedLine(version)
+          : charterNotKeptLine(version);
       if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
     }
     return obtained.exit === EXIT.ok ? AGAIN : { kind: "end", exit: obtained.exit };
