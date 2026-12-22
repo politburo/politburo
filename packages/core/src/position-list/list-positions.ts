@@ -128,8 +128,12 @@ export function addressingOf(
  *
  * Throws when `after` is not an integer of zero or more that a number holds
  * exactly: the boundary parses it first. Throws when a session's topology
- * was never applied, or is at another version than its position: re-apply is
- * not built, so neither can be.
+ * was never applied, or is at another version than its position. A position
+ * moves to a later version only by a `PositionVersionApplied` in the apply's
+ * own transaction, and no apply records one yet, so neither can be. Once
+ * re-apply does, a kept position left behind is the bug this throws on; a
+ * removed one drains at its old version, which the step that builds the
+ * re-apply's policy must let a session's list answer.
  */
 export function listPositions(
   host: Pick<Host, "storage">,

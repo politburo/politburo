@@ -75,6 +75,9 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
           event.stream.id,
         ]);
         return;
+      case "PositionVersionApplied":
+        // The list holds no topology version: what it shows of a position is the same at every version.
+        return;
       default:
         return unreachable(event);
     }

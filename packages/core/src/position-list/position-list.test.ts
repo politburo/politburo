@@ -12,7 +12,7 @@ import {
 } from "../../test-support/message/message-world.ts";
 import { command, GIVEN_AT, made } from "../../test-support/topology/topology-world.ts";
 import type { NewEvent, StoredEvent } from "../event/event.ts";
-import type { PositionCreated } from "../position/position.ts";
+import type { PositionCreated, PositionVersionApplied, SessionBound } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { SqlValue } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
@@ -70,6 +70,25 @@ function positionCreated(id: string, topology = "build", team = "payments"): Pos
       role: made(roleName("worker")),
     },
   };
+}
+
+/** The PositionVersionApplied an apply of a later version would have recorded for `id`. */
+function versionApplied(id: string, topologyVersion: number): PositionVersionApplied {
+  return {
+    type: "PositionVersionApplied",
+    v: 1,
+    stream: { kind: "position", id },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(700 + topologyVersion)),
+    commandId: command(`reapply-${topologyVersion}`),
+    payload: { topologyVersion },
+  };
+}
+
+/** A binding of `id` as report-in would have recorded it with the position at `charterVersion`. */
+function boundAt(id: string, generation: number, charterVersion: number): SessionBound {
+  const event = bound(id, generation);
+  return { ...event, payload: { ...event.payload, charterVersion } };
 }
 
 /** The sequence number the log gave a position's PositionCreated. */
@@ -188,12 +207,18 @@ describe("a page of a topology's list", () => {
 
 /**
  * Positions with distinct ids, each in one of two topologies, created at
- * increasing sequence numbers with gaps, each then bound 0 to 3 times, its
- * bindings later in the log than every creation.
+ * increasing sequence numbers with gaps, each then given up to 8 bindings
+ * and applies that carry it to a new version, in any mix, all later in the
+ * log than every creation; a binding records the version its position is at.
  */
 const positions = fc
   .uniqueArray(
-    fc.tuple(fc.stringMatching(/^[a-z0-9]{1,6}$/), fc.boolean(), fc.integer({ min: 1, max: 3 }), fc.nat(3)),
+    fc.tuple(
+      fc.stringMatching(/^[a-z0-9]{1,6}$/),
+      fc.boolean(),
+      fc.integer({ min: 1, max: 3 }),
+      fc.array(fc.boolean(), { maxLength: 8 }),
+    ),
     { minLength: 1, maxLength: 15, selector: ([id]) => id },
   )
   .map((drawn) => {
@@ -203,14 +228,16 @@ const positions = fc
       const event = positionCreated(id, inProd ? "prod" : "build");
       return { ...event, streamVersion: 1, sequence, recordedAt: event.occurredAt };
     });
-    const bindings = drawn.flatMap(([id, , , bindings]) =>
-      Array.from({ length: bindings }, (_, index): StoredEvent => {
+    const later = drawn.flatMap(([id, , , steps]) => {
+      let generation = 0;
+      let version = 1;
+      return steps.map((isBinding, index): StoredEvent => {
         sequence += 1;
-        const event = bound(id, index + 1);
+        const event = isBinding ? boundAt(id, ++generation, version) : versionApplied(id, ++version);
         return { ...event, streamVersion: index + 2, sequence, recordedAt: event.occurredAt };
-      }),
-    );
-    return [...creations, ...bindings];
+      });
+    });
+    return [...creations, ...later];
   });
 
 /**
@@ -302,6 +329,7 @@ describe("rebuilding the position list", () => {
       created("position-9", "lead", "prod"),
       bound(LEAD, 1),
       bound(LEAD, 2),
+      versionApplied(LEAD, 2),
       bound("position-9", 1),
     );
   });

@@ -17,12 +17,14 @@ import { instant } from "../time/time.ts";
 import type { ApplyTopology } from "../topology/topology.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
 import {
+  type ApplyPositionVersion,
   type BindSession,
   type CreatePosition,
   Position,
   type PositionCreated,
   type PositionCreatedPayload,
   type PositionEvent,
+  type PositionVersionApplied,
   type SessionBound,
 } from "./position.ts";
 import {
@@ -378,24 +380,42 @@ describe("where a session of a position stands", () => {
 });
 
 describe("one bound session at a time", () => {
-  // Over any sequence of bindings, each decided by the model and folded back
-  // in: the position holds the latest session alone, its generation counts
-  // the bindings, and only that generation's token is admitted.
-  it("holds the latest binding alone, numbered by how many came before it", () => {
+  // Over any sequence of bindings and of applies that carry the position to
+  // a new version, each decided by the model and folded back in: the position
+  // holds the latest session alone, its generation counts the bindings,
+  // whatever versions came between, each binding records the version the
+  // position was at, and only the latest generation's token is admitted.
+  it("holds the latest binding alone, numbered by how many came before it, each at the version it was made at", () => {
+    const step = fc.oneof(
+      fc.record({ kind: fc.constant("bind" as const), code: fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,11}$/) }),
+      fc.record({ kind: fc.constant("apply" as const) }),
+    );
     fc.assert(
-      fc.property(fc.array(fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,11}$/), { maxLength: 25 }), (codes) => {
+      fc.property(fc.array(step, { maxLength: 25 }), (steps) => {
         let events: readonly PositionEvent[] = [created("position-1")];
-        codes.forEach((code, index) => {
-          const decided = Position.fromEvents(stored(events)).bind(bind(code, `report-${index}`), at(6_000 + index));
-          if (!decided.ok) throw new Error(`A binding was refused: ${decided.error.code}`);
+        let version = 1;
+        const versionsBound: number[] = [];
+        steps.forEach((each, index) => {
+          const position = Position.fromEvents(stored(events));
+          if (each.kind === "apply") version += 1;
+          else versionsBound.push(version);
+          const decided =
+            each.kind === "bind"
+              ? position.bind(bind(each.code, `report-${index}`), at(6_000 + index))
+              : position.applyVersion(
+                  { commandId: command(`reapply-${index}`), position: id("position-1"), topologyVersion: version },
+                  at(6_000 + index),
+                );
+          if (!decided.ok) throw new Error(`A ${each.kind} was refused: ${decided.error.code}`);
           events = [...events, ...decided.value];
         });
         const position = Position.fromEvents(stored(events));
-        const generations = events.flatMap((event) =>
-          event.type === "SessionBound" ? [event.payload.generation] : [],
-        );
+        const bindings = events.flatMap((event) => (event.type === "SessionBound" ? [event.payload] : []));
+        const codes = steps.flatMap((each) => (each.kind === "bind" ? [each.code] : []));
 
-        expect(generations).toEqual(codes.map((_code, index) => index + 1));
+        expect(bindings.map((binding) => binding.generation)).toEqual(codes.map((_code, index) => index + 1));
+        expect(bindings.map((binding) => binding.charterVersion)).toEqual(versionsBound);
+        expect(position.state.status !== "absent" && position.state.topologyVersion).toBe(version);
         const last = codes.at(-1);
         if (last === undefined) {
           expect(position.state.status).toBe("created");
@@ -403,7 +423,7 @@ describe("one bound session at a time", () => {
           expect(position.state.status === "bound" && position.state.session).toEqual({
             generation: codes.length,
             boundBy: { kind: "enrolment_code", id: last },
-            charterVersion: 1,
+            charterVersion: versionsBound.at(-1),
           });
         }
         const admitted = Array.from({ length: codes.length + 2 }, (_unused, generation) => generation).filter(
@@ -594,6 +614,172 @@ describe("replaying a position's stream", () => {
         await each.given(raw);
         await expect(each.loadPosition(id("position-1"))).rejects.toThrow(
           /Event PositionCreated v[12] in position\/position-1 at stream version 1 does not parse/,
+        );
+      } finally {
+        each.dispose();
+      }
+    }
+  });
+});
+
+/** A PositionVersionApplied as a later apply would have recorded it. */
+function versionApplied(position: string, topologyVersion: number): PositionVersionApplied {
+  return {
+    type: "PositionVersionApplied",
+    v: 1,
+    stream: { kind: "position", id: position },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(700)),
+    commandId: command(`reapply-${topologyVersion}`),
+    payload: { topologyVersion },
+  };
+}
+
+function applyVersion(topologyVersion: number): ApplyPositionVersion {
+  return { commandId: command("reapply"), position: id("position-1"), topologyVersion };
+}
+
+describe("deciding an apply that carries a position to a new version", () => {
+  it("records the version, asserted by the control plane", () => {
+    const position = Position.fromEvents(stored([created("position-1")]));
+
+    expect(position.applyVersion(applyVersion(2), at(7_000))).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "PositionVersionApplied",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: 7_000,
+          commandId: "reapply",
+          payload: { topologyVersion: 2 },
+        },
+      ],
+    });
+  });
+
+  it("carries a bound position too, and records only the version, whatever else the command carries", () => {
+    const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
+
+    // A key beyond the command's type, as a caller's object may carry: the event's schema is strict.
+    const command_ = { ...applyVersion(3), key: "payments/other" };
+
+    const decided = position.applyVersion(command_, at(7_000));
+
+    expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([{ topologyVersion: 3 }]);
+  });
+
+  it("refuses a version at or below the position's own with position_version_not_later, and takes the next one", () => {
+    const position = Position.fromEvents(stored([created("position-1", { topologyVersion: 2 })]));
+
+    expect([1, 2, 3].map((version) => position.applyVersion(applyVersion(version), at(7_000)).ok)).toEqual([
+      false,
+      false,
+      true,
+    ]);
+    expect(position.applyVersion(applyVersion(2), at(7_000))).toEqual({
+      ok: false,
+      error: { code: "position_version_not_later" },
+    });
+  });
+
+  it("refuses a position never created with position_unknown", () => {
+    expect(Position.fromEvents([]).applyVersion(applyVersion(2), at(7_000))).toEqual({
+      ok: false,
+      error: { code: "position_unknown" },
+    });
+  });
+
+  it("throws when it would record an event its own schema refuses, such as a fraction", () => {
+    const position = Position.fromEvents(stored([created("position-1")]));
+
+    expect(() => position.applyVersion(applyVersion(2.5), at(7_000))).toThrow(
+      /ApplyPositionVersion decided an event its own schema refuses/,
+    );
+  });
+});
+
+describe("replaying an apply that carried a position to a new version", () => {
+  it("gives a created position the version, keeping its key, team and role", () => {
+    const position = Position.fromEvents(stored([created("position-1"), versionApplied("position-1", 2)]));
+
+    expect(position.state).toEqual({ status: "created", ...created("position-1", { topologyVersion: 2 }).payload });
+  });
+
+  it("gives a bound position the version and keeps its session, whose binding keeps the charter version it recorded", () => {
+    const position = Position.fromEvents(
+      stored([created("position-1"), bound("position-1", 1), versionApplied("position-1", 2)]),
+    );
+
+    expect(position.state).toEqual({
+      status: "bound",
+      ...created("position-1", { topologyVersion: 2 }).payload,
+      session: bound("position-1", 1).payload,
+    });
+    expect(position.admits(1)).toBe(true);
+  });
+
+  it("has a session bound after it record the new version as its charter's", () => {
+    const position = Position.fromEvents(stored([created("position-1"), versionApplied("position-1", 2)]));
+
+    const decided = position.bind(bind("code-1"), at(8_000));
+
+    expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([
+      { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" }, charterVersion: 2 },
+    ]);
+  });
+
+  it("takes a version more than one past its own: the fold refuses only one that does not move the position forward", () => {
+    const position = Position.fromEvents(
+      stored([created("position-1"), versionApplied("position-1", 2), versionApplied("position-1", 5)]),
+    );
+
+    expect(position.state.status !== "absent" && position.state.topologyVersion).toBe(5);
+  });
+
+  it("throws on one that follows no creation", () => {
+    expect(() => Position.fromEvents(stored([versionApplied("position-1", 2)]))).toThrow(
+      /PositionVersionApplied cannot follow a position that is absent, in position\/position-1 at stream version 1/,
+    );
+  });
+
+  it("throws on one naming a version at or below the position's own, since an apply only moves a position forward", () => {
+    const cases = [
+      {
+        events: [created("position-1"), versionApplied("position-1", 1)],
+        message: /version 1 to a position at version 1/,
+      },
+      {
+        events: [created("position-1", { topologyVersion: 3 }), versionApplied("position-1", 2)],
+        message: /version 2 to a position at version 3/,
+      },
+      {
+        events: [created("position-1"), versionApplied("position-1", 2), versionApplied("position-1", 2)],
+        message: /version 2 to a position at version 2, in position\/position-1 at stream version 3/,
+      },
+    ];
+    for (const { events, message } of cases) {
+      expect(() => Position.fromEvents(stored(events))).toThrow(message);
+    }
+  });
+
+  it("throws on one its schema refuses: version 0, a fraction, a missing or unknown key, an unknown version", async () => {
+    const event = versionApplied("position-1", 2);
+    const refused = [
+      { ...event, payload: { topologyVersion: 0 } },
+      { ...event, payload: { topologyVersion: 2.5 } },
+      { ...event, payload: { topologyVersion: "2" } },
+      { ...event, payload: {} },
+      { ...event, payload: { topologyVersion: 2, topology: "build" } },
+      { ...event, v: 2 },
+    ];
+    for (const raw of refused) {
+      const each = topologyWorld();
+      try {
+        await each.given(created("position-1"), raw);
+        await expect(each.loadPosition(id("position-1"))).rejects.toThrow(
+          /Event PositionVersionApplied v[12] in position\/position-1 at stream version 2 does not parse/,
         );
       } finally {
         each.dispose();

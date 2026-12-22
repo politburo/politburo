@@ -273,6 +273,7 @@ export {
   POSITIONS_OVER_PEOPLE,
 } from "./person-grants/person-grants.ts";
 export {
+  type ApplyPositionVersion,
   type BindSession,
   type CreatePosition,
   Position,
@@ -281,6 +282,8 @@ export {
   type PositionError,
   type PositionEvent,
   type PositionState,
+  type PositionVersionApplied,
+  type PositionVersionAppliedPayload,
   type SessionBound,
   type SessionBoundPayload,
   type SessionSource,
