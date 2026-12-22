@@ -446,6 +446,7 @@ describe("replaying a topology's stream", () => {
 
     const fromNothing = topologyWorld();
     const otherId = topologyWorld();
+    const olderId = topologyWorld();
     const sameId = topologyWorld();
     try {
       // A first apply has no version before it, so it can keep nothing.
@@ -465,12 +466,24 @@ describe("replaying a topology's stream", () => {
         ),
       );
 
+      // Kept under an id an older version gave it, which the version before replaced.
+      await olderId.given(
+        applied(),
+        applied({ version: 2, positions: renamed, added: [second.key], kept: allButSecond }, command("renamed")),
+        applied({ version: 3, ...keptSecond }, command("later")),
+      );
+      await expect(olderId.load(BUILD)).rejects.toThrow(
+        new RegExp(
+          `TopologyApplied in topology/build at stream version 3 keeps ${second.key}, which the version before`,
+        ),
+      );
+
       // Kept under the id it had: it loads.
       await sameId.given(applied(), applied({ version: 2, ...keptSecond }, command("later")));
       const { state } = (await sameId.load(BUILD)).model;
       expect(state.status === "applied" && [state.version, state.kept]).toEqual([2, [second.key]]);
     } finally {
-      for (const each of [fromNothing, otherId, sameId]) each.dispose();
+      for (const each of [fromNothing, otherId, olderId, sameId]) each.dispose();
     }
   });
 
