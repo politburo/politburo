@@ -292,7 +292,7 @@ describe("apply", () => {
     ]);
   });
 
-  it("shows a replayed conflict's version as at the first run of the file on that base, plan the version now, and --fresh a new try", async () => {
+  it("shows a replayed conflict's version as at the first run, plan the version now, and --fresh a new try whose sentence does not call it the first run's", async () => {
     await applied();
     const stale = file("stale.yaml", `${YAML_TEAM}    reviewer: { role: worker }\n`);
     const first = await cli(["apply", stale, "--base-version", "0"]);
@@ -317,8 +317,14 @@ describe("apply", () => {
         `politburo: refused: topology_version_conflict {"current":${current}}\n${REFUSAL_SENTENCES.topology_version_conflict}\n`,
       ]),
     );
+    // The --fresh run's version is the version now, so the sentence it
+    // prints must not call it a first run's answer without saying so.
+    expect(fresh.stderr).toContain(
+      "If you ran this same command before, with the same file, --base-version and --plan-hash if you gave one, and gave no --fresh this time, this is that first run's answer",
+    );
+    expect(REFUSAL_SENTENCES.topology_version_conflict).not.toMatch(/^[^.]*first run's answer/);
     expect(REFUSAL_SENTENCES.topology_version_conflict).toContain(
-      "If this command was run before with the same file and --base-version, and the same --plan-hash if you gave one, this is that first run's answer and the version shown is the one at that time: run politburo plan on the file to see the version now, which stores nothing. apply --fresh tries the apply again on purpose",
+      "If you ran this same command before, with the same file, --base-version and --plan-hash if you gave one, and gave no --fresh this time, this is that first run's answer and the version may have moved: run politburo plan on the file to see the version now, which stores nothing, and pass that one. apply --fresh tries the apply again on purpose, and passes this check",
     );
   });
 
