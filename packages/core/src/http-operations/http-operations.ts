@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { type CharterRefusal, fetchCharter, type HandedOverCharter } from "../charter-handover/charter-handover.ts";
 import {
   type HandOverError,
   PROCESSING_OUTCOMES,
@@ -365,6 +366,23 @@ export type CharterAnswer = {
   readonly text: string;
 };
 
+const charterAnswer: z.ZodType<CharterAnswer> = z.strictObject({
+  topology: z.string(),
+  version: z.int(),
+  team: z.string(),
+  role: z.string(),
+  directedBy: roles,
+  messagedOnlyBy: roles,
+  mayDirect: roles,
+  mayMessage: roles,
+  mayReadThreadsOf: roles,
+  directedByPeople: peopleRoles,
+  messagedOnlyByPeople: peopleRoles,
+  mayDirectPeople: peopleRoles,
+  mayMessagePeople: peopleRoles,
+  text: z.string(),
+});
+
 /**
  * What a session that reported in learns, as `reportIn` returns it, with the
  * session token in `token` and the mailbox token's text in
@@ -392,24 +410,7 @@ export const reportedInAnswer: z.ZodType<ReportedInAnswer> = z.strictObject({
   team: z.string(),
   role: z.string(),
   generation: z.int(),
-  charters: z.array(
-    z.strictObject({
-      topology: z.string(),
-      version: z.int(),
-      team: z.string(),
-      role: z.string(),
-      directedBy: roles,
-      messagedOnlyBy: roles,
-      mayDirect: roles,
-      mayMessage: roles,
-      mayReadThreadsOf: roles,
-      directedByPeople: peopleRoles,
-      messagedOnlyByPeople: peopleRoles,
-      mayDirectPeople: peopleRoles,
-      mayMessagePeople: peopleRoles,
-      text: z.string(),
-    }),
-  ),
+  charters: z.array(charterAnswer),
   token: z.string(),
   mailboxToken: z.strictObject({ text: z.string(), validUntil: z.int() }),
   mail: z.strictObject({
@@ -907,6 +908,38 @@ const heartbeatRoute: Route<CallerRefusal> = route({
   answer: () => ({}),
 });
 
+// --- fetch_charter ------------------------------------------------------------
+
+/**
+ * Fetch the calling session's charter at the topology version its position is
+ * at, which the log records as handed over. A command, since it writes: a
+ * retry under the same command id gives the same charter, whatever has
+ * applied since.
+ */
+export type FetchCharterRequest = { readonly commandId: CommandId };
+
+export const fetchCharterRequest: z.ZodType<FetchCharterRequest> = z.strictObject({ commandId: givenCommandId });
+
+/** The charter handed over: the topology version it was built at, and one charter per membership. */
+export type FetchedCharterAnswer = { readonly version: number; readonly charters: readonly CharterAnswer[] };
+
+export const fetchedCharterAnswer: z.ZodType<FetchedCharterAnswer> = z.strictObject({
+  version: z.int(),
+  charters: z.array(charterAnswer),
+});
+
+const fetchCharterRoute: Route<CallerRefusal | CharterRefusal> = route({
+  caller: SESSION,
+  input: fetchCharterRequest,
+  run: async (host, { operation, caller, input, context }) => {
+    // Scoped to the session with its generation, which a stored handover is checked against on a retry.
+    const stored = await storedCommandId({ operation, owner: sessionOwnerOf(caller), given: input.commandId });
+    const command = { commandId: stored, position: caller.position, generation: caller.generation };
+    return fetchCharter(host, { command, context });
+  },
+  answer: (fetched: HandedOverCharter) => ({ version: fetched.version, charters: fetched.charters }),
+});
+
 // --- plan_topology ------------------------------------------------------------
 
 /**
@@ -1108,6 +1141,7 @@ export type Operations = {
   readonly ack_processing: Route<CallerRefusal | ProcessingAckError>;
   readonly issue_mailbox_token: Route<CallerRefusal>;
   readonly heartbeat: Route<CallerRefusal>;
+  readonly fetch_charter: Route<CallerRefusal | CharterRefusal>;
   readonly list_positions: Route<CallerRefusal | PositionListError>;
 };
 
@@ -1128,6 +1162,7 @@ export const OPERATIONS: Operations = {
   ack_processing: ackProcessingRoute,
   issue_mailbox_token: issueMailboxTokenRoute,
   heartbeat: heartbeatRoute,
+  fetch_charter: fetchCharterRoute,
   list_positions: listPositionsRoute,
 };
 

@@ -13,6 +13,12 @@ export {
 } from "./authority/authority.ts";
 export type { Brand } from "./brand/brand.ts";
 export { buildCharter, type Charter, type CharterSource } from "./charter/charter.ts";
+export {
+  type CharterRefusal,
+  type FetchCharter,
+  fetchCharter,
+  type HandedOverCharter,
+} from "./charter-handover/charter-handover.ts";
 export { CREDENTIAL_KEY_MIN_BYTES, CREDENTIAL_KEY_NAME } from "./credential/credential.ts";
 export {
   type AckProcessing,
@@ -128,9 +134,13 @@ export {
   bindRoleRequest,
   type CharterAnswer,
   ENROLMENT_CODE_TEXT_MAX,
+  type FetchCharterRequest,
   type FetchedAnswer,
+  type FetchedCharterAnswer,
   type FetchRequest,
+  fetchCharterRequest,
   fetchedAnswer,
+  fetchedCharterAnswer,
   fetchRequest,
   type HeartbeatAnswer,
   type HeartbeatRequest,

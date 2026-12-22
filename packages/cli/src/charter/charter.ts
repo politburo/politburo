@@ -44,7 +44,7 @@ function textOf(kept: KeptCharters): string {
 }
 
 const AGAIN =
-  "run politburo enrol again with the code this session enrolled with, which gives the same session back and keeps its charter, or ask an owner of the topology for a new code.";
+  "run politburo fetch-charter, which asks the server for it and keeps it, or politburo enrol again with the code this session enrolled with, which gives the same session back and keeps its charter.";
 
 function notKept(code: "charter_absent" | "charter_unreadable" | "charter_other_session"): string {
   switch (code) {

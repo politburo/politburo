@@ -1,0 +1,100 @@
+import { z } from "zod";
+import { buildCharter, type Charter } from "../charter/charter.ts";
+import type { StoredEvent } from "../event/event.ts";
+import type { CallContext } from "../handler/call-context.ts";
+import { type Command, type Handler, handle } from "../handler/handler.ts";
+import type { Host } from "../host/host.ts";
+import { load, parseEvent } from "../model/model.ts";
+import { Position } from "../position/position.ts";
+import type { PositionId } from "../position-id/position-id.ts";
+import { err, ok, type Result } from "../result/result.ts";
+import { Topology } from "../topology/topology.ts";
+
+// A session asks for its charter, and the control plane hands it over at the
+// topology version its position is at, recording what it gave as
+// `CharterHandedOver`. The command decides the version alone, in the
+// position's stream; the charter is built afterwards from the stored event's
+// version, so a retry, which replays the event, builds the same charter even
+// after a later version applied.
+
+/** Hand the session `generation` of `position` its charter. The session's token was checked before. */
+export type FetchCharter = Command & { readonly position: PositionId; readonly generation: number };
+
+/**
+ * The session is not the one bound to its position: a later session was
+ * bound since its token was issued. A session that meets this was replaced.
+ */
+export type CharterRefusal = { readonly code: "charter_session_not_current" };
+
+const charterRefusal: z.ZodType<CharterRefusal> = z.strictObject({ code: z.literal("charter_session_not_current") });
+
+/** What a session that fetched its charter learns: the version handed over, and one charter per membership. */
+export type HandedOverCharter = { readonly version: number; readonly charters: readonly Charter[] };
+
+// Thin: declare the position's one stream, load it and ask it to decide. The
+// other refusals a position gives cannot meet a session whose token checked,
+// which names a position created and bound, so they are bugs here.
+const handOverCharterHandler: Handler<FetchCharter, CharterRefusal> = {
+  name: "HandOverCharter",
+  error: charterRefusal,
+  streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
+  async decide(models, command, context) {
+    const { model } = await models.load(Position, command.position);
+    const decided = model.handOverCharter(command, context);
+    if (decided.ok) return decided;
+    if (decided.error.code === "charter_session_not_current") return err({ code: decided.error.code });
+    throw new Error(`A session's charter was refused as ${decided.error.code} for position ${command.position}`);
+  },
+};
+
+/**
+ * Hand the calling session its charter at the topology version its position
+ * is at, and record it. A retry with the same command id replays the
+ * handover and builds the same charter again, whatever has applied since.
+ *
+ * Throws when the stored outcome is not one `CharterHandedOver` for the
+ * session the command names: a command id is scoped to the session at the
+ * boundary, so another session's outcome under it is a bug.
+ */
+export async function fetchCharter(
+  host: Pick<Host, "storage">,
+  call: { readonly command: FetchCharter; readonly context: CallContext },
+): Promise<Result<HandedOverCharter, CharterRefusal>> {
+  const { command, context } = call;
+  const handled = await handle(host.storage, { handler: handOverCharterHandler, command, context });
+  if (!handled.ok) return handled;
+  const version = handedOverVersion(command, handled.value);
+  return host.storage.transaction(async (tx) => {
+    const { model: position } = await load(tx, Position, command.position);
+    if (position.state.status !== "bound") {
+      throw new Error(`Position ${command.position} is ${position.state.status} after a charter was handed over`);
+    }
+    const { model: topology } = await load(tx, Topology, position.state.topology);
+    const applied = topology.state.status === "applied" ? topology.at(version) : undefined;
+    if (applied === undefined) {
+      throw new Error(
+        `Topology ${position.state.topology} never applied version ${version}, which a handover recorded`,
+      );
+    }
+    return ok({ version, charters: [buildCharter(applied, { team: position.state.team, role: position.state.role })] });
+  });
+}
+
+/** The version the stored outcome handed over, checked to be the one handover of the command's session. */
+function handedOverVersion(command: FetchCharter, stored: readonly StoredEvent[]): number {
+  const [first, ...rest] = stored;
+  if (first?.stream.kind !== Position.streamKind || rest.length > 0) {
+    throw new Error("HandOverCharter stored an outcome other than one CharterHandedOver");
+  }
+  const event = parseEvent(Position, first);
+  if (
+    event.type !== "CharterHandedOver" ||
+    event.stream.id !== command.position ||
+    event.payload.generation !== command.generation
+  ) {
+    throw new Error(
+      `Command id ${command.commandId} was handled for another session or event than ${command.position}.${command.generation}`,
+    );
+  }
+  return event.payload.charterVersion;
+}

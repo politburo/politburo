@@ -91,6 +91,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   role_binding_last_owner: { status: 409 },
   message_sender_unknown: { status: 404 },
   message_sender_not_current: { status: 401, stop: true },
+  charter_session_not_current: { status: 401, stop: true },
   message_sender_earlier_session: { status: 409 },
   message_recipient_unknown: { status: 404 },
   send_not_authorised: { status: 403 },

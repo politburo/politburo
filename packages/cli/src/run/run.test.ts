@@ -3,6 +3,7 @@ import type { Options } from "../arguments/arguments.ts";
 import { CHARTER_OPTIONS } from "../charter/charter.ts";
 import { ENROL_OPTIONS } from "../enrol/enrol.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
+import { FETCH_CHARTER_OPTIONS } from "../fetch-charter/fetch-charter.ts";
 import { HEARTBEAT_OPTIONS } from "../heartbeat/heartbeat.ts";
 import { HOOK_OPTIONS } from "../hook/hook.ts";
 import { INIT_OPTIONS } from "../init/init.ts";
@@ -76,6 +77,7 @@ const COMMANDS = [
   "listen",
   "heartbeat",
   "charter",
+  "fetch-charter",
   "positions",
   "status",
   "hook",
@@ -124,6 +126,7 @@ describe("help", () => {
     listen: LISTEN_OPTIONS,
     heartbeat: HEARTBEAT_OPTIONS,
     charter: CHARTER_OPTIONS,
+    "fetch-charter": FETCH_CHARTER_OPTIONS,
     positions: POSITIONS_OPTIONS,
     status: STATUS_OPTIONS,
     hook: HOOK_OPTIONS,

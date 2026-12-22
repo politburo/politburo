@@ -3,6 +3,7 @@ import { CHARTER_OPTIONS, charter } from "../charter/charter.ts";
 import { ENROL_OPTIONS, enrol } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
+import { FETCH_CHARTER_OPTIONS, fetchCharter } from "../fetch-charter/fetch-charter.ts";
 import { HEARTBEAT_OPTIONS, heartbeat } from "../heartbeat/heartbeat.ts";
 import { HOOK_OPTIONS, hook } from "../hook/hook.ts";
 import { INIT_OPTIONS, init } from "../init/init.ts";
@@ -103,6 +104,14 @@ const SESSION_SECTIONS: readonly Section[] = [
   {
     commands: ["charter"],
     text: `  charter   Print the charter enrol kept, without a call.
+`,
+  },
+  {
+    commands: ["fetch-charter"],
+    text: `  fetch-charter
+            Fetch the session's charter at the topology version its
+            position is at now, keep it in place of the one kept, and
+            print it as charter does. The server records the handover.
 `,
   },
   {
@@ -387,6 +396,7 @@ const SERVER_COMMANDS: ReadonlySet<string> = new Set([
   "unbind-role",
   "heartbeat",
   "positions",
+  "fetch-charter",
 ]);
 
 /** Whether the command calls the server, and so needs the network as the environment names it. */
@@ -420,6 +430,7 @@ const COMMANDS: { readonly [command: string]: Command } = {
   "unbind-role": { run: unbindRole, options: ROLE_OPTIONS },
   heartbeat: { run: heartbeat, options: HEARTBEAT_OPTIONS },
   charter: { run: charter, options: CHARTER_OPTIONS },
+  "fetch-charter": { run: fetchCharter, options: FETCH_CHARTER_OPTIONS },
   status: { run: status, options: STATUS_OPTIONS },
   positions: { run: positions, options: POSITIONS_OPTIONS },
   hook: { run: hook, options: HOOK_OPTIONS },

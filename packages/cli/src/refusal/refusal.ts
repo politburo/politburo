@@ -17,7 +17,8 @@ type SessionOperation =
   | "ack_processing"
   | "issue_mailbox_token"
   | "heartbeat"
-  | "list_positions";
+  | "list_positions"
+  | "fetch_charter";
 
 /** The routes a person's mail commands call, with the owner token: a session's mail routes, but the mailbox token's. */
 type PersonMailOperation = "send" | "receive" | "fetch" | "ack_receipt" | "ack_processing";
@@ -73,6 +74,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "The server does not know this session's position in its topology: enrol again, or ask an owner of the topology.",
   message_sender_not_current:
     "A later session has reported in for this position, so this one must stop working as it; the message was not sent.",
+  charter_session_not_current:
+    "A later session has reported in for this position, so this one must stop working as it; no charter was handed over.",
   message_sender_earlier_session:
     "An earlier session of this position used the same command id, and the message was not sent: run the command again, which sends it under a new id.",
   message_recipient_unknown:
