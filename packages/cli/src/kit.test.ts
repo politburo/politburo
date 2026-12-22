@@ -341,6 +341,10 @@ describe("charter", () => {
     expect(unreadable.stderr).toContain("cannot be read");
     expect(other.stderr).toContain("another session of this position");
     expect(otherPosition.stderr).toContain("another session of this position");
+    // In a home that holds several positions, the command as printed must name this one to run.
+    for (const ran of [absent, unreadable, other, otherPosition]) {
+      expect(ran.stderr).toContain(`fetch-charter --position ${lead.position}\``);
+    }
     // The state alone is still a session: its other commands run.
     expect((await lead.as(["status"])).exit).toBe(EXIT.ok);
   });
@@ -517,16 +521,95 @@ describe("fetch-charter", () => {
     },
   );
 
-  it("says the charter could not be kept, with the fault code, when its file cannot be written", async () => {
+  it("prints the charter, and says it could not be kept, with the fault code, when its file cannot be written", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
+    const printed = await lead.as(["charter"]);
     unlinkSync(lead.charterFile);
     mkdirSync(join(lead.charterFile, "in-the-way"), { recursive: true });
 
     const ran = await lead.as(["fetch-charter"]);
 
-    expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.fault, "", 1]);
-    expect(ran.stderr).toContain("the charter was fetched, but it could not be kept in");
+    expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.fault, printed.stdout, 1]);
+    expect(ran.stderr).toContain("the charter was fetched and is printed above, but it could not be kept in");
+  });
+
+  // Changes a file while the server answers the fetch, as another command in the same home could.
+  function whileFetching(change: () => void): { readonly changed: () => boolean } {
+    let changed = false;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/fetch_charter") || changed) return undefined;
+      changed = true;
+      change();
+      return undefined;
+    });
+    return { changed: () => changed };
+  }
+
+  it("leaves a later version kept by another run while the call ran, and prints that one", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const kept = JSON.parse(readFileSync(lead.charterFile, "utf8"));
+    const later = JSON.stringify({
+      ...kept,
+      charters: [{ topology: "build", version: 2, text: "The later charter." }],
+    });
+    const change = whileFetching(() => writeFileSync(lead.charterFile, later));
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect(change.changed()).toBe(true);
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([EXIT.ok, "The later charter.\n", ""]);
+    expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
+  });
+
+  it("leaves a later session's charter that an enrol kept before its state, and says the state was replaced", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    // Enrol writes the charter first: between its two writes the state still names generation 1.
+    const later = readFileSync(lead.charterFile, "utf8").replace('"generation": 1', '"generation": 2');
+    const change = whileFetching(() => writeFileSync(lead.charterFile, later));
+
+    const ran = await lead.as(["fetch-charter"]);
+
+    expect(change.changed()).toBe(true);
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    expect(ran.stderr).toContain("this session's state was replaced while the call ran, so it was not kept");
+    expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
+  });
+
+  it.each([
+    ["a later generation", { generation: 7 }],
+    ["the same generation and a later version", { charters: [{ topology: "build", version: 2, text: "Elsewhere." }] }],
+  ])(
+    "replaces a charter kept for another server with %s, as enrol counts generations within one server",
+    async (_, other) => {
+      const { enrol } = await workspace();
+      const lead = await enrol("payments/lead");
+      const kept = JSON.parse(readFileSync(lead.charterFile, "utf8"));
+      const elsewhere = JSON.stringify({ ...kept, server: "https://elsewhere.example", ...other });
+      const change = whileFetching(() => writeFileSync(lead.charterFile, elsewhere));
+
+      const ran = await lead.as(["fetch-charter"]);
+
+      expect(change.changed()).toBe(true);
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+      expect(JSON.parse(readFileSync(lead.charterFile, "utf8"))).toEqual(kept);
+    },
+  );
+
+  it("says the state can no longer be read, not that it was replaced, when it went while the call ran", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const kept = readFileSync(lead.charterFile, "utf8");
+    const change = whileFetching(() => unlinkSync(lead.file));
+
+    const ran = await lead.as(["fetch-charter", "--json"]);
+
+    expect(change.changed()).toBe(true);
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(ran.stderr)).toEqual({ error: { code: "state_not_kept", reason: "state_absent" } });
+    expect(readFileSync(lead.charterFile, "utf8")).toBe(kept);
   });
 
   it("is a usage error, with no call, for a home with no session", async () => {

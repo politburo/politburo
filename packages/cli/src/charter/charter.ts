@@ -2,6 +2,7 @@ import { unreachable } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
+import { charterAgain } from "../hook/standing-instructions.ts";
 import type { Io } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
 import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
@@ -27,7 +28,7 @@ export async function charter(io: Io, args: readonly string[]): Promise<ExitCode
   const { home, state } = session.value;
 
   const kept = await readCharters(home, state);
-  if (!kept.ok) return failUsage(io, { json, message: notKept(kept.error.code) });
+  if (!kept.ok) return failUsage(io, { json, message: notKept(kept.error.code, charterAgain(io.cli, state.position)) });
   io.stdout(json ? `${visibleJson(answerOf(kept.value))}\n` : textOf(kept.value));
   return EXIT.ok;
 }
@@ -43,17 +44,15 @@ function textOf(kept: KeptCharters): string {
   return kept.charters.map((each) => (each.text.endsWith("\n") ? each.text : `${each.text}\n`)).join("\n");
 }
 
-const AGAIN =
-  "run politburo fetch-charter, which asks the server for it and keeps it, or politburo enrol again with the code this session enrolled with, which gives the same session back and keeps its charter.";
-
-function notKept(code: "charter_absent" | "charter_unreadable" | "charter_other_session"): string {
+// The commands as the agent runs them, with the position, so they act as this session in a home that holds several.
+function notKept(code: "charter_absent" | "charter_unreadable" | "charter_other_session", advice: string): string {
   switch (code) {
     case "charter_absent":
-      return `No charter is kept for this session, which enrolled before the CLI kept one: ${AGAIN}`;
+      return `No charter is kept for this session, which enrolled before the CLI kept one: ${advice}`;
     case "charter_unreadable":
-      return `The charter kept for this session cannot be read: ${AGAIN}`;
+      return `The charter kept for this session cannot be read: ${advice}`;
     case "charter_other_session":
-      return `The charter kept here was given to another session of this position: ${AGAIN}`;
+      return `The charter kept here was given to another session of this position: ${advice}`;
     default:
       return unreachable(code);
   }

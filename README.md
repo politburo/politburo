@@ -111,7 +111,7 @@ politburo read <delivery>                    # kind, sender and reference, then 
 politburo ack <delivery>                     # receipt; add --finished, --declined or --blocked for processing
 politburo listen                             # a line per notice as mail arrives, until interrupted
 politburo heartbeat                          # tells the server the session is alive; prints nothing
-politburo charter                            # prints the charter enrol kept, without a call
+politburo charter                            # prints the charter kept by enrol or fetch-charter, without a call
 politburo fetch-charter                      # asks the server for the session's charter now, keeps it and prints it
 politburo status                             # which position's session is kept here, without a call
 ```

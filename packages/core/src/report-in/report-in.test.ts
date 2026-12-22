@@ -368,6 +368,44 @@ describe("the charter a report-in returns", () => {
       earlier.dispose();
     }
   });
+  it("is the charter handed over since, on a retry of a report-in whose binding was recorded as version 1", async () => {
+    const earlier = enrolmentCodeWorld();
+    try {
+      // As a report-in made before charters left it: the code's issue and
+      // redemption, the version 1 binding, and the stored outcome of the
+      // command, its redemption and binding.
+      const issued = readEventFixture("EnrolmentCodeIssued", 1);
+      const redeemed = readEventFixture("EnrolmentCodeRedeemed", 1);
+      const bound = readEventFixture("SessionBound", 1);
+      await earlier.given(topologyApplied(), positionCreated("position-1"));
+      for (const each of [issued, redeemed, bound]) {
+        const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = each;
+        await earlier.record([event], recordedAt);
+      }
+      await earlier.recordOutcome({ commandId: bound.commandId, commandName: "ReportIn", first: 4, last: 5 });
+      // A fetch of the charter since, which a version 1 binding may make like any other.
+      await earlier.given({
+        type: "CharterHandedOver",
+        v: 1,
+        stream: { kind: "position", id: "position-1" },
+        assertedBy: { kind: "control_plane" },
+        occurredAt: made(instant(8_000)),
+        commandId: command("charter"),
+        payload: { generation: 1, charterVersion: 1 },
+      });
+      const key = await CredentialKey.fetch(new FakeSecrets(new Map([[CREDENTIAL_KEY_NAME, KEY]])));
+      const code = (await key.sign("enrolment_code", issued.stream.id)).reveal();
+
+      const result = await earlier.reportIn({ commandId: bound.commandId, code }, noNewIds(9_000));
+
+      if (!result.ok) throw new Error(`Expected the stored report-in, got ${result.error.code}`);
+      expect(result.value.charters.map((each) => [each.topology, each.version])).toEqual([["build", 1]]);
+      expect(result.value.generation).toBe(1);
+      expect(await earlier.log()).toHaveLength(6);
+    } finally {
+      earlier.dispose();
+    }
+  });
 });
 
 describe("a second report-in for the same position", () => {

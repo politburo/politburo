@@ -31,6 +31,7 @@ import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 import {
   boundHomeLine,
+  charterAgain,
   listenerCommand,
   reportInMailLine,
   sessionCommand,
@@ -510,7 +511,7 @@ async function keptText(
     "",
   ].join("\n");
   if (!charters.ok) {
-    return `${before}The charter kept for this session cannot be printed (${charters.error.code}): run \`${sessionCommand(cli, "fetch-charter", position)}\`, which asks the server for it and keeps it, or \`${ENV.enrolmentCode}=<the code> ${cli} enrol\` again with the code this session enrolled with, which gives the same session back and keeps its charter.\n`;
+    return `${before}The charter kept for this session cannot be printed (${charters.error.code}): ${charterAgain(cli, position)}\n`;
   }
   const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value)}`;
   // Past the bound Claude Code shows the agent only a preview, which would cut the charter short.
