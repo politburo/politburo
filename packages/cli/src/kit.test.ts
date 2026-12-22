@@ -721,11 +721,11 @@ describe("status", () => {
 
     expect([none.exit, none.stderr, none.calls]).toEqual([EXIT.refused, "", 0]);
     expect(none.stdout).toBe(
-      `No session is kept here for workspace acme at ${server.url}: run politburo enrol with an enrolment code.\n`,
+      `No session is kept here for workspace acme at ${server.url}: run politburo join with an invite, or politburo enrol with a code, first.\n`,
     );
     expect([otherWorkspace.exit, otherWorkspace.stdout]).toEqual([
       EXIT.refused,
-      `No session is kept here for workspace elsewhere at ${server.url}: run politburo enrol with an enrolment code.\n`,
+      `No session is kept here for workspace elsewhere at ${server.url}: run politburo join with an invite, or politburo enrol with a code, first.\n`,
     ]);
     expect([otherServer.exit, otherServer.stdout, otherServer.calls]).toEqual([
       EXIT.refused,

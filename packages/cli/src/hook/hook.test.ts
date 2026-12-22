@@ -275,10 +275,10 @@ function noteTokens(file: string): void {
 const reportIn = (server: string): string =>
   [
     `Politburo: no session is kept here for workspace acme at ${server}. To report in:`,
-    "1. Take the enrolment code from this session's first prompt. If it carries none, ask the person who started this session for one.",
-    `2. Run \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\`, with the code in that one command's environment and nowhere else.`,
-    `3. Then run \`POLITBURO_POSITION=<the position id enrol printed> ${CLI} hook session-start\`: it prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
-    "If this session was not started to take part in the control plane, its first prompt carries no code: carry on with its work and leave this be.",
+    "1. Take the invite or the enrolment code from this session's first prompt. If it carries neither, ask the person who started this session for an invite.",
+    `2. With an invite, run \`${CLI} join <the invite>\`: it reports in and prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
+    `3. With an enrolment code, run \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\`, with the code in that one command's environment and nowhere else, then \`POLITBURO_POSITION=<the position id enrol printed> ${CLI} hook session-start\`: it prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
+    "If this session was not started to take part in the control plane, its first prompt carries neither: carry on with its work and leave this be.",
     "",
   ].join("\n");
 
@@ -370,7 +370,7 @@ describe("in a session that joined from a paste, with nothing in its environment
 });
 
 describe("hook session-start", () => {
-  it("with no session kept, says how to report in with the code from the first prompt, calling nothing", async () => {
+  it("with no session kept, says how to report in with the invite or the code from the first prompt, calling nothing", async () => {
     await workspace();
 
     const ran = await sessionStart(join(root, "lead"));

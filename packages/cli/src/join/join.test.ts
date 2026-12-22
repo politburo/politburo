@@ -28,6 +28,7 @@ import { workspaceId } from "../configuration/configuration.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import { HOOK_OUTPUT_MAX } from "../hook/hook.ts";
 import {
+  charterAgain,
   claimedHomeLine,
   reportInMailLine,
   sessionCommand,
@@ -632,7 +633,7 @@ describe("join", () => {
     expect([otherServer.exit, otherServer.stdout]).toEqual([EXIT.usage, ""]);
     // The state kept for the workspace names its server; the CLI cannot tell this session joined, so it names both ways.
     expect(otherServer.stderr).toBe(
-      `politburo: This position's session reported in at ${server.url}, not https://politburo.example.org: point POLITBURO_URL or --url at the server it reported in at, or run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n`,
+      `politburo: This position's session reported in at ${server.url}, not https://politburo.example.org: point POLITBURO_URL or --url at the server it reported in at, or join or enrol for the one they name.\n`,
     );
     expect(callsRefused).toBe(calls);
     expect(named.exit).toBe(EXIT.ok);
@@ -944,7 +945,7 @@ describe("join", () => {
       `${opening}Its role charter is too long to print here: read it whole with \`${CLI} charter --position ${lead}\`.\n${againOf(lead)}`,
     );
     expect(absent.stdout).toBe(
-      `${opening}The charter kept for this session cannot be printed (charter_absent): run \`${CLI} fetch-charter --position ${lead}\`, which asks the server for it and keeps it, or join again with the invite it joined with, which gives the same session back and keeps its charter.\n${againOf(lead)}`,
+      `${opening}The charter kept for this session cannot be printed (charter_absent): ${charterAgain(CLI, lead)}\n${againOf(lead)}`,
     );
   });
 

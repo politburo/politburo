@@ -5,6 +5,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
+import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { CHARTER_FORMAT, type KeptCharters, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold } from "../state/kept-heartbeat.ts";
 import { errorCode, readState, stateFile } from "../state/state.ts";
@@ -68,7 +69,7 @@ export async function fetchCharter(io: Io, args: readonly string[]): Promise<Exi
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason: now.error.code } })}\n`
-        : `politburo: the charter was fetched and is printed above, but this session's state can no longer be read (${now.error.code}), so it was not kept: enrol again, or join again, for a session to keep it for.\n`,
+        : `politburo: the charter was fetched and is printed above, but this session's state can no longer be read (${now.error.code}), so it was not kept: to keep it, ${REPORT_IN_AGAIN}.\n`,
     );
     return EXIT.fault;
   }

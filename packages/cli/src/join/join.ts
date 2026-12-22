@@ -7,6 +7,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { charterText, HOOK_OUTPUT_MAX } from "../hook/hook.ts";
 import {
+  charterAgain,
   claimedHomeLine,
   listenerCommand,
   reportInMailLine,
@@ -255,7 +256,10 @@ async function joinedText(
   ].join("\n");
   const charters = await readCharters(home, state);
   if (!charters.ok) {
-    return `${before}The charter kept for this session cannot be printed (${charters.error.code}): run \`${command("fetch-charter")}\`, which asks the server for it and keeps it, or join again with the invite it joined with, which gives the same session back and keeps its charter.\n${again}`;
+    // A join that cannot keep the charter ends before this, so this is
+    // reached printing again, where the session may have enrolled: status
+    // names join --again to every session it finds kept.
+    return `${before}The charter kept for this session cannot be printed (${charters.error.code}): ${charterAgain(cli, state.position)}\n${again}`;
   }
   const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value)}${again}`;
   // Past the bound an agent's tool may show only part of it, which would cut the charter short.

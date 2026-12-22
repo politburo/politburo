@@ -69,7 +69,7 @@ export async function openSession(
   }
   if (state.value.server !== server.base) {
     return usage(
-      `This position's session reported in at ${state.value.server}, not ${server.base}: point POLITBURO_URL or --url at the server it reported in at, or ${REPORT_IN_AGAIN}.`,
+      `This position's session reported in at ${state.value.server}, not ${server.base}: point POLITBURO_URL or --url at the server it reported in at, or join or enrol for the one they name.`,
     );
   }
   return ok({

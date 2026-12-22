@@ -8,7 +8,7 @@ The kit is two hooks in the repository's [`.claude/settings.json`](../.claude/se
 
 | Moment | Hook | What the agent is told |
 | --- | --- | --- |
-| A session starts with no session kept | `SessionStart` | How to report in: take the enrolment code from the first prompt, run `POLITBURO_ENROLMENT_CODE=<the code> <cli> enrol` with the code in that one command's environment, then run `POLITBURO_POSITION=<the position id enrol printed> <cli> hook session-start`, which names the position, since a run by hand gives the hook no session id; and, for a session not started to take part, whose first prompt carries no code, to carry on with its work |
+| A session starts with no session kept | `SessionStart` | How to report in: take the invite or the enrolment code from the first prompt; with an invite, run `<cli> join <the invite>`, which prints the charter, the standing instructions and the listener to arm; with a code, run `POLITBURO_ENROLMENT_CODE=<the code> <cli> enrol` with the code in that one command's environment, then `POLITBURO_POSITION=<the position id enrol printed> <cli> hook session-start`, which names the position, since a run by hand gives the hook no session id; and, for a session not started to take part, whose first prompt carries neither, to carry on with its work |
 | A session starts with a session kept | `SessionStart` | The listener to arm, `<cli> listen --once` under the Monitor tool, armed again each time it exits, and to check the inbox; the standing instructions; then the role charter last kept, by enrol or `fetch-charter`, or, when the whole would pass the 10,000 characters Claude Code shows whole, a line saying to read it with `<cli> charter` |
 | A resume, `/clear`, a compaction or a fork | `SessionStart` | The same as at a start. A restart ends every process, so the listener must be armed again, and a compaction drops the conversation's copy of the charter |
 | A container restart | `SessionStart` | The same again: the state and the cursor are on disk and survive, the listener does not |
@@ -50,7 +50,7 @@ A deployment sets these in the cloud environment that runs the sessions. The rep
 
 | Setting | What it is |
 | --- | --- |
-| `POLITBURO_URL` | The control plane's base URL, `https:`, such as `https://politburo.example.org`. Unset, the kit does nothing. It is also the variable a person's own commands read, so a person who exports it in a shell and starts Claude Code in this checkout sees the report-in text at each start, which says to carry on when the first prompt carries no code |
+| `POLITBURO_URL` | The control plane's base URL, `https:`, such as `https://politburo.example.org`. Unset, the kit does nothing. It is also the variable a person's own commands read, so a person who exports it in a shell and starts Claude Code in this checkout sees the report-in text at each start, which says to carry on when the first prompt carries no invite or code |
 | `POLITBURO_WORKSPACE` | The workspace the sessions belong to |
 | `POLITBURO_TOPOLOGY` | The topology, for commands a person runs from the session; a session acts in the topology it enrolled in |
 | `POLITBURO_HOME` | Where the session's state is kept. The default, `~/.politburo`, is under the home folder, which survived a container restart in the test of 11 Dec 2026; set it only if the home folder does not survive in your environment |
