@@ -984,11 +984,11 @@ describe("the diff a plan and an apply share", () => {
 });
 
 describe("an apply that names a plan's hash", () => {
-  // Every test here applies DOCUMENT as version 1 before it names a hash.
-  const hashOf = (version: number, document: unknown): Promise<PlanHash> =>
+  /** The hash of `document` over `version`, whose document is `applied`, absent below version 1. */
+  const hashOf = (version: number, applied: unknown, document: unknown): Promise<PlanHash> =>
     planHash({
       baseVersion: version,
-      ...(version === 0 ? {} : { applied: made(normaliseTopology(DOCUMENT)) }),
+      ...(applied === undefined ? {} : { applied: made(normaliseTopology(applied)) }),
       document: made(normaliseTopology(document)),
     });
 
@@ -996,7 +996,12 @@ describe("an apply that names a plan's hash", () => {
     await world.when(apply(), at(5_000));
 
     const result = await world.when(
-      apply({ commandId: command("again"), baseVersion: 1, document: GROWN, planHash: await hashOf(1, GROWN) }),
+      apply({
+        commandId: command("again"),
+        baseVersion: 1,
+        document: GROWN,
+        planHash: await hashOf(1, DOCUMENT, GROWN),
+      }),
       idsFrom("added", 6_000),
     );
 
@@ -1008,11 +1013,16 @@ describe("an apply that names a plan's hash", () => {
     const before = await world.log();
 
     const result = await world.when(
-      apply({ commandId: command("again"), baseVersion: 1, document: GROWN, planHash: await hashOf(1, DOCUMENT) }),
+      apply({
+        commandId: command("again"),
+        baseVersion: 1,
+        document: GROWN,
+        planHash: await hashOf(1, DOCUMENT, DOCUMENT),
+      }),
       noNewIds(6_000),
     );
 
-    expect(result).toEqual(err({ code: "topology_plan_stale", current: await hashOf(1, GROWN) }));
+    expect(result).toEqual(err({ code: "topology_plan_stale", current: await hashOf(1, DOCUMENT, GROWN) }));
     expect(await world.log()).toEqual(before);
   });
 
@@ -1020,11 +1030,16 @@ describe("an apply that names a plan's hash", () => {
     await world.when(apply(), at(5_000));
 
     const result = await world.when(
-      apply({ commandId: command("again"), baseVersion: 1, document: GROWN, planHash: await hashOf(0, GROWN) }),
+      apply({
+        commandId: command("again"),
+        baseVersion: 1,
+        document: GROWN,
+        planHash: await hashOf(0, undefined, GROWN),
+      }),
       noNewIds(6_000),
     );
 
-    expect(result).toEqual(err({ code: "topology_plan_stale", current: await hashOf(1, GROWN) }));
+    expect(result).toEqual(err({ code: "topology_plan_stale", current: await hashOf(1, DOCUMENT, GROWN) }));
   });
 
   it("is judged before what the document changes, so a stale plan of a change not taken is stale", async () => {
@@ -1032,11 +1047,16 @@ describe("an apply that names a plan's hash", () => {
     const removed = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
 
     const result = await world.when(
-      apply({ commandId: command("again"), baseVersion: 1, document: removed, planHash: await hashOf(1, GROWN) }),
+      apply({
+        commandId: command("again"),
+        baseVersion: 1,
+        document: removed,
+        planHash: await hashOf(1, DOCUMENT, GROWN),
+      }),
       noNewIds(6_000),
     );
 
-    expect(result).toEqual(err({ code: "topology_plan_stale", current: await hashOf(1, removed) }));
+    expect(result).toEqual(err({ code: "topology_plan_stale", current: await hashOf(1, DOCUMENT, removed) }));
   });
 
   it("goes through as before when no hash is given", async () => {
@@ -1054,7 +1074,12 @@ describe("an apply that names a plan's hash", () => {
     await world.when(apply(), at(5_000));
 
     const result = await world.when(
-      apply({ commandId: command("again"), baseVersion: 0, document: GROWN, planHash: await hashOf(0, GROWN) }),
+      apply({
+        commandId: command("again"),
+        baseVersion: 0,
+        document: GROWN,
+        planHash: await hashOf(0, undefined, GROWN),
+      }),
       noNewIds(6_000),
     );
 
@@ -1065,7 +1090,7 @@ describe("an apply that names a plan's hash", () => {
     await world.when(apply(), at(5_000));
 
     const result = await world.when(
-      apply({ commandId: command("again"), baseVersion: 1, document: {}, planHash: await hashOf(1, GROWN) }),
+      apply({ commandId: command("again"), baseVersion: 1, document: {}, planHash: await hashOf(1, DOCUMENT, GROWN) }),
       noNewIds(6_000),
     );
 
@@ -1074,7 +1099,7 @@ describe("an apply that names a plan's hash", () => {
 
   it("returns a stored topology_plan_stale to a retry of the same command", async () => {
     await world.when(apply(), at(5_000));
-    const stale = await hashOf(1, DOCUMENT);
+    const stale = await hashOf(1, DOCUMENT, DOCUMENT);
     const first = await world.when(
       apply({ commandId: command("again"), baseVersion: 1, document: GROWN, planHash: stale }),
       noNewIds(6_000),

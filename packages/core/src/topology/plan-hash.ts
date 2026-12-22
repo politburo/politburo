@@ -10,8 +10,8 @@ import type { NormalisedTopology } from "../topology-document/topology-document.
 // over them goes stale exactly when the apply would decide otherwise. The
 // version alone does not name the applied document: two workspaces can each
 // hold a version 1 of one topology with different documents, and a plan made
-// in one must not guard an apply in the other. Not a secret: anyone who holds
-// the documents and the version can make it.
+// in one must not guard an apply in the other. Not a secret: an owner reads
+// it from a plan, which is where a client gets it.
 
 /** A plan's hash: a SHA-256, as 64 lowercase hex digits. */
 export type PlanHash = Brand<string, "PlanHash">;
