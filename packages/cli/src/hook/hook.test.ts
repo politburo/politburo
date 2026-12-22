@@ -1212,6 +1212,7 @@ describe("binding a session to its position", () => {
     const kept = readFileSync(claimIn(home, position), "utf8");
     // A claim the schema reads, so the comparison of claim texts decides, not a failed read.
     const newer = kept.replace(/"claim": "[^"]*"/, `"claim": "${"b".repeat(32)}"`);
+    expect(newer).not.toBe(kept);
     atSleep = () => writeFileSync(claimIn(home, position), newer);
 
     await toolUseAs(home, bashCall("session-a", stdout));

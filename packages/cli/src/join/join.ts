@@ -87,7 +87,7 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     );
     // Its line is not printed, so nothing could bind with it; kept, it would start the CLI on every tool call until it lapsed.
     // Already ending with a fault: a claim that cannot be taken away lapses on its own.
-    // With no claim of its own, a claim there is an earlier run's, whose line was printed: it is left for that run.
+    // A claim this run did not keep is not its own to take away, whoever kept it.
     if (redeemed.claim !== undefined) {
       await dropBindingClaim(home, state, redeemed.claim).catch((dropped: unknown) => {
         if (!isFileSystemError(dropped)) throw dropped;

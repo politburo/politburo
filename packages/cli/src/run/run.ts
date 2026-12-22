@@ -134,8 +134,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             but tool-use telling of a stop, with 2, as Claude Code reads
             a hook's exit. Given --hook-input whose input names the
             session, a state bound to another session gets one line from
-            either, and nothing else; without a session id a hook has
-            nothing to compare.
+            either in place of the charter, instructions and heartbeat;
+            without a session id a hook has nothing to compare.
               --hook-input         Read the harness's input for the hook,
                                    as JSON, from standard input: the kit's
                                    hook lines give it. Without it the hook
