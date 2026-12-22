@@ -883,7 +883,11 @@ describe("join with a role invite", () => {
     expect(position).not.toBe("");
     const folder = join(home, "sessions", "acme");
     const claimFile = join(folder, `${position}.binding-claim.json`);
-    const claim = JSON.parse(readFileSync(claimFile, "utf8"));
+    const claim: unknown = JSON.parse(readFileSync(claimFile, "utf8"));
+    if (typeof claim !== "object" || claim === null) throw new Error("the claim kept is not an object");
+    // The binding keeps what the claim keeps of the state, with the session in place of the claim's own text and time.
+    const kept = Object.fromEntries(Object.entries(claim).filter(([key]) => key !== "claim" && key !== "keptAt"));
+    expect(Object.keys(kept).sort()).toEqual(["format", "generation", "position", "server", "workspace"]);
     // A claim kept binds the session that ran join at its next tool call, so the home is not every session's.
     const claimed = await cli(["join", text]);
     // A claim that cannot be kept leaves the state as it was: with no binding, every sharing session's.
@@ -893,9 +897,8 @@ describe("join with a role invite", () => {
     const named = await cli(["join", text], { env: { POLITBURO_POSITION: position } });
     const empty = await cli(["join", text], { env: { POLITBURO_POSITION: "" } });
     // A binding kept for this generation is another session's, or this one's: not every sharing session's.
-    const { claim: _claim, keptAt: _keptAt, ...kept } = claim;
     writeFileSync(
-      join(folder, `${position}.binding-${kept.generation}.json`),
+      join(folder, `${position}.binding-${String(kept["generation"])}.json`),
       JSON.stringify({ ...kept, session: "session-a" }),
     );
     const bound = await cli(["join", text]);

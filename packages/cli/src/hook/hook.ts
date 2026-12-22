@@ -259,7 +259,7 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   // Kept for another server: no session for this one, and its token is never sent here.
   if (found.value.server !== server.value.base) return { kind: "none", server: server.value };
   const input = await readHookInput(io, options.value["hook-input"] === true ? "read" : "skip");
-  // With no position named, the one the home holds is every sharing session's.
+  // With no position named, the one the home holds is every sharing session's while no session is bound to it.
   return {
     kind: "kept",
     server: server.value,
@@ -288,16 +288,16 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
       io.stdout(reportInText(io.cli, found.server, found.unreadable));
       return EXIT.ok;
     case "kept": {
-      const other = await otherSessionLine(found);
+      // Read once, so whose session this is and whether the home is shared are decided from the same binding.
+      const bound = await readBinding(found.home, found.state);
+      const other = await otherSessionLine({ ...found, bound });
       if (other !== undefined) {
         io.stdout(other.line);
         return EXIT.ok;
       }
       // The home's one position is every sharing session's only while no session is bound to it, or when the
       // harness gave no id to tell this session from another (22 Dec 2026, #192).
-      const shared =
-        !found.named &&
-        (found.input.session === undefined || (await readBinding(found.home, found.state)) === undefined);
+      const shared = !found.named && (found.input.session === undefined || bound === undefined);
       // Printed first, so a bug in keeping the session as told costs it no more than the told list.
       io.stdout(await keptText(io.cli, { ...found, shared }));
       const { session } = found.input;
@@ -337,10 +337,11 @@ async function otherSessionLine(found: {
   readonly home: string;
   readonly state: SessionState;
   readonly input: HookInput;
+  /** The harness session the state's binding of its generation names, as `readBinding` read it. */
+  readonly bound: string | undefined;
 }): Promise<{ readonly kind: "stop" | "not_its_own"; readonly line: string } | undefined> {
-  const { home, state, input } = found;
+  const { home, state, input, bound } = found;
   if (input.session === undefined) return undefined;
-  const bound = await readBinding(home, state);
   if (bound === undefined || bound === input.session) return undefined;
   if (await wasTold(home, state, input.session)) {
     return {
@@ -512,7 +513,7 @@ async function afterBinding(
   if (tidied.kind === "not_kept") {
     io.stdout(`politburo: a lapsed binding marker could not be taken away (${kindText(tidied.reason)}).\n`);
   }
-  const other = await otherSessionLine(given);
+  const other = await otherSessionLine({ ...given, bound: await readBinding(home, state) });
   if (other?.kind === "stop") {
     // Told after every tool call, as a stop is, since exit 2 reaches only the model that made the call.
     io.stderr(other.line);
