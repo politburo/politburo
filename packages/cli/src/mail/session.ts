@@ -62,7 +62,7 @@ export async function openSession(
       (joined.server !== server.base || joined.workspace !== server.workspace)
     ) {
       return usage(
-        `No session is kept here for workspace ${server.workspace} at ${server.base}, which ${ENV.url}, ${ENV.workspace} or a flag names; the session here joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}. Unset them to act as that session, or join or enrol for the one they name.`,
+        `No session is kept here for workspace ${server.workspace} at ${server.base}, which ${ENV.url}, ${ENV.workspace} or a flag names; the session here joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}. Unset them to act as that session, or join or enrol for the one they name from a state folder of its own.`,
       );
     }
     return usage(stateMessage(state.error, server));

@@ -630,7 +630,7 @@ describe("join", () => {
 
     expect([otherWorkspace.exit, otherWorkspace.stdout]).toEqual([EXIT.usage, ""]);
     expect(otherWorkspace.stderr).toBe(
-      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name.\n`,
+      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name from a state folder of its own.\n`,
     );
     expect([otherServer.exit, otherServer.stdout]).toEqual([EXIT.usage, ""]);
     // The state kept for the workspace names its server; the CLI cannot tell this session joined, so it names both ways.
@@ -702,7 +702,7 @@ describe("join", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
     expect(ran.stderr).toBe(
-      `politburo: No session is kept here for workspace acme at https://politburo.example.org, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name.\n`,
+      `politburo: No session is kept here for workspace acme at https://politburo.example.org, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name from a state folder of its own.\n`,
     );
   });
 
@@ -717,7 +717,7 @@ describe("join", () => {
     for (const ran of [both, flags]) {
       expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
       expect(ran.stderr).toBe(
-        `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name.\n`,
+        `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names; the session here joined workspace acme at ${server.url}. Unset them to act as that session, or join or enrol for the one they name from a state folder of its own.\n`,
       );
     }
     expect(server.seen.length).toBe(calls);
