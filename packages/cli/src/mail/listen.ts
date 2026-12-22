@@ -14,6 +14,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { type Notice, noticeLine } from "../notice/notice.ts";
+import { keepStopTold } from "../state/kept-heartbeat.ts";
 import { keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
 import { visibleJson } from "../visible/visible.ts";
 import { openSession, SESSION_OPTIONS, type Session } from "./session.ts";
@@ -266,8 +267,18 @@ class Listener {
   async #failed(result: Exclude<CallResult<unknown>, { readonly kind: "ok" }>, timing: CallTiming): Promise<Turn> {
     if (this.#io.interrupt.aborted) return { kind: "end", exit: EXIT.ok };
     switch (result.kind) {
-      case "refused":
       case "stop":
+        await keepStopTold(this.#io, {
+          home: this.#session.home,
+          session: this.#session.state,
+          code: result.code,
+          json: this.#json,
+        });
+        return {
+          kind: "end",
+          exit: failCall(this.#io, { json: this.#json, failure: result, caller: "session", timing }),
+        };
+      case "refused":
         return {
           kind: "end",
           exit: failCall(this.#io, { json: this.#json, failure: result, caller: "session", timing }),

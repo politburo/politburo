@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { lstat, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { keepFile, readKeptJson, type SessionState, workspaceFolder } from "./state.ts";
+import type { Io } from "../io/io.ts";
+import { errorCode, keepFile, readKeptJson, type SessionState, workspaceFolder } from "./state.ts";
 
 // What the session kit keeps beside a session's state between hooks: when
 // the tool-use hook last started a heartbeat, so it starts at most one a
@@ -260,6 +261,31 @@ export async function keepStop(given: {
   const { home, session, code } = given;
   const value: KeptStop = { ...keptOf(session), code };
   await write({ home, file: stopFile(home, session), schema: stopSchema, value });
+}
+
+/**
+ * Keeps a stop the server told a session command, beside the state, for the
+ * hooks to read. A heartbeat's was the only one kept, and the hooks start
+ * none for a session bound to several positions, so a session told by its
+ * listener and then joined as another position before a heartbeat counted
+ * both as its own for good (22 Dec 2026, #199). A stop that cannot be kept
+ * is said in one line, since the command's own ending says the stop.
+ */
+export async function keepStopTold(
+  io: Pick<Io, "stderr">,
+  given: { readonly home: string; readonly session: Session; readonly code: string; readonly json: boolean },
+): Promise<void> {
+  const { home, session, code, json } = given;
+  try {
+    await keepStop({ home, session, code });
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+    io.stderr(
+      json
+        ? `${JSON.stringify({ warning: { code: "stop_not_kept", reason: errorCode(error) } })}\n`
+        : `politburo: the stop could not be kept for the next hook (${errorCode(error)}).\n`,
+    );
+  }
 }
 
 function keptOf(session: Session): Kept {

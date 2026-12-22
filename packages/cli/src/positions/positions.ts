@@ -2,9 +2,9 @@ import { type Addressing, type ListedPositionsAnswer, listedPositionsAnswer, unr
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
-import { failCall, failUsage } from "../failure/failure.ts";
+import { failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
-import { MAIL_OPTIONS, openMailbox } from "../mail/mailbox.ts";
+import { failMailCall, MAIL_OPTIONS, openMailbox } from "../mail/mailbox.ts";
 import { when } from "../person/issue-code.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 
@@ -35,7 +35,7 @@ export async function positions(io: Io, args: readonly string[]): Promise<ExitCo
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const acting = await openMailbox(io, options.value);
   if (!acting.ok) return failUsage(io, { json, message: acting.error.message });
-  const { server, credential, topology, caller } = acting.value;
+  const { server, credential, topology } = acting.value;
 
   const listed: Position[] = [];
   let next = 0;
@@ -51,7 +51,7 @@ export async function positions(io: Io, args: readonly string[]): Promise<ExitCo
       },
       io.sleep,
     );
-    if (result.kind !== "ok") return failCall(io, { json, failure: result, caller });
+    if (result.kind !== "ok") return failMailCall(io, acting.value, { json, failure: result });
     listed.push(...result.value.positions);
     next = result.value.next;
     if (!result.value.more) break;

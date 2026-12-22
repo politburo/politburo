@@ -361,6 +361,24 @@ export async function bindIfClaimed(given: {
   };
 }
 
+/**
+ * Whether a tool call's output holds the claim kept for this session of the
+ * position, as `bindIfClaimed` would bind it: a claim that has not lapsed,
+ * for the state's own generation. A hook in a home of several positions asks
+ * this of each to find the one its call joined as.
+ */
+export async function claimedBy(given: {
+  readonly home: string;
+  readonly session: Session;
+  readonly output: string;
+  readonly now: number;
+}): Promise<boolean> {
+  const { home, session, output, now } = given;
+  const claim = await readKeptJson(bindingClaimFile(home, session), claimSchema);
+  if (claim === undefined || lapsed(claim.keptAt, now, BINDING_CLAIM_LIFETIME_MS)) return false;
+  return sameSession(claim, session) && output.includes(claim.claim);
+}
+
 /** Takes away the bindings of the position's earlier generations, which no hook reads again. */
 async function removeEarlierBindings(home: string, session: Session): Promise<void> {
   const folder = workspaceFolder(home, session.workspace);

@@ -4,10 +4,10 @@ import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
-import { failCall, failUsage } from "../failure/failure.ts";
+import { failUsage } from "../failure/failure.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { errorCode } from "../state/state.ts";
-import { callerOf, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./mailbox.ts";
+import { failMailCall, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./mailbox.ts";
 
 // `politburo send`: sends a message from the session, or with `--as-person`
 // from a person with the owner token, to a position or to the topology's
@@ -84,7 +84,7 @@ export async function send(io: Io, args: readonly string[]): Promise<ExitCode> {
     io.sleep,
   );
   if (result.kind !== "ok") {
-    return failCall(io, { json, failure: result, rerun: "may_repeat", caller: callerOf(values) });
+    return failMailCall(io, mailbox.value, { json, failure: result, rerun: "may_repeat" });
   }
   io.stdout(json ? `${JSON.stringify(result.value)}\n` : `${result.value.message}\n`);
   return EXIT.ok;

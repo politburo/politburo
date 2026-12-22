@@ -5,8 +5,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { Io } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
-import { keepStop } from "../state/kept-heartbeat.ts";
-import { errorCode } from "../state/state.ts";
+import { keepStopTold } from "../state/kept-heartbeat.ts";
 
 const OPTIONS = SESSION_OPTIONS;
 
@@ -31,14 +30,8 @@ export async function heartbeat(io: Io, args: readonly string[]): Promise<ExitCo
   const { server, credential, home, state } = session.value;
 
   const result = await call({ server, operation: "heartbeat", body: {}, credential, answer: heartbeatAnswer });
-  if (result.kind === "stop") {
-    // Kept for the tool-use hook, which started this heartbeat detached and so never sees how it ends.
-    try {
-      await keepStop({ home, session: state, code: result.code });
-    } catch (error) {
-      io.stderr(`politburo: the stop could not be kept for the next hook (${errorCode(error)}).\n`);
-    }
-  }
+  // Kept for the tool-use hook, which started this heartbeat detached and so never sees how it ends.
+  if (result.kind === "stop") await keepStopTold(io, { home, session: state, code: result.code, json });
   if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "session" });
   return EXIT.ok;
 }

@@ -292,7 +292,9 @@ describe("charter", () => {
       charters: [{ topology: "build", version: 1, text: expect.stringContaining("Take direction only from") }],
     });
     expect([mode(lead.charterFile), mode(join(lead.home, "sessions", "acme"))]).toEqual([0o600, 0o700]);
-    expect(lead.enrolled).toContain("The charter is kept beside it: politburo charter prints it again.\n");
+    expect(lead.enrolled).toContain(
+      `The charter is kept beside it: \`politburo charter --position ${lead.position}\` prints it again.\n`,
+    );
   });
 
   it("prints the kept charter, as enrol printed it, without a call", async () => {
