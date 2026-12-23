@@ -322,10 +322,9 @@ class Listener {
     // The drain before the charter, which can end the turn before anything
     // else is printed: telling it takes no fetch, and a charter that cannot
     // be fetched or kept would otherwise keep it from the session.
-    if (result.drainTold === true && !this.#drainPrinted) {
-      const line = this.#json ? visibleJson({ draining: true }) : DRAINING_LINE;
-      if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
-      this.#drainPrinted = true;
+    if (result.drainTold === true) {
+      const closed = await this.#drain();
+      if (closed !== undefined) return closed;
     }
     // Then the charter, so mail in the same answer is read under the charter
     // it was sent under. A fetch that ends listen, or one that failed and is
@@ -374,6 +373,15 @@ class Listener {
   // to be asked for again before the next receive, or after it once the
   // backoff has reached its cap. It is no longer due only once its line is
   // written.
+  // Says the position drains, once a run, from whichever answer tells it first.
+  async #drain(): Promise<Turn | undefined> {
+    if (this.#drainPrinted) return undefined;
+    const line = this.#json ? visibleJson({ draining: true }) : DRAINING_LINE;
+    if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
+    this.#drainPrinted = true;
+    return undefined;
+  }
+
   async #charterChanged(): Promise<Turn> {
     const { home } = this.#session;
     const started = this.#io.now();
@@ -387,6 +395,12 @@ class Listener {
       case "failed":
         return this.#failed(obtained.failure, { timing: this.#timing(started), counter: "charter" });
       case "obtained": {
+        // A drain the fetch's answer told is said before the charter's line, which may end the run: a charter
+        // already due that cannot be kept ends every run here, before any receive could tell it.
+        if (obtained.drainTold === true) {
+          const closed = await this.#drain();
+          if (closed !== undefined) return closed;
+        }
         const { version, printed } = obtained;
         const kept = obtained.exit === EXIT.ok;
         // A later charter standing is kept even when the state no longer reads, so the JSON says it is (#250),

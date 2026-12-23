@@ -1285,6 +1285,32 @@ describe("a draining session", () => {
       expect(Object.hasOwn(released.consequences, "draining")).toBe(false);
     });
 
+    it("names none of another topology's, whose owners its own owners may not be", async () => {
+      const ids = await appliedIds(SCRIBED);
+      await reportIn(ids("payments/worker-1"), "worker");
+      const after = { topology: "build", teams: { payments: { lead: { role: "lead" }, scribe: { role: "worker" } } } };
+      await drainedAt2(ids, { before: SCRIBED, after, drained: ["payments/worker-1"] });
+      const ops = { topology: "ops", teams: { ops: { lead: { role: "lead" } } } };
+      expect(
+        (
+          await world.post(
+            "apply_topology",
+            { commandId: "apply-ops", topology: "ops", baseVersion: 0, document: ops },
+            ADA,
+          )
+        ).status,
+      ).toBe(200);
+      const plan = (topology: string, document: object) =>
+        world.post("plan_topology", { topology, document }, { ...ADA, headers: READS_CHARTER });
+
+      const opsPlan = topologyPlanAnswer.parse(resultOf(await plan("ops", ops)));
+      const buildPlan = topologyPlanAnswer.parse(resultOf(await plan("build", after)));
+
+      expect(opsPlan.consequences.draining).toEqual([]);
+      // The drain is there to be found, in its own topology's plan.
+      expect(buildPlan.consequences.draining?.map(({ key }) => key)).toEqual(["payments/worker-1"]);
+    });
+
     it("names none while no position drains", async () => {
       await appliedIds(SCRIBED);
 

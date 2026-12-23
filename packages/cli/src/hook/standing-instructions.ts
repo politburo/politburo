@@ -92,7 +92,7 @@ export function standingInstructions(cli: string, position?: string): string {
   const command = (text: string): string => sessionCommand(cli, text, position);
   return [
     "Standing instructions for this Politburo session:",
-    `- Keep the listener armed: run \`${listenerCommand(cli, position)}\` under the Monitor tool, and arm it again each time that monitor ends, whatever ended it, but for a stop.`,
+    `- Keep the listener armed: run \`${listenerCommand(cli, position)}\` under the Monitor tool, and arm it again each time that monitor ends, whatever ended it, but for a stop or once the position has been handed over after a \`draining:\` line.`,
     "- `listen --once` ends after the first receive that brings notices, and may print several lines before it ends: read and ack every line it printed, then arm it again. A monitor may also end on its own after a time with none (30 minutes in Claude Code): arm it again after every such end too.",
     "- Each line it prints is a notice: <delivery> <message> <cursor>, but for a line that begins `charter changed:` or `draining:`.",
     `- A line that begins \`charter changed:\` says your role charter changed: the listener has fetched and kept the new one. When the line says this session's state can no longer be read, no command runs as the session, \`fetch-charter\` and the listener among them, until it reports in again, so report in again as the line says and then read it with \`${command("charter")}\`; otherwise read it with \`${command("charter")}\`, or, when the line says it was not kept, with \`${command("fetch-charter")}\`, which fetches and keeps it. Take direction by it from then on, and arm the listener again; there is nothing to ack.`,

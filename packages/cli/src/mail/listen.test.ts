@@ -484,6 +484,53 @@ describe("listen", () => {
     expect(callsTo("receive")).toHaveLength(1);
   });
 
+  it("says a drain the charter's fetch told when a charter already due cannot be kept, which ends every run before a receive (#257)", async () => {
+    const { worker } = await team();
+    const charterFile = join(worker.home, "sessions", "acme", `${worker.position}.charter.json`);
+    interceptions.push(toldOnce());
+    let blocked = false;
+    interceptions.push((seen) => {
+      // A folder in the charter file's place, left there for every later run.
+      if (seen.path.endsWith("/fetch_charter") && !blocked) {
+        blocked = true;
+        rmSync(charterFile);
+        mkdirSync(join(charterFile, "in-the-way"), { recursive: true });
+      }
+      return undefined;
+    });
+    const first = await worker.as(["listen", "--once"]);
+    expect([first.exit, existsSync(dueFile(worker))]).toEqual([EXIT.fault, true]);
+    // The server's own handover of the charter, answered with the header a draining position's calls carry.
+    const handedOver = await server
+      .world("acme")
+      .post(
+        "fetch_charter",
+        { commandId: nextId("fetch") },
+        { authorization: `Bearer ${stateIn(worker.file).sessionToken}` },
+      );
+    expect(handedOver.status).toBe(200);
+    interceptions.push((seen) =>
+      seen.path.endsWith("/fetch_charter")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify(handedOver.body),
+            headers: { [DRAIN_HEADER]: DRAIN_TOLD },
+          }
+        : undefined,
+    );
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(heard.stdout).toBe(
+      "draining: an apply no longer holds this position, so hand over: inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then stop\n" +
+        "charter changed: the charter at topology version 1 was fetched but not kept, and mail waits until it is; fetch and read it with the fetch-charter command\n",
+    );
+    // The first run's receive, which told the charter; the second fetched it before any.
+    expect(callsTo("receive")).toHaveLength(1);
+  });
+
   it("prints a line for a notice as mail arrives, with a held receive and the mailbox token", async () => {
     const { lead, worker } = await team();
     holding = true;

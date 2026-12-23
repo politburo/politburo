@@ -51,6 +51,8 @@ export type ObtainedCharter =
       readonly printed: "fetched" | "standing";
       /** Whether the session's state still read once the call had answered: without it no command runs as the session. */
       readonly state: "read" | "unread";
+      /** Present when the answer told the session its position drains, which `listen` says even when the charter is not kept. */
+      readonly drainTold?: true;
     }
   | { readonly kind: "ended"; readonly exit: ExitCode };
 
@@ -103,6 +105,7 @@ export async function obtainCharter(
       ? await callRetrying(request, io.sleep)
       : await call({ ...request, signal: attempts.signal });
   if (result.kind !== "ok") return { kind: "failed", failure: result };
+  const drain = result.drainTold === true ? ({ drainTold: true } as const) : {};
 
   const kept: KeptCharters = {
     format: CHARTER_FORMAT,
@@ -189,7 +192,7 @@ export async function obtainCharter(
           : `politburo: a later charter of this session, already kept, stands in place of the one fetched, and this session's state can no longer be read (${now.error.code}): to keep the session, ${REPORT_IN_AGAIN}.\n`,
     );
     return standing === undefined
-      ? { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched", state: "unread" }
+      ? { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched", state: "unread", ...drain }
       : {
           kind: "obtained",
           exit: EXIT.fault,
@@ -197,6 +200,7 @@ export async function obtainCharter(
           version: latestVersion(standing),
           printed: "standing",
           state: "unread",
+          ...drain,
         };
   }
   if (now.value.generation !== state.generation || now.value.server !== state.server) return await replaced();
@@ -208,6 +212,7 @@ export async function obtainCharter(
       version: latestVersion(standing),
       printed: "standing",
       state: "read",
+      ...drain,
     };
   try {
     await writeCharters(home, kept);
@@ -221,9 +226,9 @@ export async function obtainCharter(
         ? `${JSON.stringify({ error: { code: "charter_not_kept", reason } })}\n`
         : `politburo: the charter was fetched, but it could not be kept in ${home} (${reason}). Make the folder writable and run the command again.\n`,
     );
-    return { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched", state: "read" };
+    return { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched", state: "read", ...drain };
   }
-  return { kind: "obtained", exit: EXIT.ok, charters: kept, version, printed: "fetched", state: "read" };
+  return { kind: "obtained", exit: EXIT.ok, charters: kept, version, printed: "fetched", state: "read", ...drain };
 }
 
 // Whether the charters kept hold a later version, of a topology fetched, than the ones fetched.

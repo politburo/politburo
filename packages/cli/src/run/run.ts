@@ -236,8 +236,8 @@ const PERSON_SECTIONS: readonly Section[] = [
             whether that apply goes through, each position of that version
             with whether it is kept, whether a session is bound and its
             outstanding mail, the directives no grant in the file covers,
-            which still stand, and the plan's hash to give apply. A read:
-            nothing is stored.
+            which still stand, the positions draining and since when, and
+            the plan's hash to give apply. A read: nothing is stored.
 `,
   },
   {

@@ -179,6 +179,18 @@ describe("a draining session told to hand over (#257)", () => {
     expect(answered).toEqual(Object.fromEntries(ALLOWED.map((name) => [name, [200, DRAIN_TOLD]])));
   });
 
+  it("is not told on a refusal of a route it may call, which serves it nothing", async () => {
+    const refused = await world.post(
+      "fetch",
+      { topology: "build", delivery: "no-such-delivery" },
+      { authorization: `Bearer ${worker.token}`, headers: reads },
+    );
+
+    expect(refused.status).not.toBe(200);
+    expect(ALLOWED).toContain("fetch");
+    expect(refused.headers.get(DRAIN_HEADER)).toBeNull();
+  });
+
   it("is told on an answer that serves it, a heartbeat's", async () => {
     const beat = await world.post("heartbeat", {}, { authorization: `Bearer ${worker.token}`, headers: reads });
 
