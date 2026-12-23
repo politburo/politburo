@@ -118,7 +118,7 @@ From the Claude Code hooks documentation, read 17 Dec 2026:
 - `PostToolUse` fires after every tool call when the matcher is `"*"`. Its plain standard output is not given to the agent; on exit 2 its standard error is shown to the agent, and the tool has already run. Any other exit is a non-blocking error.
 - Standard error from a hook that exits 0 never reaches the agent.
 - `UserPromptSubmit` fires when a person submits a prompt, before the agent reads it. Its plain standard output, on exit 0, is added to the agent's context; exit 2 refuses the prompt and erases it, so the kit's prompt-submit line never ends with 2.
-- Identical copies of a hook run once. The hooks documentation, read 23 Dec 2026, says so of copies in more than one settings file; Claude Code 2.1.356 also ran two identical copies in one file once, which is why `init` takes away a spare copy as a tidy-up and not as a fix to a double run.
+- Identical copies of a hook run once. The hooks documentation, read 23 Dec 2026, says so of copies in more than one settings file; Claude Code 2.1.356 also ran two identical copies in one file once, which is why taking away a spare copy at the same version is only a tidy-up; copies at two versions both run.
 - A hook's output reaches the agent up to 10,000 characters; beyond that it is saved to a file and only a preview of 2,000 is shown, so the session-start hook prints the listener and the instructions first, and the charter only when the whole fits.
 
 The kit's hooks are synchronous: `async` hooks deliver their output only at the next turn, and the tool-use hook returns in the time Node takes to start, since it never waits for the network.
