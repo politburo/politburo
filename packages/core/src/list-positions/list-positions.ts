@@ -218,7 +218,9 @@ function drainedAddressingOf(
  * is given every position. A session, from its position: one of another
  * topology is `position_list_session_unknown`, one whose position was
  * retired since its token was checked is `session_position_retired`, and one
- * a later binding replaced since then is `session_replaced`. A position
+ * a later binding replaced since then is `session_replaced`, whether or not
+ * its position has since retired: only the last session of a drain that
+ * ended is told it retired. A position
  * retired with no session is in no one's list, and one whose drain ended is
  * in an owner's alone, with the version it retired in, until a later position
  * of its topology and key has a row. A session is

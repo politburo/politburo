@@ -85,7 +85,9 @@ export function callerStream(caller: MailboxCaller, topology: TopologyName): Str
  * Whether `caller` may ask for its mail in `topology`: a position of that
  * topology whose current binding is the generation the caller proved, or a
  * person who holds a role in it. A retired position of that topology is
- * `session_position_retired`, judged before the generation. Who the caller is was settled before: by a
+ * `session_position_retired` for its last session, and for every session of
+ * one an apply retired, and `mailbox_session_not_current` for a session a
+ * later binding replaced before its drain ended. Who the caller is was settled before: by a
  * session token, or by the host's identity.
  *
  * Throws when the reading is not of the caller's kind: the caller names the

@@ -158,7 +158,7 @@ describe("a session replaced before its position's drain ended", () => {
       replacedWorld.dispose();
     }
   });
-  it("whose call was checked before the drain ended, is told it was replaced by the charter, the list and receive", async () => {
+  it("whose call was checked before the drain ended, is told it was replaced by the charter, the list, receive and the hand-over", async () => {
     // The calls a token's check let through before the drain ended, made without the boundary: the first session,
     // generation 1, was replaced by the second, whose hand-over then retired the position. Only the last session is
     // told its position retired.
@@ -181,6 +181,10 @@ describe("a session replaced before its position's drain ended", () => {
             request: { topology, caller: { ...session, kind: "mailbox_token" }, after: 0 },
             context,
           }),
+          await core.handOver(host, {
+            command: { commandId: command(`hand-over-${generation}`), position: session.position, generation },
+            context,
+          }),
         ]);
       };
 
@@ -189,8 +193,10 @@ describe("a session replaced before its position's drain ended", () => {
         { ok: false, error: { code: "session_replaced" } },
         { ok: false, error: { code: "mailbox_session_not_current" } },
         { ok: false, error: { code: "mailbox_session_not_current" } },
+        { ok: false, error: { code: "hand_over_session_not_current" } },
       ]);
       expect(await calls(2)).toEqual([
+        { ok: false, error: { code: "session_position_retired" } },
         { ok: false, error: { code: "session_position_retired" } },
         { ok: false, error: { code: "session_position_retired" } },
         { ok: false, error: { code: "session_position_retired" } },

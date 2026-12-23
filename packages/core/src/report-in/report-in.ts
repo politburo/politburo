@@ -231,7 +231,8 @@ function issuedFor(code: EnrolmentCode): PositionId | undefined {
  *
  * Several sessions present one invite, so the command id is what tells
  * their report-ins apart: a retry of the same command id returns the same
- * position and session token, and redeems nothing again, while another
+ * position and session token, and redeems nothing again, unless the position
+ * has since retired at its drain's end, as {@link reportIn} says, while another
  * command id is another redemption. A caller that knows both the invite and
  * another session's command id would be given that session's answer, so a
  * client keeps its command id as it keeps its token, and makes it at random.

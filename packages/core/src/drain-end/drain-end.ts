@@ -81,7 +81,8 @@ const endDrainRefusal: z.ZodType<StoredEndDrainRefusal> = z.strictObject({
 });
 
 // Thin: the position decides. A retired position is the stop the session's
-// token would have given, had the drain ended before its check; a position
+// token would have given, had the drain ended before its check: not current
+// for a session replaced before then, retired for the last one; a position
 // never created cannot meet a session whose token checked, so it is a bug.
 const handOverHandler: Handler<HandOver, StoredHandOverRefusal> = {
   name: "HandOver",
@@ -96,7 +97,11 @@ const handOverHandler: Handler<HandOver, StoredHandOverRefusal> = {
       case "position_not_draining":
       case "hand_over_session_not_current":
         return err({ code: decided.error.code, ...judged });
+      // A session a later binding replaced before the drain ended made no hand-over, so it is told it is not current;
+      // the stop that a client reads as its own hand-over done is for the position's last session alone.
       case "position_retired":
+        if (model.standing(command.generation) === "replaced")
+          return err({ code: "hand_over_session_not_current", ...judged });
         return err({ code: "session_position_retired", ...judged });
       default:
         throw new Error(`A hand-over was refused as ${decided.error.code} for position ${command.position}`);
