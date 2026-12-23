@@ -19,7 +19,7 @@ import type { ReportedIn, ReportInError } from "../../src/report-in/report-in.ts
 import type { Result } from "../../src/result/result.ts";
 import type { SqlValue } from "../../src/storage/storage.ts";
 import { instant } from "../../src/time/time.ts";
-import type { TopologyApplied } from "../../src/topology/topology.ts";
+import type { Topology, TopologyApplied } from "../../src/topology/topology.ts";
 import { normaliseTopology } from "../../src/topology-document/topology-document.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../../src/topology-document/topology-names.ts";
 import { FakeSecrets } from "../fake-secrets.ts";
@@ -78,6 +78,8 @@ export interface EnrolmentCodeWorld {
   load(id: EnrolmentCodeId): Promise<Loaded<EnrolmentCode>>;
   /** Loads one position through the shared load function. */
   loadPosition(id: PositionId): Promise<Loaded<Position>>;
+  /** Loads the topology named through the shared load function, which throws on a log no apply could have written. */
+  loadTopology(name: string): Promise<Loaded<Topology>>;
   /** The whole log, in log order. */
   log(): Promise<readonly StoredEvent[]>;
   /** Every value in every table of the workspace's database, as a copy of it would hold them. */
@@ -155,6 +157,10 @@ export function enrolmentCodeWorld(
     load: (id) => call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.EnrolmentCode, id))),
     loadPosition: (id) =>
       call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.Position, id))),
+    loadTopology: (name) =>
+      call((loaded, { storage }) =>
+        storage.transaction((tx) => loaded.load(tx, loaded.Topology, made(loaded.topologyName(name)))),
+      ),
     log: () =>
       call((loaded, { storage }) =>
         storage.transaction(async (tx) => {

@@ -22,6 +22,7 @@ import {
   reliedGrant,
   type Send,
   type Sender,
+  supervises,
 } from "./authority.ts";
 
 // Given an applied topology's grant set, a sender, a recipient and a message
@@ -455,6 +456,78 @@ describe("a send from a person", () => {
         kind: "direct",
       }),
     ).toThrow("for a sender in prod");
+  });
+});
+
+describe("whether a party supervises a position", () => {
+  // a holds a lead and a worker, and a/b below it holds a lead and a worker; a
+  // worker's grants reach its team's leads, to message only.
+  const teams = {
+    a: {
+      lead: { role: "lead" },
+      w: { role: "worker" },
+      teams: { b: { lead: { role: "lead" }, w: { role: "worker" } } },
+    },
+  };
+  const source = applied(teams);
+  const asks = (supervisor: Sender | Recipient, of: RoleInTeam): boolean =>
+    supervises(source, { supervisor, position: party([of]) });
+
+  it("is true of a position whose grant to direct reaches the position, in its team or in a team above", () => {
+    expect(asks(party([member("lead", "a/b")]), member("worker", "a/b"))).toBe(true);
+    expect(asks(party([member("lead", "a")]), member("worker", "a/b"))).toBe(true);
+    expect(asks(party([member("lead", "a")]), member("lead", "a/b"))).toBe(true);
+  });
+
+  it("is false of a position whose grants reach the position only to message it, or not at all", () => {
+    expect(asks(party([member("worker", "a/b")]), member("lead", "a/b"))).toBe(false);
+    expect(asks(party([member("lead", "a/b")]), member("lead", "a"))).toBe(false);
+    expect(asks(party([member("lead", "a/b")]), member("worker", "a"))).toBe(false);
+  });
+
+  it("is true of the owners and of a person holding the owner role, by the grant built in", () => {
+    expect(asks(owners(), member("worker", "a/b"))).toBe(true);
+    expect(asks(person(["owner"]), member("lead", "a"))).toBe(true);
+    expect(
+      supervises(
+        without(source, () => true),
+        { supervisor: owners(), position: party([member("w", "a")]) },
+      ),
+    ).toBe(true);
+  });
+
+  it("is false of a person holding no role", () => {
+    expect(asks(person([]), member("worker", "a"))).toBe(false);
+  });
+
+  it("is true when one of several memberships reaches, and read through recorded grants: without them no lead supervises", () => {
+    expect(asks(party([member("worker", "a"), member("lead", "a/b")]), member("worker", "a/b"))).toBe(true);
+    expect(
+      supervises(
+        without(source, () => true),
+        {
+          supervisor: party([member("lead", "a")]),
+          position: party([member("worker", "a")]),
+        },
+      ),
+    ).toBe(false);
+  });
+
+  it("throws when either party is not of the source's topology or a position is not at its version", () => {
+    const worker = party([member("worker", "a")]);
+    expect(() => supervises(source, { supervisor: owners("prod"), position: worker })).toThrow("for a party in prod");
+    expect(() => supervises(source, { supervisor: person(["owner"], { topology: "prod" }), position: worker })).toThrow(
+      "for a party in prod",
+    );
+    expect(() =>
+      supervises(source, { supervisor: owners(), position: party([member("worker", "a")], { topology: "prod" }) }),
+    ).toThrow("for a party in prod version 1");
+    expect(() =>
+      supervises(source, { supervisor: owners(), position: party([member("worker", "a")], { version: 2 }) }),
+    ).toThrow("for a party in build version 2");
+    expect(() =>
+      supervises(source, { supervisor: party([member("lead", "a")], { version: 2 }), position: worker }),
+    ).toThrow("for a party in build version 2");
   });
 });
 

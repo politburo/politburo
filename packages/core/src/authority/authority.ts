@@ -177,6 +177,49 @@ export function authoriseSend(source: AuthoritySource, send: Send): Result<Autho
 }
 
 /**
+ * Whether `supervisor` is a supervisor of `position` under `source`: whether
+ * one of its holdings (a position's memberships, a person's roles, or the
+ * person role addressed) holds a `direct` grant, recorded or built in, that
+ * reaches one of the position's. So the owners supervise every position, as
+ * their built-in grant to direct reaches each. Read through the one rule
+ * {@link authoriseSend} reads grants by.
+ *
+ * Throws when either party is not of the source's topology, or a position
+ * party is not at the source's version: a caller passing the wrong grant set,
+ * as {@link authoriseSend} throws for one.
+ */
+export function supervises(
+  source: AuthoritySource,
+  asked: { readonly supervisor: SendParty; readonly position: PositionParty },
+): boolean {
+  const topology = source.document.topology;
+  const { supervisor, position } = asked;
+  const offSource = [position, supervisor].find(
+    (party) => party.topology !== topology || (party.kind === "position" && party.topologyVersion !== source.version),
+  );
+  if (offSource !== undefined) {
+    throw new Error(
+      `The supervision check was given topology ${topology} version ${source.version} for a party in ${offSource.topology}${offSource.kind === "position" ? ` version ${offSource.topologyVersion}` : ""}`,
+    );
+  }
+  const targets = holdings(position);
+  return holdingsOf(supervisor).some((holding) => granted(source.grants, { grantKind: "direct", holding, targets }));
+}
+
+/** What any party holds, as grants see it: a position's memberships, a person's roles or the person role addressed. */
+function holdingsOf(party: SendParty): readonly Holding[] {
+  switch (party.kind) {
+    case "position":
+    case "person_role":
+      return holdings(party);
+    case "person":
+      return party.roles.map((role) => ({ kind: "person_role", role }));
+    default:
+      return unreachable(party);
+  }
+}
+
+/**
  * The grant a stamp says a send relied on: the membership or person role
  * that held it, and its kind. The inbox keeps it beside each delivery, so a
  * plan can judge a directive against a later version's grants.

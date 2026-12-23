@@ -97,6 +97,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "No position or person with that name is in this topology: check the position id, or that the topology has an owner.",
   message_recipient_retired:
     "An apply has retired that position, so nothing is delivered to it again: run positions to find whom to send to now.",
+  position_draining:
+    "A position of the send is draining, since an apply no longer holds it: a draining position's session may only inform the positions that may direct it and the owners, which `positions` lists for it, and only those may send to a draining position. The message was not sent.",
   send_not_authorised:
     "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `charter` prints again. A message to the owners is always an inform. To another position, a directive needs a `may direct` mark in `positions`, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `positions` does not list.",
   message_body_empty: "The body is empty: give the message's text, at least one character.",
@@ -210,6 +212,8 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
   message_recipient_retired:
     "An apply has retired that position, so nothing is delivered to it again: run positions --as-person to find the positions the topology holds now.",
+  position_draining:
+    "That position is draining, since an apply no longer holds it, and only an owner or a position that may direct it may send to it: an owner's send to it goes through, so this is the server's fault: report it as a bug.",
   message_body_empty: REFUSAL_SENTENCES.message_body_empty,
   message_body_too_large: REFUSAL_SENTENCES.message_body_too_large,
   message_body_invalid: REFUSAL_SENTENCES.message_body_invalid,
