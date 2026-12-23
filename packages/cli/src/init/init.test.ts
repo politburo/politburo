@@ -962,6 +962,26 @@ describe("the hooks' command lines", () => {
       }
     });
 
+    it("holds the CLI back from the window's first second up to the second before its end, and starts it at the end and after", async () => {
+      listening();
+      // A `date` of the test's own, ahead of the system's on the PATH, gives each second asked for.
+      const clock = join(root, "clock");
+      mkdirSync(clock);
+      const at = async (second: number): Promise<boolean> => {
+        writeFileSync(join(clock, "date"), `#!/bin/sh\necho ${second}\n`, { mode: 0o755 });
+        writeFileSync(window(), "1000 1060\n");
+        rmSync(record, { force: true });
+        expect((await shell(prompt(), { ...env(), PATH: `${clock}:${env().PATH}` })).exit).toBe(0);
+        return existsSync(record);
+      };
+
+      expect(await at(999)).toBe(true);
+      expect(await at(1000)).toBe(false);
+      expect(await at(1059)).toBe(false);
+      expect(await at(1060)).toBe(true);
+      expect(await at(1061)).toBe(true);
+    });
+
     it("takes a window that does not read as two numbers as due, and ends with 0, never the shell's 2", async () => {
       listening();
       for (const text of ["", "x y\n", "1\n", "$(touch nope) 9\n", "1e3 2e3\n"]) {
