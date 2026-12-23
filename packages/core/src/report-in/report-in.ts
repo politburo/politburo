@@ -164,7 +164,9 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
  * route `report_in`, first page only, and returned with whether more waits.
  *
  * A retry of the same command id with the same code returns the same binding
- * and session token, and redeems and binds nothing again. Its charter is the
+ * and session token, and redeems and binds nothing again, unless the
+ * position has since retired at its drain's end: then it is told to stop,
+ * as its tokens would tell it. Its charter is the
  * one last handed over to that binding: the first one, unless the session
  * fetched another since, at a later version. If the
  * position was bound again in between, that token no longer works. The

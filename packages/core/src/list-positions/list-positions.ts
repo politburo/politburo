@@ -62,7 +62,7 @@ export type ListedPosition = {
   readonly drainingSince?: Instant;
   /**
    * For a position whose drain ended, the version it retired in; absent for one not retired. Given to an owner
-   * alone, until a position not retired holds its key (see `readPositionList`).
+   * alone, until a later position of its topology and key has a row (see `readPositionList`).
    */
   readonly retiredIn?: number;
   /**
@@ -220,8 +220,8 @@ function drainedAddressingOf(
  * retired since its token was checked is `session_position_retired`, and one
  * a later binding replaced since then is `session_replaced`. A position
  * retired with no session is in no one's list, and one whose drain ended is
- * in an owner's alone, with the version it retired in, until a position not
- * retired holds its key. A session is
+ * in an owner's alone, with the version it retired in, until a later position
+ * of its topology and key has a row. A session is
  * given its own position and each its charter says it may direct or message
  * (see {@link addressingOf}), each with how. A draining session, whose
  * position an apply no longer holds, is judged at the version its position

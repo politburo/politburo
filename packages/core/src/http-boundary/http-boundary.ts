@@ -44,8 +44,8 @@ export type RefusalStatus = 400 | 401 | 403 | 404 | 405 | 409 | 413 | 415 | 422;
 /**
  * How one refusal is answered: its status, and whether it tells a session
  * to stop, because a later session holds its position or its position is
- * retired, by an apply or the end of its drain,
- * it. A client tests `error.stop`, which is present and true only then.
+ * retired, by an apply or the end of its drain.
+ * A client tests `error.stop`, which is present and true only then.
  */
 export type RefusalAnswer = { readonly status: RefusalStatus; readonly stop?: true };
 

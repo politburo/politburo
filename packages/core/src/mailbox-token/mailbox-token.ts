@@ -123,7 +123,8 @@ export async function mailboxTokenFor(
  * instant, and its generation is the one bound now. A token past its last
  * valid instant is refused whatever its generation. One whose code is right,
  * still valid, but whose generation a later binding replaced is
- * `session_replaced`. Anything else is `mailbox_token_invalid`.
+ * `session_replaced`, and the last session of a position whose drain ended
+ * is `session_position_retired`. Anything else is `mailbox_token_invalid`.
  *
  * The caller it makes is one only receive accepts. A draining session's
  * listener is accepted too: receive is a call the drain allows, and the token
