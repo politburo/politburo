@@ -164,7 +164,7 @@ describe("a lead directs the worker, who receives, fetches and acks it", () => {
       {
         type: "ProcessingAcked",
         assertedBy: { kind: "position", id: worker.position },
-        payload: { outcome: "finished", generation: 1 },
+        payload: { generation: 1 },
       },
     ]);
   });

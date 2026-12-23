@@ -21,7 +21,6 @@ import {
   type DeliveryEvent,
   type HandOverDelivery,
   type HandoverRoute,
-  type ProcessingOutcome,
   RETURN_REASONS,
   type ReturnReason,
 } from "./delivery.ts";
@@ -533,59 +532,56 @@ describe("the delivery's fold over receipts", () => {
   });
 });
 
-/** The worker's processing ack in `generation`, with `outcome`. */
-function workerProcessed(generation: number, outcome: ProcessingOutcome = "finished"): DeliveryEvent {
+/** The worker's processing ack in `generation`. */
+function workerProcessed(generation: number): DeliveryEvent {
   return {
     type: "ProcessingAcked",
-    v: 1,
+    v: 2,
     stream: { kind: "delivery", id: DELIVERY },
     assertedBy: { kind: "position", id: WORKER },
     occurredAt: made(instant(8_000)),
     commandId: command(`processing-${generation}`),
-    payload: { outcome, generation },
+    payload: { generation },
   };
 }
 
 function ackProcessing(overrides: Partial<AckProcessing> = {}): AckProcessing {
-  return { ...ackReceipt({ commandId: command("processing") }), outcome: "finished", ...overrides };
+  return { ...ackReceipt({ commandId: command("processing") }), ...overrides };
 }
 
 /** The worker's delivery, handed over to and receipt acked by its current session, generation 2. */
 const ACKED_BY_WORKER: readonly DeliveryEvent[] = [createdEvent(TO_WORKER), handedOverIn(2), workerReceipt(2)];
 
 describe("acking processing", () => {
-  it.each<ProcessingOutcome>(["finished", "declined", "blocked"])(
-    "records ProcessingAcked with the outcome %s and the session's generation, asserted by the position",
-    (outcome) => {
-      const decided = deliveryOf(...ACKED_BY_WORKER).ackProcessing(ackProcessing({ outcome }), WORKER_READING, CONTEXT);
+  it("records ProcessingAcked version 2 with the session's generation alone, asserted by the position", () => {
+    const decided = deliveryOf(...ACKED_BY_WORKER).ackProcessing(ackProcessing(), WORKER_READING, CONTEXT);
 
-      expect(decided).toEqual({
-        ok: true,
-        value: [
-          {
-            type: "ProcessingAcked",
-            v: 1,
-            stream: { kind: "delivery", id: "delivery-1" },
-            assertedBy: { kind: "position", id: "position-2" },
-            occurredAt: 5_000,
-            commandId: "processing",
-            payload: { outcome, generation: 2 },
-          },
-        ],
-      });
-    },
-  );
+    expect(decided).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "ProcessingAcked",
+          v: 2,
+          stream: { kind: "delivery", id: "delivery-1" },
+          assertedBy: { kind: "position", id: "position-2" },
+          occurredAt: 5_000,
+          commandId: "processing",
+          payload: { generation: 2 },
+        },
+      ],
+    });
+  });
 
   it("records a person's processing ack after their receipt, with no generation", () => {
     const decided = deliveryOf(createdEvent(), handedOverIn(), ADA_RECEIPT).ackProcessing(
-      ackProcessing({ caller: ADA, outcome: "blocked" }),
+      ackProcessing({ caller: ADA }),
       ADA_READING,
       CONTEXT,
     );
 
     expect(decided).toMatchObject({
       ok: true,
-      value: [{ type: "ProcessingAcked", assertedBy: { kind: "person", id: "ada" }, payload: { outcome: "blocked" } }],
+      value: [{ type: "ProcessingAcked", assertedBy: { kind: "person", id: "ada" }, payload: {} }],
     });
     if (!decided.ok || decided.value[0] === undefined) throw new Error("Expected a processing ack");
     expect(Object.hasOwn(decided.value[0].payload, "generation")).toBe(false);
@@ -608,25 +604,18 @@ describe("acking processing", () => {
     ).toEqual({ ok: false, error: { code: "delivery_receipt_not_acked" } });
   });
 
-  it.each<ProcessingOutcome>(["finished", "declined", "blocked"])(
-    "ends the delivery at %s: every ack after it is delivery_processing_already_acked",
-    (outcome) => {
-      const processed = deliveryOf(...ACKED_BY_WORKER, workerProcessed(2, outcome));
+  it("ends the delivery: every ack after it is delivery_processing_already_acked", () => {
+    const processed = deliveryOf(...ACKED_BY_WORKER, workerProcessed(2));
 
-      expect(processed.ackProcessing(ackProcessing({ outcome }), WORKER_READING, CONTEXT)).toEqual({
-        ok: false,
-        error: { code: "delivery_processing_already_acked" },
-      });
-      expect(processed.ackProcessing(ackProcessing({ outcome: "declined" }), WORKER_READING, CONTEXT)).toEqual({
-        ok: false,
-        error: { code: "delivery_processing_already_acked" },
-      });
-      expect(processed.ackReceipt(ackReceipt(), WORKER_READING, CONTEXT)).toEqual({
-        ok: false,
-        error: { code: "delivery_processing_already_acked" },
-      });
-    },
-  );
+    expect(processed.ackProcessing(ackProcessing(), WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_processing_already_acked" },
+    });
+    expect(processed.ackReceipt(ackReceipt(), WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_processing_already_acked" },
+    });
+  });
 
   it("refuses a later session's receipt on a delivery an earlier session processed", () => {
     const processed = deliveryOf(createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1), workerProcessed(1));
@@ -656,23 +645,14 @@ describe("acking processing", () => {
       error: { code: "mailbox_session_not_current" },
     });
   });
-
-  it("throws when it would record an outcome its own schema refuses", () => {
-    // A caller outside the compiler's reach could name any outcome at all.
-    const outcome = JSON.parse('"abandoned"');
-
-    expect(() =>
-      deliveryOf(...ACKED_BY_WORKER).ackProcessing(ackProcessing({ outcome }), WORKER_READING, CONTEXT),
-    ).toThrow(/ProcessingAcked was decided with a payload its own schema refuses/);
-  });
 });
 
 describe("the delivery's fold over processing acks", () => {
-  it("is processing acked, with the outcome, and a handover after it leaves it so", () => {
-    const processed = { status: "processing_acked", ...createdEvent(TO_WORKER).payload, outcome: "declined" };
+  it("is processing acked, and a handover after it leaves it so", () => {
+    const processed = { status: "processing_acked", ...createdEvent(TO_WORKER).payload };
 
-    expect(deliveryOf(...ACKED_BY_WORKER, workerProcessed(2, "declined")).state).toEqual(processed);
-    expect(deliveryOf(...ACKED_BY_WORKER, workerProcessed(2, "declined"), handedOverIn(3)).state).toEqual(processed);
+    expect(deliveryOf(...ACKED_BY_WORKER, workerProcessed(2)).state).toEqual(processed);
+    expect(deliveryOf(...ACKED_BY_WORKER, workerProcessed(2), handedOverIn(3)).state).toEqual(processed);
   });
 
   it.each([
@@ -701,12 +681,12 @@ describe("the delivery's fold over processing acks", () => {
   it("throws on a processing ack with no generation on a position's delivery", () => {
     const personal: DeliveryEvent = {
       type: "ProcessingAcked",
-      v: 1,
+      v: 2,
       stream: { kind: "delivery", id: DELIVERY },
       assertedBy: { kind: "person", id: "ada" },
       occurredAt: made(instant(8_000)),
       commandId: command("processing-ada"),
-      payload: { outcome: "finished" },
+      payload: {},
     };
 
     expect(() => deliveryOf(...ACKED_BY_WORKER, personal)).toThrow(
@@ -719,16 +699,14 @@ describe("the delivery's fold over processing acks", () => {
 type Step =
   | { readonly kind: "handover" }
   | { readonly kind: "receipt" }
-  | { readonly kind: "processing"; readonly outcome: ProcessingOutcome }
+  | { readonly kind: "processing" }
   | { readonly kind: "rebind" };
 
 const STEPS = fc.array(
   fc.oneof(
     fc.constant({ kind: "handover" } as const),
     fc.constant({ kind: "receipt" } as const),
-    fc
-      .constantFrom<ProcessingOutcome>("finished", "declined", "blocked")
-      .map((outcome) => ({ kind: "processing", outcome }) as const),
+    fc.constant({ kind: "processing" } as const),
     fc.constant({ kind: "rebind" } as const),
   ),
   { maxLength: 12 },
@@ -745,7 +723,7 @@ function lifeOf(to: "position" | "person", steps: readonly Step[]) {
   let generation = 1;
   let handedOver = false;
   let receipt: number | "person" | undefined;
-  let outcome: ProcessingOutcome | undefined;
+  let processed = false;
   const session = (): { readonly generation?: number } => (to === "position" ? { generation } : {});
   const by = to === "position" ? ({ kind: "position", id: WORKER } as const) : ({ kind: "person", id: "ada" } as const);
   const events: DeliveryEvent[] = [];
@@ -774,7 +752,7 @@ function lifeOf(to: "position" | "person", steps: readonly Step[]) {
         recorded.push(true);
         continue;
       case "receipt": {
-        const allowed = handedOver && outcome === undefined && receipt !== current;
+        const allowed = handedOver && !processed && receipt !== current;
         if (allowed) {
           events.push({ ...envelope, type: "ReceiptAcked", v: 1, assertedBy: by, payload: session() });
           receipt = current;
@@ -783,16 +761,10 @@ function lifeOf(to: "position" | "person", steps: readonly Step[]) {
         continue;
       }
       case "processing": {
-        const allowed = outcome === undefined && receipt === current;
+        const allowed = !processed && receipt === current;
         if (allowed) {
-          events.push({
-            ...envelope,
-            type: "ProcessingAcked",
-            v: 1,
-            assertedBy: by,
-            payload: { outcome: step.outcome, ...session() },
-          });
-          outcome = step.outcome;
+          events.push({ ...envelope, type: "ProcessingAcked", v: 2, assertedBy: by, payload: session() });
+          processed = true;
         }
         recorded.push(allowed);
         continue;
@@ -803,12 +775,11 @@ function lifeOf(to: "position" | "person", steps: readonly Step[]) {
   }
   const created = createdEvent(to === "position" ? TO_WORKER : CREATE.recipient);
   const receiptPayload = receipt === undefined || receipt === "person" ? {} : { generation: receipt };
-  const state =
-    outcome !== undefined
-      ? { status: "processing_acked", ...created.payload, outcome }
-      : receipt !== undefined
-        ? { status: "receipt_acked", ...created.payload, receipt: receiptPayload }
-        : { status: handedOver ? "handed_over" : "created", ...created.payload };
+  const state = processed
+    ? { status: "processing_acked", ...created.payload }
+    : receipt !== undefined
+      ? { status: "receipt_acked", ...created.payload, receipt: receiptPayload }
+      : { status: handedOver ? "handed_over" : "created", ...created.payload };
   return { created, events, recorded, state, generation };
 }
 
@@ -850,7 +821,7 @@ describe("the delivery's fold over its whole life", () => {
               : step.kind === "receipt"
                 ? delivery.ackReceipt(ack, reading, context)
                 : step.kind === "processing"
-                  ? delivery.ackProcessing({ ...ack, outcome: step.outcome }, reading, context)
+                  ? delivery.ackProcessing(ack, reading, context)
                   : undefined;
           if (step.kind === "rebind") {
             if (to === "position") generation += 1;

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   BUILD,
   bound,
@@ -13,12 +14,13 @@ import {
   teamApplied,
   WORKER,
 } from "../../test-support/message/message-world.ts";
-import { command, firstOwnerBound } from "../../test-support/topology/topology-world.ts";
+import { command, firstOwnerBound, made } from "../../test-support/topology/topology-world.ts";
 import type { AckProcessing, AckReceipt } from "../delivery/delivery.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { InboxState } from "../inbox/inbox.ts";
 import type { MailboxCaller } from "../mailbox-caller/mailbox-caller.ts";
 import type { SendMessage } from "../message/message.ts";
+import { instant } from "../time/time.ts";
 
 // Given a topology, its positions, their sessions and its owner, mail sent to
 // them and handed over, when a mailbox's owner acks, then the result, the
@@ -79,7 +81,7 @@ function receipt(overrides: Partial<AckReceipt> = {}): AckReceipt {
 }
 
 function processing(overrides: Partial<AckProcessing> = {}): AckProcessing {
-  return { ...receipt({ commandId: command("processing") }), outcome: "finished", ...overrides };
+  return { ...receipt({ commandId: command("processing") }), ...overrides };
 }
 
 /** The acks in the log, as which delivery, by whom, by which command, with what. */
@@ -295,10 +297,10 @@ describe("acking processing", () => {
     await fetched(THE_WORKER);
   });
 
-  it("records ProcessingAcked with the outcome after the session's receipt, and the inbox shows it", async () => {
+  it("records ProcessingAcked after the session's receipt, and the inbox shows it", async () => {
     await world.ackReceipt(receipt(), sendingAt(7_000));
 
-    expect(await world.ackProcessing(processing({ outcome: "declined" }), sendingAt(8_000))).toEqual({
+    expect(await world.ackProcessing(processing(), sendingAt(8_000))).toEqual({
       ok: true,
       value: undefined,
     });
@@ -308,7 +310,7 @@ describe("acking processing", () => {
       stream: { kind: "delivery", id: "id-2" },
       assertedBy: { kind: "position", id: WORKER },
       commandId: "processing",
-      payload: { outcome: "declined", generation: 1 },
+      payload: { generation: 1 },
     });
     expect(await stateOf(THE_WORKER)).toEqual(["processing_acked"]);
   });
@@ -317,6 +319,26 @@ describe("acking processing", () => {
     const log = await world.log();
 
     expect(await world.ackProcessing(processing(), sendingAt(8_000))).toEqual({
+      ok: false,
+      error: { code: "delivery_receipt_not_acked" },
+    });
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("replays a refusal stored before #296, which also names the outcome it was judged with, as the bare refusal", async () => {
+    await world.ackProcessing(processing(), sendingAt(8_000));
+    const [row] = await world.query("SELECT outcome FROM command_outcomes WHERE command_name = 'AckProcessing'");
+    if (typeof row?.outcome !== "string") throw new Error("Expected the refusal stored");
+    const stored = z.looseObject({ error: z.record(z.string(), z.unknown()) }).parse(JSON.parse(row.outcome));
+    expect(Object.hasOwn(stored.error, "outcome")).toBe(false);
+    // What an ack refused before #296 stored: the outcome the caller sent, beside the caller and the delivery.
+    const before = { ...stored, error: { ...stored.error, outcome: "finished" } };
+    await world.exec("UPDATE command_outcomes SET outcome = ? WHERE command_name = 'AckProcessing'", [
+      JSON.stringify(before),
+    ]);
+    const log = await world.log();
+
+    expect(await world.ackProcessing(processing(), sendingAt(9_000))).toEqual({
       ok: false,
       error: { code: "delivery_receipt_not_acked" },
     });
@@ -342,13 +364,13 @@ describe("acking processing", () => {
     expect((await acks()).map((each) => [each.type, each.payload])).toEqual([
       ["ReceiptAcked", { generation: 1 }],
       ["ReceiptAcked", { generation: 2 }],
-      ["ProcessingAcked", { outcome: "finished", generation: 2 }],
+      ["ProcessingAcked", { generation: 2 }],
     ]);
   });
 
   it("refuses every ack after the processing ack as delivery_processing_already_acked", async () => {
     await world.ackReceipt(receipt(), sendingAt(7_000));
-    await world.ackProcessing(processing({ outcome: "blocked" }), sendingAt(8_000));
+    await world.ackProcessing(processing(), sendingAt(8_000));
     await world.given(bound(WORKER, 2));
     const next: MailboxCaller = { ...THE_WORKER, generation: 2 };
 
@@ -386,20 +408,45 @@ describe("acking processing", () => {
     expect(await world.log()).toEqual(log);
   });
 
-  it("returns what the first call did on a retry, and throws on a retry with another outcome", async () => {
+  it("returns what the first call did on a retry, and throws on a retry for another delivery", async () => {
     await world.ackReceipt(receipt(), sendingAt(7_000));
     await world.ackProcessing(processing(), sendingAt(8_000));
     const log = await world.log();
 
     expect(await world.ackProcessing(processing(), sendingAt(9_000))).toEqual({ ok: true, value: undefined });
     expect(await world.log()).toEqual(log);
-    await expect(world.ackProcessing(processing({ outcome: "blocked" }), sendingAt(9_000))).rejects.toThrow(
+    await expect(world.ackProcessing(processing({ delivery: delivery("id-9") }), sendingAt(9_000))).rejects.toThrow(
       "Command id processing was handled for another ack, and sent again by position position-2 in generation 1",
     );
   });
 
+  it("returns ok and appends nothing for a retry of an ack stored as version 1, before #296", async () => {
+    await world.ackReceipt(receipt(), sendingAt(7_000));
+    // What a processing ack before #296 stored: the event at version 1 with its outcome, and the outcome kept
+    // against its command id, the range of the one event it appended.
+    await world.given({
+      type: "ProcessingAcked",
+      v: 1,
+      stream: { kind: "delivery", id: "id-2" },
+      assertedBy: { kind: "position", id: WORKER },
+      occurredAt: made(instant(8_000)),
+      commandId: command("processing"),
+      payload: { outcome: "finished", generation: 1 },
+    });
+    const acked = (await world.log()).at(-1);
+    if (acked?.type !== "ProcessingAcked" || acked.v !== 1) throw new Error("Expected the version 1 ack given");
+    await world.exec(
+      "INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at) VALUES (?, 'AckProcessing', ?, ?)",
+      ["processing", JSON.stringify({ kind: "events", first: acked.sequence, last: acked.sequence }), 8_000],
+    );
+    const log = await world.log();
+
+    expect(await world.ackProcessing(processing(), sendingAt(9_000))).toEqual({ ok: true, value: undefined });
+    expect(await world.log()).toEqual(log);
+  });
+
   it.each<[string, Partial<AckProcessing>]>([
-    ["another outcome", { outcome: "declined" }],
+    ["another delivery", { delivery: delivery("id-9") }],
     ["another caller", { caller: THE_LEAD }],
   ])("throws on a refusal's command id sent again with %s", async (_name, overrides: Partial<AckProcessing>) => {
     await world.ackProcessing(processing(), sendingAt(8_000));
@@ -424,7 +471,7 @@ describe("a person's processing ack", () => {
     await fetched(ADA);
   });
 
-  it("needs the person's receipt, and records the outcome asserted by the person", async () => {
+  it("needs the person's receipt, and records the ack asserted by the person, with no generation", async () => {
     expect(await world.ackProcessing(processing({ caller: ADA }), sendingAt(7_000))).toEqual({
       ok: false,
       error: { code: "delivery_receipt_not_acked" },
@@ -433,15 +480,12 @@ describe("a person's processing ack", () => {
     await world.ackReceipt(receipt({ caller: ADA }), sendingAt(8_000));
 
     expect(
-      await world.ackProcessing(
-        processing({ commandId: command("after"), caller: ADA, outcome: "blocked" }),
-        sendingAt(9_000),
-      ),
+      await world.ackProcessing(processing({ commandId: command("after"), caller: ADA }), sendingAt(9_000)),
     ).toEqual({ ok: true, value: undefined });
     expect((await acks()).at(-1)).toMatchObject({
       type: "ProcessingAcked",
       assertedBy: { kind: "person", id: "ada" },
-      payload: { outcome: "blocked" },
+      payload: {},
     });
     expect(await stateOf(ADA)).toEqual(["processing_acked"]);
   });

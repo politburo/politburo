@@ -143,25 +143,30 @@ const handOverHandler: Handler<HandOverDelivery, HandOverError> = {
 };
 
 /**
- * What an ack was judged for: who acked which delivery, and a processing
- * ack's outcome. A refusal is stored with it, so a retry of the command is
+ * What an ack was judged for: who acked which delivery. A refusal is stored with it, so a retry of the command is
  * checked against what it carries, as an ack recorded is through its event.
  * None of it is secret.
  */
 type AckSubject = {
   readonly caller: MailboxCaller;
   readonly delivery: DeliveryId;
-  readonly outcome?: ProcessingOutcome;
 };
 
 /** A receipt ack's refusal as it is stored: the error, with what it was judged for. */
 type ReceiptAckRefusal = ReceiptAckError & { readonly caller: MailboxCaller; readonly delivery: DeliveryId };
 
-/** A processing ack's refusal as it is stored: the error, with what it was judged for. */
+/**
+ * A processing ack's refusal as it is stored: the error, with what it was
+ * judged for. One stored before ProcessingAcked version 2 also holds the
+ * outcome the ack named, which is read and passed over. Over HTTP a retry
+ * with another outcome never reaches it, since the route keeps the outcome in
+ * the stored command id; a direct caller of `ackProcessing` names no
+ * outcome, and gets the stored refusal back under the same id.
+ */
 type ProcessingAckRefusal = ProcessingAckError & {
   readonly caller: MailboxCaller;
   readonly delivery: DeliveryId;
-  readonly outcome: ProcessingOutcome;
+  readonly outcome?: ProcessingOutcome;
 };
 
 const storedDeliveryId: z.ZodType<DeliveryId, string> = z.string().transform((input, context) => {
@@ -201,7 +206,7 @@ const processingAckRefusal: z.ZodType<ProcessingAckRefusal> = z.strictObject({
   code: z.enum(PROCESSING_ACK_CODES),
   caller: storedMessageSender,
   delivery: storedDeliveryId,
-  outcome: z.enum(PROCESSING_OUTCOMES),
+  outcome: z.enum(PROCESSING_OUTCOMES).exactOptional(),
 });
 
 /** Thin: the caller's standing and the delivery are read, and the delivery decides; a refusal keeps what it was judged for. */
@@ -233,7 +238,7 @@ const ackProcessingHandler: Handler<AckProcessing, ProcessingAckRefusal> = {
     const { model: delivery } = await models.load(Delivery, command.delivery);
     const decided = delivery.ackProcessing(command, reading, context);
     if (decided.ok) return decided;
-    return err({ ...decided.error, caller: command.caller, delivery: command.delivery, outcome: command.outcome });
+    return err({ ...decided.error, caller: command.caller, delivery: command.delivery });
   },
 };
 
@@ -269,16 +274,16 @@ export async function ackReceipt(
 }
 
 /**
- * Records that the work the delivery asked for has ended, with the outcome
- * given: `ProcessingAcked`, asserted by the position or the person. It needs
+ * Records that the caller is done with the delivery's message:
+ * `ProcessingAcked`, asserted by the position or the person. It needs
  * the delivery's current receipt to be from the caller's own session, or for
  * a person's delivery from the person, and is `delivery_receipt_not_acked`
- * otherwise. Any outcome ends the delivery, and every ack after it is
+ * otherwise. It ends the delivery, and every ack after it is
  * `delivery_processing_already_acked`. A delivery never created and one in
  * another mailbox are both `delivery_unknown`, with nothing appended.
  *
  * Retried as a receipt is: a retry returns what the first call did, and one
- * by another caller, for another delivery or with another outcome throws.
+ * by another caller or for another delivery throws.
  */
 export async function ackProcessing(
   host: MailboxHost,
@@ -287,8 +292,8 @@ export async function ackProcessing(
   const { command, context } = call;
   const handled = await handle(host.storage, { handler: ackProcessingHandler, command, context });
   if (!handled.ok) {
-    const { caller, delivery, outcome, ...error } = handled.error;
-    if (!sameSubject({ caller, delivery, outcome }, command)) throw ackedByAnother(command);
+    const { caller, delivery, outcome: _outcome, ...error } = handled.error;
+    if (!sameSubject({ caller, delivery }, command)) throw ackedByAnother(command);
     return err(error);
   }
   if (!recordsAck(onlyEvent(handled.value, "AckProcessing"), command)) throw ackedByAnother(command);
@@ -466,19 +471,16 @@ function onlyEvent(stored: readonly StoredEvent[], name: string): StoredEvent {
   return event;
 }
 
-/** Whether a stored ack is the one `ack` asks for: its delivery, by its caller, in its session, with its outcome. */
+/** Whether a stored ack is the one `ack` asks for: its delivery, by its caller, in its session. */
 function recordsAck(stored: StoredEvent, ack: AckSubject): boolean {
   const event = parseEvent(Delivery, stored);
-  let outcome: ProcessingOutcome | undefined;
   switch (event.type) {
     case "DeliveryCreated":
     case "DeliveryHandedOver":
     case "DeliveryReturned":
       throw new Error(`An ack stored ${event.type}`);
     case "ReceiptAcked":
-      break;
     case "ProcessingAcked":
-      outcome = event.payload.outcome;
       break;
     default:
       return unreachable(event);
@@ -486,18 +488,16 @@ function recordsAck(stored: StoredEvent, ack: AckSubject): boolean {
   return (
     event.stream.id === ack.delivery &&
     sameAsserter(event.assertedBy, asserter(ack.caller)) &&
-    event.payload.generation === sessionOf(ack.caller).generation &&
-    outcome === ack.outcome
+    event.payload.generation === sessionOf(ack.caller).generation
   );
 }
 
-/** Whether two acks were judged for the same delivery, the same caller in the same session, and the same outcome. */
+/** Whether two acks were judged for the same delivery and the same caller in the same session. */
 function sameSubject(a: AckSubject, b: AckSubject): boolean {
   return (
     a.delivery === b.delivery &&
     sameAsserter(asserter(a.caller), asserter(b.caller)) &&
-    sessionOf(a.caller).generation === sessionOf(b.caller).generation &&
-    a.outcome === b.outcome
+    sessionOf(a.caller).generation === sessionOf(b.caller).generation
   );
 }
 
