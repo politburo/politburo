@@ -16,9 +16,11 @@ function charterBullet(): string {
 describe("the listener's charter lines and the standing instructions", () => {
   it("answer a line about a state that no longer reads by reporting in again, then reading the charter", () => {
     const bullet = charterBullet();
-    const answer = bullet.slice(bullet.indexOf(`when the line says ${UNREAD}`));
+    // The unread clause runs up to the "otherwise" that hands the other lines on.
+    const from = bullet.indexOf(`When the line says ${UNREAD}`);
+    const answer = bullet.slice(from, bullet.indexOf("; otherwise ", from));
 
-    expect(bullet).toContain(`when the line says ${UNREAD}`);
+    expect(bullet).toContain(`When the line says ${UNREAD}`);
     expect(answer).toContain(
       "report in again as the line says and then read it with `politburo charter --position p-1`",
     );
@@ -38,5 +40,17 @@ describe("the listener's charter lines and the standing instructions", () => {
     expect(charterBullet()).toContain(
       "when the line says it was not kept, with `politburo fetch-charter --position p-1`",
     );
+  });
+
+  it("answer the unread case before fetch-charter, so an agent acting on the first clause that matches reports in", () => {
+    // charterUnreadLine says "not kept" too, so the fetch-charter clause must come after the unread one and only
+    // otherwise: an agent that takes the first clause a line matches would run fetch-charter with no state.
+    const bullet = charterBullet();
+    const unread = bullet.indexOf(`When the line says ${UNREAD}`);
+    const fetch = bullet.indexOf("with `politburo fetch-charter");
+    expect(charterUnreadLine(3)).toContain("not kept");
+    expect(unread).toBeGreaterThan(-1);
+    expect(fetch).toBeGreaterThan(unread);
+    expect(bullet.slice(unread, fetch)).toContain("; otherwise ");
   });
 });

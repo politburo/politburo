@@ -235,7 +235,7 @@ describe("a home that holds two positions, each joined by its own session", () =
     expect(workerAgain.stderr).toBe("");
     const workerResumed = await second.start("resume");
     expect(workerResumed.stdout).toContain(charterOf("worker"));
-    expect(workerResumed.stdout).not.toContain("Stop working as this position");
+    expect(workerResumed.stdout).not.toContain("Stop working as");
   }, 30_000);
 
   it("tells a session to stop when another session in the home joins as its position, and the others carry on", async () => {

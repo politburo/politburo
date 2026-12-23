@@ -620,7 +620,7 @@ describe("fetch-charter", () => {
     // A later session holds the position, as a later report-in that could not write its state leaves it (#251, #250).
     expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
     expect(ran.stderr).toContain(
-      `a later session's charter is kept beside this session's state, so a later session holds position ${lead.position} and the charter was not kept: stop working as this position`,
+      `a later session's charter is kept beside this session's state, so a later session holds position ${lead.position} and the charter was not kept: stop working as position ${lead.position}: send and ack nothing more as it, and do not arm its listener.`,
     );
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
     // The state is still this session's, so the stop is kept beside it for the hooks to tell.
@@ -791,7 +791,7 @@ describe("fetch-charter", () => {
     expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
     // A later session holds the position: reporting in again with this session's credential would bring it back.
     expect(ran.stderr).toBe(
-      `politburo: the charter was fetched, but a later session's charter is kept and this session's state can no longer be read (state_absent), so a later session holds position ${lead.position} and the charter was not kept: stop working as this position, and to take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
+      `politburo: the charter was fetched, but a later session's charter is kept and this session's state can no longer be read (state_absent), so a later session holds position ${lead.position} and the charter was not kept: stop working as position ${lead.position}: send and ack nothing more as it, and do not arm its listener. To take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
     );
     expect(ran.stderr).not.toContain("again with the");
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);

@@ -83,8 +83,11 @@ export async function obtainCharter(
   const { server, home, state, credential } = session;
 
   // Kept before the call, so a run cut off once the server has recorded the
-  // handover leaves word that the charter is still due. A folder that cannot
-  // take it cannot take the charter either, which is said once it fails.
+  // handover leaves word that the charter is still due. It names no session, so
+  // a run that ends finding another session's state leaves it, which costs that
+  // session one handover more at most; removing it could take away a marker
+  // that session's own listener kept. A folder that cannot take it cannot take
+  // the charter either, which is said once it fails.
   await markCharterDue(home, state).catch((error: unknown) => {
     if (!isFileSystemError(error)) throw error;
   });
@@ -163,7 +166,7 @@ export async function obtainCharter(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_replaced", reason, stop: true } })}\n`
-        : `politburo: the charter was fetched, but ${why}, so a later session holds position ${state.position} and the charter was not kept: stop working as this position, and to take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
+        : `politburo: the charter was fetched, but ${why}, so a later session holds position ${state.position} and the charter was not kept: stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener. To take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
     );
     // Kept only where the state is still this session's, which keepStopTold checks, for the hooks to tell.
     await keepStopTold(io, { home, session: state, code: "session_replaced", json });
