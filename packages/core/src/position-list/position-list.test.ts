@@ -438,6 +438,26 @@ describe("rebuilding the position list", () => {
       ),
     ).toEqual([{ projector: "position_list", version: 2, rebuilt_at: GIVEN_AT }]);
   });
+
+  it("is done when the workspace is opened over a list built at version 1, whose rows hold no version and no drain", async () => {
+    await givenProjected(bound(WORKER, 1), drained(WORKER, 2, 1));
+    const before = await everyTopology();
+    // As a workspace deployed before step 12 opens: its rows from version 1, the new columns empty, version 1 kept.
+    await world.unopened((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        await tx.exec("UPDATE position_list SET topology_version = NULL, draining_since = NULL", []);
+        await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
+      }),
+    );
+
+    expect(await everyTopology()).toEqual(before);
+    const entries = before.flatMap((page) => page.entries);
+    expect(entries.find((each) => each.position === WORKER)).toMatchObject({
+      topologyVersion: 1,
+      drainingSince: GIVEN_AT,
+    });
+    expect(entries.find((each) => each.position === LEAD)).toMatchObject({ topologyVersion: 2 });
+  });
 });
 
 describe("a retirement given to the position list", () => {

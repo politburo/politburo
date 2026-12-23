@@ -346,26 +346,33 @@ async function chooserFor(
         throw new Error(`Position ${caller.position} is of topology ${topology}, which was never applied`);
       }
       const membership = { team: state.team, role: state.role };
-      // The charter of the session's membership at the version a draining position last held, its own or a row's.
+      // The charter of the session's membership at the version a draining position last held, its own or a row's,
+      // built once a version for the call, since a page may read past many draining rows at one version.
+      const charters = new Map<number, Charter>();
       const charterAt = (version: number, drained: PositionId): Charter => {
+        const kept = charters.get(version);
+        if (kept !== undefined) return kept;
         const at = applied.at(version);
         if (at === undefined) {
           throw new Error(
             `Position ${drained} drains at version ${version} of topology ${topology}, which never applied it`,
           );
         }
-        return buildCharter(at, membership);
+        const built = buildCharter(at, membership);
+        charters.set(version, built);
+        return built;
       };
       if (state.status === "draining") {
         const viewer = { position: caller.position, charter: charterAt(state.topologyVersion, caller.position) };
         return ok((entry) => {
           const addressing = drainingAddressingOf(viewer, entry);
+          if (addressing === undefined) return { kind: "passed_over" };
           // A draining row is sent to only by a supervisor of it at the version it last held, which a draining
           // session is judged at alone, as the send judges two draining positions (see `supervisesAt`).
           const supervisesRow =
             entry.drainingSince === undefined ||
             charterAt(entry.topologyVersion, entry.position).mayDirect.some((each) => sameRoleInTeam(each, entry));
-          return addressing === undefined || !supervisesRow ? { kind: "passed_over" } : { kind: "given", addressing };
+          return supervisesRow ? { kind: "given", addressing } : { kind: "passed_over" };
         });
       }
       if (applied.state.version !== state.topologyVersion) {

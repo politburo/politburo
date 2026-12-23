@@ -1365,6 +1365,44 @@ describe("positions, as a session", () => {
     expect(ran.stdout.split("\n")[1]).toMatch(/^payments\/worker .* this session$/);
   });
 
+  it("says a draining position drains and since when, between its binding and its presence", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                positions: [
+                  {
+                    id: "ending",
+                    key: "a/ending",
+                    team: "a",
+                    role: "b",
+                    generation: 1,
+                    drainingSince: now - 5 * MINUTE,
+                    present: false,
+                    addressing: "direct",
+                  },
+                ],
+                next: 1,
+                more: false,
+              },
+            }),
+          }
+        : undefined,
+    );
+
+    const ran = await lead.as(["positions"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(
+      `a/ending  team a  role b  id ending  generation 1  draining for 5m, since ${new Date(now - 5 * MINUTE).toISOString()}  not present  never heard from  may direct\n`,
+    );
+  });
+
   it("gives the server's answer, how each may be addressed included, with --json", async () => {
     const { enrol, positionOf } = await workspace();
     const lead = await enrol("payments/lead");
