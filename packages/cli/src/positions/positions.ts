@@ -82,12 +82,18 @@ export async function positions(io: Io, args: readonly string[]): Promise<ExitCo
 }
 
 // One position: key, team, role and id, each with its control characters
-// shown, since they are text from the server; then its binding, presence
+// shown, since they are text from the server; then its binding, whether it
+// drains and since when, presence
 // and when it was last heard from; then, for a session, how it may address
 // it, or for an owner whether its mail is read.
 function lineOf(position: Position, now: number): string {
   const named = [position.key, `team ${position.team}`, `role ${position.role}`, `id ${position.id}`].map(visibleLine);
   const bound = position.generation === undefined ? "unbound" : `generation ${position.generation}`;
+  // A draining position no apply holds: its session may still hand its work over to a supervisor.
+  const draining =
+    position.drainingSince === undefined
+      ? []
+      : [`draining for ${age(now - position.drainingSince)}, since ${when(position.drainingSince)}`];
   const present = position.present ? "present" : "not present";
   const heard =
     position.lastHeardAt === undefined
@@ -95,7 +101,7 @@ function lineOf(position: Position, now: number): string {
       : `last heard ${age(now - position.lastHeardAt)} ago at ${when(position.lastHeardAt)}`;
   const addressed = position.addressing === undefined ? [] : [addressingText(position.addressing)];
   const mail = position.mail === undefined ? [] : mailText(position.mail, now);
-  return [...named, bound, present, heard, ...addressed, ...mail].join("  ");
+  return [...named, bound, ...draining, present, heard, ...addressed, ...mail].join("  ");
 }
 
 /**

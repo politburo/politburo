@@ -228,4 +228,17 @@ END`,
       "ALTER TABLE inbox ADD COLUMN receipt_generation INTEGER",
     ],
   },
+  {
+    step: 12,
+    name: "position_list_drain",
+    statements: [
+      // The version each position is at, and when a draining one began to
+      // drain: nullable only because a column added to a table with rows
+      // needs a default or none. The position list's version 2 rebuilds the
+      // table on the open that runs this step, and its reader refuses a row
+      // without the version (#257).
+      "ALTER TABLE position_list ADD COLUMN topology_version INTEGER",
+      "ALTER TABLE position_list ADD COLUMN draining_since INTEGER",
+    ],
+  },
 ];

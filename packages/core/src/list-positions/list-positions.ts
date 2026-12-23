@@ -1,5 +1,5 @@
 import { buildCharter, type Charter } from "../charter/charter.ts";
-import { sameRoleInTeam } from "../grant-set/grant-set.ts";
+import { type RoleInTeam, reachesByPath, sameRoleInTeam } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import type { Caller } from "../identity/identity.ts";
@@ -22,6 +22,7 @@ import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
+import type { NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
@@ -57,6 +58,8 @@ export type ListedPosition = {
   readonly role: RoleName;
   /** The generation of the position's current binding; absent while no session is bound. */
   readonly generation?: number;
+  /** When the position began to drain; absent while it does not (see `PositionDrainApplied`). */
+  readonly drainingSince?: Instant;
   /**
    * The time kept of the current binding's session's last contact; absent when it has made none. A contact
    * moves it only by `CONTACT_GRANULARITY` or more, unless it is a receive that moves the ask kept, which moves it
@@ -169,10 +172,40 @@ export function drainingAddressingOf(
 }
 
 /**
+ * How a session that does not drain may address the draining position
+ * `entry`, as a send to a draining position is judged: only a supervisor of
+ * the position at the version it last held sends to it, one that still
+ * supervises it at the topology's current version (see `supervisesDrained`
+ * in the message model). `last` is the viewer's charter at the version the
+ * position last held, where its team and role are held; at the current
+ * version, which no longer holds its key and may hold no other position of
+ * its team and role, they are read by path from the document's grants, as if
+ * they still stood (see `reachesByPath`). A supervisor may send it a
+ * directive, which needs no grant beyond the `direct` grant at both versions,
+ * so such a position is `direct`, as {@link addressingOf} names a position
+ * that may be directed whether or not it may also be informed; every other
+ * position is not given. Pure.
+ */
+function drainedAddressingOf(
+  viewer: {
+    readonly membership: RoleInTeam;
+    readonly last: Charter;
+    readonly current: Pick<NormalisedTopology, "roles">;
+  },
+  entry: Pick<PositionListEntry, "team" | "role">,
+): "direct" | undefined {
+  const target = { team: entry.team, role: entry.role };
+  const supervisedThen = viewer.last.mayDirect.some((each) => sameRoleInTeam(each, target));
+  const supervisedNow = reachesByPath(viewer.current, { kind: "direct", holder: viewer.membership, target });
+  return supervisedThen && supervisedNow ? "direct" : undefined;
+}
+
+/**
  * A page of `topology`'s positions, at most {@link POSITION_LIST_PAGE_MAX},
  * in the order their apply created them, each with its binding's generation,
  * when that binding's session was last heard from and whether it is present
- * at the call's time (see `presenceOf`).
+ * at the call's time (see `presenceOf`), and, for a position an apply
+ * drained, when its drain was recorded.
  *
  * The caller is judged first. A person, from the topology's role bindings,
  * as issuing a code judges its issuer: one who is not an owner is
@@ -187,9 +220,14 @@ export function drainingAddressingOf(
  * position an apply no longer holds, is judged at the version its position
  * last held, and given only the supervisors there that it may inform, each as
  * `message`, and not its own (see {@link drainingAddressingOf}); the owners,
- * whom it may inform too, are no position and in no session's list. The
- * others are passed over, and
- * the page holds the next positions it is given, so a session paging to the
+ * whom it may inform too, are no position and in no session's list. A
+ * supervisor there that drains too is given only if the draining session
+ * directed it at the version that supervisor last held, as the send judges
+ * two draining positions. A draining position in the list of a session that
+ * does not drain is given as the send to it judges it: only to a session
+ * that directed it at the version it last held and directs its role at the
+ * current one, and then as `direct` (see {@link drainedAddressingOf}). The
+ * others are passed over, and the page holds the next positions it is given, so a session paging to the
  * end is given each exactly once. `next` is the cursor of the last position
  * given, or `after` when none is, and `more` says whether a position it is
  * given follows.
@@ -237,6 +275,7 @@ export function listPositions(
         team: entry.team,
         role: entry.role,
         ...(generation === undefined ? {} : { generation }),
+        ...(entry.drainingSince === undefined ? {} : { drainingSince: entry.drainingSince }),
         ...presence,
         ...(addressing === undefined ? {} : { addressing }),
         ...(mail === undefined ? {} : { mail }),
@@ -307,17 +346,26 @@ async function chooserFor(
         throw new Error(`Position ${caller.position} is of topology ${topology}, which was never applied`);
       }
       const membership = { team: state.team, role: state.role };
-      if (state.status === "draining") {
-        const last = applied.at(state.topologyVersion);
-        if (last === undefined) {
+      // The charter of the session's membership at the version a draining position last held, its own or a row's.
+      const charterAt = (version: number, drained: PositionId): Charter => {
+        const at = applied.at(version);
+        if (at === undefined) {
           throw new Error(
-            `Position ${caller.position} drains at version ${state.topologyVersion} of topology ${topology}, which never applied it`,
+            `Position ${drained} drains at version ${version} of topology ${topology}, which never applied it`,
           );
         }
-        const viewer = { position: caller.position, charter: buildCharter(last, membership) };
+        return buildCharter(at, membership);
+      };
+      if (state.status === "draining") {
+        const viewer = { position: caller.position, charter: charterAt(state.topologyVersion, caller.position) };
         return ok((entry) => {
           const addressing = drainingAddressingOf(viewer, entry);
-          return addressing === undefined ? { kind: "passed_over" } : { kind: "given", addressing };
+          // A draining row is sent to only by a supervisor of it at the version it last held, which a draining
+          // session is judged at alone, as the send judges two draining positions (see `supervisesAt`).
+          const supervisesRow =
+            entry.drainingSince === undefined ||
+            charterAt(entry.topologyVersion, entry.position).mayDirect.some((each) => sameRoleInTeam(each, entry));
+          return addressing === undefined || !supervisesRow ? { kind: "passed_over" } : { kind: "given", addressing };
         });
       }
       if (applied.state.version !== state.topologyVersion) {
@@ -326,8 +374,15 @@ async function chooserFor(
         );
       }
       const viewer = { position: caller.position, charter: buildCharter(applied.state, membership) };
+      const current = applied.state.document;
       return ok((entry) => {
-        const addressing = addressingOf(viewer, entry);
+        const addressing =
+          entry.drainingSince === undefined
+            ? addressingOf(viewer, entry)
+            : drainedAddressingOf(
+                { membership, last: charterAt(entry.topologyVersion, entry.position), current },
+                entry,
+              );
         return addressing === undefined ? { kind: "passed_over" } : { kind: "given", addressing };
       });
     }

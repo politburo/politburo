@@ -1068,6 +1068,10 @@ describe("the directives a plan reads", () => {
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
         await tx.exec("ALTER TABLE inbox DROP COLUMN receipt_generation", []);
+        // Step 12's columns too, and the list's version, which its step's open rebuilds.
+        await tx.exec("ALTER TABLE position_list DROP COLUMN topology_version", []);
+        await tx.exec("ALTER TABLE position_list DROP COLUMN draining_since", []);
+        await tx.exec("DELETE FROM projector_versions WHERE projector = 'position_list'", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 11", []);
         await tx.exec("UPDATE projector_versions SET version = 2 WHERE projector = 'inbox'", []);
       }),
@@ -1090,6 +1094,10 @@ describe("the directives a plan reads", () => {
         await tx.exec("ALTER TABLE inbox DROP COLUMN relied", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN receipt_generation", []);
         await tx.exec("ALTER TABLE last_heard DROP COLUMN asked_at", []);
+        // Step 12's columns too, and the list's version, which its step's open rebuilds.
+        await tx.exec("ALTER TABLE position_list DROP COLUMN topology_version", []);
+        await tx.exec("ALTER TABLE position_list DROP COLUMN draining_since", []);
+        await tx.exec("DELETE FROM projector_versions WHERE projector = 'position_list'", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 9", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'inbox'", []);
       }),

@@ -5,6 +5,7 @@ import { Position, type PositionCreated, type PositionEvent } from "../position/
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import type { Projector } from "../projection/projection.ts";
 import type { SqlValue, StorageRow, StorageTransaction } from "../storage/storage.ts";
+import { type Instant, instant } from "../time/time.ts";
 import {
   storedPositionKey,
   storedRoleName,
@@ -15,7 +16,8 @@ import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // The position list: every topology's positions, in the order their apply
-// created them, each with the generation of its current binding. A query
+// created them, each with the generation of its current binding, the version
+// it is at, and when it began to drain if it drains. A query
 // model over position streams alone; who was last heard from is joined at
 // read time, by the operation that lists them. No decision reads it.
 
@@ -33,6 +35,10 @@ export type PositionListEntry = {
   readonly role: RoleName;
   /** The generation of the position's current binding; absent while no session is bound. */
   readonly generation?: number;
+  /** The version of its topology the position is at: for a draining one, the version it last held. */
+  readonly topologyVersion: number;
+  /** When the position began to drain, the `recordedAt` of its `PositionDrainApplied`; absent while it does not. */
+  readonly drainingSince?: Instant;
 };
 
 /**
@@ -53,12 +59,14 @@ export type PositionListRead = { readonly topology: TopologyName; readonly after
 /**
  * Keeps the `position_list` table: one row per position, keyed by the log
  * sequence number of its `PositionCreated`, with what the position's
- * creation named and the generation of its latest binding, until the
- * position is retired, when its row goes.
+ * creation named, the generation of its latest binding, the version it is at
+ * and when it began to drain, until the position is retired, when its row
+ * goes.
  */
 export const positionListProjector: Projector<EventBody<PositionEvent>> = {
   name: "position_list",
-  version: 1,
+  // Version 2 keeps the version each position is at and when it began to drain (#257).
+  version: 2,
   source: Position,
   tables: ["position_list"],
   async project(tx, event) {
@@ -77,7 +85,13 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         ]);
         return;
       case "PositionVersionApplied":
-        // The list holds no topology version: what it shows of a position is the same at every version.
+        // A kept position moves to the version applied; a session's list judges a draining row at the version its
+        // position last held, so the row keeps the version it is at.
+        storedVersion.parse(event.payload.topologyVersion);
+        await tx.exec("UPDATE position_list SET topology_version = ? WHERE position_id = ?", [
+          event.payload.topologyVersion,
+          event.stream.id,
+        ]);
         return;
       case "CharterHandedOver":
         // The list holds no charter: a handover leaves the position's binding as it was.
@@ -87,12 +101,15 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         // retirement, so no workspace's list was built from a log that holds one, and the version stays.
         await tx.exec("DELETE FROM position_list WHERE position_id = ?", [event.stream.id]);
         return;
-      // Nothing writes a drain yet, so no log holds one: step 8a's later pull requests show a draining position in
-      // the list, and since when, and the projector throws until then rather than list it as bound.
       case "PositionDrainApplied":
-        throw new Error(
-          `The position list met a drain of position ${event.stream.id}, which step 8a does not show yet`,
-        );
+        // When the drain began is the event's own time, which the payload does not repeat. A draining position
+        // keeps its binding and the version it last held, so only the time changes.
+        storedInstant.parse(event.recordedAt);
+        await tx.exec("UPDATE position_list SET draining_since = ? WHERE position_id = ?", [
+          event.recordedAt,
+          event.stream.id,
+        ]);
+        return;
       default:
         return unreachable(event);
     }
@@ -127,7 +144,17 @@ export async function readPositionList(tx: StorageTransaction, read: PositionLis
   return { entries, next: entries.at(-1)?.cursor ?? after, more: rows.length > limit };
 }
 
-const COLUMNS = ["sequence", "position_id", "topology", "key", "team", "role", "generation"] as const;
+const COLUMNS = [
+  "sequence",
+  "position_id",
+  "topology",
+  "key",
+  "team",
+  "role",
+  "generation",
+  "topology_version",
+  "draining_since",
+] as const;
 
 type Column = (typeof COLUMNS)[number];
 
@@ -141,6 +168,8 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
     team: payload.team,
     role: payload.role,
     generation: null,
+    topology_version: payload.topologyVersion,
+    draining_since: null,
   };
   // Through the reader's parser first, so no row is written that could not be read.
   parseRow(row);
@@ -151,6 +180,15 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
 }
 
 const storedGeneration = z.int().min(1).max(Number.MAX_SAFE_INTEGER);
+
+const storedVersion = z.int().min(1).max(Number.MAX_SAFE_INTEGER);
+
+const storedInstant = z.int().transform((input, context) => {
+  const made = instant(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
 
 const positionListRow = z.strictObject({
   sequence: z.int().min(1),
@@ -165,6 +203,8 @@ const positionListRow = z.strictObject({
   team: storedTeamPath,
   role: storedRoleName,
   generation: z.union([z.null(), storedGeneration]),
+  topology_version: storedVersion,
+  draining_since: z.union([z.null(), storedInstant]),
 });
 
 function parseRow(row: StorageRow): PositionListEntry {
@@ -179,5 +219,7 @@ function parseRow(row: StorageRow): PositionListEntry {
     team: columns.team,
     role: columns.role,
     ...(columns.generation === null ? {} : { generation: columns.generation }),
+    topologyVersion: columns.topology_version,
+    ...(columns.draining_since === null ? {} : { drainingSince: columns.draining_since }),
   };
 }
