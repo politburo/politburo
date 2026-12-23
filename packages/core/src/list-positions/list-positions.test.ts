@@ -1422,7 +1422,7 @@ describe("a draining session", () => {
       expect(sent).toEqual(listed);
     });
 
-    it("gives a draining session a draining position it directed only at the version that position last held, as the send reaches it", async () => {
+    it("gives a draining session a draining position it directed at the version that position last held but not at its own, as the send reaches it", async () => {
       // Two roles, so directing goes one way: at version 1 a beta directs an alpha, which may only message it, and
       // from version 2 each directs the other. Version 2 drains alpha-1, last held at 1, and version 3 drains beta-1,
       // last held at 2; version 4 changes nothing more. alpha-1 did not direct beta-1 at its own last version, and
