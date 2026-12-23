@@ -663,7 +663,7 @@ describe("join", () => {
         `read <delivery> --position ${position}`,
         `ack <delivery> --position ${position}`,
         `inbox --all --position ${position}`,
-        `ack <delivery> --finished --position ${position}`,
+        `ack <delivery> --done --position ${position}`,
         `send --to <id> --position ${position}`,
         `send --to-owners --kind inform --position ${position}`,
         `join --again --position ${position}`,

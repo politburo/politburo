@@ -537,17 +537,17 @@ describe("ack --as-person", () => {
     const before = server.seen.length;
 
     const receipt = await asAda(["ack", delivery]);
-    const processed = await asAda(["ack", delivery, "--finished"]);
+    const processed = await asAda(["ack", delivery, "--done"]);
 
     expect([receipt.exit, receipt.stdout]).toEqual([EXIT.ok, `Acked receipt of ${delivery}.\n`]);
-    expect([processed.exit, processed.stdout]).toEqual([EXIT.ok, `Acked processing of ${delivery}: finished.\n`]);
+    expect([processed.exit, processed.stdout]).toEqual([EXIT.ok, `Acked ${delivery} as done.\n`]);
     const [first] = callsTo("ack_receipt", before);
     const [second] = callsTo("ack_processing", before);
     expect([first?.headers.authorization, bodyOf(first)]).toEqual([
       `Owner ${ADA_TOKEN}`,
       { commandId: receipt.made[0], topology: "build", delivery },
     ]);
-    expect(bodyOf(second)).toEqual({ commandId: processed.made[0], topology: "build", delivery, outcome: "finished" });
+    expect(bodyOf(second)).toEqual({ commandId: processed.made[0], topology: "build", delivery });
     const acks = (await world.log()).filter(
       (event) => event.type === "ReceiptAcked" || event.type === "ProcessingAcked",
     );
@@ -557,13 +557,13 @@ describe("ack --as-person", () => {
     ]);
   });
 
-  it("is refused as delivery_receipt_not_acked, with a person's sentence, for processing before receipt", async () => {
+  it("is refused as delivery_receipt_not_acked, with a person's sentence, for done before receipt", async () => {
     const { enrol } = await workspace();
     const session = await enrol();
     await mailForAda(session);
     const delivery = linesOf((await asAda(["inbox"])).stdout)[0]?.[0] ?? "";
 
-    const ran = await asAda(["ack", delivery, "--blocked"]);
+    const ran = await asAda(["ack", delivery, "--done"]);
 
     expect(ran.exit).toBe(EXIT.refused);
     expect(ran.stderr).toBe(

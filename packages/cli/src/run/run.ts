@@ -81,8 +81,10 @@ const SESSION_SECTIONS: readonly Section[] = [
   {
     commands: ["ack"],
     text: `  ack <delivery>
-            Ack receipt; with --finished, --declined or --blocked,
-            ack processing instead.
+            Ack receipt; with --done, ack that you are done with the
+            message instead, so no later session is handed it again. It
+            says nothing of the work it asked for: say where that stands
+            in the system of record, and tell whoever directs you there.
 `,
   },
   {

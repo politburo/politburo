@@ -103,11 +103,11 @@ export function claimedHomeLine(cli: string, position: string): string {
  * keeps its listener's cursor, and they print what that had not passed.
  * `inbox --all` lists it again, among every delivery from the start, handled
  * or not, and shows no state. An ack is no way to find out: a refused
- * receipt ack says receipt was acked, not that the work was done, and one
- * that is accepted acks a delivery unread.
+ * receipt ack says receipt was acked, not that the session is done with the
+ * message, and one that is accepted acks a delivery unread.
  */
 export function reportInMailLine(command: (text: string) => string): string {
-  return `Mail waiting when this session reported in was listed by enrol or join; the listener prints only those its cursor had not passed. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too, and shows no state: take up only those this session has not yet acked as finished, declined or blocked, and read and ack them as the standing instructions say.`;
+  return `Mail waiting when this session reported in was listed by enrol or join; the listener prints only those its cursor had not passed. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too, and shows no state: take up only those this session has not yet acked as done, and read and ack them as the standing instructions say.`;
 }
 
 /** The standing instructions, their commands naming `position` when one is given. */
@@ -122,7 +122,7 @@ export function standingInstructions(cli: string, position?: string): string {
     `- A line that begins \`draining:\` says an apply no longer holds your position, so hand over: finish or put down what you are doing, tell whoever directs you, and inform the positions \`${command("positions")}\` lists of what is unfinished and where it stands, or the owners, as below, when it lists none, read and ack the mail still waiting, then run \`${command("hand-over")}\`, which retires the position, and stop working as it. Mail you have not acked does not hold the hand-over back. Arm the listener again until you have run \`hand-over\`; there is nothing to ack. Once you have, you have stopped for good: do not arm the listener for that position again, whatever a hook says, and a later \`draining:\` line asks nothing more.`,
     `- For each notice, fetch the message with \`${command("read <delivery>")}\`, then ack receipt with \`${command("ack <delivery>")}\`.`,
     `- Mail waiting when this session reported in is listed by enrol or join, and the listener prints only those its cursor had not passed: read and ack each of those deliveries once, the same way. \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
-    `- When the work it asks for is done, declined or blocked, ack processing with \`${command("ack <delivery> --finished")}\`, \`--declined\` or \`--blocked\`.`,
+    `- When you are done with a message, whether you did what it asks, declined it or are blocked, ack it as done with \`${command("ack <delivery> --done")}\`, so no later session of the position is handed it again. The ack says nothing of the work: write where it stands in the system of record, such as the issue or pull request it is about, and message whoever directs you with a pointer to that.`,
     `- Find whom you may send to, and their position ids, with \`${command("positions")}\`; send to one with \`${command("send --to <id>")}\`, adding \`--kind inform\` for one marked \`may message\`.`,
     `- To escalate to a person, message the owners with \`${command("send --to-owners --kind inform")}\`: a message to the owners is always an inform, and a directive to them is refused.`,
     ...(cli === INSTALLED_CLI
