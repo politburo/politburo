@@ -317,6 +317,7 @@ export {
 export {
   authenticateSessionToken,
   type SessionCaller,
+  type SessionPositionRetired,
   type SessionReplaced,
   type SessionToken,
   type SessionTokenError,

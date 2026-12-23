@@ -9,6 +9,8 @@ import {
   type MessageWorld,
   messageWorld,
   PROD,
+  retired,
+  SPARE,
   sendingAt,
   teamApplied,
   WORKER,
@@ -287,6 +289,14 @@ describe("who may receive", () => {
       error: { code: "mailbox_unknown" },
     });
     expect(await handovers()).toEqual([]);
+  });
+
+  it("tells a session of a position an apply retired to stop, with session_position_retired, before its generation is judged", async () => {
+    await world.given(created(SPARE, "worker"), retired(SPARE));
+
+    expect(
+      await world.receive(receiving({ kind: "position", position: SPARE, generation: 1 }), sendingAt(6_000, "receive")),
+    ).toEqual({ ok: false, error: { code: "session_position_retired" } });
   });
 
   it("refuses a person who holds no role in the topology as mailbox_unknown", async () => {

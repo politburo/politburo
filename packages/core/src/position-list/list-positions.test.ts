@@ -93,6 +93,35 @@ async function listedOne(position: string, now: number): Promise<ListedPositions
   return found;
 }
 
+/**
+ * Retires `position`, which no session holds, as a re-apply to version 2
+ * would, and rebuilds the position list, since an event appended outside
+ * `handle` reaches no projector.
+ */
+async function retire(position: string): Promise<void> {
+  await world.core((core, host, context) =>
+    host.storage.transaction(async (tx) => {
+      await core.appendEvents(tx, {
+        stream: { kind: "position", id: position },
+        expectedVersion: 1,
+        recordedAt: context.now,
+        events: [
+          {
+            type: "PositionRetired",
+            v: 1,
+            stream: { kind: "position", id: position },
+            assertedBy: { kind: "control_plane" },
+            occurredAt: context.now,
+            commandId: made(core.commandId(`retire-${position}`)),
+            payload: { topologyVersion: 2 },
+          },
+        ],
+      });
+      await core.rebuildProjector(tx, { projector: core.positionListProjector, at: context.now });
+    }),
+  );
+}
+
 function refusal(answer: Answer): { readonly status: number; readonly body: unknown } {
   if (answer.status === 200) throw new Error(`Expected a refusal, got ${JSON.stringify(answer.body)}`);
   return { status: answer.status, body: answer.body };
@@ -250,6 +279,34 @@ describe("refusals", () => {
     await applied();
 
     expect(refusal(await list(ADA, body))).toEqual({ status: 400, body: { error: { code: "request_invalid", path } } });
+  });
+});
+
+describe("a position an apply retired", () => {
+  it("is not listed to an owner, and the others are", async () => {
+    const { positions } = await applied();
+    const [lead, first, second] = positions;
+    if (lead === undefined || first === undefined || second === undefined) throw new Error("Three positions");
+    await retire(first.id);
+
+    expect((await listed(REPORTED_AT)).positions.map((each) => each.id)).toEqual([lead.id, second.id]);
+  });
+
+  it("is passed over by an owner's page, which still holds 100 of those not retired, with no more after it", async () => {
+    const { positions } = await applied({
+      topology: "build",
+      teams: { payments: { lead: { role: "lead" }, worker: { role: "worker", count: 100 } } },
+    });
+    const gone = positions[50];
+    if (gone === undefined) throw new Error("101 positions");
+    await retire(gone.id);
+
+    const page = await listed(REPORTED_AT);
+
+    expect(page.positions.map((each) => each.id)).toEqual(
+      positions.filter((each) => each.id !== gone.id).map((each) => each.id),
+    );
+    expect(page.more).toBe(false);
   });
 });
 
@@ -428,6 +485,18 @@ describe("a session lists the positions it may send to", () => {
     expect(await world.outcomeIds()).toEqual(outcomes);
   });
 
+  it("does not give a lead a position of its team an apply retired, and gives the rest", async () => {
+    const id = await teams();
+    const token = await reportIn(id("payments/lead"), "lead");
+    const before = (await listedBy(token)).positions.map((each) => each.key);
+    expect(before).toContain("payments/worker-1");
+    await retire(id("payments/worker-1"));
+
+    expect((await listedBy(token)).positions.map((each) => each.key)).toEqual(
+      before.filter((key) => key !== "payments/worker-1"),
+    );
+  });
+
   describe("pages", () => {
     /**
      * A boss who directs every `x` in the topology, and teams of `x` and
@@ -577,6 +646,25 @@ describe("refusals of a session", () => {
     );
 
     expect(listedElsewhere).toEqual({ ok: false, error: { code: "session_replaced" } });
+  });
+
+  it("tells a session of a position an apply retired to stop, with session_position_retired, before its generation is judged", async () => {
+    const [, worker] = (await applied()).positions;
+    if (worker === undefined) throw new Error("The apply made no worker");
+    await retire(worker.id);
+
+    const listedAsRetired = await world.core((core, host, context) =>
+      core.listPositions(host, {
+        request: {
+          topology: made(core.topologyName("build")),
+          caller: { kind: "position", position: made(core.positionId(worker.id)), generation: 1 },
+          after: 0,
+        },
+        context,
+      }),
+    );
+
+    expect(listedAsRetired).toEqual({ ok: false, error: { code: "session_position_retired" } });
   });
 
   it("refuses a listener's mailbox token, which is for receiving alone", async () => {

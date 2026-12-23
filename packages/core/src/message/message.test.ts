@@ -602,12 +602,57 @@ describe("a send naming a retired position", () => {
     });
   });
 
-  // No apply retires a position before #247, so this pins the throw #246
-  // replaces; another topology's case below holds after it.
-  it("throws for one of the topology named, since no read answers a retired position yet", async () => {
-    await expect(world.send(send(), sendingAt(5_000))).rejects.toThrow(
-      /A send named retired position payments\/worker of topology build/,
+  /** What a refused send leaves here: the retirement given, and nothing more. */
+  async function expectNothingStoredAfterRetirement(): Promise<void> {
+    expect(await world.log()).toHaveLength(GIVEN + 1);
+    expect(await world.bodies()).toEqual([]);
+    expect(world.notices()).toEqual([]);
+  }
+
+  it("is message_recipient_retired to one of the topology named, and stores nothing but the refusal", async () => {
+    const result = await world.send(send(), sendingAt(5_000));
+
+    expect(result).toEqual({ ok: false, error: { code: "message_recipient_retired" } });
+    await expectNothingStoredAfterRetirement();
+  });
+
+  it("is message_recipient_retired to an owner too, who may direct every position", async () => {
+    const result = await world.send(send({ sender: { kind: "person", person: "ada" } }), sendingAt(5_000));
+
+    expect(result).toEqual({ ok: false, error: { code: "message_recipient_retired" } });
+    await expectNothingStoredAfterRetirement();
+  });
+
+  it("stays refused on a retry, which gives the stored refusal", async () => {
+    const first = await world.send(send(), sendingAt(5_000));
+
+    expect(await world.send(send(), sendingAt(6_000))).toEqual(first);
+    await expectNothingStoredAfterRetirement();
+  });
+
+  // Judged before the generation, which a retired position admits none of: without that, the session would be told a
+  // later session holds its position.
+  it("is session_position_retired from one of the topology named, a stop, before its generation is judged", async () => {
+    const result = await world.send(
+      send({
+        sender: { kind: "position", position: WORKER, generation: 1 },
+        to: { kind: "position", position: LEAD },
+        kind: "inform",
+      }),
+      sendingAt(5_000),
     );
+
+    expect(result).toEqual({ ok: false, error: { code: "session_position_retired" } });
+    await expectNothingStoredAfterRetirement();
+  });
+
+  it("is session_position_retired from it to a recipient retired too, the sender being judged first", async () => {
+    const result = await world.send(
+      send({ sender: { kind: "position", position: WORKER, generation: 1 }, kind: "inform" }),
+      sendingAt(5_000),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: "session_position_retired" } });
   });
 
   it("is message_recipient_unknown for one of another topology, as for any of its positions", async () => {

@@ -169,6 +169,7 @@ const storedDeliveryId: z.ZodType<DeliveryId, string> = z.string().transform((in
 const RECEIPT_ACK_CODES: { readonly [Code in ReceiptAckError["code"]]: Code } = {
   mailbox_unknown: "mailbox_unknown",
   mailbox_session_not_current: "mailbox_session_not_current",
+  session_position_retired: "session_position_retired",
   delivery_unknown: "delivery_unknown",
   delivery_not_handed_over: "delivery_not_handed_over",
   delivery_receipt_already_acked: "delivery_receipt_already_acked",
@@ -178,6 +179,7 @@ const RECEIPT_ACK_CODES: { readonly [Code in ReceiptAckError["code"]]: Code } = 
 const PROCESSING_ACK_CODES: { readonly [Code in ProcessingAckError["code"]]: Code } = {
   mailbox_unknown: "mailbox_unknown",
   mailbox_session_not_current: "mailbox_session_not_current",
+  session_position_retired: "session_position_retired",
   delivery_unknown: "delivery_unknown",
   delivery_receipt_not_acked: "delivery_receipt_not_acked",
   delivery_processing_already_acked: "delivery_processing_already_acked",

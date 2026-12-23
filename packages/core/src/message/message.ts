@@ -27,6 +27,7 @@ import {
 import { isMessageReference, storedMessageReference } from "../message-reference/message-reference.ts";
 import type { EventBody } from "../model/model.ts";
 import type { Position } from "../position/position.ts";
+import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
@@ -104,12 +105,16 @@ export type SendError =
   | { readonly code: "message_sender_unknown" }
   /** The generation the sender's session token proved is not the position's current binding: a later session holds it. */
   | { readonly code: "message_sender_not_current" }
+  /** The sending position is retired, so no session works as it: the session stops. */
+  | SessionPositionRetired
   /**
    * The position addressed was never created or is not a position of the
    * topology the send names, alike, or no one holds the person role
    * addressed.
    */
   | { readonly code: "message_recipient_unknown" }
+  /** The position addressed is a position of the topology the send names that an apply retired: nothing is delivered to it again. */
+  | { readonly code: "message_recipient_retired" }
   | MessageBodyError
   /** The reference is not a URI, or is longer than 2,048 characters. */
   | { readonly code: "message_reference_invalid" };
@@ -131,7 +136,9 @@ export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", 
   }),
   z.strictObject({ code: z.literal("message_sender_unknown"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_sender_not_current"), sender: storedMessageSender }),
+  z.strictObject({ code: z.literal("session_position_retired"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_recipient_unknown"), sender: storedMessageSender }),
+  z.strictObject({ code: z.literal("message_recipient_retired"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_body_empty"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_body_too_large"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_body_invalid"), sender: storedMessageSender }),
@@ -303,9 +310,19 @@ function senderParty(command: SendMessageAs, reading: SendReading): Result<Sende
     case "position": {
       const position = loadedPosition(reading, sender.position);
       const party = positionParty(position, command.topology);
-      if (party === undefined) return err({ code: "message_sender_unknown" });
-      if (!position.admits(sender.generation)) return err({ code: "message_sender_not_current" });
-      return ok(party);
+      switch (party.kind) {
+        case "unknown":
+          return err({ code: "message_sender_unknown" });
+        // Before the generation, which a retired position admits none of: it has no session, and a later one
+        // never comes, so the sender is told why it stops.
+        case "retired":
+          return err({ code: "session_position_retired" });
+        case "party":
+          if (!position.admits(sender.generation)) return err({ code: "message_sender_not_current" });
+          return ok(party.party);
+        default:
+          return unreachable(party);
+      }
     }
     case "person": {
       const roles = loadedBindings(reading).rolesOf(sender.person);
@@ -327,8 +344,16 @@ function recipientParty(
   switch (to.kind) {
     case "position": {
       const party = positionParty(loadedPosition(reading, to.position), command.topology);
-      if (party === undefined) return err({ code: "message_recipient_unknown" });
-      return ok({ party, recipients: [{ kind: "position", position: to.position }] });
+      switch (party.kind) {
+        case "unknown":
+          return err({ code: "message_recipient_unknown" });
+        case "retired":
+          return err({ code: "message_recipient_retired" });
+        case "party":
+          return ok({ party: party.party, recipients: [{ kind: "position", position: to.position }] });
+        default:
+          return unreachable(party);
+      }
     }
     case "person_role": {
       const holders = loadedBindings(reading).holdersOf(to.role);
@@ -343,27 +368,39 @@ function recipientParty(
   }
 }
 
-/** A position as the check sees it, from its state: none for a position never created or of another topology. */
-function positionParty(position: Position, topology: TopologyName): PositionParty | undefined {
+/** What a send's position is to the check: a party, unknown, or a position of the topology that is retired. */
+type PositionStanding =
+  | { readonly kind: "party"; readonly party: PositionParty }
+  | { readonly kind: "unknown" }
+  | { readonly kind: "retired" };
+
+/**
+ * A position as the check sees it, from its state: unknown for a position
+ * never created or of another topology, and retired for one of this topology
+ * an apply retired, which is no party, since a retired position holds no
+ * membership the topology still has.
+ */
+function positionParty(position: Position, topology: TopologyName): PositionStanding {
   const { state } = position;
   switch (state.status) {
     case "absent":
-      return undefined;
+      return { kind: "unknown" };
     case "created":
     case "bound":
-      if (state.topology !== topology) return undefined;
+      if (state.topology !== topology) return { kind: "unknown" };
       return {
-        kind: "position",
-        topology: state.topology,
-        topologyVersion: state.topologyVersion,
-        memberships: [{ role: state.role, team: state.team }],
+        kind: "party",
+        party: {
+          kind: "position",
+          topology: state.topology,
+          topologyVersion: state.topologyVersion,
+          memberships: [{ role: state.role, team: state.team }],
+        },
       };
     case "retired":
-      // Another topology's position is no party whatever its state, so a sender learns nothing of it.
-      if (state.topology !== topology) return undefined;
-      // No apply retires a position until the re-apply's policy does (#247), and the reads that answer one as retired
-      // (#246) come before it, so a retired position here is a bug.
-      throw new Error(`A send named retired position ${state.key} of topology ${state.topology}`);
+      // Another topology's position is unknown whatever its state, so a sender learns nothing of it.
+      if (state.topology !== topology) return { kind: "unknown" };
+      return { kind: "retired" };
     default:
       return unreachable(state);
   }

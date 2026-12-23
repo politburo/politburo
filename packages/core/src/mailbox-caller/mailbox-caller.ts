@@ -1,6 +1,7 @@
 import type { StreamRef } from "../event/event.ts";
 import type { MessageRecipient } from "../message-party/message-party.ts";
 import { Position } from "../position/position.ts";
+import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
@@ -65,7 +66,8 @@ export type CallerError =
    */
   | { readonly code: "mailbox_unknown" }
   /** The generation the session token proved is not the position's current binding: a later session holds it. */
-  | { readonly code: "mailbox_session_not_current" };
+  | { readonly code: "mailbox_session_not_current" }
+  | SessionPositionRetired;
 
 /** The one stream a caller's standing is read from: the position's, or the topology's role bindings for a person. */
 export function callerStream(caller: MailboxCaller, topology: TopologyName): StreamRef {
@@ -82,7 +84,8 @@ export function callerStream(caller: MailboxCaller, topology: TopologyName): Str
 /**
  * Whether `caller` may ask for its mail in `topology`: a position of that
  * topology whose current binding is the generation the caller proved, or a
- * person who holds a role in it. Who the caller is was settled before: by a
+ * person who holds a role in it. A retired position of that topology is
+ * `session_position_retired`, judged before the generation. Who the caller is was settled before: by a
  * session token, or by the host's identity.
  *
  * Throws when the reading is not of the caller's kind: the caller names the
@@ -99,6 +102,9 @@ export function judgeCaller(judged: {
       if (reading.kind !== "position") throw new Error("A position caller was judged without its position");
       const { state } = reading.position;
       if (state.status === "absent" || state.topology !== topology) return err({ code: "mailbox_unknown" });
+      // A retired position has no session, so its own code tells the caller why, where the generation's check would
+      // tell it a later session holds the position.
+      if (state.status === "retired") return err({ code: "session_position_retired" });
       if (!reading.position.admits(caller.generation)) return err({ code: "mailbox_session_not_current" });
       return ok(undefined);
     }

@@ -420,17 +420,14 @@ describe("deciding an issue", () => {
       { ...firstOwnerBound("ada"), streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
     ]);
 
-    // No apply retires a position before #247, so this pins the throw #246
-    // replaces; another topology's case below holds after it.
-    it("throws for one of the topology named, since no read answers a retired position yet", () => {
-      const decide = () =>
+    it("refuses one of the topology named as position_retired, with the issuer", () => {
+      expect(
         EnrolmentCode.fromEvents([]).issue(
           { ...issue(), code: CODE },
           { position: RETIRED, bindings: OWNED },
           issuingAt(5_000),
-        );
-
-      expect(decide).toThrow(/An enrolment code was asked for retired position position-1/);
+        ),
+      ).toEqual({ ok: false, error: { code: "position_retired", issuer: "ada" } });
     });
 
     it("refuses one of another topology as unknown, as it does whatever the position's state", () => {

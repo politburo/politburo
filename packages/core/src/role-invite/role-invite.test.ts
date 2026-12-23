@@ -487,6 +487,52 @@ describe("when an invite is spent or its time is past", () => {
   });
 });
 
+describe("an invite some of whose positions an apply retired", () => {
+  /** Retires `position`, never bound, as a re-apply to version 2 would. */
+  function retired(position: string) {
+    return {
+      type: "PositionRetired",
+      v: 1,
+      stream: { kind: "position", id: position },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(5_500)),
+      commandId: command(`retire-${position}`),
+      payload: { topologyVersion: 2 },
+    } as const;
+  }
+
+  it("binds a session to a free position that is not retired, never to the retired one before it", async () => {
+    const [first, second] = WORKERS;
+    if (first === undefined || second === undefined) throw new Error("Two workers");
+    await issued();
+    await world.given(retired(first));
+
+    expect(await redeem(command("redeem"))).toEqual({
+      ok: true,
+      value: { position: second, generation: 1, charterVersion: 1 },
+    });
+  });
+
+  it("is refused as outdated, not as having no position, when every one of its positions is retired, and appends nothing", async () => {
+    await issued();
+    await world.given(...WORKERS.map(retired));
+    const before = await world.log();
+
+    expect(await redeem(command("redeem"))).toEqual({ ok: false, error: { code: "role_invite_outdated" } });
+    expect(await world.log()).toEqual(before);
+  });
+
+  it("is refused as outdated when those not retired are bound", async () => {
+    const [first, second, third] = WORKERS;
+    if (first === undefined || second === undefined || third === undefined) throw new Error("Three workers");
+    await world.given(boundByCode(first), boundByCode(third));
+    await issued();
+    await world.given(retired(second));
+
+    expect(await redeem(command("redeem"))).toEqual({ ok: false, error: { code: "role_invite_outdated" } });
+  });
+});
+
 describe("an invite whose positions the topology no longer has", () => {
   /** An invite issued, as a later re-apply could leave it, for `positions`. */
   function issuedFor(positions: readonly string[]) {

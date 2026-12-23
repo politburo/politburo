@@ -401,9 +401,9 @@ describe("retrying a report-in", () => {
 describe("a session replaced while its report-in hands over", () => {
   /**
    * Reports in with code-a, with a third binding of the worker appended
-   * before the report-in's `before`th transaction: the first is its command,
-   * the second its reading of the position, the third the mail's, and each
-   * handover one more.
+   * before the report-in's `before`th transaction: the first is its reading
+   * of the code's position, the second its command, the third its reading
+   * of the position, the fourth the mail's, and each handover one more.
    */
   function reportInReplacedAt(before: number, text: string) {
     return world.unopened(async (core, host) => {
@@ -437,7 +437,7 @@ describe("a session replaced while its report-in hands over", () => {
     await sent("a");
     await sent("b");
 
-    const answer = reported(await reportInReplacedAt(5, await codeText("code-a")));
+    const answer = reported(await reportInReplacedAt(6, await codeText("code-a")));
 
     expect(answer.mail).toEqual({
       notices: [{ delivery: "a-2", message: "a-1", cursor: GIVEN + 2 }],
@@ -450,7 +450,7 @@ describe("a session replaced while its report-in hands over", () => {
   it("returns no mail, with next 0, when replaced before its first handover", async () => {
     await sent("a");
 
-    const answer = reported(await reportInReplacedAt(4, await codeText("code-a")));
+    const answer = reported(await reportInReplacedAt(5, await codeText("code-a")));
 
     expect(answer.mail).toEqual({ notices: [], next: 0, more: true });
     expect(await handovers()).toEqual([]);

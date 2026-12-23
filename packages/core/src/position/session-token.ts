@@ -45,6 +45,17 @@ export type SessionTokenInvalid = { readonly code: "session_token_invalid" };
  */
 export type SessionReplaced = { readonly code: "session_replaced" };
 
+/**
+ * The position the session's token speaks for is retired: an apply no
+ * longer holds its key, so no session works as it again, and the session
+ * stops. Judged after the token checked, from the position's state, by the
+ * operations a session calls for its own position. None meets it today,
+ * since only a position that never had a session is retired; once step 8 of
+ * package 13 retires a drained one, a retirement can come between the
+ * token's check and the operation, as a binding can.
+ */
+export type SessionPositionRetired = { readonly code: "session_position_retired" };
+
 export type SessionTokenError = SessionTokenInvalid | SessionReplaced;
 
 /** What authenticating a token needs of the host: its storage, and the secrets that hold the credential key. */

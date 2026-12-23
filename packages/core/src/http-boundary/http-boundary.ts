@@ -35,8 +35,8 @@ export type RefusalStatus = 400 | 401 | 403 | 404 | 405 | 409 | 413 | 415 | 422;
 
 /**
  * How one refusal is answered: its status, and whether it tells a session
- * to stop, because a later session holds its position. A client tests
- * `error.stop`, which is present and true only then.
+ * to stop, because a later session holds its position or an apply retired
+ * it. A client tests `error.stop`, which is present and true only then.
  */
 export type RefusalAnswer = { readonly status: RefusalStatus; readonly stop?: true };
 
@@ -60,6 +60,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   caller_not_allowed: { status: 403 },
   session_token_invalid: { status: 401 },
   session_replaced: { status: 401, stop: true },
+  session_position_retired: { status: 409, stop: true },
   mailbox_token_invalid: { status: 401 },
   topology_invalid: { status: 422 },
   topology_not_owner: { status: 403 },
@@ -70,9 +71,11 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   topology_plan_not_owner: { status: 403 },
   enrolment_code_not_owner: { status: 403 },
   position_unknown: { status: 404 },
+  position_retired: { status: 409 },
   enrolment_code_lifetime_out_of_range: { status: 422 },
   enrolment_code_invalid: { status: 401 },
   enrolment_code_used: { status: 409 },
+  enrolment_code_position_retired: { status: 409 },
   enrolment_code_expired: { status: 401 },
   role_invite_not_owner: { status: 403 },
   role_unknown: { status: 404 },
@@ -94,6 +97,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   charter_session_not_current: { status: 401, stop: true },
   message_sender_earlier_session: { status: 409 },
   message_recipient_unknown: { status: 404 },
+  message_recipient_retired: { status: 409 },
   send_not_authorised: { status: 403 },
   message_body_empty: { status: 422 },
   message_body_too_large: { status: 413 },

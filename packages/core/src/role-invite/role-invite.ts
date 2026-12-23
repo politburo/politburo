@@ -135,7 +135,11 @@ export type RedeemRoleInviteError =
   | { readonly code: "role_invite_used" }
   /** The call's time is at or past the invite's expiry. */
   | { readonly code: "role_invite_expired" }
-  /** A position the invite recorded is one the topology no longer has. Re-apply, which could remove it, decides more (package 13). */
+  /**
+   * A position the invite recorded is one the topology no longer has, or no
+   * position of the invite is free and an apply retired one of them: the
+   * role is not the role it was issued for.
+   */
   | { readonly code: "role_invite_outdated" }
   /** Each of the invite's positions is bound now, by a session of this invite or any other. */
   | { readonly code: "role_invite_no_position" };
@@ -275,8 +279,11 @@ export class RoleInvite {
    * at or before the call's time is `role_invite_expired`; one with a
    * position the topology no longer has is `role_invite_outdated`, since the
    * role it was issued for is not the role as it stands. Otherwise it takes
-   * the first position with no session bound now, or is
-   * `role_invite_no_position` when every one is bound, by any session.
+   * the first position with no session bound now that is not retired, and
+   * never a retired one. With none such it is `role_invite_outdated` when an
+   * apply retired one of its positions, since the role has changed since it
+   * was issued, and `role_invite_no_position` when every one is bound, by
+   * any session.
    */
   redeem(
     command: RedeemRoleInvite,
@@ -305,11 +312,28 @@ export class RoleInvite {
     }
     if (this.state.taken.length >= this.state.uses) return err({ code: "role_invite_used", invite });
     if (context.now >= this.state.expiresAt) return err({ code: "role_invite_expired", invite });
-    if (positions.some((position) => position.state.status === "absent")) {
-      return err({ code: "role_invite_outdated", invite });
+    let free: PositionId | undefined;
+    let anyRetired = false;
+    for (const [index, position] of positions.entries()) {
+      switch (position.state.status) {
+        case "absent":
+          return err({ code: "role_invite_outdated", invite });
+        case "created":
+          free ??= recorded[index];
+          break;
+        case "bound":
+          break;
+        // Never taken: a retired position is one the role no longer has, so a free one of the invite's is taken
+        // instead, and with none free the invite is outdated, not merely full.
+        case "retired":
+          anyRetired = true;
+          break;
+        default:
+          return unreachable(position.state);
+      }
     }
-    const free = recorded.find((_id, index) => positions[index]?.state.status === "created");
-    if (free === undefined) return err({ code: "role_invite_no_position", invite });
+    if (free === undefined)
+      return err({ code: anyRetired ? "role_invite_outdated" : "role_invite_no_position", invite });
     const payload: RoleInviteRedeemedPayload = { position: free };
     const readBack = RoleInvite.events.safeParse({ type: "RoleInviteRedeemed", v: 1, payload });
     if (!readBack.success) {

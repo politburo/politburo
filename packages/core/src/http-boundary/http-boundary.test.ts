@@ -609,6 +609,7 @@ describe("refusals", () => {
       | "caller_not_allowed"
       | "session_token_invalid"
       | "session_replaced"
+      | "session_position_retired"
       | "mailbox_token_invalid"
       | "topology_invalid"
       | "topology_not_owner"
@@ -619,9 +620,11 @@ describe("refusals", () => {
       | "topology_plan_not_owner"
       | "enrolment_code_not_owner"
       | "position_unknown"
+      | "position_retired"
       | "enrolment_code_lifetime_out_of_range"
       | "enrolment_code_invalid"
       | "enrolment_code_used"
+      | "enrolment_code_position_retired"
       | "enrolment_code_expired"
       | "role_invite_not_owner"
       | "role_unknown"
@@ -642,6 +645,7 @@ describe("refusals", () => {
       | "message_sender_not_current"
       | "message_sender_earlier_session"
       | "message_recipient_unknown"
+      | "message_recipient_retired"
       | "send_not_authorised"
       | "message_body_empty"
       | "message_body_too_large"
@@ -659,9 +663,11 @@ describe("refusals", () => {
       | "position_list_session_unknown"
       | "charter_session_not_current"
     >();
-    // The four codes that mean a later session holds the position, and no others, tell a session to stop.
+    // The four codes that mean a later session holds the position, and the one that means an apply retired it, and
+    // no others, tell a session to stop.
     expect(Object.entries(REFUSALS).flatMap(([code, { stop }]) => (stop === true ? [code] : []))).toEqual([
       "session_replaced",
+      "session_position_retired",
       "message_sender_not_current",
       "charter_session_not_current",
       "mailbox_session_not_current",

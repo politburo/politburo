@@ -459,7 +459,7 @@ describe("a second report-in for the same position", () => {
 });
 
 describe("a code issued for a position whose stream holds nothing", () => {
-  it("throws, keeping nothing of the report-in: the position refuses the binding, which only a bug allows", async () => {
+  it("throws, keeping nothing of the report-in: the code finds no position, which only a bug allows", async () => {
     const each = enrolmentCodeWorld();
     try {
       const orphan: EnrolmentCodeIssued = {
@@ -480,7 +480,7 @@ describe("a code issued for a position whose stream holds nothing", () => {
       const code = (await key.sign("enrolment_code", "code-1")).reveal();
 
       await expect(each.reportIn({ commandId: command("report"), code }, noNewIds(900))).rejects.toThrow(
-        /Policy BindSession was refused position_unknown on EnrolmentCodeRedeemed in enrolment-code\/code-1/,
+        /Code code-1 was issued for position position-9, which is absent/,
       );
       expect(await each.log()).toHaveLength(1);
       expect(await each.everyValue()).not.toContain("report");
@@ -549,6 +549,43 @@ describe("a code already redeemed", () => {
       ok: false,
       error: { code: "enrolment_code_used" },
     });
+  });
+});
+
+describe("a code issued for a position an apply retired since", () => {
+  beforeEach(async () => {
+    await world.given({
+      type: "PositionRetired",
+      v: 1,
+      stream: { kind: "position", id: "position-1" },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(5_500)),
+      commandId: command("reapply"),
+      payload: { topologyVersion: 2 },
+    });
+  });
+
+  it("is refused with enrolment_code_position_retired, appending nothing and binding no session", async () => {
+    const before = await world.log();
+
+    expect(await reportIn(text, 6_000)).toEqual({
+      ok: false,
+      error: { code: "enrolment_code_position_retired" },
+    });
+    expect(await world.log()).toEqual(before);
+  });
+
+  it("is told it is retired, not that it expired, once it is both", async () => {
+    expect(await reportIn(text, EXPIRES_AT + 1)).toEqual({
+      ok: false,
+      error: { code: "enrolment_code_position_retired" },
+    });
+  });
+
+  it("gives the same refusal on a retry", async () => {
+    const first = await reportIn(text, 6_000);
+
+    expect(await reportIn(text, 7_000)).toEqual(first);
   });
 });
 
