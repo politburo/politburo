@@ -20,6 +20,7 @@ import type { StoredEvent } from "../event/event.ts";
 import type { SendMessage } from "../message/message.ts";
 import type { MessageRecipient } from "../message-party/message-party.ts";
 import type { EventBody } from "../model/model.ts";
+import type { PositionId } from "../position-id/position-id.ts";
 import type { Projector } from "../projection/projection.ts";
 import type { RoleBound } from "../role-bindings/role-bindings.ts";
 import type { SqlValue, StorageTransaction } from "../storage/storage.ts";
@@ -614,6 +615,38 @@ function expected(events: readonly StoredEvent[]): readonly InboxPage[] {
   });
 }
 
+/**
+ * The unread mail of `position`'s session of `generation`, read from the
+ * events alone: its deliveries with no processing ack and no receipt ack from
+ * that session, an ack from another session or none counting as no ack.
+ */
+function expectedUnread(
+  events: readonly StoredEvent[],
+  read: { readonly position: PositionId; readonly generation: number | undefined },
+): Unread {
+  const processed = having(events, "ProcessingAcked");
+  const receiptOf = new Map(
+    events.filter((event) => event.type === "ReceiptAcked").map((event) => [event.stream.id, generationOf(event)]),
+  );
+  const unread = events.filter(
+    (event) =>
+      event.type === "DeliveryCreated" &&
+      sameMailbox({ kind: "position", position: read.position }, recipientOf(event)) &&
+      !processed.has(event.stream.id) &&
+      !(receiptOf.has(event.stream.id) && receiptOf.get(event.stream.id) === read.generation),
+  );
+  const oldest = Math.min(...unread.map((event) => event.occurredAt));
+  return unread.length === 0
+    ? { kind: "none" }
+    : { kind: "waiting", count: unread.length, oldestAt: made(instant(oldest)) };
+}
+
+/** The generation a receipt ack records, absent for a person's. */
+function generationOf(event: StoredEvent): number | undefined {
+  const generation = event.payload.generation;
+  return typeof generation === "number" ? generation : undefined;
+}
+
 /** The page of a mailbox's outstanding mail that a page of its whole inbox holds. */
 function outstandingOf(page: InboxPage): InboxPage {
   const entries = page.entries.filter((entry) => entry.state !== "processing_acked");
@@ -667,6 +700,11 @@ describe("the inbox's projector", () => {
             expect(second).toEqual(first);
             const inbox = expected(events);
             expect(first.pages).toEqual([...inbox, ...inbox.map(outstandingOf)]);
+            expect(first.unread).toEqual(
+              [LEAD, WORKER].flatMap((position) =>
+                [undefined, 1, 2].map((generation) => expectedUnread(events, { position, generation })),
+              ),
+            );
             expect(first.directives).toEqual(
               [LEADS, WORKERS].map((mailbox) =>
                 outstandingOf(inbox[MAILBOXES.indexOf(mailbox)] ?? fail()).entries.map((entry) => ({
@@ -712,6 +750,17 @@ async function everyPositionsDirectives(): Promise<readonly (readonly Outstandin
   ]);
 }
 
+/**
+ * The worker's unread mail for its session and for a later one, which hold
+ * the receipt's generation that no other answer gives.
+ */
+async function workersUnread(): Promise<readonly Unread[]> {
+  return world.inTransaction(async (_core, tx) => [
+    await readUnread(tx, { position: WORKER, generation: 1 }),
+    await readUnread(tx, { position: WORKER, generation: 2 }),
+  ]);
+}
+
 describe("rebuilding the inbox", () => {
   beforeEach(async () => {
     await world.given(ownerBound("grace"));
@@ -722,26 +771,34 @@ describe("rebuilding the inbox", () => {
   });
 
   it("gives the same answer over its rows, and after they are deleted", async () => {
+    const [acked] = ids(await world.inbox(WORKERS));
+    if (acked === undefined) throw new Error("The worker has no mail");
+    await workedOn(acked, "receipt");
     const before = await everyMailbox();
     expect(before.map((page) => page.entries.length)).toEqual([1, 2, 1, 1]);
     const directivesBefore = await everyPositionsDirectives();
     expect(directivesBefore.map((listed) => listed.length)).toEqual([0, 2]);
+    const unreadBefore = await workersUnread();
+    expect(unreadBefore.map((unread) => (unread.kind === "waiting" ? unread.count : 0))).toEqual([1, 2]);
 
     await world.inTransaction((core, tx) =>
       core.rebuildProjector(tx, { projector: core.inboxProjector, at: made(instant(9_000)) }),
     );
     expect(await everyMailbox()).toEqual(before);
     expect(await everyPositionsDirectives()).toEqual(directivesBefore);
+    expect(await workersUnread()).toEqual(unreadBefore);
 
     await world.exec("DELETE FROM inbox", []);
     expect((await everyMailbox()).every((page) => page.entries.length === 0)).toBe(true);
     expect(await everyPositionsDirectives()).toEqual([[], []]);
+    expect(await workersUnread()).toEqual([{ kind: "none" }, { kind: "none" }]);
 
     await world.inTransaction((core, tx) =>
       core.rebuildProjector(tx, { projector: core.inboxProjector, at: made(instant(9_000)) }),
     );
     expect(await everyMailbox()).toEqual(before);
     expect(await everyPositionsDirectives()).toEqual(directivesBefore);
+    expect(await workersUnread()).toEqual(unreadBefore);
   });
 
   it("is done when the workspace is opened and no version is recorded, from deliveries appended without a projection", async () => {

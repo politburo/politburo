@@ -48,7 +48,11 @@ export const CONTACT_GRANULARITY: Duration = oneMinute();
  * contact's minute the two times could each move a minute apart and write two
  * rows a minute where issue #218 left one. At five minutes a working session
  * writes no more than one row a minute and a fifth, and an idle listener, whose
- * asks are its only calls, writes one a minute as before. The ask kept may lag
+ * asks are its only calls, writes at most one row more per ask moved, one in
+ * five minutes, than its contacts alone would: a receive that moves the ask
+ * when the contact is not due writes a row of its own. With a receive every
+ * 45 seconds that is 23 rows in half an hour against 21 (found in review);
+ * at 30, 60 or 90 seconds the two are equal. The ask kept may lag
  * the last ask by up to this much, so listening counts the window from the ask
  * kept plus this (see {@link listeningOf}): a listener never reads gone early,
  * and may read listening up to this much late (issue #256).
@@ -202,7 +206,9 @@ const lastHeardRow = z
  * that time as it is, so a run of calls writes a row a minute, and a working
  * session's asks add a row at most every five minutes. A receive moves both
  * times in the one row when both are due, so a listener whose asks are its
- * only calls writes no more than before the ask was kept (issue #256); and a
+ * only calls writes at most one row more per ask moved, one in five minutes,
+ * than before the ask was kept (issue #256), when the ask is due and the
+ * contact is not; and a
  * receive that moves the ask moves the contact to it too, by any amount
  * forward, since the row is written anyway. A
  * later generation replaces the row whatever its times, and keeps no ask

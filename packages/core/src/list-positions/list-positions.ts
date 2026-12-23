@@ -72,7 +72,8 @@ export type ListedPosition = {
 
 /**
  * What an owner is shown of a position's mail, beside its presence: how
- * many deliveries wait with no receipt ack and since when the oldest has, when
+ * many deliveries wait with no receipt ack from the session now bound and
+ * since when the oldest has, when
  * the current binding's session last asked for mail, and whether it still
  * does. A session is heard from by every call it makes, a heartbeat included,
  * so a session working on with its listener gone reads as present while its
@@ -80,7 +81,10 @@ export type ListedPosition = {
  * asked, never stored.
  */
 export type MailWatch = {
-  /** How many deliveries wait with no receipt ack, handed over or not. */
+  /**
+   * How many deliveries wait with no receipt ack from the session now bound,
+   * handed over or not: one an earlier session acked counts.
+   */
   readonly unread: number;
   /** When the oldest of them was created; absent when none waits. */
   readonly oldestUnreadAt?: Instant;
