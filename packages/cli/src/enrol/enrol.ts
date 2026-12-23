@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type ReportedInAnswer, reportedInAnswer, Secret, type TopologyName } from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
@@ -140,12 +140,13 @@ export function claimLine(claim: string, given: { readonly cli: string; readonly
  * hold a retired position again, and the new state beside it would leave the
  * tool-use line's shell test finding several, so the CLI would start after
  * every tool call, and the old stop would be told to the new session's hooks.
- * The server's answer, kept with the report-in's id, is what says it retired,
- * not the stop kept beside it, so the files beside the state go first and the
- * state last, and a run cut short at any point leaves what the next run takes
- * away. A file that cannot be taken away is said, as a stop not removed is,
- * and the answer is false, so the report-in's id keeps the position for the
- * next run to try again.
+ * The server's answer, kept with the report-in's id, says it retired for a
+ * position kept there, and the stop kept beside the state for one a later
+ * report-in finds told retired, so the other files beside the state go first,
+ * then the stop, then the state, and a run cut short at any point leaves what
+ * the next run takes away by either. A file that cannot be taken away is said,
+ * as a stop not removed is, and the answer is false, so the next run tries
+ * again.
  */
 async function dropRetired(
   io: PrintingIo,
@@ -163,12 +164,14 @@ async function dropRetired(
   const folder = workspaceFolder(home, server.workspace);
   const file = stateFile(home, kept.value);
   try {
+    const stop = stopFile(home, kept.value);
     // Every file kept beside a state is named after its position and a dot, which no position id holds.
     for (const beside of await readdir(folder)) {
-      if (beside.startsWith(`${position}.`) && beside !== `${position}.json`) {
+      if (beside.startsWith(`${position}.`) && ![basename(file), basename(stop)].includes(beside)) {
         await rm(join(folder, beside), { force: true });
       }
     }
+    await rm(stop, { force: true });
     await rm(file, { force: true });
     return true;
   } catch (error) {
@@ -536,10 +539,12 @@ export async function redeem(
   // with a new invite after its old one was refused would otherwise keep two states, and a command with no
   // --position would end with 2. One a session holds stays, since the kit's hooks read it to tell the session bound to it
   // that the position retired (#246, #255); clearing it once told is #290's (23 Dec 2026, #258). The id kept for the
-  // other credential stays too, and its next replay is told retired.
+  // other credential stays too, and its next replay is told retired. A clean-up above that failed ends this one too, as
+  // a failed one here ends at the state it failed on, whose stop stays for the next run to find.
   if (cleared) {
     for (const position of await toldRetired(home, server)) {
-      if (position === keeping.position || earlier.includes(position)) continue;
+      // The state just kept, whatever a stop beside it says: the answer kept it as this session's.
+      if (position === keeping.position) continue;
       const kept = await readStateAt(home, { workspace: server.workspace, position });
       // Bound, or told to a session by the hooks, which bind a state only at a tool call after telling it.
       if (kept.ok && ((await readBinding(home, kept.value)) !== undefined || (await toldAny(home, kept.value))))
