@@ -313,7 +313,8 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
 
     for (const [operation, name, extra] of [
       ["ack_receipt", "receipt", {}],
-      ["ack_processing", "processing", { outcome: "finished" }],
+      // As `ack --done` sends it since #296, with no outcome.
+      ["ack_processing", "processing", {}],
     ] as const) {
       await step(`The worker acks the message's ${name}`, async () => {
         const answer = await post(bearer(worker.token), {

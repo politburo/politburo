@@ -815,32 +815,54 @@ describe("command ids", () => {
     ]);
   });
 
-  it("gives a processing ack retried with another outcome, or with none, the first answer: it is the same ack", async () => {
+  it("gives a processing ack retried with the outcome it named the first answer, and one named finished retried with none", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    const other = onlyDelivery(await send(as(lead.token), toPosition(worker.position), { commandId: "send-2" }));
+    for (const each of [delivery, other]) {
+      resultOf(await fetchMail(as(worker.token), each));
+      resultOf(await ackReceipt(as(worker.token), each));
+    }
+    resultOf(await ackProcessing(as(worker.token), delivery, "blocked", "blocked"));
+    resultOf(await ackProcessing(as(worker.token), other, "finished", "finished"));
+    const [log, outcomes] = [await world.log(), await world.outcomeIds()];
+
+    expect(resultOf(await ackProcessing(as(worker.token), delivery, "blocked", "blocked"))).toEqual({});
+    expect(resultOf(await ackProcessing(as(worker.token), other, "finished"))).toEqual({});
+    expect(await world.log()).toEqual(log);
+    expect(await world.outcomeIds()).toEqual(outcomes);
+  });
+
+  // An ack's retry repeats what it first sent, so another outcome under the
+  // same id comes only from a person typing it: a new ack, as before #296.
+  it("judges a processing ack id given again with another outcome as a new ack", async () => {
     const { lead, worker } = await staffed();
     const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
     resultOf(await fetchMail(as(worker.token), delivery));
     resultOf(await ackReceipt(as(worker.token), delivery));
     resultOf(await ackProcessing(as(worker.token), delivery, "same", "declined"));
-    const [log, outcomes] = [await world.log(), await world.outcomeIds()];
 
-    // Until #296's route, the outcome scoped the id, and these were refused as acked already.
-    expect(resultOf(await ackProcessing(as(worker.token), delivery, "same", "blocked"))).toEqual({});
-    expect(resultOf(await ackProcessing(as(worker.token), delivery, "same"))).toEqual({});
-    expect(await world.log()).toEqual(log);
-    expect(await world.outcomeIds()).toEqual(outcomes);
+    expect(refusal(await ackProcessing(as(worker.token), delivery, "same", "blocked"))).toEqual({
+      status: 409,
+      error: { code: "delivery_processing_already_acked" },
+    });
   });
 
-  it("stores a processing ack with no outcome under the id one named finished was stored under before #296", async () => {
+  it.each([
+    ["no outcome", [], "finished"],
+    ["declined", ["declined"], "declined"],
+    ["blocked", ["blocked"], "blocked"],
+  ] as const)("stores a processing ack with %s under the id it had before #296", async (_name, outcome, part) => {
     const { lead, worker } = await staffed();
     const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
     resultOf(await fetchMail(as(worker.token), delivery));
     resultOf(await ackReceipt(as(worker.token), delivery));
-    resultOf(await ackProcessing(as(worker.token), delivery, "kept"));
+    resultOf(await ackProcessing(as(worker.token), delivery, "kept", ...outcome));
     const before = await storedCommandId({
       operation: "ack_processing",
       owner: { kind: "session", id: `${worker.position}.1` },
       given: made(commandId("kept")),
-      about: [delivery, "finished"],
+      about: [delivery, part],
     });
 
     expect(await world.outcomeIds()).toContain(before);
@@ -902,14 +924,14 @@ describe("a processing ack from a CLI released before #296", () => {
     expect(acked.map((event) => event.payload)).toEqual([{ generation: 1 }]);
   });
 
-  it("and the CLI from #296 on, which names none, are the same ack", async () => {
+  it("and the CLI from #296 on, which names none, are the same ack when the released one named finished", async () => {
     const { lead, worker } = await staffed();
     const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
     resultOf(await fetchMail(as(worker.token), delivery));
     resultOf(await ackReceipt(as(worker.token), delivery));
     resultOf(await ackProcessing(as(worker.token), delivery, "processing"));
 
-    const answer = await ackProcessing(as(worker.token), delivery, "processing", "blocked");
+    const answer = await ackProcessing(as(worker.token), delivery, "processing", "finished");
 
     expect(RELEASED.acked.parse(RELEASED.envelope.parse(answer.body).result)).toEqual({});
     expect((await world.log()).filter((event) => event.type === "ProcessingAcked")).toHaveLength(1);

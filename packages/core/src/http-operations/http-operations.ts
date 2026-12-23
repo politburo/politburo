@@ -957,10 +957,11 @@ export const ackProcessingRequest: z.ZodType<AckProcessingRequest> = z.strictObj
 });
 
 /**
- * The part of a processing ack's stored command id that once named its
- * outcome. It is fixed now, so the outcome given makes no difference, and it
- * is the outcome an ack named most often before #296, so the ids of those
- * acks stay where they were stored.
+ * The part of a processing ack's stored command id where its outcome goes. An
+ * ack that names one, as a CLI released before #296 does, is scoped by it as
+ * before, so a retry across the deploy finds its stored answer whatever it
+ * named; one that names none is scoped as one that named `finished`, the
+ * outcome nearly every session sent.
  */
 const PROCESSING_ACK_SCOPE = "finished";
 
@@ -985,10 +986,9 @@ const ackProcessingRoute: Route<CallerRefusal | ProcessingAckError> = route({
   caller: PERSON_OR_SESSION,
   input: ackProcessingRequest,
   run: async (host, { operation, caller, input, context }) => {
-    const { commandId: given, outcome: _outcome, ...named } = input;
-    // As a receipt, with a fixed part where the outcome once went, so the
-    // ids already stored keep their shape (#296).
-    const about = [named.delivery, PROCESSING_ACK_SCOPE];
+    const { commandId: given, outcome, ...named } = input;
+    // The outcome scopes the id and goes no further: the core records none (#296).
+    const about = [named.delivery, outcome ?? PROCESSING_ACK_SCOPE];
     const stored = await storedCommandId({ operation, owner: sessionOwnerOf(caller), given, about });
     return ackProcessing(host, { command: { commandId: stored, ...named, caller: mailboxCallerOf(caller) }, context });
   },
