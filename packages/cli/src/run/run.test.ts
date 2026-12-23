@@ -23,7 +23,7 @@ import { PLAN_OPTIONS } from "../person/plan.ts";
 import { ROLE_OPTIONS } from "../person/role.ts";
 import { POSITIONS_OPTIONS } from "../positions/positions.ts";
 import { STATUS_OPTIONS } from "../status/status.ts";
-import { commandNames, describesPosition, run } from "./run.ts";
+import { commandNames, describesPosition, personCommandNames, run, sessionCommandNames } from "./run.ts";
 
 // The dispatch's own answers: help, for every command and for one, before
 // any command reads its options. Nothing here calls a server: no server is
@@ -150,6 +150,38 @@ describe("help", () => {
 
   it("covers every command the dispatch runs", () => {
     expect([...commandNames()].sort()).toEqual(COMMANDS.filter((c) => c !== "version" && c !== "help").sort());
+  });
+
+  // init writes an allow rule for each of these, so a command moved into the list is allowed without a classifier.
+  it("names as a session's the commands a session runs, and none of a person's or the harness's", () => {
+    expect(sessionCommandNames()).toEqual([
+      "join",
+      "enrol",
+      "send",
+      "inbox",
+      "read",
+      "ack",
+      "listen",
+      "heartbeat",
+      "charter",
+      "fetch-charter",
+      "status",
+      "positions",
+      "hand-over",
+    ]);
+  });
+
+  // init names these as the commands its rules never allow, so one moved out of the list is no longer named.
+  it("names as a person's the commands that change the team or write settings", () => {
+    expect(personCommandNames()).toEqual([
+      "apply",
+      "plan",
+      "issue-code",
+      "bind-role",
+      "unbind-role",
+      "end-drain",
+      "init",
+    ]);
   });
 
   it("gives send the shared --position text, and join, whose section gives the option a line of its own, none", async () => {

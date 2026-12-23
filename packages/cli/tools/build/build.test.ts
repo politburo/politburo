@@ -108,9 +108,13 @@ describe("the first run from the tarball, with no registry for the CLI", () => {
   afterAll(() => server.close());
 
   /** Runs the installed CLI with an environment of the test's own. */
-  async function politburo(argv: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<string> {
+  async function politburo(
+    argv: readonly string[],
+    env: Readonly<Record<string, string>> = {},
+    cwd: string = installed,
+  ): Promise<string> {
     const { stdout } = await run(join(installed, "node_modules", ".bin", "politburo"), argv, {
-      cwd: installed,
+      cwd,
       env: { PATH: process.env.PATH ?? "", HOME: join(scratch, "user-home"), ...env },
       timeout: 30_000,
     });
@@ -143,9 +147,12 @@ describe("the first run from the tarball, with no registry for the CLI", () => {
     const enrolled = await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code });
     expect(enrolled).toContain(`Enrolled as position ${position} (payments/lead)`);
     expect(await politburo(["status"], env)).toContain(position);
-    // Installed from the tarball, the CLI names itself by its published version
-    // in the commands it prints for an agent, as `join` and the hooks do.
+    // Run from the folder it is installed in, the CLI names that copy in the commands it prints for an agent, which
+    // the allow rules `init` writes match (#288); run from any other folder, it names its published version.
     expect(await politburo(["hook", "session-start"], env)).toContain(
+      `Now arm the listener: run \`./node_modules/.bin/politburo listen --once --position ${position}\``,
+    );
+    expect(await politburo(["hook", "session-start"], env, scratch)).toContain(
       `Now arm the listener: run \`npx -y @politburo/cli@${VERSION} listen --once --position ${position}\``,
     );
   }, 30_000);

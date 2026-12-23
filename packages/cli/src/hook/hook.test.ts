@@ -22,9 +22,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CALL_TIMEOUT_DEFAULT } from "../client/client.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
+import { allowRule } from "../init/init.ts";
 import { type Io, STARTER_GONE } from "../io/io.ts";
 import { type Machine, thisMachine } from "../machine/machine.ts";
-import { run } from "../run/run.ts";
+import { run, sessionCommandNames } from "../run/run.ts";
 import {
   BINDING_CLAIM_LIFETIME_MS,
   BINDING_MOVED_LIFETIME_MS,
@@ -52,8 +53,10 @@ import {
 } from "../state/kept-listener.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
 import { HEARTBEAT_INTERVAL, HOOK_KIND_MAX, HOOK_LINE_RESERVE, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
+import { INSTALLED_CLI } from "./shell-word.ts";
 import {
   boundHomeLine,
+  charterAgain,
   listenerCommand,
   reportInMailLine,
   STANDING_INSTRUCTIONS_LINES_MAX,
@@ -80,6 +83,8 @@ const TRIO = {
   teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" }, tester: { role: "worker" } } },
 };
 const CLI = "node /checkout/packages/cli/src/main.ts";
+/** How the CLI says to run it again in a test's call: the checkout's, but for the tests of the installed form. */
+let cliRun = CLI;
 
 /** 17 Dec 2026, 09:00 UTC, in milliseconds since the epoch. */
 const START = Date.UTC(2026, 11, 17, 9, 0, 0);
@@ -152,6 +157,7 @@ beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "politburo-hook-"));
 });
 afterEach(async () => {
+  cliRun = CLI;
   await server.close();
   rmSync(root, { recursive: true, force: true });
 });
@@ -231,7 +237,7 @@ async function cli(
       return read;
     },
     interrupt: interruption,
-    cli: CLI,
+    cli: cliRun,
     machine,
     startDetached: (startArgv) => {
       if (startsThrow) throw new TypeError("a bug");
@@ -4375,5 +4381,61 @@ describe("a home that keeps several positions, none named", () => {
     const single = await start(one, "session-other");
     expect(single.stdout).toContain(alone.charter);
     expect(single.stdout).toContain("any session that shares this home may be acting as it");
+  });
+});
+
+describe("the kit's commands run through the folder's installed copy (#288)", () => {
+  const position = "p1";
+  // A rule `Bash(<path> <command> *)` matches the command alone or with arguments after a space.
+  const rules = sessionCommandNames().map(allowRule);
+  const allowed = (command: string): boolean =>
+    rules.some((rule) => {
+      const prefix = rule.slice("Bash(".length, -" *)".length);
+      return command === prefix || command.startsWith(`${prefix} `);
+    });
+  /** Every command in backquotes that runs the installed copy. */
+  const commands = (text: string): readonly string[] =>
+    [...text.matchAll(/`([^`]*)`/gu)].flatMap((match) => (match[1]?.includes(INSTALLED_CLI) ? [match[1]] : []));
+
+  it("tells a session to enrol with the code on standard input, by a command a rule allows", async () => {
+    cliRun = INSTALLED_CLI;
+
+    const ran = await cli(join(root, "user-home"), ["hook", "session-start"]);
+
+    expect(ran.stdout).toContain(
+      `3. With an enrolment code, run \`${INSTALLED_CLI} enrol <<'CODE'\`, then the code on a line of its own and \`CODE\` on the next, so the code is on that one command's standard input and nowhere else, with POLITBURO_ENROLMENT_CODE unset, since enrol reads that first, then`,
+    );
+    expect(ran.stdout).not.toContain("POLITBURO_ENROLMENT_CODE=");
+  });
+
+  it("prints only commands that start with the installed copy and a session command a rule allows, run alone", async () => {
+    cliRun = INSTALLED_CLI;
+    const reportInText = (await cli(join(root, "user-home"), ["hook", "session-start"])).stdout;
+    const texts = [
+      standingInstructions(INSTALLED_CLI, position),
+      standingInstructions(INSTALLED_CLI),
+      charterAgain(INSTALLED_CLI, position),
+      reportInText,
+    ];
+
+    const printed = texts.flatMap(commands);
+    expect(printed.length).toBeGreaterThan(10);
+    for (const command of printed) {
+      // The hook a session runs by hand after enrol is the harness's, which the classifier judges.
+      if (command.includes(" hook session-start")) continue;
+      expect(command.startsWith(INSTALLED_CLI), command).toBe(true);
+      expect(allowed(command), command).toBe(true);
+      expect(command, command).not.toMatch(/[|;&]|\$\(/u);
+    }
+  });
+
+  it("tell a session to run each command alone, within the bound, only through the installed copy", () => {
+    const installed = standingInstructions(INSTALLED_CLI, position);
+    const sentence =
+      "- Run each command alone and as printed, from this folder's root, and give a body by a heredoc on standard input or by `--body-file`: a pipe, an echo or a shell function around a command puts it back before the harness's classifier.";
+
+    expect(installed).toContain(`${sentence}\n`);
+    expect(installed.trimEnd().split("\n").length).toBeLessThanOrEqual(STANDING_INSTRUCTIONS_LINES_MAX);
+    expect(standingInstructions(CLI, position)).not.toContain(sentence);
   });
 });

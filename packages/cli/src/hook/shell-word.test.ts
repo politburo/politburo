@@ -11,6 +11,21 @@ describe("cliCommand", () => {
     );
   });
 
+  it("runs the folder's own installed copy when it is this very version, and npx for any other (#288)", () => {
+    const main = "/home/ada/.npm/_npx/1a2b/node_modules/@politburo/cli/src/main.ts";
+    expect(cliCommand({ main, version: "1.2.3", installedHere: "1.2.3" })).toBe("./node_modules/.bin/politburo");
+    expect(
+      cliCommand({ main: "/repo/node_modules/@politburo/cli/src/main.ts", version: "1.2.3", installedHere: "1.2.3" }),
+    ).toBe("./node_modules/.bin/politburo");
+    expect(cliCommand({ main, version: "1.2.3", installedHere: "1.2.4" })).toBe("npx -y @politburo/cli@1.2.3");
+  });
+
+  it("runs Node on a checkout's entry point, whatever the folder installs", () => {
+    expect(
+      cliCommand({ main: "/home/ada/politburo/packages/cli/src/main.ts", version: "0.0.0", installedHere: "0.0.0" }),
+    ).toBe("node /home/ada/politburo/packages/cli/src/main.ts");
+  });
+
   it("runs Node on the entry point of a checkout, as one shell word", () => {
     expect(cliCommand({ main: "/home/ada/politburo/packages/cli/src/main.ts", version: "0.0.0" })).toBe(
       "node /home/ada/politburo/packages/cli/src/main.ts",
