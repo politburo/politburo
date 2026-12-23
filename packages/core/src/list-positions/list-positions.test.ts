@@ -969,18 +969,32 @@ describe("refusals of a session", () => {
 });
 
 describe("a draining session", () => {
+  /** A session's list over HTTP, read with the token it reported in with. */
+  async function drainerLists(token: string, body: object = {}): Promise<ListedPositionsAnswer> {
+    return listedPositionsAnswer.parse(
+      resultOf(await list({ authorization: `Bearer ${token}`, now: REPORTED_AT }, body)),
+    );
+  }
+
   /**
-   * Gives version 2 of `build`, which holds the lead alone, as a re-apply
-   * would record it: the lead kept and carried to version 2, the second worker
-   * retired, and the first worker drained at version 2 for its session bound.
-   * Given as events, since no apply drains a position yet (step 8 of package 13).
+   * Gives version 2 of `build`, `after`, as a re-apply from `before` would
+   * record it: every key it keeps carried to version 2, every key it drops in
+   * its `retired`, the keys in `drained` drained for their first session and
+   * the others retired. Given as events, since no apply drains a position yet
+   * (step 8 of package 13), and appended outside `handle`, so the position
+   * list keeps the rows version 1 made. The topology is then loaded, which
+   * throws on a log no apply could have written.
    */
-  async function drainedAt2(ids: (key: string) => string): Promise<void> {
-    const before = normaliseTopology(TEAM);
-    const document = normaliseTopology({ topology: "build", teams: { payments: { lead: { role: "lead" } } } });
+  async function drainedAt2(
+    ids: (key: string) => string,
+    change: { readonly before: object; readonly after: object; readonly drained: readonly string[] },
+  ): Promise<void> {
+    const before = normaliseTopology(change.before);
+    const document = normaliseTopology(change.after);
     if (!before.ok || !document.ok) throw new Error("A given topology does not normalise");
     const entry = (key: PositionKey): PositionIdEntry => ({ key, id: made(positionId(ids(key))) });
-    const keys = before.value.positions.map((each) => each.key);
+    const kept = document.value.positions.map((each) => each.key);
+    const dropped = before.value.positions.map((each) => each.key).filter((key) => !kept.includes(key));
     const at = made(instant(REPORTED_AT + 1_000));
     const control = { kind: "control_plane" } as const;
     const applied: TopologyApplied = {
@@ -994,10 +1008,10 @@ describe("a draining session", () => {
         version: 2,
         document: document.value,
         grants: grantSet(document.value),
-        positions: document.value.positions.map((each) => entry(each.key)),
+        positions: kept.map(entry),
         added: [],
-        kept: document.value.positions.map((each) => each.key),
-        retired: keys.filter((key) => key !== "payments/lead").map(entry),
+        kept,
+        retired: dropped.map(entry),
         appliedBy: { kind: "person", id: "ada" },
       },
     };
@@ -1012,9 +1026,12 @@ describe("a draining session", () => {
     });
     const given = [
       applied,
-      onPosition("payments/lead", "PositionVersionApplied", { topologyVersion: 2 }),
-      onPosition("payments/worker-1", "PositionDrainApplied", { topologyVersion: 2, generation: 1 }),
-      onPosition("payments/worker-2", "PositionRetired", { topologyVersion: 2 }),
+      ...kept.map((key) => onPosition(key, "PositionVersionApplied", { topologyVersion: 2 })),
+      ...dropped.map((key) =>
+        change.drained.includes(key)
+          ? onPosition(key, "PositionDrainApplied", { topologyVersion: 2, generation: 1 })
+          : onPosition(key, "PositionRetired", { topologyVersion: 2 }),
+      ),
     ];
     await world.core((core, host) =>
       host.storage.transaction(async (tx) => {
@@ -1030,32 +1047,154 @@ describe("a draining session", () => {
         }
       }),
     );
+    const version = await world.core((core, host) =>
+      host.storage.transaction(async (tx) => {
+        const { model } = await core.load(tx, core.Topology, made(core.topologyName("build")));
+        return model.state.status === "applied" ? model.state.version : undefined;
+      }),
+    );
+    expect(version).toBe(2);
   }
 
-  it("throws at the version comparison, until step 8a decides what its list gives, rather than answer from a charter its position never held", async () => {
-    const { positions } = await applied();
-    const ids = (key: string): string => {
+  /** The topology applied from `document`, and the id of each position by its key. */
+  async function appliedIds(document: object): Promise<(key: string) => string> {
+    const { positions } = await applied(document);
+    return (key) => {
       const found = positions.find((each) => each.key === key);
       if (found === undefined) throw new Error(`No position ${key}`);
       return found.id;
     };
-    const worker = ids("payments/worker-1");
-    await reportIn(worker, "worker");
-    await drainedAt2(ids);
+  }
 
-    const listedAsDraining = world.core((core, host, context) =>
-      core.listPositions(host, {
-        request: {
-          topology: made(core.topologyName("build")),
-          caller: { kind: "position", position: made(core.positionId(worker)), generation: 1 },
-          after: 0,
+  it("is given its supervisors at the version its position last held, as positions it may message, and not its own or its peer", async () => {
+    const ids = await appliedIds(TEAM);
+    const token = await reportIn(ids("payments/worker-1"), "worker");
+    await drainedAt2(ids, {
+      before: TEAM,
+      after: { topology: "build", teams: { payments: { lead: { role: "lead" } } } },
+      drained: ["payments/worker-1"],
+    });
+
+    const answer = await drainerLists(token);
+
+    expect(answer.positions.map(({ key, addressing }) => ({ key, addressing }))).toEqual([
+      { key: "payments/lead", addressing: "message" },
+    ]);
+    expect(answer.more).toBe(false);
+  });
+
+  it("is not given its own position, even where its role directs its own, and is given a peer of that role", async () => {
+    // A peer directs and messages its own team, its own role included, so each peer supervises the other.
+    const peers = (count: number) => ({
+      topology: "build",
+      roles: {
+        peer: {
+          grants: [
+            { may: "direct", over: "team" },
+            { may: "message", over: "team" },
+          ],
         },
-        context,
-      }),
-    );
+      },
+      teams: { payments: { peer: { role: "peer", count } } },
+    });
+    const ids = await appliedIds(peers(2));
+    const token = await reportIn(ids("payments/peer-2"), "peer");
+    await drainedAt2(ids, { before: peers(2), after: peers(1), drained: ["payments/peer-2"] });
 
-    await expect(listedAsDraining).rejects.toThrow(
-      `Topology build is at version 2, but position ${worker} is at version 1`,
-    );
+    const answer = await drainerLists(token);
+
+    expect(answer.positions.map(({ key, addressing }) => ({ key, addressing }))).toEqual([
+      { key: "payments/peer-1", addressing: "message" },
+    ]);
+  });
+
+  describe("paging", () => {
+    /**
+     * The drainer, `t00/x`, which version 2 drops; then `teams` teams of ten
+     * bosses (`lastBoss` in the last) and ten `y`, then a team of a chief, a
+     * peer `x` and ten `y`. A boss directs every `x` and `x` may message
+     * every boss and every `x`; a chief directs every `x` too, but no `x` may
+     * message it. So the drainer is given every boss, with positions it
+     * passes over between them, across every page, and after the last: the
+     * `y`, which no grant joins to it, the chief, a supervisor it may not
+     * inform, and the peer, which it may inform but which is no supervisor.
+     */
+    const crowd = ({
+      teams,
+      lastBoss,
+      drainer,
+    }: {
+      readonly teams: number;
+      readonly lastBoss: number;
+      readonly drainer: boolean;
+    }) => ({
+      topology: "build",
+      roles: {
+        boss: { grants: [{ may: "direct", over: "topology", to: ["x"] }] },
+        chief: { grants: [{ may: "direct", over: "topology", to: ["x"] }] },
+        x: { grants: [{ may: "message", over: "topology", to: ["boss", "x"] }] },
+        y: { grants: [] },
+      },
+      teams: {
+        ...(drainer ? { t00: { x: { role: "x" } } } : {}),
+        ...Object.fromEntries(
+          Array.from({ length: teams }, (_, index) => [
+            `t${String(index + 1).padStart(2, "0")}`,
+            { boss: { role: "boss", count: index + 1 === teams ? lastBoss : 10 }, y: { role: "y", count: 10 } },
+          ]),
+        ),
+        t99: { chief: { role: "chief" }, x: { role: "x" }, y: { role: "y", count: 10 } },
+      },
+    });
+
+    /** The drainer's token once drained, every boss in the order an owner lists them, and the owner's last cursor. */
+    async function drainer(shape: { readonly teams: number; readonly lastBoss: number }): Promise<{
+      readonly token: string;
+      readonly bosses: readonly string[];
+      readonly last: number;
+    }> {
+      const before = crowd({ ...shape, drainer: true });
+      const ids = await appliedIds(before);
+      const token = await reportIn(ids("t00/x"), "drainer");
+      await drainedAt2(ids, { before, after: crowd({ ...shape, drainer: false }), drained: ["t00/x"] });
+      const bosses: string[] = [];
+      let last = 0;
+      for (let more = true; more; ) {
+        const page = await listed(REPORTED_AT, { after: last });
+        bosses.push(...page.positions.filter((each) => each.role === "boss").map((each) => each.id));
+        last = page.next;
+        more = page.more;
+      }
+      return { token, bosses, last };
+    }
+
+    it("pages through exactly its supervisors, each once, 100 to a page, with more saying whether one it is given follows", async () => {
+      const { token, bosses, last } = await drainer({ teams: 11, lastBoss: 1 });
+      expect(bosses).toHaveLength(101);
+
+      const first = await drainerLists(token);
+      const second = await drainerLists(token, { after: first.next });
+      const third = await drainerLists(token, { after: second.next });
+
+      expect(first.positions).toHaveLength(100);
+      expect(first.more).toBe(true);
+      expect(second.positions).toHaveLength(1);
+      expect(second.more).toBe(false);
+      expect([...first.positions, ...second.positions].map((each) => each.id)).toEqual(bosses);
+      expect([...first.positions, ...second.positions].every((each) => each.addressing === "message")).toBe(true);
+      expect(third).toEqual({ positions: [], next: second.next, more: false });
+      // The cursor stops at the last supervisor given, so it tells nothing of those passed over after it.
+      expect(second.next).toBeLessThan(last);
+    });
+
+    it("gives 100 supervisors in one page, with no more after it, though positions it is not given follow", async () => {
+      const { token, bosses } = await drainer({ teams: 10, lastBoss: 10 });
+      expect(bosses).toHaveLength(100);
+
+      const page = await drainerLists(token);
+
+      expect(page.positions.map((each) => each.id)).toEqual(bosses);
+      expect(page.more).toBe(false);
+    });
   });
 });

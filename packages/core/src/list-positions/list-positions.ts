@@ -147,6 +147,28 @@ export function addressingOf(
 }
 
 /**
+ * How the session `viewer` holds, through a draining position and the
+ * charter of its membership at the version the position last held, may
+ * address the position `entry`: `message` for a supervisor of its position
+ * there that it may message, and `undefined` for every other position, its
+ * own included. A draining session sends only an inform, and only to a
+ * supervisor (see `Message.send`), so its list gives the positions it may
+ * hand its work over to and nothing else. Decided from the charter's lists,
+ * `directedBy` for a supervisor and `mayMessage` for an inform, the one reach
+ * rule the authority check uses. Pure.
+ */
+export function drainingAddressingOf(
+  viewer: { readonly position: PositionId; readonly charter: Charter },
+  entry: Pick<PositionListEntry, "position" | "team" | "role">,
+): "message" | undefined {
+  if (entry.position === viewer.position) return undefined;
+  const target = { team: entry.team, role: entry.role };
+  const supervises = viewer.charter.directedBy.some((each) => sameRoleInTeam(each, target));
+  const informs = viewer.charter.mayMessage.some((each) => sameRoleInTeam(each, target));
+  return supervises && informs ? "message" : undefined;
+}
+
+/**
  * A page of `topology`'s positions, at most {@link POSITION_LIST_PAGE_MAX},
  * in the order their apply created them, each with its binding's generation,
  * when that binding's session was last heard from and whether it is present
@@ -161,7 +183,12 @@ export function addressingOf(
  * a later binding replaced since then is `session_replaced`. A retired
  * position is in no one's list: the list's projector drops its row. A session is
  * given its own position and each its charter says it may direct or message
- * (see {@link addressingOf}), each with how; the others are passed over, and
+ * (see {@link addressingOf}), each with how. A draining session, whose
+ * position an apply no longer holds, is judged at the version its position
+ * last held, and given only the supervisors there that it may inform, each as
+ * `message`, and not its own (see {@link drainingAddressingOf}); the owners,
+ * whom it may inform too, are no position and in no session's list. The
+ * others are passed over, and
  * the page holds the next positions it is given, so a session paging to the
  * end is given each exactly once. `next` is the cursor of the last position
  * given, or `after` when none is, and `more` says whether a position it is
@@ -179,13 +206,10 @@ export function addressingOf(
  * the same transaction, so a session whose topology was never applied is always
  * a bug. A position moves to a later version only by a `PositionVersionApplied`
  * in the apply's own transaction, which a re-apply records for every position
- * it keeps, so a kept position left behind is one way to meet the version's
- * throw, and a bug.
- * The other is a draining position: the apply that drained it moved the
- * topology past the version the position keeps, and its session passes the
- * caller check, so its list throws until step 8a decides what that list gives
- * (issue #257). A retired position also stays at its old version, but is
- * answered before the topology's version is read.
+ * it keeps, so a kept position left behind meets the version's throw, and is
+ * a bug. A draining position also stays at the version it last held, and is
+ * read at that version, which its topology keeps; a retired one stays at its
+ * old version too, but is answered before the topology's version is read.
  */
 export function listPositions(
   host: Pick<Host, "storage">,
@@ -275,24 +299,33 @@ async function chooserFor(
       // it names. A retired position has no session, so its own code says why, where the generation's check would
       // say a later session holds it.
       if (state.status === "retired") return err({ code: "session_position_retired" });
-      // A draining session passes this check, but the list then throws at the version comparison below: the apply
-      // that drained the position moved the topology past the version the position keeps. That holds until step 8a
-      // decides what a draining session's list gives (issue #257).
+      // A draining position admits the session its drain narrowed, which is then given its supervisors alone.
       if (!position.admits(caller.generation)) return err({ code: "session_replaced" });
       if (state.topology !== topology) return err({ code: "position_list_session_unknown" });
       const { model: applied } = await load(tx, Topology, topology);
       if (applied.state.status !== "applied") {
         throw new Error(`Position ${caller.position} is of topology ${topology}, which was never applied`);
       }
+      const membership = { team: state.team, role: state.role };
+      if (state.status === "draining") {
+        const last = applied.at(state.topologyVersion);
+        if (last === undefined) {
+          throw new Error(
+            `Position ${caller.position} drains at version ${state.topologyVersion} of topology ${topology}, which never applied it`,
+          );
+        }
+        const viewer = { position: caller.position, charter: buildCharter(last, membership) };
+        return ok((entry) => {
+          const addressing = drainingAddressingOf(viewer, entry);
+          return addressing === undefined ? { kind: "passed_over" } : { kind: "given", addressing };
+        });
+      }
       if (applied.state.version !== state.topologyVersion) {
         throw new Error(
           `Topology ${topology} is at version ${applied.state.version}, but position ${caller.position} is at version ${state.topologyVersion}`,
         );
       }
-      const viewer = {
-        position: caller.position,
-        charter: buildCharter(applied.state, { team: state.team, role: state.role }),
-      };
+      const viewer = { position: caller.position, charter: buildCharter(applied.state, membership) };
       return ok((entry) => {
         const addressing = addressingOf(viewer, entry);
         return addressing === undefined ? { kind: "passed_over" } : { kind: "given", addressing };
