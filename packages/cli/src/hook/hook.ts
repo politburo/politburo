@@ -36,6 +36,7 @@ import {
   LISTENER_ARMING_LOOK_MS,
   LISTENER_ARMING_WAIT_MS,
   LISTENER_CONFIRM_MS,
+  LISTENER_SEEN_LAPSE_MS,
   LISTENER_TELL_AGAIN_MS,
   listenerToldClaimFile,
   readListener,
@@ -57,18 +58,22 @@ import {
   stopReason,
 } from "./standing-instructions.ts";
 
-// `politburo hook session-start` and `politburo hook tool-use`: the session
-// kit's two hooks, which a project's Claude Code settings run at every session
-// start and after every tool call. They take part for the session without being
-// asked each time: the first tells the agent who it is and what to arm, the
-// second keeps it present. Neither ever blocks a session: every ending is exit
-// 0, with a line for each thing that is wrong, or one line naming a bug that
-// ended the hook, except the tool-use hook's one way to tell the agent
-// something, exit 2, which Claude Code shows to the agent after the tool has
-// run. They print nothing secret, and nothing from the server but the charter:
-// the server, workspace and topology come from the environment, never from the
-// repository, or from where a `join` kept that the session joined, and with
-// neither they do nothing at all.
+// `politburo hook session-start`, `politburo hook tool-use` and `politburo hook
+// prompt-submit`: the session kit's three hooks, which a project's Claude Code
+// settings run at every session start, after every tool call and at every
+// prompt. They take part for the session without being asked each time: the
+// first tells the agent who it is and what to arm, the second keeps it present,
+// and the third tells a session that answers without a tool call that its
+// listener stopped. None ever blocks a session. The first two end with 0, with
+// a line for each thing that is wrong, or one line naming a bug that ended the
+// hook, except the tool-use hook's one way to tell the agent something, exit 2,
+// which Claude Code shows to the agent after the tool has run. The prompt hook
+// always ends with 0, since its exit 2 would refuse the person's prompt, and
+// prints only its one line, since what it prints joins the conversation at every
+// prompt: a bug there is silent. They print nothing secret, and nothing from the
+// server but the charter: the server, workspace and topology come from the
+// environment, never from the repository, or from where a `join` kept that the
+// session joined, and with neither they do nothing at all.
 
 /** At most one heartbeat is started in this long, in milliseconds. */
 export const HEARTBEAT_INTERVAL = 60_000;
@@ -891,78 +896,110 @@ async function tellListenerGone(
   const tell = hook === "tool-use" ? io.stderr : io.stdout;
   const note = hook === "tool-use" ? io.stdout : (): void => {};
   const { home, state, input } = found;
+  const { session } = input;
   if (input.subagent === true) return "none";
-  if (input.session === undefined || (await readBinding(home, state)) !== input.session) return "none";
+  if (session === undefined || (await readBinding(home, state)) !== session) return "none";
   if (!(await readCharters(home, state)).ok) return "none";
-  // Read again after the tool-use hook's wait, so a hook that told meanwhile is not taken for one in the future.
-  let now = io.now();
-  const judge = (listener: KeptListener | undefined): "gone" | "lapsed" | "none" =>
-    listener === undefined ? "none" : judgeListener(io, listener, now);
   const first = await readListener(home, state);
-  const judgedFirst = judge(first);
-  if (first === undefined || judgedFirst === "none") {
-    const tidied = await tryKeeping(() => removeListenerTold(home, state));
-    if (tidied.kind === "not_kept") {
-      note(`politburo: when the listener's end was told could not be taken away (${kindText(tidied.reason)}).\n`);
-    }
-    return "none";
-  }
+  const judgedFirst = first === undefined ? "none" : judgeListener(io, first, io.now());
+  // A listener that keeps its promise, with nothing kept of an end seen or told to take away, needs no claim.
+  if (judgedFirst === "none" && (await readListenerTold(home, state)) === undefined) return "none";
   // A tool call may be the one that armed a new listener, which has not yet written. The wait comes before the
   // claim, so a hook ended during it leaves no claim to quiet the hooks after it; one told within ten minutes
   // tells nothing whatever the wait finds, so it is not made.
-  if (hook === "tool-use" && judgedFirst === "gone" && !(await toldRecently(home, state, first, now))) {
-    // A clock that jumped leaves the wait unjudged, so the next hook decides.
-    if ((await armedWhileWaiting(io, found, first)) !== "not_armed") return "none";
-    // The heartbeat this hook started may have learned a stop meanwhile, which is the word to give.
+  if (
+    hook === "tool-use" &&
+    first !== undefined &&
+    judgedFirst === "gone" &&
+    !(await toldRecently(home, state, first, io.now()))
+  ) {
+    const waited = await armedWhileWaiting(io, found, first);
+    // Read on every way out of the wait: the heartbeat this hook started, or another command, may have learned a
+    // stop meanwhile, which is the word to give, and a listener stopped takes its own file away, which the wait
+    // reads as armed.
     if ((await readStop(home, state)) !== undefined) return "stopped";
-    now = io.now();
+    // A clock that jumped leaves the wait unjudged, so the next hook decides.
+    if (waited !== "not_armed") return "none";
+    // A session that took the binding during the wait is told at its own calls, not this one's.
+    if ((await readBinding(home, state)) !== session) return "none";
   }
   const claimed = await tryKeeping(() =>
     withFileClaim({
       claim: listenerToldClaimFile(home, state),
-      now,
+      now: io.now(),
       interval: LISTENER_CONFIRM_MS,
       link,
-      decide: async (): Promise<"tell" | "none"> => {
-        // Read again under the claim: another hook may have seen or told it since.
+      decide: async (): Promise<ToldDecision> => {
+        // The clock is read once the claim is held, so a sighting another hook kept while this one waited for the
+        // claim is never later than it, and is not taken for one long ago.
+        const now = io.now();
+        // Read again under the claim: another hook may have seen or told it since, and the listener may have ended.
         const listener = await readListener(home, state);
-        const judged = judge(listener);
-        if (listener === undefined || judged === "none") return "none";
+        const judged = listener === undefined ? "none" : judgeListener(io, listener, now);
+        if (listener === undefined || judged === "none") {
+          // Taken away under the claim, so a record another hook has just kept of an end is never lost.
+          const tidied = await tryKeeping(() => removeListenerTold(home, state));
+          return tidied.kind === "kept" ? { kind: "none" } : { kind: "untidy", reason: tidied.reason };
+        }
         const told = await readListenerTold(home, state);
-        const seen = told !== undefined && told.id === listener.id && told.until === listener.until;
+        const same = told !== undefined && told.id === listener.id && told.until === listener.until;
         // A time kept from the future, after the clock went back, counts as long ago.
-        const since = seen && now >= told.at ? now - told.at : Number.POSITIVE_INFINITY;
+        const since = same && now >= told.at ? now - told.at : Number.POSITIVE_INFINITY;
         if (judged === "gone") {
           // Its end is certain, so it is told at the first look, and again only every ten minutes.
-          if (seen && told.kind === "told" && since < LISTENER_TELL_AGAIN_MS) return "none";
+          if (same && told.kind === "told" && since < LISTENER_TELL_AGAIN_MS) return { kind: "none" };
           await keepListenerTold({ home, session: state, kind: "told", listener, at: now });
-          return "tell";
+          return { kind: "tell" };
         }
-        if (!seen) {
+        // A sighting kept so long ago that no hook ran between, as across a machine's sleep or a session resumed
+        // hours later, is no second look at a listener that may just have been armed: it is seen afresh.
+        if (!same || (told.kind === "seen" && since >= LISTENER_SEEN_LAPSE_MS)) {
           await keepListenerTold({ home, session: state, kind: "seen", listener, at: now });
-          return "none";
+          return { kind: "none" };
         }
-        if (since < (told.kind === "seen" ? LISTENER_CONFIRM_MS : LISTENER_TELL_AGAIN_MS)) return "none";
+        if (since < (told.kind === "seen" ? LISTENER_CONFIRM_MS : LISTENER_TELL_AGAIN_MS)) return { kind: "none" };
         // Kept before it is told, so a hook just after tells nothing more.
         await keepListenerTold({ home, session: state, kind: "told", listener, at: now });
-        return "tell";
+        return { kind: "tell" };
       },
     }),
   );
-  if (claimed.kind === "kept" && (claimed.value.kind === "held" || claimed.value.decision === "none")) return "none";
-  const command = listenerCommand(io.cli, state.position);
-  tell(
-    hook === "tool-use"
-      ? `politburo: this session's listener for position ${state.position} has stopped, or has not been heard from when it said it would be: it may have ended without a word. Arm it again: run \`${command}\` under the Monitor tool.\n`
-      : `politburo: your listener stopped. Run \`${command}\` under Monitor.\n`,
-  );
-  if (claimed.kind === "not_kept") {
-    note(
-      `politburo: when the listener's end was told could not be kept (${kindText(claimed.reason)}), so it is told again at the next tool call.\n`,
-    );
+  if (claimed.kind === "kept") {
+    if (claimed.value.kind === "held") return "none";
+    const { decision } = claimed.value;
+    if (decision.kind === "tell") return tellGone();
+    if (decision.kind === "untidy") {
+      note(`politburo: when the listener's end was told could not be taken away (${kindText(decision.reason)}).\n`);
+    }
+    return "none";
   }
-  return "told";
+  // A claim the file system refused leaves a listener that keeps its promise to the next hook to tidy.
+  if (judgedFirst === "none") {
+    note(`politburo: when the listener's end was told could not be taken away (${kindText(claimed.reason)}).\n`);
+    return "none";
+  }
+  const told = tellGone();
+  note(
+    `politburo: when the listener's end was told could not be kept (${kindText(claimed.reason)}), so it is told again at the next tool call.\n`,
+  );
+  return told;
+
+  function tellGone(): "told" {
+    const command = listenerCommand(io.cli, state.position);
+    tell(
+      hook === "tool-use"
+        ? `politburo: this session's listener for position ${state.position} has stopped, or has not been heard from when it said it would be: it may have ended without a word. Arm it again: run \`${command}\` under the Monitor tool.\n`
+        : `politburo: your listener stopped. Run \`${command}\` under Monitor.\n`,
+    );
+    return "told";
+  }
 }
+
+/** What a hook decides under the claim: to tell the agent, nothing, or nothing with the told record left behind. */
+type ToldDecision =
+  | { readonly kind: "tell" }
+  | { readonly kind: "none" }
+  | { readonly kind: "untidy"; readonly reason: string };
 
 /** Whether this listener's end was told by a hook within the last ten minutes, which tells it no more until then. */
 async function toldRecently(

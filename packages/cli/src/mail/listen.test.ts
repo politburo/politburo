@@ -1680,6 +1680,32 @@ describe("listen", () => {
       expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(later);
     });
 
+    it("keeps no file once the position is taken again in the same home during a receive", async () => {
+      const { worker } = await team();
+      // A later join of the position into this home keeps its state over this one's, at the same server, before
+      // its own listener has kept anything; this listener's receive then fails, and it waits to ask again.
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) {
+          writeFileSync(worker.file, readFileSync(worker.file, "utf8").replace('"generation": 1', '"generation": 2'));
+          rmSync(listenerFileOf(worker), { force: true });
+        }
+        return { kind: "drop" };
+      });
+      const interrupt = new AbortController();
+      let during: boolean | undefined;
+
+      await worker.as(["listen"], {
+        interrupt,
+        onSleep: () => {
+          during = existsSync(listenerFileOf(worker));
+          interrupt.abort();
+        },
+      });
+
+      // A promise kept now would tell the later session's hooks of a listener that is not its own.
+      expect([during, existsSync(listenerFileOf(worker))]).toEqual([false, false]);
+    });
+
     it("says once that the file could not be kept, and listens all the same", async () => {
       const { lead, worker } = await team();
       await send(lead, worker);

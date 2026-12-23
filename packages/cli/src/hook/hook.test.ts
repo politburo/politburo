@@ -41,6 +41,7 @@ import {
   LISTENER_ARMING_LOOK_MS,
   LISTENER_ARMING_WAIT_MS,
   LISTENER_CONFIRM_MS,
+  LISTENER_SEEN_LAPSE_MS,
   LISTENER_TELL_AGAIN_MS,
 } from "../state/kept-listener.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
@@ -2238,6 +2239,39 @@ describe("telling a session its listener is gone (#255)", () => {
     expect([past.exit, past.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
   });
 
+  it("sees afresh a lapsed promise last seen ten minutes ago or more, as after a machine's sleep, and tells one seen a millisecond less", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    keepSeen(home, position, now - LISTENER_SEEN_LAPSE_MS);
+
+    const afresh = await toolUseAs(home, bashCall("session-a", "ls"));
+    const kept = JSON.parse(readFileSync(toldFile(home, position), "utf8"));
+    keepSeen(home, position, now - LISTENER_SEEN_LAPSE_MS + 1);
+    const told = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([afresh.exit, afresh.stderr]).toEqual([EXIT.ok, ""]);
+    // Seen again now, so the next look comes a confirmation's time later.
+    expect(kept).toMatchObject({ kind: "seen", at: now });
+    expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+  });
+
+  it("leaves what was kept of an end while another hook holds the claim, though the listener now keeps its promise", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    keepSeen(home, position, now);
+    keepListener(home, position, now + LISTENER_CONFIRM_MS);
+    const claim = join(home, "sessions", "acme", `${position}.listener-told.claim`);
+    writeFileSync(claim, `${now}\n`);
+
+    const held = await toolUseAs(home, bashCall("session-a", "ls"));
+    const whileHeld = existsSync(toldFile(home, position));
+    rmSync(claim);
+    const free = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([held.exit, held.stderr, whileHeld]).toEqual([EXIT.ok, "", true]);
+    expect([free.exit, free.stderr, existsSync(toldFile(home, position))]).toEqual([EXIT.ok, "", false]);
+  });
+
   it("tells once, then again only ten minutes later, while the listener stays gone", async () => {
     const { home, position } = await bound();
     keepGone(home, position, now - 1);
@@ -2618,6 +2652,59 @@ describe("telling a session its listener is gone (#255)", () => {
       expect(told.exit).toBe(HOOK_TELLS_AGENT);
       expect(told.stderr).toMatch(/^politburo: this session was replaced /);
       expect(told.stderr).not.toContain("Arm it again");
+    });
+
+    /** Keeps the stop a heartbeat keeps when another session took the position, for the generation kept. */
+    const keepStop = (home: string, position: string): void => {
+      const state = JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.json`), "utf8"));
+      writeFileSync(
+        join(home, "sessions", "acme", `${position}.stop.json`),
+        `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position, generation: state.generation, code: "session_replaced" })}\n`,
+      );
+    };
+
+    it("tells a stop learned during the tool-use hook's wait when the listener took its own file away, which ends the wait as armed", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+      // A listener told to stop takes its file away, and the heartbeat keeps the stop.
+      atSleep = () => {
+        keepStop(home, position);
+        rmSync(listenerFile(home, position));
+      };
+
+      const told = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect(told.exit).toBe(HOOK_TELLS_AGENT);
+      expect(told.stderr).toMatch(/^politburo: this session was replaced /);
+    });
+
+    it("tells a stop learned during the tool-use hook's wait when the clock jumped, which leaves the listener unjudged", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+      atSleep = () => {
+        keepStop(home, position);
+        now -= LISTENER_ARMING_LOOK_MS + 1;
+      };
+
+      const told = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect(told.exit).toBe(HOOK_TELLS_AGENT);
+      expect(told.stderr).toMatch(/^politburo: this session was replaced /);
+      expect(existsSync(toldFile(home, position))).toBe(false);
+    });
+
+    it("tells nothing when another harness session took the binding during the tool-use hook's wait", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+      const state = JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.json`), "utf8"));
+      const binding = join(home, "sessions", "acme", `${position}.binding-${state.generation}.json`);
+      atSleep = () => writeFileSync(binding, readFileSync(binding, "utf8").replace('"session-a"', '"session-b"'));
+
+      const told = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect(readFileSync(binding, "utf8")).toContain('"session-b"');
+      expect([told.exit, told.stderr]).toEqual([EXIT.ok, ""]);
+      expect(existsSync(toldFile(home, position))).toBe(false);
     });
 
     it("tells a listener that said it ended, past its time, after the tool-use hook's wait finds no new one", async () => {

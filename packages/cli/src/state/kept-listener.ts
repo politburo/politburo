@@ -46,6 +46,16 @@ export const LISTENER_TELL_AGAIN_MS = 600_000;
 export const LISTENER_CONFIRM_MS = 90_000;
 
 /**
+ * How long a sighting stands as the first look at a promise. A hook that finds
+ * one older, as after a machine's sleep or a session resumed hours later, sees
+ * the promise afresh rather than as long confirmed, so a listener armed just
+ * before is not told as gone. A session whose hooks run further apart than this
+ * is never told of a promise that lapsed; one the operating system says has
+ * ended is told at the first look (23 Dec 2026, #263).
+ */
+export const LISTENER_SEEN_LAPSE_MS = 600_000;
+
+/**
  * How long the tool-use hook, about to tell a listener on its own machine
  * gone, waits for a new one to write first (23 Dec 2026, #255). The hook that
  * follows the very tool call that armed a listener runs while the new
