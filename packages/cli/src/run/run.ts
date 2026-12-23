@@ -146,7 +146,7 @@ const SESSION_SECTIONS: readonly Section[] = [
             instructions and the listener to arm, or how to report in;
             tool-use starts a heartbeat at most once a minute, detached,
             and tells the agent once when one learned the session was
-            replaced. Both do nothing when POLITBURO_URL is unset and
+            replaced or its position retired. Both do nothing when POLITBURO_URL is unset and
             no session joined here, and end with 0 whatever goes wrong,
             but tool-use telling of a stop, with 2, as Claude Code reads
             a hook's exit. Given --hook-input whose input names the

@@ -2260,6 +2260,35 @@ describe("a home that keeps several positions, none named", () => {
     ]);
   });
 
+  it("tells a session whose other position an apply retired that it was retired, not replaced, and to carry on as the one it holds", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "both");
+    const lead = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", lead.stdout));
+    now += 1_000;
+    await enrol("payments/lead", join(root, "later"));
+    expect((await cli(home, ["heartbeat", "--position", lead.position])).exit).toBe(EXIT.stop);
+    // No route answers session_position_retired to a session yet, so the kept stop is given that code here.
+    const stopFile = join(home, "sessions", "acme", `${lead.position}.stop.json`);
+    writeFileSync(
+      stopFile,
+      `${JSON.stringify({ ...JSON.parse(readFileSync(stopFile, "utf8")), code: "session_position_retired" })}\n`,
+    );
+    now += 1_000;
+    const worker = await enrol("payments/worker", home);
+    const retiredLine = lostLine(lead.position, worker.position).replace(
+      "it was replaced there, or the position is now bound to another session",
+      "an apply retired it, and no session holds it again",
+    );
+
+    const joined = await toolUseAs(home, bashCall("session-a", worker.stdout));
+    const started = await start(home, "session-a");
+
+    expect([joined.exit, joined.stderr]).toEqual([HOOK_TELLS_AGENT, retiredLine]);
+    expect(started.stdout.startsWith(retiredLine)).toBe(true);
+    expect(started.stdout).toContain(worker.charter);
+  });
+
   // Every session command that may be told a stop keeps it: a test fails for each that stops keeping it.
   for (const told of [
     { by: "its listener", argv: ["listen", "--once"] },
