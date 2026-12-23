@@ -978,8 +978,7 @@ describe("hook tool-use", () => {
     });
   });
 
-  // No route answers session_position_retired to a session yet, since only a position with no session is retired,
-  // so the stop is kept here as a session command keeps one it was told.
+  // The stop is kept here as a session command keeps one it was told; a drain's end gives a session that code too.
   it("tells a session whose position an apply retired that no later session holds it, and that no code takes it again", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
@@ -3512,7 +3511,7 @@ describe("a home that keeps several positions, none named", () => {
       "it was replaced there, or the position is now bound to another session",
       "it is retired, by an apply or the end of its drain, and no session holds it again",
     );
-  /** No route answers session_position_retired to a session yet, so a kept stop is given that code here. */
+  /** A kept stop given the code an apply's retirement or a drain's end tells a session. */
   const retireKept = (home: string, position: string): void => {
     const stopFile = join(home, "sessions", "acme", `${position}.stop.json`);
     writeFileSync(

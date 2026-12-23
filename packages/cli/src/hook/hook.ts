@@ -202,7 +202,8 @@ type Found =
  * The positions of a home a session held and has lost, and the ones it still
  * holds, which the lines that tell it to stop as the lost name, so it carries
  * on as those (22 Dec 2026, #210). Of the lost, `retired` names those whose
- * kept stop says an apply retired them, which are told so (23 Dec 2026, #246).
+ * kept stop says they are retired, by an apply (23 Dec 2026, #246) or the end
+ * of their drain (#258), which are told so.
  */
 type Lost = {
   readonly positions: readonly SessionState[];

@@ -86,7 +86,8 @@ export async function signMailboxToken(
  * Issues a new mailbox token to the session a presented session token speaks
  * for, as its listener re-arms: valid from `now` for an hour. The session
  * token is checked as {@link authenticateSessionToken} checks it, so a
- * replaced session is `session_replaced` and every other wrong token
+ * replaced session is `session_replaced`, the last session of a position
+ * whose drain ended `session_position_retired`, and every other wrong token
  * `session_token_invalid`. Nothing is stored.
  *
  * Throws when the host holds no usable credential key.

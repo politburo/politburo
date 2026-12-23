@@ -106,8 +106,9 @@ export function signSessionToken(key: CredentialKey, token: SessionToken): Promi
  * The caller a presented session token makes, when its authentication code
  * is right under the host's credential key and its generation is the one
  * bound now. A token whose code is right but whose generation a later binding
- * replaced is `session_replaced`. Anything else is `session_token_invalid`,
- * the same for every way it can be wrong.
+ * replaced is `session_replaced`, and one of a position whose drain ended,
+ * the last generation it bound, is `session_position_retired`. Anything else
+ * is `session_token_invalid`, the same for every way it can be wrong.
  *
  * Throws when the host holds no usable credential key: a set-up fault is not
  * a wrong token.

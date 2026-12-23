@@ -353,8 +353,8 @@ describe("an owner applying the worker's key back while its position drains (#25
   }
 
   it("is stored under its command id, so the same id gets the stored refusal back however often it is sent", async () => {
-    // Nothing ends a drain yet, so a refusal judged afresh would read the
-    // same: the outcome's row shows the first post stored it and the second
+    // No drain ends here, so a refusal judged afresh would read the same:
+    // the outcome's row shows the first post stored it and the second
     // stored nothing more.
     const stored = await applyOutcomes();
     const body = { commandId: "back", topology: "build", baseVersion: 2, document: BOTH };

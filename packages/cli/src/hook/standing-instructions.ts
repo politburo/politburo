@@ -114,8 +114,8 @@ export function standingInstructions(cli: string, position?: string): string {
 /**
  * What a session told to stop is told, by `hook session-start` and `status`
  * alike (22 Dec 2026, #233): the stop first, then what to do, which differs
- * for a session replaced and one whose position an apply retired (23 Dec
- * 2026, #246). `code` is the server's, kept beside the state, and is shown
+ * for a session replaced and one whose position is retired, by an apply (23
+ * Dec 2026, #246) or the end of its drain (#258). `code` is the server's, kept beside the state, and is shown
  * with its control characters escaped.
  */
 export function replacedLines(code: string, position: string): readonly [string, string] {
