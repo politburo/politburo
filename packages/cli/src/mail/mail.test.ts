@@ -1185,7 +1185,7 @@ describe("a closed output (#285)", () => {
     expect([receipt.exit, receipt.stdout, receipt.stderr]).toEqual([
       EXIT.fault,
       "",
-      `politburo: the receipt of ${delivery} was acked. Running ack again is refused, with 1, since its receipt is acked. Its answer could not be written to standard output (EPIPE).\n`,
+      `politburo: the receipt of ${delivery} was acked. Acking its receipt again is refused, with 1; acking its processing with --finished, --declined or --blocked is still due and goes through. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect([processing.exit, processing.stdout]).toEqual([EXIT.fault, ""]);
     expect(JSON.parse(receiptJson.stderr)).toEqual({
@@ -1197,7 +1197,7 @@ describe("a closed output (#285)", () => {
     expect([processingPlain.exit, processingPlain.stdout, processingPlain.stderr]).toEqual([
       EXIT.fault,
       "",
-      `politburo: the processing of ${other} was acked. Running ack again is refused, with 1, since its processing is acked. Its answer could not be written to standard output (EPIPE).\n`,
+      `politburo: the processing of ${other} was acked. Acking its processing again is refused, with 1. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect(callsTo("ack_processing")).toHaveLength(2);
     // As the lines say: each kind of ack, run again, is refused.

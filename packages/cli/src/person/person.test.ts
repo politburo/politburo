@@ -1586,12 +1586,30 @@ describe("a closed output (#285)", () => {
     expect([bound.exit, bound.stdout, bound.stderr]).toEqual([
       EXIT.fault,
       "",
-      "politburo: bound bea to role owner in topology build. Running bind-role again is refused, with 1, since the person holds the role. Its answer could not be written to standard output (EPIPE).\n",
+      "politburo: bound bea to role owner in topology build. Running bind-role again is refused, with 1, since the change is made. Its answer could not be written to standard output (EPIPE).\n",
     ]);
     expect([unbound.exit, unbound.stdout]).toEqual([EXIT.fault, ""]);
     expect(JSON.parse(unbound.stderr)).toEqual({
       error: { code: "output_closed", reason: "EPIPE", person: "bea", role: "owner", topology: "build", bound: false },
     });
+  });
+
+  it("says an unbind-role run again is refused, with a reason true of an owner who unbound themselves (#285, second review)", async () => {
+    await applied();
+    await cli(["bind-role", "--topology", "build", "--person", "bea"]);
+
+    const unbound = await cli(["unbind-role", "--topology", "build", "--person", "ada"], { stdoutClosed: true });
+    const again = await cli(["unbind-role", "--topology", "build", "--person", "ada"]);
+
+    expect([unbound.exit, unbound.stdout, unbound.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: unbound ada from role owner in topology build. Running unbind-role again is refused, with 1, since the change is made. Its answer could not be written to standard output (EPIPE).\n",
+    ]);
+    expect([again.exit, again.stderr]).toEqual([
+      EXIT.refused,
+      expect.stringContaining("Only an owner of the topology"),
+    ]);
   });
 
   it("is refused with 1 when run again after a lost answer, as its line says", async () => {

@@ -46,14 +46,14 @@ const BIND: Change = {
   done: "Bound",
   relation: "to",
   bound: true,
-  again: "Running bind-role again is refused, with 1, since the person holds the role.",
+  again: "Running bind-role again is refused, with 1, since the change is made.",
 };
 const UNBIND: Change = {
   operation: "unbind_role",
   done: "Unbound",
   relation: "from",
   bound: false,
-  again: "Running unbind-role again is refused, with 1, since the person no longer holds the role.",
+  again: "Running unbind-role again is refused, with 1, since the change is made.",
 };
 
 export function bindRole(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
