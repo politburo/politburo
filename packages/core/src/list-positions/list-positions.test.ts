@@ -13,7 +13,9 @@ import {
   issuedEnrolmentCodeAnswer,
   type ListedPositionsAnswer,
   listedPositionsAnswer,
+  receivedAnswer,
   reportedInAnswer,
+  sentAnswer,
 } from "../http-operations/http-operations.ts";
 
 // Given a topology ada applied, and so owns, and sessions that reported in
@@ -122,6 +124,9 @@ async function retire(position: string): Promise<void> {
   );
 }
 
+/** What an owner is shown of a position no mail has come to and whose session never asked for any. */
+const NO_MAIL = { unread: 0, listening: false, unattended: false } as const;
+
 function refusal(answer: Answer): { readonly status: number; readonly body: unknown } {
   if (answer.status === 200) throw new Error(`Expected a refusal, got ${JSON.stringify(answer.body)}`);
   return { status: answer.status, body: answer.body };
@@ -140,6 +145,7 @@ describe("an owner lists a topology's positions", () => {
         team: "payments",
         role: key === "payments/lead" ? "lead" : "worker",
         present: false,
+        mail: NO_MAIL,
       })),
     );
     expect(answer.positions.map((each) => each.key)).toEqual([
@@ -169,6 +175,7 @@ describe("an owner lists a topology's positions", () => {
       generation: 1,
       lastHeardAt: REPORTED_AT,
       present: true,
+      mail: NO_MAIL,
     });
   });
 
@@ -238,6 +245,176 @@ describe("an owner lists a topology's positions", () => {
     );
 
     expect(listedPositionsAnswer.parse(resultOf(await list(BEA))).positions).toHaveLength(3);
+  });
+});
+
+describe("an owner sees whether each position's mail is read", () => {
+  /** When the lead sends the worker its first message. */
+  const SENT_AT = REPORTED_AT + 60_000;
+
+  type Staffed = { readonly lead: string; readonly worker: string; readonly idle: string; readonly token: string };
+
+  /** The lead and the first worker reported in; the second worker has no session. Returns their ids and the lead's token. */
+  async function staffed(): Promise<Staffed & { readonly workerToken: string }> {
+    const { positions } = await applied();
+    const id = (key: string) => {
+      const found = positions.find((position) => position.key === key);
+      if (found === undefined) throw new Error(`No position ${key}`);
+      return found.id;
+    };
+    const [lead, worker, idle] = [id("payments/lead"), id("payments/worker-1"), id("payments/worker-2")];
+    return { lead, worker, idle, token: await reportIn(lead, "lead"), workerToken: await reportIn(worker, "worker") };
+  }
+
+  /** The lead directs `to`, at `now`, under a command id of its own; returns the delivery. */
+  async function direct(token: string, to: string, commandId: string, now: number): Promise<string> {
+    const answer = await world.post(
+      "send",
+      { commandId, topology: "build", to: { kind: "position", position: to }, kind: "direct", body: "hello" },
+      { authorization: `Bearer ${token}`, now },
+    );
+    const [delivery] = sentAnswer.parse(resultOf(answer)).deliveries;
+    if (delivery === undefined) throw new Error("The send made no delivery");
+    return delivery;
+  }
+
+  /** The worker's session asks for its mail at `now`, which hands over what waits; returns the deliveries. */
+  async function receive(token: string, now: number): Promise<readonly string[]> {
+    const answer = await world.post(
+      "receive",
+      { topology: "build", after: 0 },
+      { authorization: `Bearer ${token}`, now },
+    );
+    return receivedAnswer.parse(resultOf(answer)).notices.map((notice) => notice.delivery);
+  }
+
+  function ackReceipt(token: string, delivery: string, now: number): Promise<Answer> {
+    return world.post(
+      "ack_receipt",
+      { commandId: `receipt-${delivery}`, topology: "build", delivery },
+      { authorization: `Bearer ${token}`, now },
+    );
+  }
+
+  it("shows mail never handed over as unread since it was sent, and marks it only once it has waited past the gap", async () => {
+    const { lead, worker, token } = await staffed();
+    await direct(token, worker, "send", SENT_AT);
+
+    expect((await listedOne(worker, SENT_AT + WINDOW)).mail).toEqual({
+      unread: 1,
+      oldestUnreadAt: SENT_AT,
+      listening: false,
+      unattended: false,
+    });
+    expect((await listedOne(worker, SENT_AT + WINDOW + 1)).mail).toEqual({
+      unread: 1,
+      oldestUnreadAt: SENT_AT,
+      listening: false,
+      unattended: true,
+    });
+    // The worker's session is still present: a heartbeat would keep it so, and it says nothing of its mail.
+    expect(await listedOne(worker, SENT_AT)).toMatchObject({ present: true });
+    expect((await listedOne(lead, SENT_AT + WINDOW + 1)).mail).toEqual(NO_MAIL);
+  });
+
+  it("counts mail handed over and never acknowledged as unread, from when it was sent", async () => {
+    const { worker, token, workerToken } = await staffed();
+    const delivery = await direct(token, worker, "send", SENT_AT);
+    const askedAt = SENT_AT + 60_000;
+
+    expect(await receive(workerToken, askedAt)).toEqual([delivery]);
+
+    expect((await listedOne(worker, askedAt)).mail).toEqual({
+      unread: 1,
+      oldestUnreadAt: SENT_AT,
+      lastAskedAt: askedAt,
+      listening: true,
+      unattended: false,
+    });
+  });
+
+  it("does not mark mail waiting past the gap while the listener asks, and marks it a millisecond after the listener's gap", async () => {
+    const { worker, token, workerToken } = await staffed();
+    await direct(token, worker, "send", SENT_AT);
+    const askedAt = SENT_AT + 60_000;
+    await receive(workerToken, askedAt);
+
+    expect((await listedOne(worker, askedAt + WINDOW)).mail).toEqual({
+      unread: 1,
+      oldestUnreadAt: SENT_AT,
+      lastAskedAt: askedAt,
+      listening: true,
+      unattended: false,
+    });
+    expect((await listedOne(worker, askedAt + WINDOW + 1)).mail).toEqual({
+      unread: 1,
+      oldestUnreadAt: SENT_AT,
+      lastAskedAt: askedAt,
+      listening: false,
+      unattended: true,
+    });
+  });
+
+  it("shows a listener gone, with no mail waiting, as not listening and not marked", async () => {
+    const { worker, workerToken } = await staffed();
+    const askedAt = SENT_AT;
+    await receive(workerToken, askedAt);
+
+    expect((await listedOne(worker, askedAt + WINDOW + 1)).mail).toEqual({
+      unread: 0,
+      lastAskedAt: askedAt,
+      listening: false,
+      unattended: false,
+    });
+  });
+
+  it("counts no delivery whose receipt was acknowledged, and gives the oldest of those left", async () => {
+    const { worker, token, workerToken } = await staffed();
+    const first = await direct(token, worker, "first", SENT_AT);
+    const second = await direct(token, worker, "second", SENT_AT + 1_000);
+    await receive(workerToken, SENT_AT + 60_000);
+
+    resultOf(await ackReceipt(workerToken, first, SENT_AT + 61_000));
+
+    expect((await listedOne(worker, SENT_AT + 61_000)).mail).toMatchObject({
+      unread: 1,
+      oldestUnreadAt: SENT_AT + 1_000,
+    });
+
+    resultOf(await ackReceipt(workerToken, second, SENT_AT + 62_000));
+    resultOf(
+      await world.post(
+        "ack_processing",
+        { commandId: "done", topology: "build", delivery: second, outcome: "finished" },
+        { authorization: `Bearer ${workerToken}`, now: SENT_AT + 63_000 },
+      ),
+    );
+
+    const { mail } = await listedOne(worker, SENT_AT + 63_000);
+    expect(mail).toEqual({ unread: 0, lastAskedAt: SENT_AT + 60_000, listening: true, unattended: false });
+    expect(mail !== undefined && Object.hasOwn(mail, "oldestUnreadAt")).toBe(false);
+  });
+
+  it("marks mail waiting past the gap for a position no session holds", async () => {
+    const { idle, token } = await staffed();
+    await direct(token, idle, "send", SENT_AT);
+
+    expect(await listedOne(idle, SENT_AT + WINDOW + 1)).toMatchObject({
+      present: false,
+      mail: { unread: 1, oldestUnreadAt: SENT_AT, listening: false, unattended: true },
+    });
+  });
+
+  it("does not read an earlier session's ask as the current binding's", async () => {
+    const { worker, token, workerToken } = await staffed();
+    await receive(workerToken, SENT_AT);
+    await boundUnheard(worker, "second");
+    await direct(token, worker, "send", SENT_AT);
+
+    const { mail } = await listedOne(worker, SENT_AT + WINDOW + 1);
+
+    expect(mail).toEqual({ unread: 1, oldestUnreadAt: SENT_AT, listening: false, unattended: true });
+    expect(mail !== undefined && Object.hasOwn(mail, "lastAskedAt")).toBe(false);
   });
 });
 
@@ -459,6 +636,8 @@ describe("a session lists the positions it may send to", () => {
     });
     const unbound = answer.positions.find((each) => each.key === "payments/worker-2");
     expect(unbound).toMatchObject({ present: false, addressing: "direct" });
+    // What an owner is shown of each position's mail is the owner's alone.
+    for (const position of answer.positions) expect(Object.hasOwn(position, "mail")).toBe(false);
     expect(unbound === undefined || Object.hasOwn(unbound, "generation")).toBe(false);
   });
 

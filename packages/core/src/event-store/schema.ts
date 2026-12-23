@@ -195,4 +195,14 @@ END`,
       "ALTER TABLE inbox ADD COLUMN relied TEXT",
     ],
   },
+  {
+    step: 10,
+    name: "last_heard_asked_at",
+    statements: [
+      // When the binding's session last asked for mail, beside when it was
+      // last heard from: NULL until it asks, and for every row written
+      // before the step, since no ask was kept then (issue #256).
+      "ALTER TABLE last_heard ADD COLUMN asked_at INTEGER",
+    ],
+  },
 ];

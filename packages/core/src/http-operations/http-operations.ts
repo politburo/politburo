@@ -448,7 +448,9 @@ const reportInRoute: Route<ReportInError> = route({
     // A contact of the session it bound, the first of its generation, which
     // starts that generation's record. A retry records it again, at its own
     // time; for a binding a later one replaced, it writes nothing.
-    if (reported.ok) await heardFrom(host, { session: reported.value, now: context.now });
+    // Not an ask for mail, though its answer lists the mail waiting: only a
+    // listener's receive says the session goes on asking.
+    if (reported.ok) await heardFrom(host, { session: reported.value, now: context.now, kind: "other" });
     return reported;
   },
   answer: (reported: ReportedIn) => ({
@@ -1105,6 +1107,22 @@ export type ListedPositionAnswer = {
   readonly present: boolean;
   /** For a session, how it may address the position: `self`, `direct` or `message`; absent for a person. */
   readonly addressing?: Addressing;
+  /** For an owner, whether the position's mail is being read; absent for a session. */
+  readonly mail?: MailWatchAnswer;
+};
+
+/** What an owner is shown of a position's mail, times in milliseconds since the epoch. */
+export type MailWatchAnswer = {
+  /** How many deliveries wait with no receipt ack, handed over or not. */
+  readonly unread: number;
+  /** When the oldest of them was created; absent when none waits. */
+  readonly oldestUnreadAt?: number;
+  /** The time kept of the current binding's last ask for mail, moved only by a minute or more; absent when none. */
+  readonly lastAskedAt?: number;
+  /** Whether the binding asked for mail within 15 minutes and a minute more of the call's time. */
+  readonly listening: boolean;
+  /** Whether mail has waited unread longer than 15 minutes and a minute more while no listener asks. */
+  readonly unattended: boolean;
 };
 
 /** A page of a topology's positions, at most 100, the cursor to list from next, and whether more follow it. */
@@ -1128,6 +1146,13 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
       lastHeardAt: z.int().exactOptional(),
       present: z.boolean(),
       addressing: z.enum(ADDRESSINGS).exactOptional(),
+      mail: answerObject({
+        unread: z.int().min(0),
+        oldestUnreadAt: z.int().exactOptional(),
+        lastAskedAt: z.int().exactOptional(),
+        listening: z.boolean(),
+        unattended: z.boolean(),
+      }).exactOptional(),
     }),
   ),
   next: z.int(),

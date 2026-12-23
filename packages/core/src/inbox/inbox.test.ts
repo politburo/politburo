@@ -949,11 +949,13 @@ describe("the directives a plan reads", () => {
 
   it("are found in a workspace written before the inbox kept the grant, once it is opened", async () => {
     await sent(send({ commandId: command("a") }), "a");
-    // As a workspace stood before step 9: no column for the grant, and the inbox at version 1.
+    // As a workspace stood before step 9: no column for the grant, none of the
+    // steps after it, and the inbox at version 1.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
         await tx.exec("ALTER TABLE inbox DROP COLUMN relied", []);
-        await tx.exec("DELETE FROM schema_migrations WHERE step = 9", []);
+        await tx.exec("ALTER TABLE last_heard DROP COLUMN asked_at", []);
+        await tx.exec("DELETE FROM schema_migrations WHERE step >= 9", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'inbox'", []);
       }),
     );

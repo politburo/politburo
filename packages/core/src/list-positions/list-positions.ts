@@ -3,7 +3,15 @@ import { sameRoleInTeam } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import type { Caller } from "../identity/identity.ts";
-import { lastHeardFrom, presenceOf } from "../last-heard/last-heard.ts";
+import { type Mailbox, readUnread } from "../inbox/inbox.ts";
+import {
+  CONTACT_GRANULARITY,
+  type LastHeard,
+  lastHeardFrom,
+  listeningOf,
+  PRESENCE_WINDOW,
+  presenceOf,
+} from "../last-heard/last-heard.ts";
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { SessionCaller, SessionPositionRetired } from "../position/session-token.ts";
@@ -58,6 +66,33 @@ export type ListedPosition = {
   readonly present: boolean;
   /** How the session that asked may address the position; absent for an owner, who may direct every one. */
   readonly addressing?: Addressing;
+  /** Whether the position's mail is being read, for an owner alone; absent for a session (see {@link MailWatch}). */
+  readonly mail?: MailWatch;
+};
+
+/**
+ * What an owner is shown of a position's mail, beside its presence: how
+ * many deliveries wait with no receipt ack and since when the oldest has, when
+ * the current binding's session last asked for mail, and whether it still
+ * does. A session is heard from by every call it makes, a heartbeat included,
+ * so a session working on with its listener gone reads as present while its
+ * mail waits; whether it asks is what shows it (issue #256). Computed when
+ * asked, never stored.
+ */
+export type MailWatch = {
+  /** How many deliveries wait with no receipt ack, handed over or not. */
+  readonly unread: number;
+  /** When the oldest of them was created; absent when none waits. */
+  readonly oldestUnreadAt?: Instant;
+  /** The time kept of the current binding's last ask for mail; absent when it has asked for none. */
+  readonly lastAskedAt?: Instant;
+  /** Whether the binding asked for mail within `PRESENCE_WINDOW` and a `CONTACT_GRANULARITY` more (see `listeningOf`). */
+  readonly listening: boolean;
+  /**
+   * Whether mail has waited unread longer than a listener's gap, `PRESENCE_WINDOW` and a `CONTACT_GRANULARITY` more,
+   * while no listener asks: what an owner should look at. A position no session holds is marked as well.
+   */
+  readonly unattended: boolean;
 };
 
 /**
@@ -157,7 +192,12 @@ export function listPositions(
     // One after another: calls on one storage transaction are never made together.
     for (const { entry, addressing } of page.chosen) {
       const { generation } = entry;
-      const presence = presenceOf({ generation, heard: await lastHeardFrom(tx, entry.position), now });
+      const heard = await lastHeardFrom(tx, entry.position);
+      const presence = presenceOf({ generation, heard, now });
+      const mail =
+        caller.kind === "person"
+          ? await mailWatchOf(tx, { mailbox: { kind: "position", position: entry.position }, generation, heard, now })
+          : undefined;
       positions.push({
         id: entry.position,
         key: entry.key,
@@ -166,10 +206,39 @@ export function listPositions(
         ...(generation === undefined ? {} : { generation }),
         ...presence,
         ...(addressing === undefined ? {} : { addressing }),
+        ...(mail === undefined ? {} : { mail }),
       });
     }
     return ok({ positions, next: page.next, more: page.more });
   });
+}
+
+/**
+ * What an owner is shown of `mailbox`'s mail at `now`, for a position whose
+ * current binding is `generation` and whose last contact is `heard`. Mail
+ * that has waited exactly the gap is not yet unattended; a millisecond more
+ * is.
+ */
+async function mailWatchOf(
+  tx: StorageTransaction,
+  seen: {
+    readonly mailbox: Mailbox;
+    readonly generation: number | undefined;
+    readonly heard: LastHeard | undefined;
+    readonly now: Instant;
+  },
+): Promise<MailWatch> {
+  const { mailbox, generation, heard, now } = seen;
+  const unread = await readUnread(tx, mailbox);
+  const listening = listeningOf({ generation, heard, now });
+  if (unread.kind === "none") return { unread: 0, ...listening, unattended: false };
+  const waitedPastGap = now - unread.oldestAt > PRESENCE_WINDOW + CONTACT_GRANULARITY;
+  return {
+    unread: unread.count,
+    oldestUnreadAt: unread.oldestAt,
+    ...listening,
+    unattended: waitedPastGap && !listening.listening,
+  };
 }
 
 /** Whether a position is given to the caller, and with what addressing: `given` with none for an owner. */

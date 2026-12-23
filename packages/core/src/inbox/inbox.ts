@@ -210,6 +210,51 @@ export async function countOutstanding(tx: StorageTransaction, mailbox: Mailbox)
 
 const countRow = z.strictObject({ outstanding: z.int().min(0) });
 
+/**
+ * The mail in a mailbox no one has read: how many deliveries have no receipt
+ * ack, whether handed over or not, and when the oldest of them was created.
+ * A listener `--once` prints a notice and ends, so a session gone after its
+ * listener printed leaves a delivery handed over and unacknowledged, which
+ * is unread as much as one never handed over.
+ */
+export type Unread =
+  | { readonly kind: "none" }
+  | { readonly kind: "waiting"; readonly count: number; readonly oldestAt: Instant };
+
+/**
+ * The unread mail in `mailbox`: its deliveries in state `created` or
+ * `handed_over`, counted, with the creation time of the oldest.
+ *
+ * Throws on a row that does not parse.
+ */
+export async function readUnread(tx: StorageTransaction, mailbox: Mailbox): Promise<Unread> {
+  // The states are constants of the code written into the text, with the
+  // partial index's own condition, so the index serves the read.
+  const rows = await tx.query(
+    `SELECT COUNT(*) AS unread, MIN(created_at) AS oldest FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.processing_acked}' AND state IN ('${INBOX_STATES.created}', '${INBOX_STATES.handed_over}')`,
+    [mailboxKey(mailbox)],
+  );
+  return unreadRow.parse(rows[0]);
+}
+
+const unreadRow = z
+  .union([
+    z.strictObject({ unread: z.literal(0), oldest: z.null() }),
+    z.strictObject({
+      unread: z.int().min(1),
+      oldest: z.int().transform((input, context) => {
+        const made = instant(input);
+        if (made.ok) return made.value;
+        context.issues.push({ code: "custom", input, message: made.error.code });
+        return z.NEVER;
+      }),
+    }),
+  ])
+  .transform(
+    (row): Unread =>
+      row.oldest === null ? { kind: "none" } : { kind: "waiting", count: row.unread, oldestAt: row.oldest },
+  );
+
 /** One read of a mailbox: from the cursor `after`, at most `limit` deliveries. */
 export type InboxRead = { readonly mailbox: Mailbox; readonly after: number; readonly limit: number };
 
