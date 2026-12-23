@@ -12,7 +12,7 @@ import { type Io, utf8Text } from "../io/io.ts";
 import { noticeLine } from "../notice/notice.ts";
 import { keepBindingClaim } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
-import { isFileSystemError, readStop, stopFile } from "../state/kept-heartbeat.ts";
+import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { forgetReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
 import {
   errorCode,
@@ -222,6 +222,9 @@ export async function redeem(
       keptCharters.position === state.value.position &&
       keptCharters.generation > state.value.generation);
   if (later) {
+    // The state may be this replaced session's own, as when a later enrol kept
+    // its charters and then failed to keep its state: the hooks read the stop.
+    await keepStopTold(io, { home, session: state.value, code: "session_replaced", json });
     return ended(failCall(io, { json, failure: { kind: "stop", code: "session_replaced" }, caller: "session" }));
   }
   // The same session given back, as when enrol runs again to keep its charter:

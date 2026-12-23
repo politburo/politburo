@@ -624,6 +624,31 @@ describe("enrol's endings", () => {
     },
   );
 
+  it("keeps a stop for the replaced session's own state beside a later session's charters, and changes neither", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const first = await issue("payments/lead");
+    expect((await enrolWith(first)).exit).toBe(EXIT.ok);
+    const state = join(home, "sessions", "acme", `${lead}.json`);
+    const own = readFileSync(state, "utf8");
+    expect((await enrolWith(await issue("payments/lead"))).exit).toBe(EXIT.ok);
+    const charters = join(home, "sessions", "acme", `${lead}.charter.json`);
+    const current = readFileSync(charters, "utf8");
+    // As when the later enrol kept its charters and then failed to keep its state.
+    writeFileSync(state, own, { mode: 0o600 });
+
+    const old = await enrolWith(first);
+
+    expect([old.exit, old.stdout]).toEqual([EXIT.stop, ""]);
+    expect(old.stderr).toContain("this session must stop (session_replaced)");
+    expect(readFileSync(charters, "utf8")).toBe(current);
+    expect(readFileSync(state, "utf8")).toBe(own);
+    expect(JSON.parse(readFileSync(join(home, "sessions", "acme", `${lead}.stop.json`), "utf8"))).toMatchObject({
+      position: lead,
+      generation: 1,
+    });
+  });
+
   it.each([
     ["another server's", { server: "https://other.example.org" }],
     ["another workspace's", { workspace: "elsewhere" }],
