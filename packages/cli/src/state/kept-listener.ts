@@ -46,12 +46,16 @@ export const LISTENER_TELL_AGAIN_MS = 600_000;
 export const LISTENER_CONFIRM_MS = 90_000;
 
 /**
- * How long a sighting stands as the first look at a promise. A hook that finds
- * one older, as after a machine's sleep or a session resumed hours later, sees
- * the promise afresh rather than as long confirmed, so a listener armed just
- * before is not told as gone. A session whose hooks run further apart than this
- * is never told of a promise that lapsed; one the operating system says has
- * ended is told at the first look (23 Dec 2026, #263).
+ * How long a look at a lapsed promise stands for the tool-use hook. After a
+ * tool call, a sighting this old or older, or a telling this long past the ten
+ * minutes after which it is told again, as after a machine's sleep or a
+ * session resumed hours later, is seen afresh rather than as long confirmed,
+ * so a listener armed just before is not told as gone; the time of the first
+ * look is kept beside the new one. A prompt judges by that first look however
+ * old, since a prompt comes before the agent arms anything in its turn. A
+ * session whose hooks are all tool calls further apart than this is never
+ * told of a promise that lapsed; one the operating system says has ended is
+ * told at the first look (23 Dec 2026, #263).
  */
 export const LISTENER_SEEN_LAPSE_MS = 600_000;
 
@@ -103,13 +107,16 @@ export type KeptListener = Kept & {
  * What the hooks have made of one lapsed promise, the listener's `id` and
  * `until`: first `seen` lapsed at `at`, and `told` to the agent at `at` once
  * seen unchanged for {@link LISTENER_CONFIRM_MS}. A promise that changed is
- * another, and seen afresh.
+ * another, and seen afresh. A sighting a tool call made afresh of a look
+ * {@link LISTENER_SEEN_LAPSE_MS} old keeps that look's time as `first`, which
+ * a prompt judges by, so the tool call's look takes nothing from a prompt.
  */
 export type ListenerTold = Kept & {
   readonly kind: "seen" | "told";
   readonly id: string;
   readonly until: number;
   readonly at: number;
+  readonly first?: number;
 };
 
 const kept = {
@@ -135,6 +142,7 @@ const toldSchema: z.ZodType<ListenerTold> = z.strictObject({
   id: z.string().min(1),
   until: z.int(),
   at: z.int(),
+  first: z.int().exactOptional(),
 });
 
 type At = Pick<SessionState, "workspace" | "position">;
@@ -223,9 +231,17 @@ export async function keepListenerTold(given: {
   readonly kind: ListenerTold["kind"];
   readonly listener: Pick<KeptListener, "id" | "until">;
   readonly at: number;
+  readonly first?: number;
 }): Promise<void> {
-  const { home, session, kind, listener, at } = given;
-  const value: ListenerTold = { ...keptOf(session), kind, id: listener.id, until: listener.until, at };
+  const { home, session, kind, listener, at, first } = given;
+  const value: ListenerTold = {
+    ...keptOf(session),
+    kind,
+    id: listener.id,
+    until: listener.until,
+    at,
+    ...(first === undefined ? {} : { first }),
+  };
   if (!toldSchema.safeParse(value).success) throw new Error("The value does not read as what the file keeps");
   await keepFile({
     home,

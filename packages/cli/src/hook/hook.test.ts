@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -114,6 +115,11 @@ let machine: Machine;
 let clockTick: number;
 // How many waits the hooks made, whatever they moved the clock by.
 let sleepsMade: number;
+// Run at each reading of the clock, given how many readings came before it: how a test acts between two of a hook's
+// steps that no wait separates.
+let atReading: ((before: number) => void) | undefined;
+// How many times the hooks read the clock.
+let readingsMade: number;
 
 beforeEach(async () => {
   now = START;
@@ -131,6 +137,8 @@ beforeEach(async () => {
   machine = thisMachine();
   clockTick = 0;
   sleepsMade = 0;
+  atReading = undefined;
+  readingsMade = 0;
   server = await loopbackServer({ now: () => now });
   server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
   root = mkdtempSync(join(tmpdir(), "politburo-hook-"));
@@ -208,6 +216,8 @@ async function cli(
       return awaited === undefined ? ends() : awaited.then(ends);
     },
     now: () => {
+      atReading?.(readingsMade);
+      readingsMade += 1;
       const read = now;
       now += clockTick;
       return read;
@@ -2335,6 +2345,65 @@ describe("telling a session its listener is gone (#255)", () => {
     expect([atPrompt.exit, atPrompt.stdout]).toEqual([EXIT.ok, promptLine(position)]);
   });
 
+  it("tells at the prompt after a tool call that saw an old sighting afresh, so a session that prompts and calls tools in turn is told", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    const rounds: { readonly afterTool: Ran; readonly atPrompt: Ran }[] = [];
+
+    await promptSubmitAs(home, promptOf("session-a", "carry on"));
+    for (let round = 0; round < 4; round += 1) {
+      now += 15 * 60_000;
+      const afterTool = await toolUseAs(home, bashCall("session-a", "ls"));
+      now += 65_000;
+      const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+      rounds.push({ afterTool, atPrompt });
+    }
+
+    const [first] = rounds;
+    // The tool call sees the fifteen-minute-old sighting afresh, and the prompt just after judges by that first look.
+    expect([first?.afterTool.exit, first?.afterTool.stderr]).toEqual([EXIT.ok, ""]);
+    expect([first?.atPrompt.exit, first?.atPrompt.stdout]).toEqual([EXIT.ok, promptLine(position)]);
+    // Told every round after, by one hook or the other, while the listener stays lapsed.
+    for (const { afterTool, atPrompt } of rounds) {
+      expect(afterTool.exit === HOOK_TELLS_AGENT || atPrompt.stdout === promptLine(position)).toBe(true);
+    }
+  });
+
+  it("keeps the first look's time when a tool call sees a sighting afresh, and drops it once the listener writes again", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    const firstAt = now - LISTENER_SEEN_LAPSE_MS;
+    keepSeen(home, position, firstAt);
+
+    await toolUseAs(home, bashCall("session-a", "ls"));
+    const afresh = JSON.parse(readFileSync(toldFile(home, position), "utf8"));
+    now += LISTENER_SEEN_LAPSE_MS;
+    await toolUseAs(home, bashCall("session-a", "ls"));
+    const again = JSON.parse(readFileSync(toldFile(home, position), "utf8"));
+    keepListener(home, position, now - 1, undefined, { id: "new-run" });
+    await toolUseAs(home, bashCall("session-a", "ls"));
+    const another = JSON.parse(readFileSync(toldFile(home, position), "utf8"));
+
+    expect(afresh).toMatchObject({ kind: "seen", at: firstAt + LISTENER_SEEN_LAPSE_MS, first: firstAt });
+    // Seen afresh once more, it keeps the first look of all.
+    expect(again).toMatchObject({ kind: "seen", at: now, first: firstAt });
+    expect(another).toMatchObject({ kind: "seen", at: now });
+    expect(Object.hasOwn(another, "first")).toBe(false);
+  });
+
+  it("sees afresh at a prompt a sighting kept at a time in the clock's future, after it went back, and tells nothing", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    keepSeen(home, position, now + 20_000);
+
+    const afresh = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+    const kept = JSON.parse(readFileSync(toldFile(home, position), "utf8"));
+
+    expect([afresh.exit, afresh.stdout, afresh.stderr]).toEqual([EXIT.ok, "", ""]);
+    expect(kept).toMatchObject({ kind: "seen", at: now });
+    expect(Object.hasOwn(kept, "first")).toBe(false);
+  });
+
   it("says after a tool call that what it kept could not be taken away, when by the clock under the claim the promise holds again", async () => {
     const { home, position } = await bound();
     const runs: Ran[] = [];
@@ -2850,6 +2919,40 @@ describe("telling a session its listener is gone (#255)", () => {
       // Both ways the hook may go are among the runs: told after its wait, and nothing while told recently.
       expect(runs.some((run) => run.exit === HOOK_TELLS_AGENT)).toBe(true);
       expect(runs.some((run) => run.exit === EXIT.ok)).toBe(true);
+    });
+
+    it("tells nothing after a tool call whose claim the file system refuses, for a gone listener no wait was made for", async () => {
+      const { home, position } = await bound();
+      const workspace = join(home, "sessions", "acme");
+      const away = join(home, "sessions", "acme-away");
+      const gone: Ran[] = [];
+      const holding: Ran[] = [];
+      // The workspace's folder is moved away at one reading of the clock, for each reading in turn, so in some run it
+      // goes just before the claim is taken, and the claim fails.
+      for (const runs of [gone, holding]) {
+        for (let reading = 0; reading < 12; reading += 1) {
+          if (runs === gone) {
+            keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+            // Told a second ago, so it makes no wait.
+            keepSeen(home, position, now - 1_000, "told");
+          } else {
+            keepListener(home, position, now + LISTENER_CONFIRM_MS * 10);
+            keepSeen(home, position, now - 1_000, "told");
+          }
+          const from = readingsMade;
+          atReading = (before) => {
+            if (before === from + reading) renameSync(workspace, away);
+          };
+          runs.push(await toolUseAs(home, bashCall("session-a", "ls")));
+          atReading = undefined;
+          if (existsSync(away)) renameSync(away, workspace);
+        }
+      }
+
+      for (const ran of gone) expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+      // The same step reached the claim for a listener that keeps its promise, which says what it could not tidy.
+      expect(holding.some((ran) => ran.stdout.includes("could not be taken away"))).toBe(true);
+      for (const ran of holding) expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     });
 
     it("tells a listener that said it ended, past its time, after the tool-use hook's wait finds no new one", async () => {
