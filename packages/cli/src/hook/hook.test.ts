@@ -42,6 +42,7 @@ import {
   LISTENER_ARMING_LOOK_MS,
   LISTENER_ARMING_WAIT_MS,
   LISTENER_CONFIRM_MS,
+  LISTENER_PROMPT_SETTLE_MS,
   LISTENER_SEEN_LAPSE_MS,
   LISTENER_TELL_AGAIN_MS,
 } from "../state/kept-listener.ts";
@@ -2208,14 +2209,20 @@ describe("telling a session its listener is gone (#255)", () => {
    * Keeps what a hook keeps on first seeing the kept listener's promise lapsed,
    * or on telling it, at the time given, as the hook writes it.
    */
-  const keepSeen = (home: string, position: string, at: number, kind: "seen" | "told" = "seen"): void => {
+  const keepSeen = (
+    home: string,
+    position: string,
+    at: number,
+    kind: "seen" | "told" = "seen",
+    ...first: readonly number[]
+  ): void => {
     const listener = z
       .looseObject({ server: z.string(), generation: z.number(), id: z.string(), until: z.number() })
       .parse(JSON.parse(readFileSync(listenerFile(home, position), "utf8")));
     const { server, generation, id, until } = listener;
     writeFileSync(
       toldFile(home, position),
-      `${JSON.stringify({ format: 1, server, workspace: "acme", position, generation, kind, id, until, at }, null, 2)}\n`,
+      `${JSON.stringify({ format: 1, server, workspace: "acme", position, generation, kind, id, until, at, ...(first.length === 0 ? {} : { first: first[0] }) }, null, 2)}\n`,
     );
   };
   /** A listener's promise lapsed at `until` and seen so long ago that the next hook tells it. */
@@ -2389,6 +2396,84 @@ describe("telling a session its listener is gone (#255)", () => {
     expect(again).toMatchObject({ kind: "seen", at: now, first: firstAt });
     expect(another).toMatchObject({ kind: "seen", at: now });
     expect(Object.hasOwn(another, "first")).toBe(false);
+  });
+
+  it("holds back at a prompt just under the settling bound after a tool call saw an old sighting afresh", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    keepSeen(home, position, now - LISTENER_SEEN_LAPSE_MS);
+
+    await toolUseAs(home, bashCall("session-a", "ls"));
+    const afterTool = readFileSync(toldFile(home, position), "utf8");
+    now += LISTENER_PROMPT_SETTLE_MS - 1;
+    const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+    expect([atPrompt.exit, atPrompt.stdout, atPrompt.stderr]).toEqual([EXIT.ok, "", ""]);
+    // It keeps nothing, so the first look stays as it was.
+    expect(readFileSync(toldFile(home, position), "utf8")).toBe(afterTool);
+  });
+
+  it("tells at a prompt the settling bound after a tool call saw an old sighting afresh", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    keepSeen(home, position, now - LISTENER_SEEN_LAPSE_MS);
+
+    await toolUseAs(home, bashCall("session-a", "ls"));
+    now += LISTENER_PROMPT_SETTLE_MS;
+    const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+    expect([atPrompt.exit, atPrompt.stdout, atPrompt.stderr]).toEqual([EXIT.ok, promptLine(position), ""]);
+  });
+
+  it("tells at the next prompt past the settling bound after one that held back", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    keepSeen(home, position, now - LISTENER_SEEN_LAPSE_MS);
+
+    await toolUseAs(home, bashCall("session-a", "ls"));
+    now += 2_000;
+    const quiet = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+    now += LISTENER_PROMPT_SETTLE_MS - 2_000;
+    const next = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+    expect([quiet.exit, quiet.stdout]).toEqual([EXIT.ok, ""]);
+    expect([next.exit, next.stdout, next.stderr]).toEqual([EXIT.ok, promptLine(position), ""]);
+  });
+
+  it("tells at a prompt whose latest look is in the clock's future and whose first look is long past", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    keepSeen(home, position, now + 60_000, "seen", now - 14 * 60_000);
+
+    const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+    expect([atPrompt.exit, atPrompt.stdout, atPrompt.stderr]).toEqual([EXIT.ok, promptLine(position), ""]);
+  });
+
+  it("keeps the time of a telling as the first look when a tool call sees it afresh, so a prompt soon after tells", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    const toldAt = now - LISTENER_TELL_AGAIN_MS - LISTENER_SEEN_LAPSE_MS;
+    keepSeen(home, position, toldAt, "told");
+
+    const afterTool = await toolUseAs(home, bashCall("session-a", "ls"));
+    const kept = JSON.parse(readFileSync(toldFile(home, position), "utf8"));
+    now += 65_000;
+    const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+    expect([afterTool.exit, afterTool.stderr]).toEqual([EXIT.ok, ""]);
+    expect(kept).toMatchObject({ kind: "seen", at: now - 65_000, first: toldAt });
+    expect([atPrompt.exit, atPrompt.stdout]).toEqual([EXIT.ok, promptLine(position)]);
+  });
+
+  it("judges after a tool call by the latest look, not the first kept, and tells a sighting two minutes old", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    keepSeen(home, position, now - 120_000, "seen", now - 30 * 60_000);
+
+    const afterTool = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([afterTool.exit, afterTool.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
   });
 
   it("sees afresh at a prompt a sighting kept at a time in the clock's future, after it went back, and tells nothing", async () => {

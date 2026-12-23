@@ -70,10 +70,24 @@ export const LISTENER_SEEN_LAPSE_MS = 600_000;
  * (`NOTE_TOLD_TOOL_USE_LIMIT_MS`, five seconds) in the same run, which only
  * sessions starting at once in one home meet, the hook comes close to the ten
  * seconds this repository's settings give it, so the two together must stay
- * under that, which the settings test holds; the prompt hook tells at the first look, since a person's prompt
- * arms nothing.
+ * under that, which the settings test holds. The prompt hook makes no such wait, since a person's prompt arms
+ * nothing; it holds back instead just after a tool call's fresh look, by
+ * {@link LISTENER_PROMPT_SETTLE_MS}.
  */
 export const LISTENER_ARMING_WAIT_MS = 4_000;
+
+/**
+ * How long after the latest look at a lapsed promise a prompt holds back from
+ * telling it by the first look (23 Dec 2026, #273, the owners' ruling). A tool
+ * call that sees an old sighting afresh may be the one that armed a new
+ * listener, which has not yet written; a prompt a second or two after it would
+ * otherwise judge by the first look and tell the agent to arm a second. The
+ * bound covers a listener starting through `npx` on a slow machine: ten
+ * seconds, or the tool-use hook's own arming wait if that is ever longer. A
+ * prompt that holds back keeps nothing, so the first look stays as it was and
+ * the next prompt or look past the bound tells.
+ */
+export const LISTENER_PROMPT_SETTLE_MS: number = Math.max(10_000, LISTENER_ARMING_WAIT_MS);
 
 /** How often that wait reads the listener's file again. */
 export const LISTENER_ARMING_LOOK_MS = 250;

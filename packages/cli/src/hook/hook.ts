@@ -36,6 +36,7 @@ import {
   LISTENER_ARMING_LOOK_MS,
   LISTENER_ARMING_WAIT_MS,
   LISTENER_CONFIRM_MS,
+  LISTENER_PROMPT_SETTLE_MS,
   LISTENER_SEEN_LAPSE_MS,
   LISTENER_TELL_AGAIN_MS,
   type ListenerTold,
@@ -888,8 +889,10 @@ function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "l
  * after a machine's sleep, and the time of the first look is kept beside the
  * new one; a prompt comes before the agent arms anything in its turn, so it
  * judges by the first look at the same promise however old, whatever tool
- * calls came between, and a session prompted seldom is still told. A sighting
- * kept from the clock's future is seen afresh by either hook. Then it is told
+ * calls came between, and a session prompted seldom is still told. When the
+ * look a hook judges by, the latest after a tool call and the first at a
+ * prompt, is a sighting from the clock's future, the hook sees the promise
+ * afresh. Then it is told
  * again every ten minutes while the listener stays gone, whichever hook told it, and what was seen or told is
  * taken away once a listener keeps its promise again. It decides under a
  * claim, so two hooks at once tell once. What it saw or told that cannot be
@@ -979,7 +982,7 @@ async function tellListenerGone(
         // with the time of the first look kept beside it. A prompt comes before the session arms anything in its
         // turn, and a listener that wrote since has a record of another promise, so there the first look at the
         // same one counts however old, and a person who prompts seldom is still told, whatever tool calls made
-        // between. A look kept from the clock's future is no look at all, for either hook.
+        // between. The look a hook judges by, kept from the clock's future, is no look at all.
         const look = same ? lookJudged(hook, told, now) : undefined;
         if (look === undefined) {
           const first = same ? firstLook(told, now) : undefined;
@@ -994,6 +997,17 @@ async function tellListenerGone(
           return { kind: "none" };
         }
         if (now - look.at < (look.kind === "seen" ? LISTENER_CONFIRM_MS : LISTENER_TELL_AGAIN_MS)) {
+          return { kind: "none" };
+        }
+        // A prompt just after the tool call that saw the promise afresh may come before the listener that call
+        // armed has written: it holds back, keeping nothing, until the bound has passed since that latest look.
+        // A latest look from the clock's future is no look, and holds nothing back.
+        if (
+          hook === "prompt-submit" &&
+          told !== undefined &&
+          told.at <= now &&
+          now - told.at < LISTENER_PROMPT_SETTLE_MS
+        ) {
           return { kind: "none" };
         }
         // Kept before it is told, so a hook just after tells nothing more.
@@ -1041,9 +1055,12 @@ async function tellListenerGone(
  * before a break in the hooks: a sighting {@link LISTENER_SEEN_LAPSE_MS} or more
  * ago, or a telling that long past the ten minutes after which it is told
  * again. At a prompt it is the first look, which a tool call's fresh look keeps,
- * however old. A sighting kept from the clock's future, after the clock went
- * back, is none for either hook; a telling kept from the future is told again
- * at once, as one long ago.
+ * however old, or the latest when none is kept. When the look a hook judges by
+ * is a sighting from the clock's future, after the clock went back, it is none,
+ * and the hook sees the promise afresh: after a tool call that is the latest
+ * look, and at a prompt the first, so a prompt whose latest look is in the
+ * future and whose first is not judges by the first. A telling kept from the
+ * future is told again at once, as one long ago.
  */
 function lookJudged(
   hook: "tool-use" | "prompt-submit",
