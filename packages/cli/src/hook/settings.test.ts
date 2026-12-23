@@ -98,7 +98,7 @@ function pathWithFakeNode(): string {
 const PATH_WITH_NODE = `${dirname(process.execPath)}:/usr/bin:/bin`;
 
 describe("the repository's Claude Code settings", () => {
-  it("parse, and name the two events as Claude Code spells them, each with one command and a timeout", () => {
+  it("parse, and name the three events as Claude Code spells them, each with one command and a timeout", () => {
     const parsed = settings();
     expect(Object.keys(parsed.hooks)).toEqual(["SessionStart", "PostToolUse", "UserPromptSubmit"]);
     expect(parsed.hooks.SessionStart[0].hooks[0].command).toContain(
@@ -107,9 +107,12 @@ describe("the repository's Claude Code settings", () => {
     expect(parsed.hooks.PostToolUse[0].hooks[0].command).toContain(
       'node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook tool-use',
     );
+    expect(parsed.hooks.UserPromptSubmit[0].hooks[0].command).toContain(
+      'node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook prompt-submit',
+    );
   });
 
-  it("pass --hook-input from both lines, so each hook reads the session id Claude Code gives", () => {
+  it("pass --hook-input from all three lines, so each hook reads the session id Claude Code gives", () => {
     const parsed = settings();
     // Without it a hook reads no input, so it has no session to bind or compare.
     expect(parsed.hooks.SessionStart[0].hooks[0].command).toMatch(/ hook session-start --hook-input$/);
@@ -245,6 +248,28 @@ describe("the repository's Claude Code settings", () => {
       // The same home with a server configured starts it: only the guard keeps the runs above silent.
       rmSync(join(sessions(), "prompt-submit.window"), { force: true });
       expect(await run(0)).toEqual({ exit: EXIT.ok, stdout: "node started\n", stderr: "" });
+    });
+
+    it("with no Node or no dependencies, ends with 0 and prints nothing, once past the shell test (#263)", async () => {
+      listening();
+      const noDependencies = join(folder, "fresh-checkout");
+      mkdirSync(noDependencies);
+      const cases = [
+        // The system's own tools and no `node`: a line that tried to start it would print the shell's word.
+        { PATH: "/usr/bin:/bin", CLAUDE_PROJECT_DIR: CHECKOUT },
+        // A `node` that says it was started, and a checkout with no dependencies.
+        { PATH: fakeNodeExiting(0), CLAUDE_PROJECT_DIR: noDependencies },
+      ];
+      for (const env of cases) {
+        rmSync(join(sessions(), "prompt-submit.window"), { force: true });
+        expect(await shell(prompt(), { ...env, HOME: folder, ...server })).toEqual({
+          exit: EXIT.ok,
+          stdout: "",
+          stderr: "",
+        });
+        // The shell test kept its window, so the line went on past it and only the check for Node ended it.
+        expect(existsSync(join(sessions(), "prompt-submit.window"))).toBe(true);
+      }
     });
 
     it("never ends with 2, which would refuse the person's prompt, whatever Node ends with", async () => {
