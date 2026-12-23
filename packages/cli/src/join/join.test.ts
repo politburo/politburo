@@ -976,7 +976,8 @@ describe("join", () => {
   });
 
   it("with --again says to stop, and arms nothing, once a heartbeat learned the session was replaced", async () => {
-    const { invite } = await workspaceWithTopology();
+    const { invite, positionOf } = await workspaceWithTopology();
+    const position = positionOf("payments/lead");
     await cli(["join", await invite("payments/lead")]);
     const later = home;
     home = join(root, "later");
@@ -988,7 +989,7 @@ describe("join", () => {
 
     expect([again.exit, again.stdout]).toEqual([
       EXIT.ok,
-      "Politburo: this session was replaced (session_replaced): a later session holds its position.\nStop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.\n",
+      `Politburo: this session was replaced (session_replaced): a later session holds position ${position}.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
     ]);
   });
 });

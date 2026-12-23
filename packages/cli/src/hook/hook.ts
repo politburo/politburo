@@ -347,21 +347,23 @@ async function chooseAmong(given: {
     if (isLost) lost.push(state);
   }
   const own = states.filter(({ state, bound }) => bound === session && !lost.includes(state));
-  // Held: the position acted as and every other this session is bound to and has not lost, so a call that joined
-  // as another position names them all; none when the one acted as is lost too, whose stop then follows.
-  const kept = (state: SessionState): Found => ({
-    kind: "kept",
-    server,
-    home,
-    state,
-    lost: {
-      positions: lost.filter(({ position }) => position !== state.position),
-      held: lost.includes(state)
-        ? []
-        : [state.position, ...own.map(({ state: other }) => other.position).filter((each) => each !== state.position)],
-    },
-    input,
-  });
+  // Held: every position this session is bound to and has not lost, the one acted as first when it is not
+  // lost, so a call that joined as another position names them all. When the one acted as is lost too, its
+  // stop follows, and the others are still named as held (22 Dec 2026, #210).
+  const kept = (state: SessionState): Found => {
+    const others = own.map(({ state: other }) => other.position).filter((each) => each !== state.position);
+    return {
+      kind: "kept",
+      server,
+      home,
+      state,
+      lost: {
+        positions: lost.filter(({ position }) => position !== state.position),
+        held: lost.includes(state) ? others : [state.position, ...others],
+      },
+      input,
+    };
+  };
   const now = io.now();
   if (output !== undefined) {
     for (const { state } of states) {
@@ -492,7 +494,7 @@ async function otherSessionLine(found: {
   if (await wasTold(home, state, input.session)) {
     return {
       kind: "stop",
-      line: `politburo: position ${state.position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as this position: send and ack nothing more, and do not arm the listener again. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`,
+      line: `politburo: position ${state.position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`,
     };
   }
   const rejoin =
@@ -536,7 +538,7 @@ async function keptText(
   // so the lines for the lost say so, as the tool-use hook's do, and do not contradict the stop that follows.
   const lost = lostLines(stop === undefined ? found.lost : stoppedAs(found.lost, state.position));
   if (stop !== undefined) {
-    return [...(lost === "" ? [] : [lost.slice(0, -1)]), ...replacedLines(stop.code), ""].join("\n");
+    return [...(lost === "" ? [] : [lost.slice(0, -1)]), ...replacedLines(stop.code, state.position), ""].join("\n");
   }
   const charters = await readCharters(home, state);
   // What the agent must see whatever the charter's length comes first, after the positions it lost.
@@ -647,9 +649,12 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
         bug = bugLine("tool-use", error);
       }
       io.stderr(lostLines(ended === HOOK_TELLS_AGENT ? stoppedAs(found.lost, found.state.position) : found.lost));
-      io.stderr(
-        `politburo: this session is bound to its position, but could not be kept as told it (${kindText(untold)}), so it would not be told to stop if a later join bound the position to another session. ${untold === TOLD_CLAIM_HELD ? "Another session's hook held the list of sessions told it; run" : "Make the home's sessions folder writable and run"} the same join or enrol again: it gives the same session back.\n`,
-      );
+      // A stop told for the position acted as ends what this line would advise: the same join or enrol gives
+      // back the session just told to stop, so the line is left out then.
+      if (ended !== HOOK_TELLS_AGENT)
+        io.stderr(
+          `politburo: this session is bound to its position, but could not be kept as told it (${kindText(untold)}), so it would not be told to stop if a later join bound the position to another session. ${untold === TOLD_CLAIM_HELD ? "Another session's hook held the list of sessions told it; run" : "Make the home's sessions folder writable and run"} the same join or enrol again: it gives the same session back.\n`,
+        );
       if (bug !== undefined) io.stderr(bug);
       return HOOK_TELLS_AGENT;
     }
@@ -743,7 +748,8 @@ async function keepPresent(io: Io, found: { readonly home: string; readonly stat
     // hook too, and exit 2 shows the line only to the model that made the
     // call. No more heartbeats are sent, which would only be told to stop again.
     io.stderr(
-      `politburo: this session was replaced (${visibleLine(stop.code)}): a later session holds its position. Stop working as this position: send and ack nothing more, and do not arm the listener again.\n`,
+      // The position is named, since the lines for a session's other positions can follow it (#250).
+      `politburo: this session was replaced (${visibleLine(stop.code)}): a later session holds position ${state.position}. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener.\n`,
     );
     return HOOK_TELLS_AGENT;
   }

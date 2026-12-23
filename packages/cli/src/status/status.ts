@@ -104,7 +104,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
             binding,
             stop: { code: stop.code },
           })}\n`
-        : `${[...replacedLines(stop.code), enrolled].join("\n")}\n`,
+        : `${[...replacedLines(stop.code, state.position), enrolled].join("\n")}\n`,
     );
     return EXIT.stop;
   }

@@ -17,6 +17,7 @@ import {
   charterChangedLine,
   charterNotKeptLine,
   charterStandingLine,
+  charterUnreadLine,
   type Notice,
   noticeLine,
 } from "../notice/notice.ts";
@@ -301,20 +302,27 @@ class Listener {
       session: this.#session,
       json: this.#json,
       attempts: { kind: "single", signal: this.#io.interrupt },
+      otherSession: "stop",
     });
     switch (obtained.kind) {
       case "failed":
         return this.#failed(obtained.failure, { timing: this.#timing(started), counter: "charter" });
       case "obtained": {
-        const { version } = obtained;
+        const { version, printed } = obtained;
         const kept = obtained.exit === EXIT.ok;
+        // A later charter standing is kept even when the state no longer reads, so the JSON says it is (#250),
+        // which of the two the line is about, and whether the state still reads, without which listen ends.
         const line = this.#json
-          ? visibleJson({ charter: { changed: true, version, kept } })
+          ? visibleJson({
+              charter: { changed: true, version, kept: kept || printed === "standing", printed, state: obtained.state },
+            })
           : kept
             ? charterChangedLine(version)
-            : obtained.printed === "standing"
+            : printed === "standing"
               ? charterStandingLine(version)
-              : charterNotKeptLine(version);
+              : obtained.state === "unread"
+                ? charterUnreadLine(version)
+                : charterNotKeptLine(version);
         if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
         if (!kept) return { kind: "end", exit: obtained.exit };
         await clearCharterDue(home, this.#state);
