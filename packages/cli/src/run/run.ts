@@ -183,8 +183,12 @@ const SESSION_SECTIONS: readonly Section[] = [
             or PostToolUse is refused, never merged into; a person's own
             UserPromptSubmit hooks are left as they are, the prompt hook
             to be joined to them by hand; with --replace, hooks exactly
-            as an init wrote them are replaced. Its other settings are
-            kept.
+            as an init wrote them are replaced, and the prompt hook
+            joined among a person's own is moved, one copy kept. A CLI
+            before 0.7.0 has no prompt hook: none is written for it; the
+            one an init wrote is taken away with --replace, and one
+            joined among a person's own is left for them to take away.
+            Its other settings are kept.
               --write              Write the file instead of printing it.
               --replace            Put this version's hooks in place of
                                    the ones an init wrote.

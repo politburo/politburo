@@ -160,8 +160,8 @@ export type KeptListener = Kept & {
  * `until`: first `seen` lapsed at `at`, and `told` to the agent at `at` once
  * seen unchanged for {@link listenerConfirmMs}. A promise that changed is
  * another, and seen afresh. A sighting a tool call made afresh of a look
- * {@link LISTENER_SEEN_LAPSE_MS} old, or that much past the confirmation for
- * a listener confirmed in longer, keeps that look's time as `first`, which
+ * {@link LISTENER_SEEN_LAPSE_MS} old, or eight and a half minutes past the
+ * confirmation for a listener confirmed in longer, keeps that look's time as `first`, which
  * a prompt judges by once {@link LISTENER_PROMPT_SETTLE_MS} has passed since
  * the tool call's latest look, so that look takes nothing from a prompt but
  * those few seconds. A tool call that finds the promise already sighted and
