@@ -985,9 +985,10 @@ function heldRules(settings: Readonly<Record<string, unknown>>, rules: readonly 
  * What an ending says of the allow rules: which commands they let a session
  * run without a classifier's judgement, that a message's text is then sent
  * unjudged, that a session's commands can act as a person where an owner
- * token is in the environment, and which commands they never allow; or,
- * where it writes none, on a line of its own, how to have them, and that
- * rules an earlier init wrote are still there.
+ * token is in its environment or in a file it can read, and which commands
+ * they never allow; or, where it writes none, on a line of its own, that
+ * --hooks-only writes none or, without it, how to have them, and that rules
+ * an earlier init wrote are still there.
  */
 function allowSentence(given: {
   readonly pin: Pin;

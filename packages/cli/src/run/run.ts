@@ -218,7 +218,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             settings: apply, plan, issue-code, bind-role, unbind-role,
             end-drain and init. Rules an earlier init wrote stay where
             this one writes none, to be removed by hand.
-            Anywhere else it writes the hooks alone and says what to add.
+            Anywhere else, or with --hooks-only, it writes the hooks
+            alone, and says what to add unless --hooks-only was given.
             It never edits package.json and installs nothing.
               --write              Write the file instead of printing it.
               --replace            Put this version's hooks in place of
