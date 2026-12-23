@@ -878,7 +878,7 @@ describe("join", () => {
       .join(", ");
     expect([ran.exit, ran.stderr]).toEqual([
       EXIT.usage,
-      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names. ${keptLine(kept, server.url, 2)} Or unset them and name its position with --position to act as the session kept for where this home joined.\n`,
+      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names. ${keptLine(kept, server.url, 2)} Or unset them and name the session's own position with --position to act as the session kept for where this home joined.\n`,
     ]);
     expect(unset.stderr).toContain("Name this session's own with --position on each command");
     expect(named.exit).toBe(EXIT.ok);
@@ -903,9 +903,48 @@ describe("join", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([
       EXIT.usage,
-      `politburo: No session is kept here for position mistyped of workspace acme at https://politburo.example.org, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names. ${keptHere(lead, "https://politburo.example.org")}\n`,
+      `politburo: No session is kept here for position mistyped of workspace acme at https://politburo.example.org, which POLITBURO_URL, POLITBURO_WORKSPACE, POLITBURO_POSITION or a flag names. ${keptHere(lead, "https://politburo.example.org")}\n`,
     ]);
     expect(server.seen.length).toBe(calls);
+  });
+
+  // The second review on PR #300: a stale position in the environment is among what to unset, and `status`, which
+  // gives the same advice, names it too.
+  it("names POLITBURO_POSITION among what to unset when the environment names a position, for a session command and status alike", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+    const env = { POLITBURO_WORKSPACE: "other", POLITBURO_POSITION: "stale" };
+    const calls = server.seen.length;
+
+    const ran = await cli(["inbox"], { env });
+    const status = await cli(["status"], { env });
+    expect(server.seen.length).toBe(calls);
+    const unset = await cli(["inbox"]);
+
+    const advice = `No session is kept here for position stale of workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE, POLITBURO_POSITION or a flag names. ${keptHere(lead, server.url)} Or unset them to act as the session kept for where this home joined.`;
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.usage, `politburo: ${advice}\n`]);
+    expect(status.stdout + status.stderr).toContain(advice);
+    expect(unset.exit).toBe(EXIT.ok);
+  });
+
+  // CodeRabbit on PR #300: names that are listed and never read, such as links to nothing, keep nothing, so a home
+  // that keeps only those is not occupied, as main's join judged it.
+  it("joins another workspace from a home that keeps only a link to nothing for the workspace it joined", async () => {
+    const { invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const folder = join(home, "sessions", "acme");
+    for (const name of readdirSync(folder)) rmSync(join(folder, name), { recursive: true });
+    symlinkSync(join(home, "nothing.json"), join(folder, "gone.json"));
+
+    const joined = await cli(["join", await invite("payments/worker", { workspace: "globex" })]);
+
+    // The invite is not one the loopback server's other workspace issued, so the join reaching report-in shows the
+    // home was not refused as occupied.
+    expect([joined.exit, joined.stderr]).toEqual([
+      EXIT.refused,
+      "politburo: refused: enrolment_code_invalid\nThe code or invite is not one this workspace issued: check the server, the workspace and the invite, which must be copied whole.\n",
+    ]);
   });
 
   // A state gone between the listing and its read, as another command's clean-up may leave it, is not kept; a link
@@ -920,12 +959,17 @@ describe("join", () => {
     const ran = await cli(["inbox"], { env: { POLITBURO_WORKSPACE: "other" } });
     const joined = await cli(["join", await invite("payments/worker", { workspace: "globex" })]);
 
+    // Unset, a command counts the link too, so the hint says to name the session's own position.
+    const unset = await cli(["inbox"]);
+
     expect([ran.exit, ran.stderr]).toEqual([
       EXIT.usage,
-      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names. ${keptHere(lead, server.url)} Or unset them to act as the session kept for where this home joined.\n`,
+      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names. ${keptHere(lead, server.url)} Or unset them and name the session's own position with --position to act as the session kept for where this home joined.\n`,
     ]);
     expect([joined.exit, joined.stderr]).toEqual([EXIT.usage, `politburo: ${keptHere(lead, server.url)}\n`]);
+    expect(unset.stderr).toContain("Name this session's own with --position on each command");
     expect(server.seen.length).toBe(calls);
+    expect((await cli(["inbox", "--position", lead])).exit).toBe(EXIT.ok);
   });
 
   it("names a state kept that cannot be read, and a folder that cannot be listed, in the advice and in join's refusal alike", async () => {

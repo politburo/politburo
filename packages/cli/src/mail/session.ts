@@ -102,7 +102,10 @@ export async function joinedElsewhere(given: {
   if (joined === undefined || (joined.server === server.base && joined.workspace === server.workspace))
     return undefined;
   const of = position === undefined ? "" : `position ${visibleLine(position)} of `;
-  const named = `No session is kept here for ${of}workspace ${server.workspace} at ${server.base}, which ${ENV.url}, ${ENV.workspace} or a flag names`;
+  // A position named is among what to unset, or a stale one in the environment would still find no session.
+  const names =
+    position === undefined ? `${ENV.url}, ${ENV.workspace}` : `${ENV.url}, ${ENV.workspace}, ${ENV.position}`;
+  const named = `No session is kept here for ${of}workspace ${server.workspace} at ${server.base}, which ${names} or a flag names`;
   const kept = await joinedHomeKept({ home, joined });
   if (kept === undefined) {
     return `${named}; this home joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}, and no session of it is kept here now. Join with an invite or enrol with a code for the one they name, or unset them and join that workspace again with its invite.`;
@@ -114,7 +117,7 @@ export async function joinedElsewhere(given: {
       : kept.kept === 1
         ? " Or unset them to act as the session kept for where this home joined."
         : kept.joinedSessions === 1
-          ? " Or unset them and name its position with --position to act as the session kept for where this home joined."
+          ? " Or unset them and name the session's own position with --position to act as the session kept for where this home joined."
           : " Or unset them and name the session's own position with --position to act as one of the sessions kept for where this home joined.";
   return `${named}. ${kept.line}${unset}`;
 }
@@ -127,7 +130,8 @@ export async function joinedElsewhere(given: {
  * session was told to stop, a join elsewhere would leave that state where the
  * home's commands still act, and the way on is a home of its own for the new
  * workspace (23 Dec 2026, #240). Each position kept is named, so a home of
- * several is told as one of one is. `kept` counts what is named, and
+ * several is told as one of one is. `kept` counts every name listed, as a
+ * command that names no position does, and
  * `joinedSessions` those that read as kept for the server where the home
  * joined, which unsetting the variables acts as, by `--position` when
  * anything else is kept beside it.
@@ -154,12 +158,21 @@ export async function joinedHomeKept(given: {
       }
     }
   }
-  if (kept.length === 0) return undefined;
+  if (kept.length === 0) {
+    // Every name listed was gone when read. Names that never read, such as links to nothing, keep nothing, but a
+    // listing that has gained a name since, as an enrol that writes its state before it clears the old ones leaves
+    // it, keeps a session the reads did not see, so the home is not taken as empty.
+    if (!listed.ok) return undefined;
+    const again = await keptPositions(home, joined.workspace);
+    if (again.ok && again.value.every((position) => listed.value.includes(position))) return undefined;
+    kept.push("states that changed while this command read them");
+  }
   const one = kept.length === 1;
   const sessions = one ? "the session kept here" : "the sessions kept here";
   return {
     line: `This home joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}, and keeps ${kept.join(", ")} for that workspace. One home keeps where one session joined, so joining another server or workspace here would send the commands of ${sessions} to the new one: join or enrol for it from a home of its own, by setting ${ENV.home} to a new folder for the new session, or stop using ${sessions} and remove ${one ? "its state" : "their states"} first.`,
-    kept: kept.length,
+    // Unset, a command counts every name listed, read or not, so the hint counts them too.
+    kept: listed.ok ? Math.max(listed.value.length, kept.length) : kept.length,
     joinedSessions,
   };
 }
