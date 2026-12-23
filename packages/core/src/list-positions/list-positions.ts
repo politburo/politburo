@@ -335,8 +335,8 @@ async function chooserFor(
       const { state } = position;
       if (state.status === "absent") return err({ code: "position_list_session_unknown" });
       // Before the topology, so a session whose position was retired or replaced is told to stop whatever topology
-      // it names. A retired position has no session, so its own code says why, where the generation's check would
-      // say a later session holds it.
+      // it names. A retired position holds no session, and the last one of a drain that ended is told so by its own
+      // code, where the generation's check would say a later session holds it (#258).
       if (state.status === "retired") return err({ code: "session_position_retired" });
       // A draining position admits the session its drain narrowed, which is then given its supervisors alone.
       if (!position.admits(caller.generation)) return err({ code: "session_replaced" });

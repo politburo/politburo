@@ -9,7 +9,13 @@ import { command, made, noNewIds } from "../../test-support/topology/topology-wo
 import { buildCharter } from "../charter/charter.ts";
 import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import { grantSet } from "../grant-set/grant-set.ts";
-import type { PositionDrainApplied, PositionVersionApplied, SessionBound } from "../position/position.ts";
+import type {
+  PositionDrainApplied,
+  PositionHandOverDeclared,
+  PositionRetired,
+  PositionVersionApplied,
+  SessionBound,
+} from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { instant } from "../time/time.ts";
 import type { TopologyApplied } from "../topology/topology.ts";
@@ -122,6 +128,29 @@ function drained(topologyVersion: number, generation: number): PositionDrainAppl
   };
 }
 
+/** The end of the drain `drained(topologyVersion, generation)` began, by that session's hand-over. */
+function handedOver(topologyVersion: number, generation: number): readonly [PositionHandOverDeclared, PositionRetired] {
+  const at = { occurredAt: made(instant(3_000)), commandId: command("hand-over") };
+  return [
+    {
+      type: "PositionHandOverDeclared",
+      v: 1,
+      stream: { kind: "position", id: "position-1" },
+      assertedBy: { kind: "position", id: POSITION },
+      ...at,
+      payload: { generation },
+    },
+    {
+      type: "PositionRetired",
+      v: 1,
+      stream: { kind: "position", id: "position-1" },
+      assertedBy: { kind: "control_plane" },
+      ...at,
+      payload: { topologyVersion },
+    },
+  ];
+}
+
 function fetch(generation: number, commandId = "charter", milliseconds = 6_000) {
   return world.fetchCharter({ commandId: command(commandId), position: POSITION, generation }, noNewIds(milliseconds));
 }
@@ -176,6 +205,45 @@ describe("a session fetching its charter", () => {
       value: { version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
     });
     expect((await world.loadPosition(POSITION)).model.lastCharterVersion()).toBe(1);
+  });
+
+  it("is refused as session_position_retired once the drain ended after its token checked, and the refusal records the session", async () => {
+    await world.given(
+      topologyApplied(),
+      positionCreated("position-1"),
+      bound(1, 1),
+      appliedWithoutLead(),
+      drained(2, 1),
+      ...handedOver(2, 1),
+    );
+    const before = await world.log();
+
+    const fetched = await fetch(1);
+    const again = await fetch(1);
+
+    expect(fetched).toEqual({ ok: false, error: { code: "session_position_retired" } });
+    expect(again).toEqual(fetched);
+    expect(await world.log()).toEqual(before);
+  });
+
+  it("is handed the same charter again on a retry after its drain ended, from the position's last version", async () => {
+    await world.given(
+      topologyApplied(),
+      positionCreated("position-1"),
+      bound(1, 1),
+      appliedWithoutLead(),
+      drained(2, 1),
+    );
+    const first = await fetch(1);
+    await world.given(...handedOver(2, 1));
+
+    const again = await fetch(1, "charter", 7_000);
+
+    expect(first).toEqual({
+      ok: true,
+      value: { version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
+    });
+    expect(again).toEqual(first);
   });
 
   it("is refused as charter_session_not_current for a session earlier than the one the drain narrowed, by the rule a bound position answers by", async () => {
