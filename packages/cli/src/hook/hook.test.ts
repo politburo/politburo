@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -20,6 +21,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
+import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
 import {
   BINDING_CLAIM_LIFETIME_MS,
@@ -174,6 +176,7 @@ async function cli(
     now: () => now,
     interrupt: new AbortController().signal,
     cli: CLI,
+    machine: thisMachine(),
     startDetached: (startArgv) => {
       if (startsThrow) throw new TypeError("a bug");
       if (startsFail) return "not_started";
@@ -2104,14 +2107,23 @@ describe("telling a session its listener is gone (#255)", () => {
   /** The prompt hook's one line, short, since whatever it prints joins the conversation. */
   const promptLine = (position: string): string =>
     `politburo: your listener stopped. Run \`${CLI} listen --once --position ${position}\` under Monitor.\n`;
-  /** Keeps the file a listener keeps, as `listen` writes it, for the generation given or the one kept. */
-  const keepListener = (home: string, position: string, until: number, generation?: number): void => {
+  /**
+   * Keeps the file a listener keeps, as `listen` writes it, for the generation given or the one kept. Its
+   * process is this test's own, which runs, so the promise decides unless `of` names another.
+   */
+  const keepListener = (
+    home: string,
+    position: string,
+    until: number,
+    generation?: number,
+    of: { readonly machine?: string; readonly process?: number; readonly state?: "listening" | "ended" } = {},
+  ): void => {
     const state = z
       .looseObject({ server: z.string(), generation: z.number() })
       .parse(JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.json`), "utf8")));
     writeFileSync(
       listenerFile(home, position),
-      `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position, generation: generation ?? state.generation, id: "run", until }, null, 2)}\n`,
+      `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position, generation: generation ?? state.generation, id: "run", until, machine: of.machine ?? thisMachine().name, process: of.process ?? process.pid, state: of.state ?? "listening" }, null, 2)}\n`,
     );
   };
   /**
@@ -2338,6 +2350,93 @@ describe("telling a session its listener is gone (#255)", () => {
       /^politburo: when the listener's end was told could not be kept \([A-Z]+\), so it is told again at the next tool call\.\n$/,
     );
     expect(again.exit).toBe(HOOK_TELLS_AGENT);
+  });
+
+  describe("asking the operating system whether the listener runs", () => {
+    /** The id of a process that ran on this machine and has ended, which no process holds now. */
+    const gonePid = (): number => {
+      const { pid } = spawnSync(process.execPath, ["-e", ""]);
+      if (pid === undefined) throw new Error("No process was started");
+      return pid;
+    };
+
+    it("tells at the first look, before its promise and with no second look, a listener on this machine that did not say it ended and whose process is gone", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+
+      const first = await toolUseAs(home, bashCall("session-a", "ls"));
+      now += LISTENER_TELL_AGAIN_MS - 1;
+      const quiet = await toolUseAs(home, bashCall("session-a", "ls"));
+      now += 1;
+      const again = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect([first.exit, first.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+      expect([quiet.exit, quiet.stderr]).toEqual([EXIT.ok, ""]);
+      expect([again.exit, again.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+    });
+
+    it("judges by its promise and the second look a listener whose id a running process holds, which may be no listener", async () => {
+      const { home, position } = await bound();
+      // This test's own process runs, and is no listener: its id stands for one that took a gone listener's.
+      keepListener(home, position, now, undefined, { process: process.pid });
+
+      const holding = await toolUseAs(home, bashCall("session-a", "ls"));
+      now += 1;
+      const seen = await toolUseAs(home, bashCall("session-a", "ls"));
+      now += LISTENER_CONFIRM_MS;
+      const confirmed = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect([holding.exit, holding.stderr]).toEqual([EXIT.ok, ""]);
+      expect([seen.exit, seen.stderr]).toEqual([EXIT.ok, ""]);
+      expect([confirmed.exit, confirmed.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+    });
+
+    it("leaves a listener on this machine that said it ended its time to be armed again, whatever its process, and tells it at the first look past it", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now, undefined, { process: gonePid(), state: "ended" });
+
+      const within = await toolUseAs(home, bashCall("session-a", "ls"));
+      const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+      now += 1;
+      const past = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+      expect([within.exit, within.stderr]).toEqual([EXIT.ok, ""]);
+      expect([atPrompt.exit, atPrompt.stdout]).toEqual([EXIT.ok, ""]);
+      expect([past.exit, past.stdout]).toEqual([EXIT.ok, promptLine(position)]);
+    });
+
+    it("judges a listener on another machine by its promise and the second look, though no process here holds its id", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now, undefined, { machine: `${thisMachine().name}-elsewhere`, process: gonePid() });
+
+      const holding = await toolUseAs(home, bashCall("session-a", "ls"));
+      now += 1;
+      const seen = await toolUseAs(home, bashCall("session-a", "ls"));
+      now += LISTENER_CONFIRM_MS;
+      const confirmed = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect([holding.exit, holding.stderr]).toEqual([EXIT.ok, ""]);
+      expect([seen.exit, seen.stderr]).toEqual([EXIT.ok, ""]);
+      expect([confirmed.exit, confirmed.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+    });
+
+    it("tells the one of two sessions in a home whose listener's process is gone, and not the other, each at its next prompt", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "both");
+      const { position: lead, stdout } = await enrol("payments/lead", home);
+      expect((await toolUseAs(home, bashCall("session-a", stdout))).exit).toBe(EXIT.ok);
+      now += 1_000;
+      const worker = await enrol("payments/worker", home);
+      expect((await toolUseAs(home, bashCall("session-b", worker.stdout))).exit).toBe(EXIT.ok);
+      keepListener(home, lead, now + LISTENER_CONFIRM_MS * 10, undefined, { process: process.pid });
+      keepListener(home, worker.position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+
+      const atLead = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+      const atWorker = await promptSubmitAs(home, promptOf("session-b", "carry on"));
+
+      expect([atLead.exit, atLead.stdout]).toEqual([EXIT.ok, ""]);
+      expect([atWorker.exit, atWorker.stdout]).toEqual([EXIT.ok, promptLine(worker.position)]);
+    });
   });
 
   describe("at a prompt", () => {
@@ -2798,7 +2897,7 @@ describe("a home that keeps several positions, none named", () => {
       .parse(JSON.parse(readFileSync(join(home, "sessions", "acme", `${worker.position}.json`), "utf8")));
     writeFileSync(
       join(home, "sessions", "acme", `${worker.position}.listener.json`),
-      `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position: worker.position, generation: state.generation, id: "run", until: now - 1 })}\n`,
+      `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position: worker.position, generation: state.generation, id: "run", until: now - 1, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
     );
 
     now += HEARTBEAT_INTERVAL;

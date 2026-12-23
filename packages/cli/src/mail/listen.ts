@@ -199,7 +199,7 @@ class Listener {
         this.#promiseNotKept(error);
       }
     } else {
-      await this.#promise(LISTENER_REARM_MS - LISTENER_GRACE_MS);
+      await this.#promise(LISTENER_REARM_MS - LISTENER_GRACE_MS, "ended");
     }
     return exit;
   }
@@ -207,13 +207,17 @@ class Listener {
   // Keeps the promise to write again within the time given and the grace. A
   // file the file system refuses is told once, and listening goes on: the
   // listener matters more than the hooks' word of its end.
-  async #promise(milliseconds: number): Promise<void> {
+  // A listener that said it ended is told only once its time to be armed again has passed, whatever its process.
+  async #promise(milliseconds: number, state: "listening" | "ended" = "listening"): Promise<void> {
     try {
       await keepListener({
         home: this.#session.home,
         session: this.#state,
         id: this.#id,
         until: this.#io.now() + milliseconds + LISTENER_GRACE_MS,
+        machine: this.#io.machine.name,
+        process: this.#io.machine.process,
+        state,
       });
     } catch (error) {
       if (!isFileSystemError(error)) throw error;

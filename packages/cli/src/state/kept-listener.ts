@@ -57,9 +57,18 @@ type Kept = {
 /**
  * A listener that is running, or ended and may be armed again: `id` is its
  * run's own, so it takes away only its own file, and `until` is when it
- * promised to have written again, by the CLI's clock.
+ * promised to have written again, by the CLI's clock. `machine` and `process`
+ * name the machine it ran on and its process there, so a hook on the same
+ * machine can ask the operating system whether it still runs, and `state`
+ * says whether it said it ended (23 Dec 2026, #255).
  */
-export type KeptListener = Kept & { readonly id: string; readonly until: number };
+export type KeptListener = Kept & {
+  readonly id: string;
+  readonly until: number;
+  readonly machine: string;
+  readonly process: number;
+  readonly state: "listening" | "ended";
+};
 
 /**
  * What the hooks have made of one lapsed promise, the listener's `id` and
@@ -82,7 +91,14 @@ const kept = {
   generation: z.int().min(1),
 };
 
-const listenerSchema: z.ZodType<KeptListener> = z.strictObject({ ...kept, id: z.string().min(1), until: z.int() });
+const listenerSchema: z.ZodType<KeptListener> = z.strictObject({
+  ...kept,
+  id: z.string().min(1),
+  until: z.int(),
+  machine: z.string().min(1),
+  process: z.int().min(1),
+  state: z.enum(["listening", "ended"]),
+});
 const toldSchema: z.ZodType<ListenerTold> = z.strictObject({
   ...kept,
   kind: z.enum(["seen", "told"]),
@@ -135,8 +151,11 @@ export async function keepListener(given: {
   readonly session: Session;
   readonly id: string;
   readonly until: number;
+  readonly machine: string;
+  readonly process: number;
+  readonly state: KeptListener["state"];
 }): Promise<void> {
-  const { home, session, id, until } = given;
+  const { home, session, id, until, machine, process, state } = given;
   const current = await readStateAt(home, session);
   if (!current.ok || current.value.server !== session.server || current.value.generation !== session.generation) {
     return;
@@ -144,7 +163,7 @@ export async function keepListener(given: {
   const file = listenerFile(home, session);
   const before = await readKeptJson(file, listenerSchema);
   if (before !== undefined && laterOfSamePosition(before, session)) return;
-  const value: KeptListener = { ...keptOf(session), id, until };
+  const value: KeptListener = { ...keptOf(session), id, until, machine, process, state };
   if (!listenerSchema.safeParse(value).success) throw new Error("The value does not read as what the file keeps");
   await keepFile({ home, workspace: session.workspace, file, text: `${JSON.stringify(value, null, 2)}\n` });
 }

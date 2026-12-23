@@ -11,6 +11,7 @@ import {
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
+import { thisMachine } from "../machine/machine.ts";
 import { PERSON_SENTENCES, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 
@@ -114,6 +115,7 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
     now: () => 10_000,
     interrupt: new AbortController().signal,
     cli: "politburo",
+    machine: thisMachine(),
     startDetached: () => {
       throw new Error("Only a hook starts a process of its own");
     },

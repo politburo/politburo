@@ -9,6 +9,7 @@ import { HOOK_OPTIONS } from "../hook/hook.ts";
 import { INIT_OPTIONS } from "../init/init.ts";
 import type { Io } from "../io/io.ts";
 import { JOIN_OPTIONS } from "../join/join.ts";
+import { thisMachine } from "../machine/machine.ts";
 import { ACK_OPTIONS } from "../mail/ack.ts";
 import { INBOX_OPTIONS } from "../mail/inbox.ts";
 import { LISTEN_OPTIONS } from "../mail/listen.ts";
@@ -56,6 +57,7 @@ async function cli(argv: readonly string[]): Promise<Ran> {
     now: () => 10_000,
     interrupt: new AbortController().signal,
     cli: "politburo",
+    machine: thisMachine(),
     startDetached: () => {
       throw new Error("Help starts nothing");
     },

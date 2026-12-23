@@ -849,6 +849,24 @@ async function promptSubmit(io: Io, args: readonly string[]): Promise<ExitCode> 
  * after a tool call. A listener from a CLI before #255 keeps no file, so its
  * end is never told.
  */
+/**
+ * What a hook makes of a kept listener (23 Dec 2026, #255). On the machine it
+ * ran on, the operating system answers: one that did not say it ended and
+ * whose process does not exist is `gone`, and so is one that said it ended
+ * once its time to be armed again has passed, since its end is certain. One
+ * whose process exists (a machine woken from sleep, a listener that hangs, or
+ * another program that took its id) or that ran on another machine is judged
+ * by its promise alone: `lapsed` once the time it promised has passed, to be
+ * told only after a second look.
+ */
+function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "lapsed" | "none" {
+  if (listener.machine === io.machine.name) {
+    if (listener.state === "ended") return now > listener.until ? "gone" : "none";
+    if (io.machine.running(listener.process) === "not_running") return "gone";
+  }
+  return now > listener.until ? "lapsed" : "none";
+}
+
 async function tellListenerGone(
   io: Io,
   found: FoundKept,
@@ -863,9 +881,9 @@ async function tellListenerGone(
   if (input.session === undefined || (await readBinding(home, state)) !== input.session) return "none";
   if (!(await readCharters(home, state)).ok) return "none";
   const now = io.now();
-  const lapsed = (listener: KeptListener | undefined): listener is KeptListener =>
-    listener !== undefined && now > listener.until;
-  if (!lapsed(await readListener(home, state))) {
+  const judge = (listener: KeptListener | undefined): "gone" | "lapsed" | "none" =>
+    listener === undefined ? "none" : judgeListener(io, listener, now);
+  if (judge(await readListener(home, state)) === "none") {
     const tidied = await tryKeeping(() => removeListenerTold(home, state));
     if (tidied.kind === "not_kept") {
       note(`politburo: when the listener's end was told could not be taken away (${kindText(tidied.reason)}).\n`);
@@ -881,11 +899,18 @@ async function tellListenerGone(
       decide: async (): Promise<"tell" | "none"> => {
         // Read again under the claim: another hook may have seen or told it since.
         const listener = await readListener(home, state);
-        if (!lapsed(listener)) return "none";
+        const judged = judge(listener);
+        if (listener === undefined || judged === "none") return "none";
         const told = await readListenerTold(home, state);
         const seen = told !== undefined && told.id === listener.id && told.until === listener.until;
         // A time kept from the future, after the clock went back, counts as long ago.
         const since = seen && now >= told.at ? now - told.at : Number.POSITIVE_INFINITY;
+        if (judged === "gone") {
+          // Its end is certain, so it is told at the first look, and again only every ten minutes.
+          if (seen && told.kind === "told" && since < LISTENER_TELL_AGAIN_MS) return "none";
+          await keepListenerTold({ home, session: state, kind: "told", listener, at: now });
+          return "tell";
+        }
         if (!seen) {
           await keepListenerTold({ home, session: state, kind: "seen", listener, at: now });
           return "none";

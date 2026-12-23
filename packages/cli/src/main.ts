@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { unreachable } from "@politburo/core";
 import { EXIT } from "./exit-code/exit-code.ts";
 import { cliCommand } from "./hook/shell-word.ts";
+import { thisMachine } from "./machine/machine.ts";
 import { type ProxyLaunch, proxyLaunch, USE_ENV_PROXY } from "./proxy/proxy.ts";
 import { callsServer, endsOnSignal, run } from "./run/run.ts";
 
@@ -88,6 +89,7 @@ switch (launch.kind) {
             return "not_started";
           }
         },
+        machine: thisMachine(),
       },
       version,
     );

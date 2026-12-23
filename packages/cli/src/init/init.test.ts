@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
+import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
 import { hookCommands, kitHooks, PROMPT_SUBMIT_TIMEOUT, SESSION_START_TIMEOUT, TOOL_USE_TIMEOUT } from "./init.ts";
 
@@ -74,6 +75,7 @@ async function cli(argv: readonly string[], given: { readonly cwd?: string; read
     now: () => 0,
     interrupt: new AbortController().signal,
     cli: "node /checkout/packages/cli/src/main.ts",
+    machine: thisMachine(),
     startDetached: () => {
       throw new Error("init starts nothing");
     },

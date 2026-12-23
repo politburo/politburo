@@ -23,6 +23,7 @@ import { z } from "zod";
 import { CALL_TIMEOUT_DEFAULT } from "../client/client.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
+import { thisMachine } from "../machine/machine.ts";
 import { REFUSAL_SENTENCES, REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { LISTENER_GRACE_MS, LISTENER_REARM_MS } from "../state/kept-listener.ts";
@@ -151,6 +152,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
     now: () => clock,
     interrupt: (given.interrupt ?? new AbortController()).signal,
     cli: "politburo",
+    machine: thisMachine(),
     startDetached: () => {
       throw new Error("Only a hook starts a process of its own");
     },
@@ -1512,6 +1514,10 @@ describe("listen", () => {
         position: worker.position,
         generation: 1,
         until: START + LISTEN_WAIT_DEFAULT + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS,
+        // The machine and the process a hook asks the operating system about, still listening.
+        machine: thisMachine().name,
+        process: process.pid,
+        state: "listening",
       });
     });
 
@@ -1574,7 +1580,7 @@ describe("listen", () => {
       const heard = await worker.as(["listen", "--once"]);
 
       expect(heard.exit).toBe(EXIT.ok);
-      expect(listenerIn(worker)).toMatchObject({ generation: 1, until: START + LISTENER_REARM_MS });
+      expect(listenerIn(worker)).toMatchObject({ generation: 1, until: START + LISTENER_REARM_MS, state: "ended" });
     });
 
     it("leaves the file after an interrupt, a harness's end of it, promising the time to arm it again", async () => {
@@ -1586,7 +1592,7 @@ describe("listen", () => {
       const heard = await worker.as(["listen"], { interrupt });
 
       expect(heard.exit).toBe(EXIT.ok);
-      expect(listenerIn(worker)).toMatchObject({ until: START + LISTENER_REARM_MS });
+      expect(listenerIn(worker)).toMatchObject({ until: START + LISTENER_REARM_MS, state: "ended" });
     });
 
     it("leaves the file after a refusal, which the agent arms it again after", async () => {
@@ -1596,7 +1602,7 @@ describe("listen", () => {
       const heard = await worker.as(["listen"]);
 
       expect(heard.exit).toBe(EXIT.refused);
-      expect(listenerIn(worker)).toMatchObject({ until: START + LISTENER_REARM_MS });
+      expect(listenerIn(worker)).toMatchObject({ until: START + LISTENER_REARM_MS, state: "ended" });
     });
 
     it("takes its file away after a stop, since the agent must not arm it again", async () => {
@@ -1640,6 +1646,9 @@ describe("listen", () => {
           generation: 2,
           id: "later",
           until: 1,
+          machine: "elsewhere",
+          process: 1,
+          state: "listening",
         },
         null,
         2,

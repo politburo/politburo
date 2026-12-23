@@ -8,6 +8,7 @@ import { workspaceId } from "../configuration/configuration.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import { inviteText } from "../invite/invite.ts";
 import type { Io } from "../io/io.ts";
+import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
 
 // Two positions joined into one home, each by its own session's tool call, as
@@ -117,6 +118,7 @@ async function cli(home: string, argv: readonly string[], ...input: readonly [un
     now: () => now,
     interrupt: new AbortController().signal,
     cli: CLI,
+    machine: thisMachine(),
     startDetached: (startArgv) => {
       started.push(startArgv);
       return "started";
