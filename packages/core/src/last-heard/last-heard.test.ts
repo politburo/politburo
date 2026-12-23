@@ -195,22 +195,50 @@ describe("the table", () => {
     expect(await lastHeard()).toEqual(heardAsked(1, 65_000, 5_000));
   });
 
-  it("moves both times for a receive a minute or more after both", async () => {
+  it("moves both times for a receive five minutes after both, the ask's granularity", async () => {
     await asked(heard(1, 5_000));
 
-    await asked(heard(1, 65_000));
+    await asked(heard(1, 305_000));
 
-    expect(await lastHeard()).toEqual(heardAsked(1, 65_000, 65_000));
+    expect(await lastHeard()).toEqual(heardAsked(1, 305_000, 305_000));
   });
 
-  it("moves only the ask for a receive a minute after it, less than a minute after the contact", async () => {
+  it("moves the contact but not the ask for a receive a minute on and less than five minutes after the ask", async () => {
     await asked(heard(1, 5_000));
-    await record(heard(1, 65_000));
 
-    await asked(heard(1, 70_000));
+    await asked(heard(1, 304_999));
 
-    expect(await lastHeard()).toEqual(heardAsked(1, 65_000, 70_000));
+    expect(await lastHeard()).toEqual(heardAsked(1, 304_999, 5_000));
   });
+
+  it("moves only the ask for a receive five minutes after it, less than a minute after the contact", async () => {
+    await asked(heard(1, 5_000));
+    await record(heard(1, 300_000));
+
+    await asked(heard(1, 305_000));
+
+    expect(await lastHeard()).toEqual(heardAsked(1, 300_000, 305_000));
+  });
+
+  it("writes a working session's row no more than once a minute and a fifth, its asks and contacts interleaved", async () => {
+    // For half an hour, a heartbeat every thirty seconds and a listener's
+    // receive every ninety, fifteen seconds after a heartbeat: were the ask
+    // moved by the contact's minute, nearly every receive would write a row of
+    // its own, some fifty in all.
+    const calls = [
+      ...Array.from({ length: 60 }, (_, index) => ({ at: (index + 1) * 30_000, kind: "other" as const })),
+      ...Array.from({ length: 20 }, (_, index) => ({ at: index * 90_000 + 15_000, kind: "receive" as const })),
+    ].sort((one, other) => one.at - other.at);
+    let writes = 0;
+    let before = await lastHeard();
+    for (const call of calls) {
+      await (call.kind === "receive" ? asked(heard(1, call.at)) : record(heard(1, call.at)));
+      const after = await lastHeard();
+      if (JSON.stringify(after) !== JSON.stringify(before)) writes += 1;
+      before = after;
+    }
+    expect(writes).toBeLessThanOrEqual(36);
+  }, 30_000);
 
   it("keeps a first ask whenever it comes, less than a minute after the contact kept", async () => {
     await record(heard(1, 5_000));
@@ -221,15 +249,16 @@ describe("the table", () => {
   });
 
   it.each([
-    ["a millisecond less than the granularity after", 64_999],
-    ["at the same instant", 5_000],
-    ["before", 4_999],
-  ])("leaves the ask for a receive of the same generation %s it", async (_name, at) => {
+    ["a millisecond less than the ask's granularity after", 304_999, 304_999],
+    ["a millisecond less than the contact's granularity after", 64_999, 5_000],
+    ["at the same instant", 5_000, 5_000],
+    ["before", 4_999, 5_000],
+  ])("leaves the ask for a receive of the same generation %s it", async (_name, at, contact) => {
     await asked(heard(1, 5_000));
 
     await asked(heard(1, at));
 
-    expect(await lastHeard()).toEqual(heardAsked(1, 5_000, 5_000));
+    expect(await lastHeard()).toEqual(heardAsked(1, contact, 5_000));
   });
 
   it("clears the ask when a later generation's contact is not a receive", async () => {
@@ -616,8 +645,9 @@ describe("listening", () => {
   it.each([
     ["asked just now", ASKED_AT, true],
     ["at the window's end from the time kept", ASKED_AT + 900_000, true],
-    ["at the window's end plus the granularity", ASKED_AT + 960_000, true],
-    ["a millisecond past the window plus the granularity", ASKED_AT + 960_001, false],
+    ["at the window's end plus the contact's granularity", ASKED_AT + 960_000, true],
+    ["at the window's end plus the ask's granularity", ASKED_AT + 1_200_000, true],
+    ["a millisecond past the window plus the ask's granularity", ASKED_AT + 1_200_001, false],
     ["long after", ASKED_AT + 86_400_000, false],
   ])("for the current binding's session that %s, gives the time, listening %s", (_name, now, listening) => {
     expect(listeningOf({ generation: 2, heard: heardAsked(2, now, ASKED_AT), now: at(now) })).toEqual({

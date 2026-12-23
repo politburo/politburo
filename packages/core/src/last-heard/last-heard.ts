@@ -41,6 +41,26 @@ function fifteenMinutes(): Duration {
  */
 export const CONTACT_GRANULARITY: Duration = oneMinute();
 
+/**
+ * How far an ask for mail must move the ask kept for the same generation
+ * before it is written: five minutes. The ask and the contact are kept in one
+ * row, and a session at work calls between its listener's asks, so with the
+ * contact's minute the two times could each move a minute apart and write two
+ * rows a minute where issue #218 left one. At five minutes a working session
+ * writes no more than one row a minute and a fifth, and an idle listener, whose
+ * asks are its only calls, writes one a minute as before. The ask kept may lag
+ * the last ask by up to this much, so listening counts the window from the ask
+ * kept plus this (see {@link listeningOf}): a listener never reads gone early,
+ * and may read listening up to this much late (issue #256).
+ */
+export const ASK_GRANULARITY: Duration = fiveMinutes();
+
+function fiveMinutes(): Duration {
+  const made = duration(5 * 60 * 1_000);
+  if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
+  return made.value;
+}
+
 function oneMinute(): Duration {
   const made = duration(60 * 1_000);
   if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
@@ -116,8 +136,9 @@ export type Listening = { readonly lastAskedAt?: Instant; readonly listening: bo
 
 /**
  * Whether a position's current binding is listening: its session asked for
- * mail no more than {@link PRESENCE_WINDOW} plus {@link CONTACT_GRANULARITY}
- * before `now`, as the time kept says, counted as presence counts a contact.
+ * mail no more than {@link PRESENCE_WINDOW} plus {@link ASK_GRANULARITY}
+ * before `now`, as the ask kept says, since the ask kept may lag the last ask
+ * by up to that granularity.
  * A listener asks at least every five minutes, so one that has not asked in
  * that window is gone, whatever else its session calls. An ask of an earlier
  * generation says nothing of the current binding, and a position with no
@@ -139,7 +160,7 @@ export function listeningOf(seen: {
   if (heard.generation < generation || heard.askedAt === undefined) return { listening: false };
   return {
     lastAskedAt: heard.askedAt,
-    listening: now - heard.askedAt <= PRESENCE_WINDOW + CONTACT_GRANULARITY,
+    listening: now - heard.askedAt <= PRESENCE_WINDOW + ASK_GRANULARITY,
   };
 }
 
@@ -174,10 +195,12 @@ const lastHeardRow = z
 /**
  * Records a contact from a session, in the caller's transaction, and for a
  * `receive` its ask for mail too. Each time only moves forward within a
- * generation, and only by {@link CONTACT_GRANULARITY} or more: a contact less
- * than that after the time kept for the same generation, or at or before it,
- * leaves that time as it is, so a run of calls writes a row a minute. A
- * receive moves both times in the one row, so a listener whose asks are its
+ * generation: the contact by {@link CONTACT_GRANULARITY} or more and the ask
+ * by {@link ASK_GRANULARITY} or more. A contact less than its granularity
+ * after the time kept for the same generation, or at or before it, leaves
+ * that time as it is, so a run of calls writes a row a minute, and a working
+ * session's asks add a row at most every five minutes. A receive moves both
+ * times in the one row when both are due, so a listener whose asks are its
  * only calls writes no more than before the ask was kept (issue #256). A
  * later generation replaces the row whatever its times, and keeps no ask
  * unless the contact is one, since a new binding starts its own record; a
@@ -222,14 +245,17 @@ WHERE excluded.generation > last_heard.generation
    OR (excluded.generation = last_heard.generation AND (
      excluded.heard_at >= last_heard.heard_at + ?
      OR (excluded.asked_at IS NOT NULL AND (last_heard.asked_at IS NULL OR excluded.asked_at >= last_heard.asked_at + ?))))`,
-    // The granularity is bound once for each place it is read, by position
+    // Each granularity is bound once for each place it is read, by position
     // alone, which every host's SQL takes.
     [
       row.position_id,
       row.generation,
       row.heard_at,
       row.asked_at,
-      ...Array.from({ length: 4 }, () => CONTACT_GRANULARITY),
+      CONTACT_GRANULARITY,
+      ASK_GRANULARITY,
+      CONTACT_GRANULARITY,
+      ASK_GRANULARITY,
     ],
   );
 }

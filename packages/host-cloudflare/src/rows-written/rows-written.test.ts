@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
+  ASK_GRANULARITY,
   appliedTopologyAnswer,
   CONTACT_GRANULARITY,
   instant,
@@ -186,14 +187,14 @@ describe("the rows a call writes", () => {
     );
     // The one cost left for an idle listener: the first contact a minute or
     // more after the time kept writes one row, a receive moving its ask in
-    // the same row. Both times kept are set back by a minute before each, as
-    // the test does not wait a real minute.
+    // the same row once five minutes have passed. Each time kept is set back
+    // by its own granularity before each, as the test does not wait.
     const aMinuteAgo = (): Promise<void> =>
       runInDurableObject(env.WORKSPACE.getByName(workspace), (instance) =>
         instance.storage.transaction((tx) =>
           tx.exec("UPDATE last_heard SET heard_at = ?, asked_at = ? WHERE position_id = ?", [
             Date.now() - CONTACT_GRANULARITY - 1_000,
-            Date.now() - CONTACT_GRANULARITY - 1_000,
+            Date.now() - ASK_GRANULARITY - 1_000,
             worker.position,
           ]),
         ),
@@ -208,9 +209,10 @@ describe("the rows a call writes", () => {
     // Each session's calls come within a minute of its report-in, which wrote
     // its first contact, so none writes `last_heard` again but the first
     // receive, the session's first ask for mail, which report-in is not: a
-    // contact or an ask moves its time kept only by a minute or more
-    // (`CONTACT_GRANULARITY`). The first contact a minute later writes one
-    // row, a receive's ask with it, as the last two show.
+    // contact moves its time kept only by a minute or more
+    // (`CONTACT_GRANULARITY`), and an ask by five (`ASK_GRANULARITY`). The
+    // first contact a minute later writes one row, a receive's ask with it,
+    // as the last two show.
     // The calls take about a second, well inside that minute. Setting the
     // time kept ahead instead would let the forward-only rule, not the
     // granularity, keep them from writing.

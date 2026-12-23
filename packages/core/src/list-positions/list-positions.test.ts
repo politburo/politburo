@@ -48,6 +48,8 @@ const REPORTED_AT = 20_000;
  * time kept may lag the last contact.
  */
 const WINDOW = 960_000;
+/** A listener's gap: the presence window and the ask's granularity, five minutes, since the ask kept may lag the last ask by that much. */
+const LISTENER_GAP = 1_200_000;
 
 async function applied(document: object = TEAM): Promise<AppliedTopologyAnswer> {
   return appliedTopologyAnswer.parse(
@@ -352,14 +354,14 @@ describe("an owner sees whether each position's mail is read", () => {
     const askedAt = SENT_AT + 60_000;
     await receive(workerListener, askedAt);
 
-    expect((await listedOne(worker, askedAt + WINDOW)).mail).toEqual({
+    expect((await listedOne(worker, askedAt + LISTENER_GAP)).mail).toEqual({
       unread: 1,
       oldestUnreadAt: SENT_AT,
       lastAskedAt: askedAt,
       listening: true,
       unattended: false,
     });
-    expect((await listedOne(worker, askedAt + WINDOW + 1)).mail).toEqual({
+    expect((await listedOne(worker, askedAt + LISTENER_GAP + 1)).mail).toEqual({
       unread: 1,
       oldestUnreadAt: SENT_AT,
       lastAskedAt: askedAt,
@@ -373,7 +375,7 @@ describe("an owner sees whether each position's mail is read", () => {
     const askedAt = SENT_AT;
     await receive(workerListener, askedAt);
 
-    expect((await listedOne(worker, askedAt + WINDOW + 1)).mail).toEqual({
+    expect((await listedOne(worker, askedAt + LISTENER_GAP + 1)).mail).toEqual({
       unread: 0,
       lastAskedAt: askedAt,
       listening: false,

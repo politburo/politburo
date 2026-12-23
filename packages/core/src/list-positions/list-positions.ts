@@ -86,7 +86,7 @@ export type MailWatch = {
   readonly oldestUnreadAt?: Instant;
   /** The time kept of the current binding's last ask for mail; absent when it has asked for none. */
   readonly lastAskedAt?: Instant;
-  /** Whether the binding asked for mail within `PRESENCE_WINDOW` and a `CONTACT_GRANULARITY` more (see `listeningOf`). */
+  /** Whether the binding asked for mail within `PRESENCE_WINDOW` and an `ASK_GRANULARITY` more (see `listeningOf`). */
   readonly listening: boolean;
   /**
    * Whether mail has waited unread longer than a listener's gap, `PRESENCE_WINDOW` and a `CONTACT_GRANULARITY` more,
