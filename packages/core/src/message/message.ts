@@ -503,9 +503,10 @@ function judgedSend(
  * {@link grantedByPath}): an apply that removes the drained position's
  * whole team or its role leaves a supervisor whose own grants it kept able
  * to send to it. `supervisorAt` places the supervisor at a version, as the
- * check asks of every party it is given; a draining supervisor is placed at
- * the current version by the membership it last held too, and an owner
- * supervises at both through its built-in grant.
+ * check asks of every party it is given, and an owner supervises at both
+ * through its built-in grant. Only a sender that is not draining is judged
+ * here: a draining sender is judged at the drained position's last version
+ * alone (see {@link supervisesAt}).
  */
 function supervisesDrained(
   topology: Topology,
