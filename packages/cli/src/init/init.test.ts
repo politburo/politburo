@@ -107,7 +107,10 @@ const olderKit = (version: string) => {
 
 /** The line init adds where package.json pins no copy of the CLI, so it writes no allow rules. */
 function noRules(version: string): string {
-  return `\npolitburo: init writes no allow rules, so a harness's classifier may judge a session's commands: to have them allowed, add "@politburo/cli": "${version}" to package.json's devDependencies, install it and run init again.`;
+  // A version before 0.9.0 prints npx in its kit, which no rule matches, so init names 0.9.0 instead.
+  const [major = 0, minor = 0] = version.split(".").map(Number);
+  const pinned = major === 0 && minor < 9 ? `"0.9.0" or later` : `"${version}"`;
+  return `\npolitburo: init writes no allow rules, so a harness's classifier may judge a session's commands: to have them allowed, add "@politburo/cli": ${pinned} to package.json's devDependencies, install it and run init again.`;
 }
 
 describe("init", () => {
@@ -1652,7 +1655,9 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
   ];
   const RULES = SESSION_COMMANDS.map((command) => `Bash(./node_modules/.bin/politburo ${command} *)`);
   const allows = (verb: string): string =>
-    ` Its allow rules ${verb} a session to run ./node_modules/.bin/politburo with each command a session runs, a person's never, without a harness's classifier judging it, so the text of a message a session sends is not looked at before it goes.`;
+    ` Its allow rules ${verb} a session's commands, each run as ./node_modules/.bin/politburo <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. A session's commands can act as a person where an owner token is in the environment, so keep an owner token out of the environment of a session that runs under these rules. They never allow the commands that change the team or write settings: apply, plan, issue-code, bind-role, unbind-role, end-drain and init.`;
+  const remaining = (count: number): string =>
+    ` ${count} allow rules for a session's commands, which an earlier init wrote, are still in its permissions.allow, since init takes no rule away: remove them by hand if a session is no longer to run its commands unjudged.`;
   const pin = (manifest: unknown, folder: string = repository): void =>
     writeFileSync(join(folder, "package.json"), JSON.stringify(manifest));
   const settings = (folder: string = repository): unknown =>
@@ -1771,6 +1776,93 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
       `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${PINNED}. Review it, and commit it so every session that runs at the repository's top runs them. With --hooks-only it writes no allow rules.\n`,
     );
     expect(settings()).toEqual({ hooks: kitHooks(PINNED) });
+  });
+
+  it("carries --hooks-only in the commands it names, so following them after a pin moves writes no rules", async () => {
+    pin({ devDependencies: { "@politburo/cli": "0.9.0" } });
+    await cli(["init", "--write", "--hooks-only"]);
+    pin({ devDependencies: { "@politburo/cli": "0.9.1" } });
+
+    const refused = await cli(["init", "--write", "--hooks-only"]);
+
+    expect(refused.exit).toBe(EXIT.usage);
+    const named = /Run (init --replace.*?) to see/u.exec(refused.stderr)?.[1];
+    expect(named).toBe("init --replace --hooks-only --cli-version 0.9.1");
+    const preview = await cli([...(named ?? "").split(" ")]);
+    expect(preview.exit).toBe(EXIT.ok);
+    expect(JSON.parse(preview.stdout)).toEqual({ hooks: kitHooks("0.9.1") });
+    expect(preview.stderr).toContain(
+      "this is what init --write --replace --hooks-only --cli-version 0.9.1 would write",
+    );
+    const written = await cli([...(named ?? "").split(" "), "--write"]);
+    expect(written.exit).toBe(EXIT.ok);
+    expect(settings()).toEqual({ hooks: kitHooks("0.9.1") });
+  });
+
+  it("names --hooks-only in the command for a folder below the top, and in the refusal of a person's own hooks", async () => {
+    pin({ devDependencies: { "@politburo/cli": PINNED } });
+    const below = join(repository, "service");
+    mkdirSync(below);
+
+    const ran = await cli(["init", "--hooks-only"], { cwd: below });
+    expect(ran.stderr).toContain(`also run init --write --here --hooks-only --cli-version ${PINNED} in this folder.`);
+
+    own({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "theirs" }] }] } });
+    const refused = await cli(["init", "--write", "--hooks-only"], { cwd: below });
+    expect(refused.exit).toBe(EXIT.usage);
+    expect(refused.stderr).toContain(`by running init --hooks-only --cli-version ${PINNED} in a new folder`);
+    expect(refused.stderr).toContain(`remove them and run init --hooks-only --cli-version ${PINNED} again.`);
+    expect(refused.stderr).toContain(
+      `run init --write --here --hooks-only --cli-version ${PINNED} in this folder instead.`,
+    );
+  });
+
+  it("says the rules an earlier init wrote are still there where it writes none, with --hooks-only or a pin below 0.9.0", async () => {
+    pin({ devDependencies: { "@politburo/cli": PINNED } });
+    await cli(["init", "--write"]);
+    rmSync(settingsFile());
+    own({ permissions: { allow: RULES } });
+
+    const only = await cli(["init", "--write", "--hooks-only"]);
+    expect(only.stdout).toContain(` With --hooks-only it writes no allow rules.${remaining(RULES.length)}\n`);
+    expect(settings()).toEqual({ permissions: { allow: RULES }, hooks: kitHooks(PINNED) });
+
+    pin({ devDependencies: { "@politburo/cli": "0.8.0" } });
+    const lowered = await cli(["init", "--write", "--replace"]);
+    expect(lowered.exit).toBe(EXIT.ok);
+    expect(lowered.stdout).toContain(`or later, install it and run init again.${remaining(RULES.length)}\n`);
+
+    own({ permissions: { allow: [RULES[0]] } });
+    rmSync(join(repository, "package.json"));
+    const unpinned = await cli(["init", "--write"]);
+    expect(unpinned.stdout).toContain(
+      " One allow rule for a session's commands, which an earlier init wrote, is still in its permissions.allow, since init takes no rule away: remove it by hand if a session is no longer to run its commands unjudged.\n",
+    );
+  });
+
+  it("names 0.9.0 to pin where the version it would name is earlier, whose kit the rules do not match", async () => {
+    const unpinned = await cli(["init", "--write", "--cli-version", "0.6.0"]);
+    expect(unpinned.stdout).toContain(
+      `add "@politburo/cli": "0.9.0" or later to package.json's devDependencies, install it and run init again.\n`,
+    );
+
+    rmSync(join(repository, ".claude"), { recursive: true });
+    pin({ devDependencies: { "@politburo/cli": "^0.6.0" } });
+    const ranged = await cli(["init", "--write", "--cli-version", "0.6.0"]);
+    expect(ranged.stdout).toContain(`pin it, as "@politburo/cli": "0.9.0" or later, install it and run init again.\n`);
+  });
+
+  it("says to raise a pin before 0.3.0, not to give another --cli-version, which the pin refuses", async () => {
+    pin({ devDependencies: { "@politburo/cli": "0.2.0" } });
+
+    const ran = await cli(["init", "--write"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.usage,
+      stdout: "",
+      stderr:
+        'politburo: init writes hooks that pass the harness\'s input to the CLI with --hook-input, which a CLI before 0.3.0 refuses, so under them the kit would not run: raise the pin in package.json to "@politburo/cli": "0.3.0" or later, install it and run init again.\n',
+    });
   });
 
   it("writes no rules for a range, a tag, two versions or a value that is not text, and says to pin one", async () => {

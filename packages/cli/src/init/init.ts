@@ -438,7 +438,8 @@ export async function init(
   io: Io,
   args: readonly string[],
   version: string,
-  sessionCommands: readonly string[],
+  /** The commands a session runs, which get an allow rule each, and those a person runs, which the rules never allow. */
+  commands: { readonly session: readonly string[]; readonly person: readonly string[] },
 ): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   if (!options.ok) return failUsage(io, { json: false, message: options.error.message });
@@ -475,15 +476,22 @@ export async function init(
   // Refused whatever else is asked, previewed or written, new or in place of hooks there: the lines would not run.
   if (!atLeast(named, HOOK_INPUT_SINCE)) {
     const since = releaseText(HOOK_INPUT_SINCE);
+    // A version read from the pin is put right in the pin: a --cli-version other than the one pinned is refused.
+    const remedy =
+      pin.kind === "exact"
+        ? `raise the pin in ${PACKAGE_FILE} to "${CLI_PACKAGE}": "${since}" or later, install it and run init again`
+        : `give --cli-version ${since} or later`;
     return failUsage(io, {
       json: false,
-      message: `init writes hooks that pass the harness's input to the CLI with --hook-input, which a CLI before ${since} refuses, so under them the kit would not run: give --cli-version ${since} or later.`,
+      message: `init writes hooks that pass the harness's input to the CLI with --hook-input, which a CLI before ${since} refuses, so under them the kit would not run: ${remedy}.`,
     });
   }
 
   const hooksOnly = options.value["hooks-only"] === true;
+  // Carried in every command init names, so a person who declined the allow rules is never told to run one that writes them.
+  const only = hooksOnly ? " --hooks-only" : "";
   // The options that chose what to write, named again in every command init says to run.
-  const flags = `${options.value.replace === true ? " --replace" : ""}${here ? " --here" : ""}${hooksOnly ? " --hooks-only" : ""}`;
+  const flags = `${options.value.replace === true ? " --replace" : ""}${here ? " --here" : ""}${only}`;
   // A repository at the top of the home folder would have init write the person's own settings.
   // Compared as real paths: a home reached through a link, or named with a trailing separator, is still the home.
   const realTop = await realOrAsGiven(top);
@@ -502,7 +510,7 @@ export async function init(
   }
   // The whole command, version and all, as every command init names: a checkout's init has no version of its own to fall back on.
   const belowTop = below
-    ? ` A session that runs in this folder, below the repository's top, runs none of them: for it, also run init --write --here --cli-version ${named} in this folder.`
+    ? ` A session that runs in this folder, below the repository's top, runs none of them: for it, also run init --write --here${only} --cli-version ${named} in this folder.`
     : "";
   const folder = join(top, SETTINGS_FOLDER);
   const file = join(folder, SETTINGS_FILE);
@@ -514,6 +522,7 @@ export async function init(
     mode: options.value.replace === true ? "replace" : "add",
     named,
     place: here ? "here" : "repository",
+    only,
     belowTop,
   });
   if (existing.kind === "refused") return failUsage(io, { json: false, message: existing.message });
@@ -544,6 +553,7 @@ export async function init(
           act,
           mode: replacing ? "replace" : "add",
           place: here ? "here" : "repository",
+          only,
         })
       : "";
   // Every other setting is kept as it was, in its order, with the hooks after it; an older CLI's init takes away
@@ -559,14 +569,16 @@ export async function init(
   const withHooks = existing.kind === "absent" ? { hooks } : { ...existing.settings, hooks: { ...kept, ...hooks } };
   const rules =
     pin.kind === "exact" && !hooksOnly && atLeast(pin.version, INSTALLED_FORM_SINCE)
-      ? sessionCommands.map(allowRule)
+      ? commands.session.map(allowRule)
       : [];
+  // Rules an earlier init wrote stay where this one writes none, since init takes no rule away: the ending says so.
+  const held = heldRules(withHooks, commands.session.map(allowRule));
   const allowed = withRules({ settings: withHooks, rules, where });
   if (allowed.kind === "refused") return failUsage(io, { json: false, message: allowed.message });
   const settings = allowed.settings;
   // What every ending that reports on the hooks says of the allow rules, or of why there are none.
   const rulesSentence = (act: "preview" | "write"): string =>
-    allowSentence({ pin, hooksOnly, rules, added: allowed.added, act, named });
+    allowSentence({ pin, hooksOnly, rules, added: allowed.added, held, act, named, person: commands.person });
   // A preview of hooks already in place prints the settings as they stand, as any preview prints what it would write; --write reports on standard output, as every write does.
   if (existing.kind === "current" && allowed.added.length === 0) {
     const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}${rules.length === 0 ? "" : ", and its allow rules"}. Nothing was written.${byHand("preview")}${belowTop}${rulesSentence("preview")}\n`;
@@ -660,8 +672,10 @@ function promptSentence(given: {
   readonly act: "preview" | "write";
   readonly mode: "add" | "replace";
   readonly place: "repository" | "here";
+  /** ` --hooks-only` when it was given, else empty, for the commands it names. */
+  readonly only: string;
 }): string {
-  const { named, joined, joinedOther, copies, act, mode, place } = given;
+  const { named, joined, joinedOther, copies, act, mode, place, only } = given;
   const here = place === "here";
   // Each version read from the file is an exact version, so it holds nothing a terminal would act on.
   const versions = (list: readonly string[]): string => `@politburo/cli@${list.join(" and @politburo/cli@")}`;
@@ -673,7 +687,7 @@ function promptSentence(given: {
   if (movesJoined({ named, joinedOther, copies })) {
     const others = spareCopies(copies);
     if (mode === "add") {
-      const command = `init --replace${here ? " --here" : ""} --cli-version ${named}`;
+      const command = `init --replace${here ? " --here" : ""}${only} --cli-version ${named}`;
       return copies > 1
         ? ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are, its prompt-submit hook joined among them ${copies} times to run ${versions(joined)} included: ${command} shows one kept, to run @politburo/cli@${named}, and ${others} taken away, and the same with --write does it.`
         : ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are, its prompt-submit hook joined among them to run ${versions(joinedOther)} included: ${command} shows that one moved to @politburo/cli@${named}, and the same with --write moves it.`;
@@ -687,7 +701,7 @@ function promptSentence(given: {
   if (joined.length > 0) {
     return ` Its UserPromptSubmit hooks are a person's own, with init's prompt-submit hook to run @politburo/cli@${named} joined among them, so init leaves them as they are.`;
   }
-  return ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are: for a session to be told when its listener stops, join init's prompt-submit hook to them by hand, from the hooks init${here ? " --here" : ""} --cli-version ${named} prints in a new folder${here ? "" : " after git init there"}.`;
+  return ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are: for a session to be told when its listener stops, join init's prompt-submit hook to them by hand, from the hooks init${here ? " --here" : ""}${only} --cli-version ${named} prints in a new folder${here ? "" : " after git init there"}.`;
 }
 
 /** The path with every link resolved, or as given when it cannot be resolved, such as a home folder that does not exist. */
@@ -761,8 +775,10 @@ async function readExisting(given: {
   readonly place: "repository" | "here";
   /** The sentence that names --here, when init runs below the repository's top, for the refusal that leaves the top's hooks as they are; else empty. */
   readonly belowTop: string;
+  /** ` --hooks-only` when it was given, else empty, for every command the refusals name. */
+  readonly only: string;
 }): Promise<Existing> {
-  const { folder, file, mode: taking, named, place, belowTop } = given;
+  const { folder, file, mode: taking, named, place, only, belowTop } = given;
   const where = visibleLine(file);
   // A link could lead anywhere, the person's own settings included: init writes only through plain folders and files.
   const folderKind = await kindOf(folder);
@@ -824,7 +840,7 @@ async function readExisting(given: {
       kind: "refused",
       // Below the top the --here command is the other way, not a second step: it leaves the top's hooks alone.
       // --replace stays in the command when it was given, as the other event may still hold init's own hooks of another version.
-      message: `${where} already has ${what}. To join them by hand, see the hooks init would write by running init${place === "here" ? " --here" : ""} --cli-version ${named} in a new folder${place === "here" ? "" : " after git init there"}; or remove them and run init${taking === "replace" ? " --replace" : ""}${place === "here" ? " --here" : ""} --cli-version ${named} again.${belowTop === "" ? "" : ` A session that runs in this folder, below the repository's top, runs none of them: to serve it alone, leave those hooks as they are and run init --write --here --cli-version ${named} in this folder instead.`}`,
+      message: `${where} already has ${what}. To join them by hand, see the hooks init would write by running init${place === "here" ? " --here" : ""}${only} --cli-version ${named} in a new folder${place === "here" ? "" : " after git init there"}; or remove them and run init${taking === "replace" ? " --replace" : ""}${place === "here" ? " --here" : ""}${only} --cli-version ${named} again.${belowTop === "" ? "" : ` A session that runs in this folder, below the repository's top, runs none of them: to serve it alone, leave those hooks as they are and run init --write --here${only} --cli-version ${named} in this folder instead.`}`,
     };
   }
   // Every event already holds what this init would write, and no event it does not write holds its hooks (an
@@ -847,7 +863,7 @@ async function readExisting(given: {
           : ` That also moves init's prompt-submit hook joined among a person's own UserPromptSubmit hooks from @politburo/cli@${joinedOther.join(" and @politburo/cli@")} to @politburo/cli@${named}.`;
     return {
       kind: "refused",
-      message: `${where} already has the hooks init writes, to run @politburo/cli@${versions.join(" and @politburo/cli@")}. Run init --replace${place === "here" ? " --here" : ""} --cli-version ${named} to see the hooks for @politburo/cli@${named} it would put in their place, keeping every other setting, then the same with --write to write them.${dropped === undefined ? "" : ` @politburo/cli@${named} has no prompt-submit hook, so that takes away the one init wrote.`}${joinedNote}${belowTop}`,
+      message: `${where} already has the hooks init writes, to run @politburo/cli@${versions.join(" and @politburo/cli@")}. Run init --replace${place === "here" ? " --here" : ""}${only} --cli-version ${named} to see the hooks for @politburo/cli@${named} it would put in their place, keeping every other setting, then the same with --write to write them.${dropped === undefined ? "" : ` @politburo/cli@${named} has no prompt-submit hook, so that takes away the one init wrote.`}${joinedNote}${belowTop}`,
     };
   }
   // An event that already holds what this init writes is kept, not replaced, so its version is not one moved from.
@@ -954,32 +970,58 @@ function withRules(given: {
 }
 
 /**
+ * How many of `rules` the settings' allow list already holds, none where
+ * the settings hold no list of rules that reads.
+ */
+function heldRules(settings: Readonly<Record<string, unknown>>, rules: readonly string[]): number {
+  const permissions = Object.hasOwn(settings, "permissions") ? settings.permissions : undefined;
+  if (!isObject(permissions) || !Object.hasOwn(permissions, "allow")) return 0;
+  const allow = permissions.allow;
+  if (!Array.isArray(allow)) return 0;
+  return rules.filter((rule) => allow.includes(rule)).length;
+}
+
+/**
  * What an ending says of the allow rules: which commands they let a session
- * run without a classifier's judgement, and that a message's text is then
- * sent unjudged; or, where there are none, on a line of its own, how to
- * have them.
+ * run without a classifier's judgement, that a message's text is then sent
+ * unjudged, that a session's commands can act as a person where an owner
+ * token is in the environment, and which commands they never allow; or,
+ * where it writes none, on a line of its own, how to have them, and that
+ * rules an earlier init wrote are still there.
  */
 function allowSentence(given: {
   readonly pin: Pin;
   readonly hooksOnly: boolean;
   readonly rules: readonly string[];
   readonly added: readonly string[];
+  /** How many of the rules init would write the settings hold already, which a run that writes none leaves there. */
+  readonly held: number;
   readonly act: "preview" | "write";
   readonly named: string;
+  /** The commands a person runs, which the rules never allow. */
+  readonly person: readonly string[];
 }): string {
-  const { pin, hooksOnly, rules, added, act, named } = given;
-  if (pin.kind === "exact") {
-    if (hooksOnly) return " With --hooks-only it writes no allow rules.";
-    if (!atLeast(pin.version, INSTALLED_FORM_SINCE)) {
-      const since = releaseText(INSTALLED_FORM_SINCE);
-      return `\npolitburo: ${PACKAGE_FILE} pins ${CLI_PACKAGE} at ${pin.version}, whose kit prints a session's commands in a form the allow rules do not match, so init writes no allow rules: to have them, raise the pin to "${CLI_PACKAGE}": "${since}" or later, install it and run init again.`;
-    }
+  const { pin, hooksOnly, rules, added, held, act, named, person } = given;
+  if (rules.length > 0) {
     const verb = added.length === 0 ? "already allow" : act === "write" ? "now allow" : "would allow";
-    return ` Its allow rules ${verb} a session to run ${INSTALLED_CLI} with each command a session runs, a person's never, without a harness's classifier judging it, so the text of a message a session sends is not looked at before it goes.`;
+    const never = `${person.slice(0, -1).join(", ")} and ${person.at(-1) ?? ""}`;
+    return ` Its allow rules ${verb} a session's commands, each run as ${INSTALLED_CLI} <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. A session's commands can act as a person where an owner token is in the environment, so keep an owner token out of the environment of a session that runs under these rules. They never allow the commands that change the team or write settings: ${never}.`;
   }
+  // Said wherever init writes none: a person who declined the rules, or whose pin no longer has them, may think them gone.
+  const remaining =
+    held === 0
+      ? ""
+      : ` ${held === 1 ? "One allow rule" : `${held} allow rules`} for a session's commands, which an earlier init wrote, ${held === 1 ? "is" : "are"} still in its permissions.allow, since init takes no rule away: remove ${held === 1 ? "it" : "them"} by hand if a session is no longer to run its commands unjudged.`;
+  const since = releaseText(INSTALLED_FORM_SINCE);
+  if (pin.kind === "exact") {
+    if (hooksOnly) return ` With --hooks-only it writes no allow rules.${remaining}`;
+    return `\npolitburo: ${PACKAGE_FILE} pins ${CLI_PACKAGE} at ${pin.version}, whose kit prints a session's commands in a form the allow rules do not match, so init writes no allow rules: to have them, raise the pin to "${CLI_PACKAGE}": "${since}" or later, install it and run init again.${remaining}`;
+  }
+  // A version before the installed form would get no rules once pinned, so the floor is named in its place.
+  const version = atLeast(named, INSTALLED_FORM_SINCE) ? `"${named}"` : `"${since}" or later`;
   return pin.kind === "inexact"
-    ? `\npolitburo: ${PACKAGE_FILE} names ${CLI_PACKAGE} at no one exact version, so init writes no allow rules and a harness's classifier may judge a session's commands: to have them allowed, pin it, as "${CLI_PACKAGE}": "${named}", install it and run init again.`
-    : `\npolitburo: init writes no allow rules, so a harness's classifier may judge a session's commands: to have them allowed, add "${CLI_PACKAGE}": "${named}" to ${PACKAGE_FILE}'s devDependencies, install it and run init again.`;
+    ? `\npolitburo: ${PACKAGE_FILE} names ${CLI_PACKAGE} at no one exact version, so init writes no allow rules and a harness's classifier may judge a session's commands: to have them allowed, pin it, as "${CLI_PACKAGE}": ${version}, install it and run init again.${remaining}`
+    : `\npolitburo: init writes no allow rules, so a harness's classifier may judge a session's commands: to have them allowed, add "${CLI_PACKAGE}": ${version} to ${PACKAGE_FILE}'s devDependencies, install it and run init again.${remaining}`;
 }
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {

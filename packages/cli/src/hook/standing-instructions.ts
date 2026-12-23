@@ -23,7 +23,8 @@ export function enrolCommand(cli: string): string {
 /** `enrolCommand` with where the code goes, for the report-in steps. */
 export function enrolStep(cli: string): string {
   return cli === INSTALLED_CLI
-    ? `${enrolCommand(cli)}, then the code on a line of its own and \`CODE\` on the next, so the code is on that one command's standard input and nowhere else`
+    ? // enrol reads the variable before standard input, and cannot refuse both: an agent's shell may give it a standard input that never ends.
+      `${enrolCommand(cli)}, then the code on a line of its own and \`CODE\` on the next, so the code is on that one command's standard input and nowhere else, with ${ENV.enrolmentCode} unset, since enrol reads that first`
     : `${enrolCommand(cli)}, with the code in that one command's environment and nowhere else`;
 }
 
@@ -45,7 +46,11 @@ export function sessionCommand(cli: string, command: string, position?: string):
 export function charterAgain(cli: string, position: string): string {
   const again = reportInAgain({
     join: `\`${cli} join <the invite>\``,
-    enrol: enrolCommand(cli),
+    // The heredoc in full, as the report-in steps give it: the code and the line that ends it.
+    enrol:
+      cli === INSTALLED_CLI
+        ? `${enrolCommand(cli)} (the code on the line after it, and \`CODE\` on the next)`
+        : enrolCommand(cli),
   });
   return `run \`${sessionCommand(cli, "fetch-charter", position)}\`, which asks the server for it and keeps it, or ${again}, which gives the same session back and keeps its charter.`;
 }

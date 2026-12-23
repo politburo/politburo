@@ -23,7 +23,7 @@ import { PLAN_OPTIONS } from "../person/plan.ts";
 import { ROLE_OPTIONS } from "../person/role.ts";
 import { POSITIONS_OPTIONS } from "../positions/positions.ts";
 import { STATUS_OPTIONS } from "../status/status.ts";
-import { commandNames, describesPosition, run, sessionCommandNames } from "./run.ts";
+import { commandNames, describesPosition, personCommandNames, run, sessionCommandNames } from "./run.ts";
 
 // The dispatch's own answers: help, for every command and for one, before
 // any command reads its options. Nothing here calls a server: no server is
@@ -168,6 +168,19 @@ describe("help", () => {
       "status",
       "positions",
       "hand-over",
+    ]);
+  });
+
+  // init names these as the commands its rules never allow, so one moved out of the list is no longer named.
+  it("names as a person's the commands that change the team or write settings", () => {
+    expect(personCommandNames()).toEqual([
+      "apply",
+      "plan",
+      "issue-code",
+      "bind-role",
+      "unbind-role",
+      "end-drain",
+      "init",
     ]);
   });
 

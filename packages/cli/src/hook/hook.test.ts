@@ -4403,7 +4403,7 @@ describe("the kit's commands run through the folder's installed copy (#288)", ()
     const ran = await cli(join(root, "user-home"), ["hook", "session-start"]);
 
     expect(ran.stdout).toContain(
-      `3. With an enrolment code, run \`${INSTALLED_CLI} enrol <<'CODE'\`, then the code on a line of its own and \`CODE\` on the next, so the code is on that one command's standard input and nowhere else, then`,
+      `3. With an enrolment code, run \`${INSTALLED_CLI} enrol <<'CODE'\`, then the code on a line of its own and \`CODE\` on the next, so the code is on that one command's standard input and nowhere else, with POLITBURO_ENROLMENT_CODE unset, since enrol reads that first, then`,
     );
     expect(ran.stdout).not.toContain("POLITBURO_ENROLMENT_CODE=");
   });

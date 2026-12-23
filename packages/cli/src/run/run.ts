@@ -206,10 +206,17 @@ const SESSION_SECTIONS: readonly Section[] = [
             names @politburo/cli at one exact version, as a dependency or
             a development one, the hooks run that version, and init adds
             to permissions.allow one rule for each command a session runs,
-            a person's never, run as ./node_modules/.bin/politburo from
-            the folder's root, leaving the person's own rules as they are:
-            a harness's classifier then judges none of them, so the text
-            of a message a session sends is not looked at before it goes.
+            run as ./node_modules/.bin/politburo from the folder's root,
+            leaving the person's own rules as they are: a harness's
+            classifier then judges none of them, so the text of a message
+            a session sends is not looked at before it goes. The rules
+            allow a session's commands, which can act as a person where an
+            owner token is in the environment, so keep an owner token out
+            of the environment of a session that runs under these rules.
+            They never allow the commands that change the team or write
+            settings: apply, plan, issue-code, bind-role, unbind-role,
+            end-drain and init. Rules an earlier init wrote stay where
+            this one writes none, to be removed by hand.
             Anywhere else it writes the hooks alone and says what to add.
             It never edits package.json and installs nothing.
               --write              Write the file instead of printing it.
@@ -529,9 +536,10 @@ const COMMANDS: { readonly [command: string]: Command } = {
   "hand-over": { run: handOver, options: HAND_OVER_OPTIONS, caller: "session" },
   "end-drain": { run: endDrain, options: END_DRAIN_OPTIONS, caller: "person" },
   hook: { run: hook, options: HOOK_OPTIONS, caller: "harness" },
-  // init writes an allow rule for each session command, so it is given them from this table.
+  // init writes an allow rule for each session command, and names the person's it never allows, so it is given both from this table.
   init: {
-    run: (io, args, version) => init(io, args, version, sessionCommandNames()),
+    run: (io, args, version) =>
+      init(io, args, version, { session: sessionCommandNames(), person: personCommandNames() }),
     options: INIT_OPTIONS,
     caller: "person",
   },
@@ -545,6 +553,11 @@ export function commandNames(): readonly string[] {
 /** The commands a session runs, in the table's order: those `init` writes an allow rule for. */
 export function sessionCommandNames(): readonly string[] {
   return Object.entries(COMMANDS).flatMap(([name, command]) => (command.caller === "session" ? [name] : []));
+}
+
+/** The commands a person runs, in the table's order: those `init` says its rules never allow. */
+export function personCommandNames(): readonly string[] {
+  return Object.entries(COMMANDS).flatMap(([name, command]) => (command.caller === "person" ? [name] : []));
 }
 
 /** The command a name runs, looked up through `Object.hasOwn`, since the name comes from the command line. */
