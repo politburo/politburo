@@ -141,7 +141,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
     },
     print: (text) => {
       if (given.printsBeforeClosing !== undefined && prints >= given.printsBeforeClosing) {
-        return Promise.resolve("closed");
+        return Promise.resolve({ unwritten: "EPIPE" });
       }
       prints += 1;
       io.stdout(text);
@@ -454,6 +454,10 @@ describe("listen", () => {
     const heard = await worker.as(["listen", "--once"], { printsBeforeClosing: 0 });
 
     expect([heard.exit, heard.stdout]).toEqual([EXIT.fault, ""]);
+    // The drain's line is no notice, so the line says only what is true of all three kinds.
+    expect(heard.stderr).toBe(
+      "politburo: a line could not be written to standard output (EPIPE); no cursor was kept for it. Run listen again.\n",
+    );
     expect(callsTo("receive")).toHaveLength(1);
     expect(stateIn(worker.file).cursor).toBe(0);
   });
@@ -600,7 +604,7 @@ describe("listen", () => {
     const heard = await worker.as(["listen", "--json"], { printsBeforeClosing: 1 });
 
     expect(heard.exit).toBe(EXIT.fault);
-    expect(JSON.parse(heard.stderr)).toEqual({ error: { code: "output_closed" } });
+    expect(JSON.parse(heard.stderr)).toEqual({ error: { code: "output_closed", reason: "EPIPE" } });
     expect(stateIn(worker.file).cursor).toBe(JSON.parse(heard.stdout).cursor);
   });
 

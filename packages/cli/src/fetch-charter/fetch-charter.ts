@@ -42,19 +42,24 @@ export async function fetchCharter(io: Io, args: readonly string[]): Promise<Exi
       if (failure.kind === "stop") await keepStopTold(io, { home, session: state, code: failure.code, json });
       return failCall(io, { json, failure, caller: "session" });
     }
-    case "obtained":
-      // Once written, the charter is no longer due; one not kept, or not
-      // written, stays due, for the next run to keep and print.
-      if ((await io.print(printed(obtained.charters, obtained.version, json))) === "closed") {
+    case "obtained": {
+      // Once written, the charter is no longer due. One not written is left
+      // as it was: whether it is still due rests on a marker that may not
+      // have been kept, so the line claims nothing of it, and names the
+      // system's reason, such as `EPIPE` or `ENOSPC`. Running again fetches
+      // the charter again either way.
+      const written = await io.print(printed(obtained.charters, obtained.version, json));
+      if (written !== "written") {
         io.stderr(
           json
-            ? `${JSON.stringify({ error: { code: "output_closed" } })}\n`
-            : "politburo: standard output closed before the charter was written; it is still due. Run fetch-charter again.\n",
+            ? `${JSON.stringify({ error: { code: "output_closed", reason: written.unwritten } })}\n`
+            : `politburo: the charter was fetched but could not be written to standard output (${written.unwritten}). Run fetch-charter again.\n`,
         );
         return EXIT.fault;
       }
       if (obtained.exit === EXIT.ok) await clearCharterDue(home, state);
       return obtained.exit;
+    }
     case "ended":
       return obtained.exit;
     default:

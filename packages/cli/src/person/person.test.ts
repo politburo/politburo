@@ -117,7 +117,7 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
       if (searched) written.push(text);
     },
     print: (text) => {
-      if (given.stdoutClosed === true) return Promise.resolve("closed");
+      if (given.stdoutClosed === true) return Promise.resolve({ unwritten: "EPIPE" });
       io.stdout(text);
       return Promise.resolve("written");
     },
@@ -1311,14 +1311,18 @@ describe("issue-code", () => {
     expect([plain.exit, plain.stdout, plain.stderr]).toEqual([
       EXIT.fault,
       "",
-      "politburo: the code was issued but could not be written to standard output. Run issue-code again for a new code.\n",
+      "politburo: the code was issued but could not be written to standard output (EPIPE). Run issue-code again for a new code.\n",
     ]);
     expect([named.exit, named.stdout, named.stderr]).toEqual([
       EXIT.fault,
       "",
-      "politburo: the code was issued but could not be written to standard output. Run issue-code again for a new code, or with the same --command-id for this one.\n",
+      "politburo: the code was issued but could not be written to standard output (EPIPE). Run issue-code again for a new code, or with the same --command-id for this one.\n",
     ]);
-    expect([json.exit, json.stdout, json.stderr]).toEqual([EXIT.fault, "", '{"error":{"code":"not_printed"}}\n']);
+    expect([json.exit, json.stdout, json.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      '{"error":{"code":"not_printed","reason":"EPIPE"}}\n',
+    ]);
     expect(again).toMatch(/^[A-Za-z0-9_-]+\.[0-9a-f]{64}$/);
     // The lost runs issued codes no one saw, which the search still covers.
   });

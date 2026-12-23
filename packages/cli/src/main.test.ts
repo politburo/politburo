@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -81,6 +81,28 @@ function politburo(
         resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
       },
     );
+    child.stdin?.end(input === undefined ? "" : input.stdin);
+  });
+}
+
+/** Runs `node main.ts` as `politburo` does, but with its standard output closed before it writes anything. */
+function politburoOutputClosed(
+  argv: readonly string[],
+  env: Readonly<Record<string, string>>,
+  input?: { readonly stdin: string },
+): Promise<Exited> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      process.execPath,
+      [MAIN, ...argv],
+      { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 30_000 },
+      (error, stdout, stderr) => {
+        const exit = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+        resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
+      },
+    );
+    // The reader goes away at once: the child's first write meets a closed pipe.
+    child.stdout?.destroy();
     child.stdin?.end(input === undefined ? "" : input.stdin);
   });
 }
@@ -172,6 +194,155 @@ describe("the entry point", () => {
     expect(issued.stdout).toMatch(/ pb1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[0-9a-f]{64}\b/);
     expect(issued.stderr).toMatch(/^The code for position \S+ expires at \S+\. It is used once\.\n$/);
     expect(`${applied.stdout}${applied.stderr}${issued.stdout}${issued.stderr}`).not.toContain(token);
+  }, 30_000);
+
+  it("ends fetch-charter with its own exit code when standard output closes early, not an unhandled error (#239)", async () => {
+    const server = await serve();
+    const code = await codeFor(server);
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(folder, "state") };
+    expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+
+    const fetched = await politburoOutputClosed(["fetch-charter"], env);
+
+    expect(fetched).toEqual({
+      exit: EXIT.fault,
+      stdout: "",
+      stderr:
+        "politburo: the charter was fetched but could not be written to standard output (EPIPE). Run fetch-charter again.\n",
+    });
+    expect(server.seen.at(-1)?.path.endsWith("/fetch_charter")).toBe(true);
+    // Two processes, each starting Node and stripping the types: seconds under a full run's load.
+  }, 30_000);
+
+  // A device that refuses every write is Linux's; elsewhere there is none to send both streams to.
+  it.skipIf(!existsSync("/dev/full"))(
+    "ends fetch-charter and listen with their own exit code when standard error is the same lost place (#239)",
+    async () => {
+      const server = await serve();
+      const code = await codeFor(server);
+      const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(folder, "state") };
+      expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+      const world = server.world("acme");
+      const lead = appliedTopologyAnswer.parse(
+        bodyResult(
+          (
+            await world.post(
+              "apply_topology",
+              { commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT },
+              ADA,
+            )
+          ).body,
+        ),
+      ).positions[0]?.id;
+      const direct = {
+        commandId: "direct",
+        topology: "build",
+        to: { kind: "position", position: lead },
+        kind: "direct",
+      };
+      expect((await world.post("send", { ...direct, body: "Ship it." }, ADA)).status).toBe(200);
+
+      // The line telling the loss goes to the full device too, and its error must not end the process first.
+      const both = (command: string): Promise<number> =>
+        new Promise((resolve) => {
+          execFile(
+            "/bin/sh",
+            ["-c", `exec "$0" "$1" ${command} > /dev/full 2>&1`, process.execPath, MAIN],
+            { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 30_000 },
+            (error) => resolve(error === null ? 0 : typeof error.code === "number" ? error.code : -1),
+          );
+        });
+
+      // listen goes first: fetch-charter's lost line leaves the charter due, and a listen after it would end on
+      // the charter's line without receiving the notice.
+      expect(await both("'listen' '--once'")).toBe(EXIT.fault);
+      expect(server.seen.filter((seen) => seen.path.endsWith("/receive"))).toHaveLength(1);
+      expect(await both("fetch-charter")).toBe(EXIT.fault);
+      // Four processes, each starting Node and stripping the types: seconds under a full run's load.
+    },
+    30_000,
+  );
+
+  it("ends issue-code with its own exit code when standard output closes early, not an unhandled error (#239)", async () => {
+    const server = await serve();
+    const token = "owner-token-for-the-spawned-test-7c41d0b9";
+    server.world("acme").host.identity.signIn(token, "ada");
+    const file = join(folder, "build.yaml");
+    writeFileSync(file, "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_TOPOLOGY: "build" };
+    const applied = await politburo(["apply", file], env, { stdin: `${token}\n` });
+    const lead = applied.stdout.split("\n")[1]?.split(" ")[0] ?? "";
+
+    const issued = await politburoOutputClosed(["issue-code", lead, "--cli-version", "1.2.3"], env, {
+      stdin: `${token}\n`,
+    });
+
+    expect(issued).toEqual({
+      exit: EXIT.fault,
+      stdout: "",
+      stderr:
+        "politburo: the code was issued but could not be written to standard output (EPIPE). Run issue-code again for a new code.\n",
+    });
+    expect(server.seen.at(-1)?.path.endsWith("/issue_enrolment_code")).toBe(true);
+  }, 30_000);
+
+  it("still ends with its exit code when a command that prints through plain standard output meets a closed one (#239)", async () => {
+    // The entry point listens for standard output's errors only from a
+    // command's first print through Io.print: listening from the start would
+    // swallow this write's error, and the version would end with 0 though
+    // nothing was written.
+    const version = await politburoOutputClosed(["--version"], {});
+
+    expect(version.exit).not.toBe(EXIT.ok);
+    expect(version.stdout).toBe("");
+  }, 30_000);
+
+  it("adds one listener for standard output's errors, not one for each line listen prints (#239)", async () => {
+    const server = await serve();
+    const code = await codeFor(server);
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(folder, "state") };
+    expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+    const world = server.world("acme");
+    const lead = appliedTopologyAnswer.parse(
+      bodyResult(
+        (
+          await world.post(
+            "apply_topology",
+            { commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT },
+            ADA,
+          )
+        ).body,
+      ),
+    ).positions[0]?.id;
+    // Node warns of a leak at an eleventh listener for one event, so twelve
+    // lines would warn if each print added one.
+    for (const n of Array.from({ length: 12 }, (_, i) => i)) {
+      const direct = {
+        commandId: `direct-${n}`,
+        topology: "build",
+        to: { kind: "position", position: lead },
+        kind: "direct",
+      };
+      expect((await world.post("send", { ...direct, body: `Mail ${n}.` }, ADA)).status).toBe(200);
+    }
+
+    // Standard error read whole: the warning is Node's own, which `politburo` leaves out.
+    const heard = await new Promise<Exited>((resolve) => {
+      execFile(
+        process.execPath,
+        [MAIN, "listen", "--once"],
+        { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 30_000 },
+        (error, stdout, stderr) => {
+          const exit = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+          resolve({ exit, stdout, stderr });
+        },
+      );
+    });
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout.trimEnd().split("\n")).toHaveLength(12);
+    expect(heard.stderr).not.toContain("MaxListenersExceededWarning");
+    // Two processes, each starting Node and stripping the types: seconds under a full run's load.
   }, 30_000);
 
   it("ends listen cleanly, with exit 0, on an interrupt during a held receive", async () => {

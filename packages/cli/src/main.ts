@@ -12,6 +12,7 @@ import { cliCommand } from "./hook/shell-word.ts";
 import { thisMachine } from "./machine/machine.ts";
 import { type ProxyLaunch, proxyLaunch, USE_ENV_PROXY } from "./proxy/proxy.ts";
 import { callsServer, endsOnSignal, run } from "./run/run.ts";
+import { errorCode } from "./state/state.ts";
 
 // The entry point. Runs from source: Node strips the types itself, so there
 // is no build step. It decides how to reach the network, then hands the
@@ -44,9 +45,15 @@ switch (launch.kind) {
         interrupt.abort();
       };
       for (const signal of signals) process.on(signal, first);
-      // A reader that went away is told to `print`'s caller; without a listener the stream's error would end the process.
-      process.stdout.on("error", () => {});
     }
+    // A reader that went away is told to `print`'s caller, which ends with its
+    // own exit code; without a listener the stream's error would end the
+    // process first (#239). Only a command that prints this way is given one,
+    // so output lost by a command that writes only through a plain `stdout`
+    // still ends the process loudly. Once added it stays, so a command that
+    // prints this way writes nothing to standard output any other way.
+    let printing = false;
+    let quietStderr = false;
     process.exitCode = await run(
       {
         argv: process.argv.slice(2),
@@ -54,10 +61,25 @@ switch (launch.kind) {
         stdin: async () => new Uint8Array(await buffer(process.stdin)),
         stdinIsTerminal: process.stdin.isTTY === true,
         stdout: (written) => process.stdout.write(written),
-        print: (written) =>
-          new Promise((resolve) => {
-            process.stdout.write(written, (error) => resolve(error ? "closed" : "written"));
-          }),
+        print: (written) => {
+          if (!printing) {
+            printing = true;
+            process.stdout.on("error", () => {});
+          }
+          return new Promise((resolve) => {
+            process.stdout.write(written, (error) => {
+              if (!error) return resolve("written");
+              // The command now tells the loss on standard error, which may be the same
+              // lost place (`2>&1`); its error must not end the process before the
+              // command ends with its own code (#239).
+              if (!quietStderr) {
+                quietStderr = true;
+                process.stderr.on("error", () => {});
+              }
+              resolve({ unwritten: errorCode(error) });
+            });
+          });
+        },
         stdoutIsTerminal: process.stdout.isTTY === true,
         stderr: (written) => process.stderr.write(written),
         home: homedir(),

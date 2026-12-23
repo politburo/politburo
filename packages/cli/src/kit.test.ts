@@ -96,7 +96,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
       written.push(text);
     },
     print: (text) => {
-      if (given.outputClosed === true) return Promise.resolve("closed");
+      if (given.outputClosed === true) return Promise.resolve({ unwritten: "ENOSPC" });
       io.stdout(text);
       return Promise.resolve("written");
     },
@@ -473,7 +473,7 @@ describe("fetch-charter", () => {
     expect(existsSync(due)).toBe(false);
   });
 
-  it("leaves the charter due when standard output closed before it was written", async () => {
+  it("leaves the charter due when its output could not be written, and names why (#239)", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const due = join(lead.home, "sessions", "acme", `${lead.position}.charter-due.json`);
@@ -483,8 +483,14 @@ describe("fetch-charter", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
     expect(ran.stderr).toBe(
-      "politburo: standard output closed before the charter was written; it is still due. Run fetch-charter again.\n",
+      "politburo: the charter was fetched but could not be written to standard output (ENOSPC). Run fetch-charter again.\n",
     );
+    expect(existsSync(due)).toBe(true);
+
+    const json = await lead.as(["fetch-charter", "--json"], { outputClosed: true });
+
+    expect([json.exit, json.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "output_closed", reason: "ENOSPC" } });
     expect(existsSync(due)).toBe(true);
   });
 
