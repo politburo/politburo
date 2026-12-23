@@ -3,6 +3,14 @@ import type { Machine } from "../machine/machine.ts";
 /** How a `print` ended: written, or not, with the reason the system gave, such as `EPIPE`. */
 export type Printed = "written" | { readonly unwritten: string };
 /**
+ * The reason `Io.interrupt` aborts with when the process that started this one
+ * again for a proxy has ended (#264). Nobody asked `listen` to stop, so it
+ * promises no time to be armed again, and the next hook tells the session
+ * that its listener is gone.
+ */
+export const STARTER_GONE = "starter_gone";
+
+/**
  * What a command reads and writes outside itself, given by the entry point
  * from the process and by a test from its own values, so the commands run
  * in-process in tests with no global touched.
@@ -48,8 +56,10 @@ export type Io = {
   readonly now: () => number;
   /**
    * Aborts when the process is asked to stop (an interrupt or a termination
-   * signal), so `listen` ends cleanly, with its cursor kept, instead of being
-   * killed in the middle of a write.
+   * signal), or, in a process the CLI started again for a proxy, when the
+   * process that started it ends, so `listen` ends cleanly, with its cursor
+   * kept, instead of being killed in the middle of a write. The second aborts
+   * with {@link STARTER_GONE} as its reason.
    */
   readonly interrupt: AbortSignal;
   /**

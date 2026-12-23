@@ -13,7 +13,7 @@ import { CALL_TIMEOUT_DEFAULT, type CallResult, call } from "../client/client.ts
 import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
-import type { Io, Printed } from "../io/io.ts";
+import { type Io, type Printed, STARTER_GONE } from "../io/io.ts";
 import {
   charterChangedLine,
   charterNotKeptLine,
@@ -190,7 +190,10 @@ class Listener {
    * written again, so the tool-use hook can tell the agent when it is gone
    * (23 Dec 2026, #255). An end it reaches leaves a promise of the time the
    * agent takes to arm it again, but for a stop, after which the agent must
-   * not arm it, which takes the file away.
+   * not arm it, which takes the file away, and for the end of the process
+   * that started it again for a proxy, which nobody asked for: it leaves a
+   * promise that it is listening, so the next hook sees its process gone and
+   * tells the session once the operating system no longer lists it (#264).
    */
   async run(): Promise<ExitCode> {
     const exit = await this.#listen();
@@ -201,8 +204,14 @@ class Listener {
         if (!isFileSystemError(error)) throw error;
         this.#promiseNotKept(error);
       }
+    } else if (this.#io.interrupt.reason === STARTER_GONE) {
+      // Kept even by a run that had kept none yet, its starter gone while it
+      // loaded: with no file, the hooks would never tell the session. Another
+      // run's promise read just before the write is left, since it may be a
+      // later run's; the check is no lock (#264).
+      await this.#promise(CALL_TIMEOUT_DEFAULT, { state: "listening", others: "kept" });
     } else {
-      await this.#promise(LISTENER_REARM_MS - LISTENER_GRACE_MS, "ended");
+      await this.#promise(LISTENER_REARM_MS - LISTENER_GRACE_MS, { state: "ended", others: "replaced" });
     }
     return exit;
   }
@@ -211,12 +220,20 @@ class Listener {
   // file the file system refuses is told once, and listening goes on: the
   // listener matters more than the hooks' word of its end.
   // A listener that said it ended is told only once its time to be armed again has passed, whatever its process.
-  async #promise(milliseconds: number, state: "listening" | "ended" = "listening"): Promise<void> {
+  async #promise(
+    milliseconds: number,
+    how: {
+      readonly state: "listening" | "ended";
+      readonly others: "replaced" | "kept";
+    } = { state: "listening", others: "replaced" },
+  ): Promise<void> {
+    const { state, others } = how;
     try {
       await keepListener({
         home: this.#session.home,
         session: this.#state,
         id: this.#id,
+        others,
         until: this.#io.now() + milliseconds + LISTENER_GRACE_MS,
         machine: this.#io.machine.name,
         process: this.#io.machine.process,

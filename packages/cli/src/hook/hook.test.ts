@@ -20,8 +20,9 @@ import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/cor
 import { type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { CALL_TIMEOUT_DEFAULT } from "../client/client.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
-import type { Io } from "../io/io.ts";
+import { type Io, STARTER_GONE } from "../io/io.ts";
 import { type Machine, thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
 import {
@@ -44,6 +45,7 @@ import {
   LISTENER_CONFIRM_MAX_MS,
   LISTENER_CONFIRM_MS,
   LISTENER_CONFIRM_SLACK_MS,
+  LISTENER_GRACE_MS,
   LISTENER_PROMPT_SETTLE_MS,
   LISTENER_SEEN_LAPSE_MS,
   LISTENER_TELL_AGAIN_MS,
@@ -94,6 +96,8 @@ let started: (readonly string[])[];
 let startsFail: boolean;
 /** A wait that throws an error with no code, as a bug would. */
 let sleepFails: boolean;
+/** What the CLI's interrupt is, aborted for a test of what ends `listen`. */
+let interruption: AbortSignal;
 // The error a failing sleep rejects with.
 let sleepError: () => Error;
 // Whether starting a detached process meets a bug.
@@ -129,6 +133,7 @@ beforeEach(async () => {
   started = [];
   startsFail = false;
   sleepFails = false;
+  interruption = new AbortController().signal;
   sleepError = () => new TypeError("a bug");
   startsThrow = false;
   atSleep = undefined;
@@ -225,7 +230,7 @@ async function cli(
       now += clockTick;
       return read;
     },
-    interrupt: new AbortController().signal,
+    interrupt: interruption,
     cli: CLI,
     machine,
     startDetached: (startArgv) => {
@@ -2260,6 +2265,27 @@ describe("telling a session its listener is gone (#255)", () => {
   it("tells nothing while the promise holds, at its very time, and tells one past it", async () => {
     const { home, position } = await bound();
     keepListener(home, position, now);
+
+    const at = await toolUseAs(home, bashCall("session-a", "ls"));
+    keepSeen(home, position, now + 1 - LISTENER_CONFIRM_MS);
+    now += 1;
+    const past = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([at.exit, at.stderr]).toEqual([EXIT.ok, ""]);
+    expect([past.exit, past.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+  });
+
+  it("judges the promise a listen keeps when its starter ended before it listened by the call's timeout and the grace: nothing at its very time, told one past it (#264)", async () => {
+    const { home, position } = await bound();
+    const gone = new AbortController();
+    gone.abort(STARTER_GONE);
+    interruption = gone.signal;
+    expect((await cli(home, ["listen", "--position", position])).exit).toBe(EXIT.ok);
+    interruption = new AbortController().signal;
+    // The listen ran in this process, so its process is still listed and the hook goes by the promise alone.
+    // Seen long enough ago at each look that a lapsed promise would be told at once, a shorter one too.
+    now += CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS;
+    keepSeen(home, position, now - LISTENER_CONFIRM_MS);
 
     const at = await toolUseAs(home, bashCall("session-a", "ls"));
     keepSeen(home, position, now + 1 - LISTENER_CONFIRM_MS);

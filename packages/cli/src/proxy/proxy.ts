@@ -23,6 +23,14 @@ export const PROXY_VARIABLES: readonly string[] = ["HTTPS_PROXY", "https_proxy",
 /** The setting that makes Node's `fetch` honour the proxy variables, read at start-up. */
 export const USE_ENV_PROXY = "NODE_USE_ENV_PROXY";
 
+/**
+ * Set to `1` by the entry point in the CLI it starts again for a proxy, which
+ * it starts with a channel between the two: told by this that it was started so,
+ * the second process knows the channel is there to say when the first has gone,
+ * even when it went before the second could listen.
+ */
+export const RESTARTED = "POLITBURO_RESTARTED";
+
 export function proxyLaunch(given: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly execArgv: readonly string[];
