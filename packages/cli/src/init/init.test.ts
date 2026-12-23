@@ -748,7 +748,7 @@ describe("init --replace", () => {
       expect(ran).toEqual({
         exit: EXIT.usage,
         stdout: "",
-        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@${VERSION}. Run init --replace --cli-version 0.4.1 to see the hooks for @politburo/cli@0.4.1 it would put in their place, keeping every other setting, then the same with --write to write them.${belowTopSentence("0.4.1")}\n`,
+        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@${VERSION}. Run init --replace --cli-version 0.4.1 to see the hooks for @politburo/cli@0.4.1 it would put in their place, keeping every other setting, then the same with --write to write them. @politburo/cli@0.4.1 has no prompt-submit hook, so that takes away the one init wrote.${belowTopSentence("0.4.1")}\n`,
       });
     }
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);
@@ -876,13 +876,30 @@ describe("init for a CLI before the prompt-submit hook (#263)", () => {
 
     expect(ran).toEqual({
       exit: EXIT.ok,
-      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@0.6.0, in place of the hooks it wrote to run @politburo/cli@${VERSION}. Review it, and commit it so every session that runs at the repository's top runs them.\n`,
+      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@0.6.0, in place of the hooks it wrote to run @politburo/cli@${VERSION}. It took away the prompt-submit hook it wrote to run @politburo/cli@${VERSION}, since @politburo/cli@0.6.0 has none. Review it, and commit it so every session that runs at the repository's top runs them.\n`,
       stderr: "",
     });
     expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(olderKit("0.6.0"));
     expect((await cli(["init", "--write", "--cli-version", "0.6.0"])).stdout).toBe(
       `politburo: ${settingsFile()} already has the hooks init writes to run @politburo/cli@0.6.0. Nothing was written.\n`,
     );
+  });
+
+  it("with --replace, takes away alone a prompt-submit hook written for that very version, naming no version replaced", async () => {
+    mkdirSync(join(repository, ".claude"));
+    // init in 0.7.0 wrote all three events for an older version too.
+    writeFileSync(settingsFile(), JSON.stringify({ hooks: kitHooks("0.6.0") }));
+
+    const previewed = await cli(["init", "--replace", "--cli-version", "0.6.0"]);
+    const ran = await cli(["init", "--write", "--replace", "--cli-version", "0.6.0"]);
+
+    expect(previewed.stderr).toBe(
+      `politburo: this is what init --write --replace --cli-version 0.6.0 would write to ${settingsFile()}. It would take away the prompt-submit hook it wrote to run @politburo/cli@0.6.0, since @politburo/cli@0.6.0 has none. Nothing was written.\n`,
+    );
+    expect(ran.stdout).toBe(
+      `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@0.6.0. It took away the prompt-submit hook it wrote to run @politburo/cli@0.6.0, since @politburo/cli@0.6.0 has none. Review it, and commit it so every session that runs at the repository's top runs them.\n`,
+    );
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(olderKit("0.6.0"));
   });
 
   it("without --replace, refuses the prompt-submit hook an init wrote, which the older CLI has none of", async () => {
@@ -894,6 +911,9 @@ describe("init for a CLI before the prompt-submit hook (#263)", () => {
     expect(ran.exit).toBe(EXIT.usage);
     expect(ran.stderr).toContain(
       `already has the hooks init writes, to run @politburo/cli@${VERSION}. Run init --replace`,
+    );
+    expect(ran.stderr).toContain(
+      " @politburo/cli@0.6.0 has no prompt-submit hook, so that takes away the one init wrote.",
     );
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);
   });
@@ -918,7 +938,7 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
   it("without --replace, leaves one of another version as it is and names it, with the command that moves it", async () => {
     write(joinedFor("0.7.0"));
     const text = readFileSync(settingsFile(), "utf8");
-    const left = ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are, its prompt-submit hook joined among them to run @politburo/cli@0.7.0 included: init --replace --cli-version ${VERSION} moves that one to @politburo/cli@${VERSION}.`;
+    const left = ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are, its prompt-submit hook joined among them to run @politburo/cli@0.7.0 included: init --replace --cli-version ${VERSION} shows that one moved to @politburo/cli@${VERSION}, and the same with --write moves it.`;
 
     expect(await cli(["init", "--write"])).toEqual({ exit: EXIT.ok, stdout: current(left), stderr: "" });
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);
@@ -957,6 +977,22 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
     ]) {
       expect(await cli(args)).toEqual({ exit: EXIT.ok, stdout: current(again), stderr: "" });
     }
+  });
+
+  it("moves the first joined hook and drops a second, so the command runs once at every prompt", async () => {
+    const own = kitHooks(VERSION).UserPromptSubmit[0].hooks[0];
+    write([
+      { hooks: [mine, kitHooks("0.7.0").UserPromptSubmit[0].hooks[0]] },
+      { matcher: "x", hooks: [own] },
+      { hooks: [] },
+    ]);
+
+    expect((await cli(["init", "--write", "--replace"])).exit).toBe(EXIT.ok);
+
+    expect(hooksIn(readFileSync(settingsFile(), "utf8")).UserPromptSubmit).toEqual([
+      { hooks: [mine, own] },
+      { hooks: [] },
+    ]);
   });
 
   it("for a CLI without the hook, leaves one joined as it is, and says the CLI has none", async () => {

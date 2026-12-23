@@ -263,12 +263,22 @@ function joinedVersions(value: unknown): readonly string[] {
   return [...new Set(versions)];
 }
 
-/** The version of one hook that is exactly the prompt-submit hook an `init` wrote for it. */
+/**
+ * The version of one hook that is exactly the prompt-submit hook an `init`
+ * wrote for it, in any set of lines `WRITTEN_LINES` keeps, so a set frozen
+ * when the line changes still knows a hook joined from it.
+ */
 function joinedVersion(hook: unknown): string | undefined {
   const command = isObject(hook) && typeof hook.command === "string" ? hook.command : "";
   const version = /; npx --prefer-offline -y @politburo\/cli@(\S+) hook prompt-submit /.exec(command)?.[1];
   if (version === undefined || !exactVersion(version)) return undefined;
-  return isDeepStrictEqual(hook, kitHooks(version).UserPromptSubmit[0].hooks[0]) ? version : undefined;
+  return WRITTEN_LINES.some((hooks) => {
+    const written: Readonly<Partial<Record<KitEvent, unknown>>> = hooks(version);
+    const [own] = hooksIn(written.UserPromptSubmit);
+    return own !== undefined && isDeepStrictEqual(hook, own);
+  })
+    ? version
+    : undefined;
 }
 
 /** Every hook of an event's entries, in their order. */
@@ -278,18 +288,25 @@ function hooksIn(value: unknown): readonly unknown[] {
 }
 
 /**
- * A person's own prompt-submit hooks with each one joined as an `init` wrote
- * it put in the version given's place, and every other entry, key and hook
- * as it was.
+ * A person's own prompt-submit hooks with the first one joined as an `init`
+ * wrote it put in the version given's place, and every other entry, key and
+ * hook as it was. A second joined hook would run the same command twice at
+ * every prompt once moved, so it goes, and so does an entry it leaves empty.
  */
 function moveJoined(value: unknown, version: string): unknown {
   if (!Array.isArray(value)) return value;
   const hook = kitHooks(version).UserPromptSubmit[0].hooks[0];
-  return value.map((entry: unknown) =>
-    isObject(entry) && Array.isArray(entry.hooks)
-      ? { ...entry, hooks: entry.hooks.map((one: unknown) => (joinedVersion(one) === undefined ? one : hook)) }
-      : entry,
-  );
+  let placed = false;
+  return value.flatMap((entry: unknown) => {
+    if (!isObject(entry) || !Array.isArray(entry.hooks) || entry.hooks.length === 0) return [entry];
+    const hooks = entry.hooks.flatMap((one: unknown) => {
+      if (joinedVersion(one) === undefined) return [one];
+      if (placed) return [];
+      placed = true;
+      return [hook];
+    });
+    return hooks.length === 0 ? [] : [{ ...entry, hooks }];
+  });
 }
 
 /** The hooks `init` writes, as Claude Code's settings spell them. */
@@ -421,8 +438,8 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   const kit = hooksFor(named);
   const promptKept = existing.kind !== "absent" && existing.promptKept;
   const joined = existing.kind === "absent" ? [] : existing.joined;
+  const joinedOther = existing.kind === "absent" ? [] : existing.joinedOther;
   const theirPrompt = existing.kind === "absent" ? undefined : existing.hooks.UserPromptSubmit;
-  const joinedOther = hasPromptHook(named) ? joined.filter((version) => version !== named) : [];
   const replacing = options.value.replace === true;
   // init's prompt-submit hook joined among a person's own is moved with --replace, the person's other hooks left as they are.
   const moving = promptKept && replacing && joinedOther.length > 0;
@@ -433,7 +450,15 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
         ...(moving ? { UserPromptSubmit: moveJoined(theirPrompt, named) } : {}),
       }
     : kit;
-  const byHand = promptKept ? promptSentence({ named, joined, joinedOther, replacing, here }) : "";
+  const byHand = promptKept
+    ? promptSentence({
+        named,
+        joined,
+        joinedOther,
+        mode: replacing ? "replace" : "add",
+        place: here ? "here" : "repository",
+      })
+    : "";
   // Every other setting is kept as it was, in its order, with the hooks after it; an older CLI's init takes away
   // the prompt-submit hooks an init wrote, since that CLI has no such hook.
   const kept =
@@ -465,12 +490,17 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     moved === undefined
       ? ""
       : `, in place of the hooks it wrote to run @politburo/cli@${moved.join(" and @politburo/cli@")}`;
+  const dropped = existing.kind === "found" ? existing.dropped : undefined;
+  const takenAway = (verb: string): string =>
+    dropped === undefined
+      ? ""
+      : ` It ${verb} the prompt-submit hook it wrote to run @politburo/cli@${dropped}, since @politburo/cli@${named} has none.`;
   // The whole command, version and all: a preview made with --cli-version, or from a checkout, is followed by the same.
   const again = `init --write${flags} --cli-version ${named}`;
   if (options.value.write !== true) {
     io.stdout(text);
     io.stderr(
-      `politburo: this is what ${again} would write to ${where}${from}. Nothing was written.${byHand}${belowTop}\n`,
+      `politburo: this is what ${again} would write to ${where}${from}.${takenAway("would take away")} Nothing was written.${byHand}${belowTop}\n`,
     );
     return EXIT.ok;
   }
@@ -497,7 +527,7 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     ? "Review it: a harness runs the hooks of the folder a session runs in, so every session that runs in this folder runs them."
     : "Review it, and commit it so every session that runs at the repository's top runs them.";
   io.stdout(
-    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}. ${review}${byHand}${belowTop}\n`,
+    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}.${takenAway("took away")} ${review}${byHand}${belowTop}\n`,
   );
   return EXIT.ok;
 }
@@ -512,10 +542,11 @@ function promptSentence(given: {
   readonly named: string;
   readonly joined: readonly string[];
   readonly joinedOther: readonly string[];
-  readonly replacing: boolean;
-  readonly here: boolean;
+  readonly mode: "add" | "replace";
+  readonly place: "repository" | "here";
 }): string {
-  const { named, joined, joinedOther, replacing, here } = given;
+  const { named, joined, joinedOther, mode, place } = given;
+  const here = place === "here";
   // Each version read from the file is an exact version, so it holds nothing a terminal would act on.
   const versions = (list: readonly string[]): string => `@politburo/cli@${list.join(" and @politburo/cli@")}`;
   if (!hasPromptHook(named)) {
@@ -524,9 +555,9 @@ function promptSentence(given: {
       : ` Its UserPromptSubmit hooks are a person's own, and init's prompt-submit hook to run ${versions(joined)} is joined among them: @politburo/cli@${named} has no prompt-submit hook, so init leaves it as it is, for a person to take away by hand.`;
   }
   if (joinedOther.length > 0) {
-    return replacing
+    return mode === "replace"
       ? ` Its UserPromptSubmit hooks are a person's own, which init leaves as they are, but for its prompt-submit hook joined among them, which it moves from ${versions(joinedOther)} to @politburo/cli@${named}.`
-      : ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are, its prompt-submit hook joined among them to run ${versions(joinedOther)} included: init --replace${here ? " --here" : ""} --cli-version ${named} moves that one to @politburo/cli@${named}.`;
+      : ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are, its prompt-submit hook joined among them to run ${versions(joinedOther)} included: init --replace${here ? " --here" : ""} --cli-version ${named} shows that one moved to @politburo/cli@${named}, and the same with --write moves it.`;
   }
   if (joined.length > 0) {
     return ` Its UserPromptSubmit hooks are a person's own, with init's prompt-submit hook to run @politburo/cli@${named} joined among them, so init leaves them as they are.`;
@@ -568,6 +599,10 @@ type Existing =
       readonly promptKept: boolean;
       /** The versions of init's prompt-submit hooks a person joined among their own, each once. */
       readonly joined: readonly string[];
+      /** Those of them that `--replace` would move: none for a CLI without the hook. */
+      readonly joinedOther: readonly string[];
+      /** The version of init's own prompt-submit hooks, which a CLI without the hook takes away, if they are there. */
+      readonly dropped?: string;
       readonly settings: Readonly<Record<string, unknown>>;
       readonly hooks: Readonly<Record<string, unknown>>;
       readonly mode: number;
@@ -579,6 +614,7 @@ type Existing =
       readonly kind: "current";
       readonly promptKept: boolean;
       readonly joined: readonly string[];
+      readonly joinedOther: readonly string[];
       readonly settings: Readonly<Record<string, unknown>>;
       readonly hooks: Readonly<Record<string, unknown>>;
     }
@@ -666,22 +702,37 @@ async function readExisting(given: {
     (joinedOther.length === 0 || taking === "add") &&
     events.every((event) => isDeepStrictEqual(hooks[event], writes[event]))
   )
-    return { kind: "current", promptKept, joined, settings: value, hooks };
+    return { kind: "current", promptKept, joined, joinedOther, settings: value, hooks };
+  // init's own prompt-submit hooks, which a CLI without the hook has nothing to put in place of.
+  const dropped = own.find(({ event }) => writes[event] === undefined)?.version;
   if (taken.length > 0 && taking === "add") {
     return {
       kind: "refused",
-      message: `${where} already has the hooks init writes, to run @politburo/cli@${versions.join(" and @politburo/cli@")}. Run init --replace${place === "here" ? " --here" : ""} --cli-version ${named} to see the hooks for @politburo/cli@${named} it would put in their place, keeping every other setting, then the same with --write to write them.${belowTop}`,
+      message: `${where} already has the hooks init writes, to run @politburo/cli@${versions.join(" and @politburo/cli@")}. Run init --replace${place === "here" ? " --here" : ""} --cli-version ${named} to see the hooks for @politburo/cli@${named} it would put in their place, keeping every other setting, then the same with --write to write them.${dropped === undefined ? "" : ` @politburo/cli@${named} has no prompt-submit hook, so that takes away the one init wrote.`}${belowTop}`,
     };
   }
   // An event that already holds what this init writes is kept, not replaced, so its version is not one moved from.
   const replaced = [
     ...new Set(
       own.flatMap(({ event, version }) =>
-        version === undefined || isDeepStrictEqual(hooks[event], writes[event]) ? [] : [version],
+        version === undefined || writes[event] === undefined || isDeepStrictEqual(hooks[event], writes[event])
+          ? []
+          : [version],
       ),
     ),
   ];
-  return { kind: "found", promptKept, joined, settings: value, hooks, mode, bytes, replaced };
+  return {
+    kind: "found",
+    promptKept,
+    joined,
+    joinedOther,
+    settings: value,
+    hooks,
+    mode,
+    bytes,
+    replaced,
+    ...(dropped === undefined ? {} : { dropped }),
+  };
 }
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
