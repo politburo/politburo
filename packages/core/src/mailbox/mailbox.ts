@@ -47,8 +47,8 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // host's, which asks again when the notice for the mailbox comes. Neither is
 // replayed from a stored outcome: every call takes new command ids from its
 // context, so giving out a message twice hands it over twice. A return is
-// something else, which goes to the sender, not here. An ack is a
-// command the caller names, so a retry returns what the first call did.
+// something else: it goes to the sender's mailbox. An ack is a command the
+// caller names, so a retry returns what the first call did.
 
 /** What receiving, fetching and acking need of the host: its storage alone. */
 export type MailboxHost = Pick<Host, "storage">;

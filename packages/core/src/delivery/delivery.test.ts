@@ -179,7 +179,7 @@ describe("handing a delivery over", () => {
     expect(Object.hasOwn(decided.value[0].payload, "generation")).toBe(false);
   });
 
-  it("hands over again a delivery already handed over: each return is its own event", () => {
+  it("hands over again a delivery already handed over: each handover is its own event", () => {
     const first = deliveryOf(createdEvent(TO_WORKER)).handOver(handOver(), WORKER_READING, CONTEXT);
     if (!first.ok || first.value[0] === undefined) throw new Error("Expected a handover");
 
