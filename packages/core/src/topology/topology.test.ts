@@ -1799,7 +1799,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
     expect(reapplyRefusal({ change: "position_removed", key }, new Map([[key, "none"]]))).toBeUndefined();
   });
 
-  it("refuses as a conflict a command whose ids removed are not those the version loaded gives", () => {
+  it("refuses as topology_version_moved, not a conflict, a command whose ids removed are not those the version loaded gives", () => {
     const removing = new Map([
       [made(positionId("position-1")), positionOf("position-1", "payments/api/reviewer", false)],
       [made(positionId("position-4")), positionOf("position-4", "payments/workers-2", false)],
@@ -1812,7 +1812,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
       ["position-1", "position-3"],
     ]) {
       expect(first().apply(shrink(named), { bindings: owner, context: noNewIds(6_000), removing })).toEqual(
-        err({ code: "topology_version_conflict", current: 1 }),
+        err({ code: "topology_version_moved" }),
       );
     }
     expect(

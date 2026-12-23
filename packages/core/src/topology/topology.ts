@@ -191,6 +191,14 @@ export type TopologyError =
   /** The base the command names is not the topology's current version, which this carries. */
   | { readonly code: "topology_version_conflict"; readonly current: number }
   /**
+   * The base is current, but was not when the operation read the topology
+   * before the command: another apply came between, so the keys the command
+   * names as removed are another version's, and it was not judged. Its own
+   * code, since a conflict would carry as current the base the command sent
+   * (#247, 23 Dec 2026).
+   */
+  | { readonly code: "topology_version_moved" }
+  /**
    * The base is current, but the apply changes what a re-apply cannot take yet:
    * a key removed whose position a session was bound to or holds mail, or a
    * kept key's role. The detail names the first change of the diff a plan
@@ -286,6 +294,7 @@ export const topologyError: z.ZodType<TopologyError> = z.union([
   storedTopologyInvalid,
   z.strictObject({ code: z.literal("topology_not_owner") }),
   z.strictObject({ code: z.literal("topology_version_conflict"), current: z.int().min(0) }),
+  z.strictObject({ code: z.literal("topology_version_moved") }),
   z.strictObject({
     code: z.literal("topology_reapply_not_supported"),
     detail: z
@@ -535,10 +544,11 @@ export class Topology {
     // the command's transaction. They differ only when another apply came
     // between, so the version it read is not the one loaded now, though the
     // base names it: the command was looked at against another version, and
-    // is refused as one made against another.
+    // is refused as such. Not as a conflict, whose current would be the very
+    // base the command sent.
     const named = command.removing;
     if (removed.length !== named.length || removed.some(({ id }, index) => named[index] !== id)) {
-      return err({ code: "topology_version_conflict", current });
+      return err({ code: "topology_version_moved" });
     }
     if (before !== undefined) {
       const holds = holdsOf(removed);

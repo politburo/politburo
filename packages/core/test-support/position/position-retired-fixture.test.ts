@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { StoredEvent } from "../../src/event/event.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
-import { instant } from "../../src/time/time.ts";
 import { topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "../topology/topology-world.ts";
 
 // The stored PositionRetired v1, written by version 1 and reopened by every
-// later one. The re-apply's policy is to write it (#247); until then this
-// test writes it as the Position model decides it, for a position its
-// topology's first apply created, and stores it through the event store.
+// later one. It is written as the code writes it: by a re-apply whose
+// document drops a key nothing holds, a minute after the first apply created
+// its position, through the apply's policy that retires it.
 
 const APPLIED_AT = 1_797_379_200_000;
+const BUILD = made(topologyName("build"));
 
 let world: TopologyWorld;
 beforeEach(() => {
@@ -23,23 +23,28 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
   const applied = await world.when(
     {
       commandId: command("apply"),
-      topology: made(topologyName("build")),
+      topology: BUILD,
       baseVersion: 0,
-      document: { topology: "build", teams: { payments: { worker: { role: "worker" } } } },
+      document: {
+        topology: "build",
+        teams: { payments: { worker: { role: "worker" }, zeta: { role: "worker" } } },
+      },
       appliedBy: { kind: "person", id: "ada" },
     },
     at(APPLIED_AT),
   );
-  const [creation] = (applied.ok ? applied.value : []).filter((event) => event.type === "PositionCreated");
-  if (creation === undefined) throw new Error("Expected the apply to create a position");
-  const position = made(positionId(creation.stream.id));
-  const { model } = await world.loadPosition(position);
-  const decided = model.retire(
-    { commandId: command("reapply"), position, topologyVersion: 2 },
+  if (!applied.ok) throw new Error(`Expected the first apply, got ${applied.error.code}`);
+  const reapplied = await world.when(
+    {
+      commandId: command("reapply"),
+      topology: BUILD,
+      baseVersion: 1,
+      document: { topology: "build", teams: { payments: { zeta: { role: "worker" } } } },
+      appliedBy: { kind: "person", id: "ada" },
+    },
     at(APPLIED_AT + 60_000),
   );
-  if (!decided.ok) throw new Error(`Expected a retirement, got ${decided.error.code}`);
-  await world.record(decided.value, made(instant(APPLIED_AT + 60_000)));
+  if (!reapplied.ok) throw new Error(`Expected the re-apply, got ${reapplied.error.code}`);
   const [event, ...rest] = (await world.log()).filter((each) => each.type === "PositionRetired");
   if (event === undefined || rest.length > 0) throw new Error("Expected one retirement");
   return event;
@@ -48,10 +53,18 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
 describe("the stored PositionRetired v1", () => {
   // While v1 is the version the code writes. When v2 arrives, this test moves
   // to the v2 fixture, and this one is only reopened.
-  it("is what the code writes now, field for field", async () => {
+  it("is what the code writes now, field for field but for its place in the log", async () => {
     const written = await writtenByThisVersion();
 
-    expect(eventFixture(written)).toEqual(written);
+    // The fixture was written by the Position model's decision, recorded after
+    // the first apply's three events. Written now by the re-apply's policy, it
+    // follows a kept position too, the second the first apply created, and
+    // the re-apply's own TopologyApplied and the kept position's
+    // PositionVersionApplied: its sequence is the scenario's, not the code's,
+    // three more, and every other field exact.
+    const fixture = eventFixture(written);
+    expect(written.sequence).toBe(fixture.sequence + 3);
+    expect({ ...fixture, sequence: written.sequence }).toEqual(written);
   });
 
   it("reopens after the creation it follows: both append to a fresh log unchanged, and load into the retired position", async () => {

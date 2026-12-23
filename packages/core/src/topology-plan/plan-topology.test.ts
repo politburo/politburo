@@ -529,23 +529,27 @@ describe("the plan's marks", () => {
             },
             ADA,
           );
-          // A key removed is marked by what the plan lists its position holding.
+          // What was drawn to hold each key of the base, read from the draw,
+          // not from the plan: a session first, then mail.
+          const drawnBy = new Map(
+            applied.positions.map(({ key }, index): [string, "session" | "mail" | undefined] => {
+              const drawn = held[index] ?? "none";
+              return [key, drawn === "session" || drawn === "both" ? "session" : drawn === "mail" ? "mail" : undefined];
+            }),
+          );
+          // A key removed is marked by what was drawn to hold its position.
           for (const change of plan.changes) {
             if (change.change !== "position_removed") continue;
-            const holding = plan.consequences.positions.find(({ key }) => key === change.key);
-            const held = holding !== undefined && (holding.bound || holding.outstanding > 0);
-            expect(change.mark).toBe(held ? "refused" : "taken");
+            expect(change.mark).toBe(drawnBy.get(change.key ?? "") === undefined ? "taken" : "refused");
           }
           const refused = plan.changes.find(({ mark }) => mark === "refused");
           if (refused === undefined) {
             expect(answer.status).toBe(200);
           } else {
             const { mark: _mark, ...change } = refused;
-            // A key removed is refused for what holds it, which the plan
-            // lists among its positions: a session first, then mail.
-            const holding = plan.consequences.positions.find(({ key }) => key === change.key);
-            const heldBy = holding?.bound === true ? "session" : "mail";
-            const detail = change.change === "position_removed" ? { ...change, heldBy } : change;
+            // A key removed is refused for what was drawn to hold it.
+            const detail =
+              change.change === "position_removed" ? { ...change, heldBy: drawnBy.get(change.key ?? "") } : change;
             expect({ status: answer.status, body: answer.body }).toEqual({
               status: 409,
               body: { error: { code: "topology_reapply_not_supported", detail } },

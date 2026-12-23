@@ -613,6 +613,7 @@ describe("refusals", () => {
       | "topology_invalid"
       | "topology_not_owner"
       | "topology_version_conflict"
+      | "topology_version_moved"
       | "topology_reapply_not_supported"
       | "topology_name_mismatch"
       | "topology_plan_stale"

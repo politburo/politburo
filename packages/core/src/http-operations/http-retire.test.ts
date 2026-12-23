@@ -162,10 +162,11 @@ function idOf(ids: ReadonlyMap<string, string>, key: string): string {
 }
 
 describe("dropping a count over a running workspace, while the key removed is held", () => {
-  it("refuses it as a session's while a session was bound to it, storing nothing", async () => {
+  it("refuses it as a session's while a session was bound to it, appending nothing and storing the refusal", async () => {
     const { ids } = await running();
     await reportIn(idOf(ids, "politburo/builders-3"), "builders-3");
     const before = await world.log();
+    const outcomesBefore = await world.outcomeIds();
 
     const answer = await apply("drop", 1, builders(2));
 
@@ -179,6 +180,9 @@ describe("dropping a count over a running workspace, while the key removed is he
       },
     });
     expect(await world.log()).toEqual(before);
+    // The decision's refusal is stored as the command's outcome, unlike mail's,
+    // which the look gives before the command and which stores nothing.
+    expect(await world.outcomeIds()).toHaveLength(outcomesBefore.length + 1);
   });
 
   it("refuses it as mail's while it holds mail, though no session was ever bound to it", async () => {
@@ -254,14 +258,13 @@ describe("dropping a count over a running workspace, while the key removed is he
 });
 
 describe("a topology applied between the apply's look and its command", () => {
-  it("refuses the command as made against another version, though its base is current by then", async () => {
-    // The look reads version 1, where base 2 is not current and removes
-    // nothing; another apply then makes version 2, with a fourth builder,
-    // which the command's document drops. Judged by the ids the look named,
-    // it would load no position for the key it removes.
-    await running();
-
-    const answer = await world.core(async (core, host) => {
+  /**
+   * Applies `raced` through a storage that applies `between` (base 1, four
+   * builders) before the operation's second transaction, the command's: the
+   * first is the look.
+   */
+  async function race(raced: { readonly baseVersion: number; readonly document: object }) {
+    return world.core(async (core, host) => {
       let transactions = 0;
       let ids = 0;
       const context = {
@@ -291,8 +294,47 @@ describe("a topology applied between the apply's look and its command", () => {
           return host.storage.transaction(work);
         },
       };
-      return core.applyTopology(storage, { command: applying("raced", 2, builders(3)), context });
+      const answer = await core.applyTopology(storage, {
+        command: applying("raced", raced.baseVersion, raced.document),
+        context,
+      });
+      return { answer, transactions };
     }, REAPPLIED_AT);
+  }
+
+  it("refuses as topology_version_moved a base the apply between made current, never as a conflict naming that base", async () => {
+    // The look reads version 1, where base 2 is not current and removes
+    // nothing; the apply between then makes version 2, with a fourth builder,
+    // which the command's document drops. Its base is current by then, so a
+    // conflict would carry as current the base the command sent.
+    await running();
+
+    const { answer, transactions } = await race({ baseVersion: 2, document: builders(3) });
+
+    expect(transactions).toBe(2);
+    expect(answer).toEqual({ ok: false, error: { code: "topology_version_moved" } });
+    // The decision's refusal is stored, so the same command id replays it.
+    const again = await world.core(
+      (core, host) =>
+        core.applyTopology(host.storage, {
+          command: {
+            commandId: command("raced"),
+            topology: made(core.topologyName("build")),
+            baseVersion: 2,
+            document: builders(3),
+            appliedBy: { kind: "person", id: "ada" },
+          },
+          context: { now: made(instant(REAPPLIED_AT)), newId: () => "unused" },
+        }),
+      REAPPLIED_AT,
+    );
+    expect(again).toEqual(answer);
+  });
+
+  it("refuses as a conflict, naming the version between, a base current at the look and not by the command", async () => {
+    await running();
+
+    const { answer } = await race({ baseVersion: 1, document: builders(2) });
 
     expect(answer).toEqual({ ok: false, error: { code: "topology_version_conflict", current: 2 } });
   });
