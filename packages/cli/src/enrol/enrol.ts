@@ -280,7 +280,9 @@ async function changingReportIn(
 // made no call after it only this way. The clean-up of the position beside the
 // id reads the server's answer kept with the id, not the stop; the clean-up of
 // other states told retired finds them by this stop alone, so it goes just
-// before the state.
+// before the state. The stand-in for an earlier CLI's id is the exception: it
+// names each such state in the kept entry before clearing it, so the id
+// finishes a run cut short there too.
 async function tellRetired(
   io: PrintingIo,
   given: { readonly home: string; readonly server: Server; readonly position: string; readonly json: boolean },
