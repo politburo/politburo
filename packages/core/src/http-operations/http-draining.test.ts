@@ -180,7 +180,10 @@ describe("a draining session told to hand over (#257)", () => {
       answered[name] = [answer.status, answer.headers.get(DRAIN_HEADER)];
     }
 
-    expect(answered).toEqual(Object.fromEntries(ALLOWED.map((name) => [name, [200, DRAIN_TOLD]])));
+    // Every allowed route tells the session to hand over, but the hand-over itself, which ends the drain.
+    expect(answered).toEqual(
+      Object.fromEntries(ALLOWED.map((name) => [name, [200, name === "hand_over" ? null : DRAIN_TOLD]])),
+    );
   });
 
   it("is not told on a refusal of a route it may call, which serves it nothing", async () => {

@@ -169,7 +169,7 @@ export async function obtainCharter(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_replaced", reason, stop: true } })}\n`
-        : `politburo: the charter was fetched, but ${why}, so a later session holds position ${state.position} and the charter was not kept: stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener. To take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
+        : `politburo: the charter was fetched, but ${why}, so a later session holds position ${state.position} and the charter was not kept: stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener. To take it again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.\n`,
     );
     // Kept only where the state is still this session's, which keepStopTold checks, for the hooks to tell.
     await keepStopTold(io, { home, session: state, code: "session_replaced", json });

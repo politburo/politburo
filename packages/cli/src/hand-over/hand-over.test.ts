@@ -1,0 +1,486 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
+  Secret,
+  topologyName,
+} from "@politburo/core";
+import { giveDrain } from "@politburo/core/test-support/draining-session";
+import { type Interception, type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { workspaceId } from "../configuration/configuration.ts";
+import { EXIT } from "../exit-code/exit-code.ts";
+import { inviteText } from "../invite/invite.ts";
+import type { Io } from "../io/io.ts";
+import { thisMachine } from "../machine/machine.ts";
+import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
+import { run } from "../run/run.ts";
+
+// Given a lead and a worker that enrolled with the CLI, and a re-apply that
+// leaves the worker's position draining, when the worker runs `hand-over` or
+// an owner runs `end-drain`, then the position retires, and the worker's
+// session is told to stop, by the command that ended it and by every call
+// after (#258). The drain is given as the events a re-apply records.
+
+const ADA_TOKEN = "ada-owner-token-for-tests-only-5e1b7c3d9f";
+const BEA_TOKEN = "bea-owner-token-for-tests-only-8a4f2e6c1d";
+const ADA = { person: ADA_TOKEN } as const;
+const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+const NOW = Date.UTC(2026, 11, 23, 9, 0, 0);
+
+let server: LoopbackServer;
+let root: string;
+let intercept: ((path: string) => Interception | undefined) | undefined;
+let ids = 0;
+
+beforeEach(async () => {
+  intercept = undefined;
+  server = await loopbackServer({ intercept: (seen) => intercept?.(seen.path), now: () => NOW });
+  server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
+  server.world("acme").host.identity.signIn(BEA_TOKEN, "bea");
+  root = mkdtempSync(join(tmpdir(), "politburo-hand-over-"));
+});
+afterEach(async () => {
+  await server.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
+
+async function cli(home: string, argv: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<Ran> {
+  let stdout = "";
+  let stderr = "";
+  const io: Io = {
+    argv,
+    env: {
+      POLITBURO_URL: server.url,
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: home,
+      POLITBURO_TOPOLOGY: "build",
+      ...env,
+    },
+    stdinIsTerminal: false,
+    stdin: () => Promise.resolve(new Uint8Array()),
+    stdout: (text) => {
+      stdout += text;
+    },
+    print: (text) => {
+      stdout += text;
+      return Promise.resolve("written");
+    },
+    stdoutIsTerminal: false,
+    stderr: (text) => {
+      stderr += text;
+    },
+    home: join(root, "user-home"),
+    cwd: join(root, "user-home"),
+    sleep: () => Promise.resolve(),
+    now: () => NOW,
+    interrupt: new AbortController().signal,
+    cli: "politburo",
+    machine: thisMachine(),
+    startDetached: () => {
+      throw new Error("Only a hook starts a process of its own");
+    },
+    newCommandId: () => {
+      ids += 1;
+      return `command-${ids}`;
+    },
+  };
+  const exit = await run(io, "0.0.0-test");
+  return { exit, stdout, stderr };
+}
+
+const asAda = (argv: readonly string[]): Promise<Ran> =>
+  cli(join(root, "ada"), argv, { POLITBURO_OWNER_TOKEN: ADA_TOKEN });
+const asBea = (argv: readonly string[]): Promise<Ran> =>
+  cli(join(root, "bea"), argv, { POLITBURO_OWNER_TOKEN: BEA_TOKEN });
+
+function resultOf(answer: { readonly status: number; readonly body: unknown }): unknown {
+  const body = answer.body;
+  if (answer.status !== 200 || typeof body !== "object" || body === null || !("result" in body)) {
+    throw new Error(`Expected a result, got ${answer.status} ${JSON.stringify(body)}`);
+  }
+  return body.result;
+}
+
+type Enrolled = { readonly position: string; readonly home: string };
+
+/** `build` applied by Ada, a session enrolled with the CLI to each position, and, unless asked not to, the worker draining. */
+async function enrolled(drain: "drain" | "no drain" = "drain"): Promise<{ lead: Enrolled; worker: Enrolled }> {
+  const world = server.world("acme");
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: "apply", topology: "build", baseVersion: 0, document: TEAM },
+        { ...ADA, now: NOW },
+      ),
+    ),
+  );
+  const enrol = async (key: string): Promise<Enrolled> => {
+    const position = applied.positions.find((each) => each.key === key)?.id;
+    if (position === undefined) throw new Error(`No position ${key}`);
+    const issued = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await world.post(
+          "issue_enrolment_code",
+          { commandId: `issue-${key.replace("payments/", "")}`, topology: "build", position },
+          { ...ADA, now: NOW },
+        ),
+      ),
+    );
+    const home = join(root, key.replace("payments/", ""));
+    const ran = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: issued.code });
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    return { position, home };
+  };
+  const lead = await enrol("payments/lead");
+  const worker = await enrol("payments/worker");
+  if (drain === "drain") await giveDrain(world, { lead: lead.position, worker: worker.position, generation: 1 }, NOW);
+  return { lead, worker };
+}
+
+const stopKept = (session: Enrolled): unknown =>
+  JSON.parse(readFileSync(join(session.home, "sessions", "acme", `${session.position}.stop.json`), "utf8"));
+
+const handOverCalls = (): number => server.seen.filter((seen) => seen.path === "/w/acme/v1/hand_over").length;
+
+describe("hand-over", () => {
+  it("declares the hand-over, says the position is retired at the version that began the drain, and ends with 0", async () => {
+    const { worker } = await enrolled();
+
+    const ran = await cli(worker.home, ["hand-over"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      stdout: `Handed over position ${worker.position}, which is retired at topology version 2. Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
+      stderr: "",
+    });
+    expect(handOverCalls()).toBe(1);
+  });
+
+  it("says it in JSON with --json", async () => {
+    const { worker } = await enrolled();
+
+    const ran = await cli(worker.home, ["hand-over", "--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(JSON.parse(ran.stdout)).toEqual({
+      position: worker.position,
+      retired: true,
+      handedOver: "now",
+      retiredIn: 2,
+    });
+  });
+
+  it("keeps the stop the next call would be told, so the hooks say to stop without a call", async () => {
+    const { worker } = await enrolled();
+
+    await cli(worker.home, ["hand-over"]);
+    const before = server.seen.length;
+    const status = await cli(worker.home, ["status"]);
+
+    expect(stopKept(worker)).toMatchObject({ code: "session_position_retired" });
+    expect(status.exit).toBe(EXIT.stop);
+    expect(server.seen.length).toBe(before);
+  });
+
+  it("is told to stop at the next call, as the position retired", async () => {
+    const { worker } = await enrolled();
+
+    await cli(worker.home, ["hand-over"]);
+    const heartbeat = await cli(worker.home, ["heartbeat"]);
+
+    expect(heartbeat.exit).toBe(EXIT.stop);
+    expect(heartbeat.stderr).toContain("session_position_retired");
+  });
+
+  it("run again after an answer lost on the way back, says the position is already retired and ends with 0", async () => {
+    const { worker } = await enrolled();
+    let lost = false;
+    intercept = (path) => {
+      if (path !== "/w/acme/v1/hand_over" || lost) return undefined;
+      lost = true;
+      return { kind: "lose" };
+    };
+
+    // The client asks again after the lost answer, and the token now stops by the position's state.
+    const ran = await cli(worker.home, ["hand-over"]);
+    const again = await cli(worker.home, ["hand-over"]);
+
+    for (const each of [ran, again]) {
+      expect(each).toEqual({
+        exit: EXIT.ok,
+        stdout: `Position ${worker.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over; stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
+        stderr: "",
+      });
+    }
+    expect(handOverCalls()).toBe(3);
+    expect(stopKept(worker)).toMatchObject({ code: "session_position_retired" });
+  });
+
+  it("says a position an owner already retired is retired, in JSON with --json", async () => {
+    const { worker } = await enrolled();
+    await asAda(["end-drain", "--position", worker.position]);
+
+    const ran = await cli(worker.home, ["hand-over", "--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(JSON.parse(ran.stdout)).toEqual({ position: worker.position, retired: true, handedOver: "earlier" });
+  });
+
+  it("is refused for a position that holds its key, with the sentence for it, and keeps no stop", async () => {
+    const { worker } = await enrolled("no drain");
+
+    const ran = await cli(worker.home, ["hand-over"]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toBe(`politburo: refused: position_not_draining\n${REFUSAL_SENTENCES.position_not_draining}\n`);
+    expect(() => stopKept(worker)).toThrow(/ENOENT/);
+  });
+
+  it("is a usage error with no session kept, and calls nothing", async () => {
+    const ran = await cli(join(root, "nobody"), ["hand-over"]);
+
+    expect(ran.exit).toBe(EXIT.usage);
+    expect(server.seen).toEqual([]);
+  });
+});
+
+describe("join again after a hand-over", () => {
+  // A role invite is redeemed under a command id the home keeps, so a join run again gives back the session it
+  // took. Once that session's position is retired, the replay would give a position no session holds again.
+  it("reports in afresh with the same role invite, since the session it took is retired, and is answered as the server answers now", async () => {
+    const world = server.world("acme");
+    const applied = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          { commandId: "apply", topology: "build", baseVersion: 0, document: TEAM },
+          { ...ADA, now: NOW },
+        ),
+      ),
+    );
+    const lead = applied.positions.find((each) => each.key === "payments/lead")?.id ?? "";
+    const issued = issuedRoleInviteAnswer.parse(
+      resultOf(
+        await world.post(
+          "issue_role_invite",
+          { commandId: "invite", topology: "build", team: "payments", role: "worker", uses: 1 },
+          { ...ADA, now: NOW },
+        ),
+      ),
+    );
+    const workspace = workspaceId("acme");
+    const topology = topologyName("build");
+    if (!workspace.ok || !topology.ok) throw new Error("A test's names are valid");
+    const invite = inviteText({
+      server: { base: server.url, workspace: workspace.value },
+      topology: topology.value,
+      code: new Secret(issued.code),
+    }).reveal();
+    const home = join(root, "worker");
+    const joined = await cli(home, ["join", invite]);
+    expect(joined.exit).toBe(EXIT.ok);
+    const worker = /^It is position (\S+) /m.exec(joined.stdout)?.[1] ?? "";
+    await giveDrain(world, { lead, worker, generation: 1 }, NOW);
+    expect((await cli(home, ["hand-over", "--position", worker])).exit).toBe(EXIT.ok);
+
+    const again = await cli(home, ["join", invite]);
+
+    const reportIns = server.seen.filter((seen) => seen.path === "/w/acme/v1/report_in");
+    const ids = reportIns.map((seen) => z.object({ commandId: z.string() }).parse(JSON.parse(seen.body)).commandId);
+    // The first join's, its replay, and the report-in sent afresh under a new id.
+    expect(ids).toHaveLength(3);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+    // Version 2 holds no worker, so the invite has no position to give, and the retired one is not given back.
+    expect(again.exit).toBe(EXIT.refused);
+    expect(again.stdout).not.toContain(worker);
+  });
+});
+
+describe("enrol again after a hand-over", () => {
+  // A code is used once, so the report-in sent afresh is refused as used: the session is told its position retired.
+  it("is told the position is retired, not that the code is used, and ends with 3", async () => {
+    const world = server.world("acme");
+    const applied = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          { commandId: "apply", topology: "build", baseVersion: 0, document: TEAM },
+          { ...ADA, now: NOW },
+        ),
+      ),
+    );
+    const lead = applied.positions.find((each) => each.key === "payments/lead")?.id ?? "";
+    const worker = applied.positions.find((each) => each.key === "payments/worker")?.id ?? "";
+    const issued = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await world.post(
+          "issue_enrolment_code",
+          { commandId: "issue-worker", topology: "build", position: worker },
+          { ...ADA, now: NOW },
+        ),
+      ),
+    );
+    const home = join(root, "worker");
+    const code = { POLITBURO_ENROLMENT_CODE: issued.code };
+    expect((await cli(home, ["enrol"], code)).exit).toBe(EXIT.ok);
+    await giveDrain(world, { lead, worker, generation: 1 }, NOW);
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+
+    const again = await cli(home, ["enrol"], code);
+
+    expect(server.seen.filter((seen) => seen.path === "/w/acme/v1/report_in")).toHaveLength(3);
+    expect(again.exit).toBe(EXIT.stop);
+    expect(again.stderr).toContain("session_position_retired");
+    expect(again.stderr).not.toContain(REFUSAL_SENTENCES.enrolment_code_used);
+  });
+});
+
+describe("join again after a hand-over, to a position the topology has again", () => {
+  // A second worker the drain's version keeps, which the invite's second use can take.
+  const TWO = {
+    topology: "build",
+    teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" }, workerb: { role: "worker" } } },
+  };
+
+  it("takes the free position and takes away the retired session's state and stop", async () => {
+    const world = server.world("acme");
+    const applied = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          { commandId: "apply", topology: "build", baseVersion: 0, document: TWO },
+          { ...ADA, now: NOW },
+        ),
+      ),
+    );
+    const idOf = (key: string): string => applied.positions.find((each) => each.key === key)?.id ?? "";
+    const issued = issuedRoleInviteAnswer.parse(
+      resultOf(
+        await world.post(
+          "issue_role_invite",
+          { commandId: "invite", topology: "build", team: "payments", role: "worker", uses: 2 },
+          { ...ADA, now: NOW },
+        ),
+      ),
+    );
+    const workspace = workspaceId("acme");
+    const topology = topologyName("build");
+    if (!workspace.ok || !topology.ok) throw new Error("A test's names are valid");
+    const invite = inviteText({
+      server: { base: server.url, workspace: workspace.value },
+      topology: topology.value,
+      code: new Secret(issued.code),
+    }).reveal();
+    const home = join(root, "worker");
+    const joined = await cli(home, ["join", invite]);
+    const worker = /^It is position (\S+) /m.exec(joined.stdout)?.[1] ?? "";
+    // The invite takes the first free position by key, so the session holds `payments/worker`.
+    expect(worker).toBe(idOf("payments/worker"));
+    const free = idOf("payments/workerb");
+    await giveDrain(
+      world,
+      { lead: idOf("payments/lead"), worker, generation: 1, kept: [{ name: "workerb", role: "worker", id: free }] },
+      NOW,
+    );
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const folder = join(home, "sessions", "acme");
+    expect(readdirSync(folder)).toContain(`${worker}.stop.json`);
+    // A session the home keeps for a position that is not retired stays.
+    const lead = idOf("payments/lead");
+    const code = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await world.post(
+          "issue_enrolment_code",
+          { commandId: "issue-lead", topology: "build", position: lead },
+          { ...ADA, now: NOW },
+        ),
+      ),
+    );
+    expect((await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code.code })).exit).toBe(EXIT.ok);
+
+    const again = await cli(home, ["join", invite]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`It is position ${free} `);
+    const kept = readdirSync(folder);
+    expect(kept).toContain(`${free}.json`);
+    expect(kept).toContain(`${lead}.json`);
+    expect(kept.filter((name) => name.startsWith(worker))).toEqual([]);
+  });
+});
+
+describe("end-drain", () => {
+  it("ends the drain as an owner, says the position is retired, and the session's next call is told to stop", async () => {
+    const { worker } = await enrolled();
+
+    const ran = await asAda(["end-drain", "--position", worker.position]);
+    const heartbeat = await cli(worker.home, ["heartbeat"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      stdout: `Ended the drain of position ${worker.position}, which is retired at topology version 2.\n`,
+      stderr: "",
+    });
+    expect(heartbeat.exit).toBe(EXIT.stop);
+    expect(heartbeat.stderr).toContain("session_position_retired");
+  });
+
+  it("says it in JSON with --json", async () => {
+    const { worker } = await enrolled();
+
+    const ran = await asAda(["end-drain", "--position", worker.position, "--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(JSON.parse(ran.stdout)).toEqual({ position: worker.position, retiredIn: 2 });
+  });
+
+  it("run again, is refused as retired, which says the drain is over", async () => {
+    const { worker } = await enrolled();
+
+    await asAda(["end-drain", "--position", worker.position]);
+    const again = await asAda(["end-drain", "--position", worker.position]);
+
+    expect(again.exit).toBe(EXIT.refused);
+    expect(again.stderr).toContain("politburo: refused: position_retired\n");
+  });
+
+  it("is refused for a person who is no owner of the topology, in a person's words", async () => {
+    const { worker } = await enrolled();
+
+    const ran = await asBea(["end-drain", "--position", worker.position]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toBe(`politburo: refused: drain_end_not_owner\n${REFUSAL_SENTENCES.drain_end_not_owner}\n`);
+  });
+
+  it("is refused for a position that holds its key", async () => {
+    const { lead } = await enrolled();
+
+    const ran = await asAda(["end-drain", "--position", lead.position]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toContain("politburo: refused: position_not_draining\n");
+  });
+
+  it("is a usage error without a position or one that is no id, which it does not repeat, and calls nothing", async () => {
+    const none = await asAda(["end-drain"]);
+    const bad = await asAda(["end-drain", "--position", "not an id!"]);
+
+    for (const ran of [none, bad]) {
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).toContain("Name the position with --position <id>");
+      expect(ran.stderr).not.toContain("not an id!");
+    }
+    expect(server.seen).toEqual([]);
+  });
+});

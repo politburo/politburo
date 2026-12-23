@@ -1262,6 +1262,8 @@ const handOverRoute: Route<CallerRefusal | HandOverRefusal> = route({
     return handOver(host, { command, context });
   },
   answer: (handed: HandedOver) => ({ retiredIn: handed.retiredIn }),
+  // The drain is over once this answers, so the answer does not tell the session to hand over again.
+  endsDrain: true,
 });
 
 /**

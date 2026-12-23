@@ -593,6 +593,7 @@ describe("join", () => {
         `charter --position ${position}`,
         `fetch-charter --position ${position}`,
         `positions --position ${position}`,
+        `hand-over --position ${position}`,
         `read <delivery> --position ${position}`,
         `ack <delivery> --position ${position}`,
         `inbox --all --position ${position}`,
@@ -608,9 +609,13 @@ describe("join", () => {
         const kind = command.startsWith("send --to <id>") && position === worker ? ["--kind", "inform"] : [];
         const argv = [...command.replace("<delivery>", delivery).replace("<id>", other).split(" "), ...kind];
         const each = await cli(argv, { stdin: `From ${position}.` });
-        expect([command, each.exit]).toEqual([command, EXIT.ok]);
+        // Nothing drains here, so the hand-over is refused, which shows it ran as its own position.
+        const refused = command.startsWith("hand-over ");
+        expect([command, each.exit]).toEqual([command, refused ? EXIT.refused : EXIT.ok]);
         // An inbox that lists nothing says so on standard error; every other command writes nothing there.
-        if (command.startsWith("inbox ") && each.stdout === "") expect(each.stderr).toMatch(/^politburo: no mail /);
+        if (refused) expect(each.stderr).toMatch(/^politburo: refused: position_not_draining\n/);
+        else if (command.startsWith("inbox ") && each.stdout === "")
+          expect(each.stderr).toMatch(/^politburo: no mail /);
         else expect([command, each.stderr]).toEqual([command, ""]);
         if (command.startsWith("listen ")) delivery = each.stdout.split(" ")[0] ?? "";
         outputs.set(command.split(" ")[0] ?? "", each.stdout);
@@ -991,7 +996,7 @@ describe("join", () => {
 
     expect([again.exit, again.stdout]).toEqual([
       EXIT.ok,
-      `Politburo: this session was replaced (session_replaced): a later session holds position ${position}.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
+      `Politburo: this session was replaced (session_replaced): a later session holds position ${position}.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take the position again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.\n`,
     ]);
   });
 });

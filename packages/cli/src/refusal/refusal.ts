@@ -18,7 +18,8 @@ type SessionOperation =
   | "issue_mailbox_token"
   | "heartbeat"
   | "list_positions"
-  | "fetch_charter";
+  | "fetch_charter"
+  | "hand_over";
 
 /** The routes a person's mail commands call, with the owner token: a session's mail routes, but the mailbox token's. */
 type PersonMailOperation = "send" | "receive" | "fetch" | "ack_receipt" | "ack_processing";
@@ -32,6 +33,7 @@ type PersonOperation =
   | "bind_role"
   | "unbind_role"
   | "list_positions"
+  | "end_drain"
   | PersonMailOperation;
 
 /** Every refusal one of the named routes can give, its caller rule's and the route's own included. */
@@ -84,21 +86,27 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "The code or invite is not one this workspace issued: check the server, the workspace and the invite, which must be copied whole.",
   enrolment_code_used: "A code is used once: ask an owner of the topology for a new one.",
   enrolment_code_position_retired:
-    "An apply has retired the code's position since the code was issued, so no session can report in as it: ask an owner of the topology which position to take now.",
+    "An apply or the end of its drain has retired the code's position since the code was issued, so no session can report in as it: ask an owner of the topology which position to take now.",
   enrolment_code_expired: "The code has expired: ask an owner of the topology for a new one.",
   message_sender_unknown: `The server does not know this session's position in its topology: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
   message_sender_not_current:
     "A later session has reported in for this position, so this one must stop working as it; the message was not sent.",
   charter_session_not_current:
     "A later session has reported in for this position, so this one must stop working as it; no charter was handed over.",
+  hand_over_session_not_current:
+    "A later session has reported in for this position, so this one must stop working as it; nothing was handed over, which is that session's to do.",
+  position_not_draining:
+    "That position is not draining, so there is no drain to hand over or end: a session carries on working as it, and an owner finds the positions that drain with positions --as-person.",
+  drain_end_not_owner:
+    "Only an owner of the topology may end a drain: check --topology or POLITBURO_TOPOLOGY and the owner token, or ask an owner of the topology to end it.",
   message_sender_earlier_session:
     "An earlier session of this position used the same command id, and the message was not sent: run the command again, which sends it under a new id.",
   message_recipient_unknown:
     "No position or person with that name is in this topology: check the position id, or that the topology has an owner.",
   message_recipient_retired:
-    "An apply has retired that position, so nothing is delivered to it again: run positions to find whom to send to now.",
+    "An apply or the end of its drain has retired that position, so nothing is delivered to it again: run positions to find whom to send to now.",
   position_draining:
-    "A position the call names is draining, since an apply no longer holds it: this session's own, or the recipient of a send. A draining position's session may only receive, read and ack its mail, send its heartbeat, fetch its charter, run `positions`, inform the positions `positions` lists for it, with `send --to <position> --kind inform`, and the owners, whom it never lists, with `send --to-owners`, who stay open when `positions` lists no one. Only the positions that may direct a draining position, and the owners, may send to it. Nothing was done, and no message was sent.",
+    "A position the call names is draining, since an apply no longer holds it: this session's own, or the recipient of a send. A draining position's session may only receive, read and ack its mail, send its heartbeat, fetch its charter, run `positions`, inform the positions `positions` lists for it, with `send --to <position> --kind inform`, and the owners, whom it never lists, with `send --to-owners`, who stay open when `positions` lists no one, and run `hand-over` once it has handed over, which retires the position. Only the positions that may direct a draining position, and the owners, may send to it. Nothing was done, and no message was sent.",
   send_not_authorised:
     "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `charter` prints again. A message to the owners is always an inform. To another position, a directive needs a `may direct` mark in `positions`, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `positions` does not list.",
   message_body_empty: "The body is empty: give the message's text, at least one character.",
@@ -130,7 +138,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_version_moved:
     "The topology moved while the server was reading it for this one: another apply came, or a refusal the reading met, such as of a caller not yet an owner or a base not yet current, was gone by the time the apply ran, so this apply was not judged as the topology now stands. The answer is stored under this command, so run politburo plan on the file to see what it would change now and, if it lists a change you want, run apply again with --fresh.",
   topology_reapply_not_supported:
-    "Applying a topology again may add positions, remove a position no session was ever bound to and that holds no mail, and change the teams, memberships and roles, but may not yet remove a position a session was bound to or that holds mail, shown as heldBy session or mail, or change a position's role: the change shown as detail is not built yet. Shown as a key added with heldBy drain, the topology held that key before and the position it had is still draining, its session handing over: the refusal lasts until the drain ends. This version has no way to end a drain yet, so the key cannot come back until one comes; once the drain ends, the same file goes through, applied with --fresh, since this answer is stored under the file's command. Shown as a removal with no heldBy, as a change to the teams, memberships or roles, or with no detail, the refusal was stored before an apply could take that change: apply again with --fresh.",
+    "Applying a topology again may add positions, remove a position no session was ever bound to and that holds no mail, and change the teams, memberships and roles, but may not yet remove a position a session was bound to or that holds mail, shown as heldBy session or mail, or change a position's role: the change shown as detail is not built yet. Shown as a key added with heldBy drain, the topology held that key before and the position it had is still draining, its session handing over: the refusal lasts until the drain ends, when its session runs politburo hand-over or an owner runs politburo end-drain; once it ends, the same file goes through, applied with --fresh, since this answer is stored under the file's command. Shown as a removal with no heldBy, as a change to the teams, memberships or roles, or with no detail, the refusal was stored before an apply could take that change: apply again with --fresh.",
   topology_name_mismatch:
     "The topology file names another topology than the one the command sent it for, which this CLI does not send: report it as a bug.",
   topology_plan_stale:
@@ -142,7 +150,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   position_unknown:
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
   position_retired:
-    "An apply has retired that position, so no session works as it again: run positions --as-person to find the positions the topology holds now.",
+    "An apply or the end of its drain has retired that position, so no session works as it again: run positions --as-person to find the positions the topology holds now.",
   enrolment_code_lifetime_out_of_range:
     "The server refused the code's lifetime, which this CLI does not choose: report it as a bug.",
   role_binding_not_owner:
@@ -220,7 +228,7 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   message_recipient_unknown:
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
   message_recipient_retired:
-    "An apply has retired that position, so nothing is delivered to it again: run positions --as-person to find the positions the topology holds now.",
+    "An apply or the end of its drain has retired that position, so nothing is delivered to it again: run positions --as-person to find the positions the topology holds now.",
   position_draining:
     "That position is draining, since an apply no longer holds it, and only an owner or a position that may direct it may send to it: an owner's send to it goes through, so this is the server's fault: report it as a bug.",
   message_body_empty: REFUSAL_SENTENCES.message_body_empty,

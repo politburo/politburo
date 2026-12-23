@@ -638,7 +638,7 @@ describe("hook session-start", () => {
 
     expect(ran).toEqual({
       exit: EXIT.ok,
-      stdout: `Politburo: this session was replaced (session_replaced): a later session holds position ${position}.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
+      stdout: `Politburo: this session was replaced (session_replaced): a later session holds position ${position}.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take the position again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.\n`,
       stderr: "",
       calls: 0,
       started: [],
@@ -1170,7 +1170,7 @@ describe("binding a session to its position", () => {
   const movedIn = (home: string, position: string): string =>
     join(home, "sessions", "acme", `${position}.binding-moved.json`);
   const stopLine = (position: string): string =>
-    `politburo: position ${position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`;
+    `politburo: position ${position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take it back while the topology still holds it, ask an owner of the topology for a fresh invite and join with it; once it is retired, ask them which position to staff instead.\n`;
 
   it("leaves a state with no binding, as 0.1.0 and 0.2.0 kept, working as before for every session", async () => {
     const { enrol } = await workspace();
@@ -3493,7 +3493,7 @@ describe("a home that keeps several positions, none named", () => {
         : "To take a position, ask an owner of the topology for a fresh invite and join with it."
     }\n`;
   const stopLine = (position: string): string =>
-    `politburo: position ${position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`;
+    `politburo: position ${position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take it back while the topology still holds it, ask an owner of the topology for a fresh invite and join with it; once it is retired, ask them which position to staff instead.\n`;
   /** The line for a position the session lost, naming the ones it still holds, if any. */
   const lostLine = (position: string, ...held: readonly string[]): string =>
     `politburo: position ${position} in this home is no longer this session's: it was replaced there, or the position is now bound to another session. ${
