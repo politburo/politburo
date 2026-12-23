@@ -950,18 +950,21 @@ describe("join", () => {
     ]);
   });
 
-  // No `Io` step falls between the listing and the reads, so these change the folder through the reader's seam, at the
-  // first read, which the first listing has already been made for.
-  /** The kept reader, with `change` run once, at the first read. */
-  function changingAtFirstRead(change: () => void): KeptReader {
-    let changed = false;
+  // No `Io` step falls between the listing and the reads, so these change the folder through the reader's seam: each
+  // at the first read, once the first listing is made, and the written-back test again at the second listing.
+  /** The kept reader, with `atFirstRead` run at the first read, and `atSecondListing` at the listing after it. */
+  function staged(atFirstRead: () => void, atSecondListing: () => void = () => undefined): KeptReader {
+    let reads = 0;
+    let listings = 0;
     return {
-      list: KEPT_READER.list,
+      list: async (at, workspace) => {
+        listings += 1;
+        if (listings === 2) atSecondListing();
+        return KEPT_READER.list(at, workspace);
+      },
       read: async (at, state) => {
-        if (!changed) {
-          changed = true;
-          change();
-        }
+        reads += 1;
+        if (reads === 1) atFirstRead();
         return KEPT_READER.read(at, state);
       },
     };
@@ -977,13 +980,13 @@ describe("join", () => {
     const kept = await joinedHomeKept({
       home,
       joined: joined.value,
-      reader: changingAtFirstRead(() => rmSync(folder, { recursive: true })),
+      reader: staged(() => rmSync(folder, { recursive: true })),
     });
 
     expect(kept).toBeUndefined();
   });
 
-  it("names a state written back under a name already read, between the listing and the reads", async () => {
+  it("names a state gone at the first read and written back under the same name before the second listing", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     await cli(["join", await invite("payments/lead")]);
     const lead = positionOf("payments/lead");
@@ -991,27 +994,61 @@ describe("join", () => {
     if (!joined.ok) throw new Error("the join kept no record");
     const file = join(home, "sessions", "acme", `${lead}.json`);
     const aside = join(home, "aside.json");
-    // The first read finds the state gone; it is written back before the second listing, as an enrol that writes its
-    // state anew leaves it.
-    let back = (): void => undefined;
-    const reader: KeptReader = {
-      list: async (at, workspace) => {
-        back();
-        return KEPT_READER.list(at, workspace);
-      },
-      read: changingAtFirstRead(() => {
-        renameSync(file, aside);
-        back = () => {
-          renameSync(aside, file);
-          back = () => undefined;
-        };
-      }).read,
-    };
+    // The first read finds the state gone; it is written back at the second listing, as a command that rewrites its
+    // state leaves it.
+    const reader = staged(
+      () => renameSync(file, aside),
+      () => renameSync(aside, file),
+    );
 
     const kept = await joinedHomeKept({ home, joined: joined.value, reader });
 
     expect(kept?.line).toBe(keptHere(lead, server.url));
     expect([kept?.kept, kept?.joinedSessions]).toEqual([1, 1]);
+  });
+
+  it("names the state the second listing finds when the one first listed is replaced by another position's", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/worker")]);
+    const worker = positionOf("payments/worker");
+    const folder = join(home, "sessions", "acme");
+    const workerState = readFileSync(join(folder, `${worker}.json`));
+    rmSync(join(folder, `${worker}.json`));
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+    const joined = await readJoined(home);
+    if (!joined.ok) throw new Error("the join kept no record");
+
+    // As an enrol that writes its new state and then clears the old one leaves the folder, seen out of step.
+    const kept = await joinedHomeKept({
+      home,
+      joined: joined.value,
+      reader: staged(() => {
+        rmSync(join(folder, `${lead}.json`));
+        writeFileSync(join(folder, `${worker}.json`), workerState);
+      }),
+    });
+
+    expect(kept?.line).toBe(keptHere(worker, server.url));
+  });
+
+  it("says the folder cannot be listed when it is gone at the first read and a file by the second listing", async () => {
+    const { invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const joined = await readJoined(home);
+    if (!joined.ok) throw new Error("the join kept no record");
+    const folder = join(home, "sessions", "acme");
+
+    const kept = await joinedHomeKept({
+      home,
+      joined: joined.value,
+      reader: staged(
+        () => rmSync(folder, { recursive: true }),
+        () => writeFileSync(folder, ""),
+      ),
+    });
+
+    expect(kept?.line).toBe(keptLine("a state folder that cannot be listed", server.url, 1));
   });
 
   // A state gone between the listing and its read, as another command's clean-up may leave it, is not kept; a link
