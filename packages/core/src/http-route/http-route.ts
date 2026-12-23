@@ -81,11 +81,11 @@ export const DRAIN_TOLD = "hand-over";
 
 /**
  * The request header that says the client reads returns, the mail it sent
- * that came back, with the value {@link RETURNS_READS}. A receive gives
- * returns only to such a request, under a key of its answer, since a CLI
- * published before #205 reads every answer with a strict schema; a request
- * without it is served as before, and its cursor still moves past them
- * (23 Dec 2026, #259).
+ * that came back, with the value {@link RETURNS_READS}. A receive and a
+ * report-in give returns only to such a request, under keys of their
+ * answers, since a CLI published before #205 reads every answer with a
+ * strict schema; a request without it is served as before, and a receive's
+ * cursor still moves past them (23 Dec 2026, #259).
  */
 export const RETURNS_HEADER = "politburo-returns";
 

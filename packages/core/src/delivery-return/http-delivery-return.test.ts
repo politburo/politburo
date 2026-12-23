@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { drainingWorker, type ReportedSession } from "../../test-support/http/draining-session.ts";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import type { DeliveryState } from "../delivery/delivery.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
 import {
+  appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
   receivedAnswer,
   reportedInAnswer,
   sentAnswer,
@@ -109,6 +112,43 @@ async function outstandingOfWorker(): Promise<readonly string[]> {
     }),
   );
 }
+
+/**
+ * Lists returns in a position's mailbox, as the inbox's projector would for
+ * mail it sent that came back, each a row of its own, with cursors past any
+ * the log gives here.
+ */
+async function listReturns(target: HttpWorld, position: string, deliveries: readonly string[]): Promise<void> {
+  await target.core((_core, host) =>
+    host.storage.transaction(async (tx) => {
+      const [last] = await tx.query("SELECT COALESCE(MAX(sequence), 0) AS last FROM inbox_returns", []);
+      const from = Math.max(10_000, Number(last?.last ?? 0));
+      for (const [index, delivery] of deliveries.entries()) {
+        await tx.exec(
+          "INSERT INTO inbox_returns (sequence, delivery_id, mailbox, message_id, recipient, sender, kind, reason, returned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          [
+            from + index + 1,
+            delivery,
+            JSON.stringify(["position", position]),
+            `message-of-${delivery}`,
+            "returned-by",
+            JSON.stringify({ kind: "position", position, generation: 1 }),
+            "direct",
+            "hand_over",
+            10_000,
+          ],
+        );
+      }
+    }),
+  );
+}
+
+/** The mail in a report-in's answer as the released CLI 0.4.1 reads it: strictly, without returns. */
+const RELEASED_MAIL = z.strictObject({
+  notices: z.array(z.strictObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+  next: z.int(),
+  more: z.boolean(),
+});
 
 const ending = { commandId: "end", topology: "build", position: "" };
 const endDrain = () => world.post("end_drain", { ...ending, position: worker.position }, ADA);
@@ -280,7 +320,7 @@ describe("the senders' mailboxes after a return", () => {
         reads === "reads returns" ? { headers: READS_RETURNS } : {},
       );
       const answer = reportedInAnswer.parse(resultOf(reported));
-      return { mail: answer.mail, session: { authorization: `Bearer ${answer.token}` } };
+      return { mail: answer.mail, raw: reported, session: { authorization: `Bearer ${answer.token}` } };
     }
 
     async function returnsThenLaterMail() {
@@ -291,26 +331,110 @@ describe("the senders' mailboxes after a return", () => {
       return { earlier, later, returned: [mail.untouched, mail.fetched] };
     }
 
-    it("are given by a receive from the cursor its report-in gave, when it reads them", async () => {
+    it("are listed beside its mail, with next where it would be without them, when it reads them", async () => {
       const { earlier, later, returned } = await returnsThenLaterMail();
+      const { mail: without } = await reportInAgain("does not", "first");
 
       const { mail, session } = await reportInAgain("reads returns", "again");
-      const received = await answerOf(receive(session, { after: mail.next }, "reads returns"));
 
       expect(deliveries(mail.notices)).toEqual([earlier, later]);
-      expect(mail.more).toBe(true);
-      expect(deliveries(received.returns)).toEqual(returned);
-      // The later delivery follows the returns, so it is given again after them.
-      expect(deliveries(received.notices)).toEqual([later]);
+      expect(deliveries(mail.returns)).toEqual(returned);
+      expect(mail.moreReturns).toBe(false);
+      expect({ next: mail.next, more: mail.more }).toEqual({ next: without.next, more: without.more });
+      expect(mail.returns?.[0]).toEqual({
+        delivery: returned[0],
+        message: expect.any(String),
+        cursor: expect.any(Number),
+      });
+      // A receive from the cursor it gave gives nothing it was given again.
+      expect(await answerOf(receive(session, { after: mail.next }, "reads returns"))).toEqual({
+        notices: [],
+        returns: [],
+        next: mail.next,
+      });
     });
 
-    it("are passed over by a report-in that does not read them, as before them", async () => {
+    it("are left out of the answer to a report-in that does not read them, which the released CLI reads", async () => {
       const { earlier, later } = await returnsThenLaterMail();
 
-      const { mail } = await reportInAgain("does not", "again");
+      const { mail, raw } = await reportInAgain("does not", "again");
 
       expect(deliveries(mail.notices)).toEqual([earlier, later]);
       expect(mail).toMatchObject({ next: mail.notices.at(-1)?.cursor, more: false });
+      expect([Object.hasOwn(mail, "returns"), Object.hasOwn(mail, "moreReturns")]).toEqual([false, false]);
+      const released = RELEASED_MAIL.parse(
+        z.strictObject({ result: z.looseObject({ mail: z.unknown() }) }).parse(raw.body).result.mail,
+      );
+      expect(deliveries(released.notices)).toEqual([earlier, later]);
+    });
+
+    it("are listed for the first 100, saying more follow only when a 101st does", async () => {
+      const inMailbox = (count: number, from: number) =>
+        Array.from({ length: count }, (_, index) => `listed-${from + index}`);
+      await listReturns(world, lead.position, inMailbox(100, 1));
+
+      const { mail: atBound } = await reportInAgain("reads returns", "at-bound");
+      await listReturns(world, lead.position, inMailbox(1, 101));
+      const { mail: past } = await reportInAgain("reads returns", "past-bound");
+
+      expect(deliveries(atBound.returns)).toEqual(inMailbox(100, 1));
+      expect(atBound.moreReturns).toBe(false);
+      expect(deliveries(past.returns)).toEqual(inMailbox(100, 1));
+      expect(past.moreReturns).toBe(true);
+    });
+
+    it("are listed to a session that reports in with a role invite, when it reads them", async () => {
+      const other = httpWorld();
+      try {
+        other.host.identity.signIn("ada-credential", "ada");
+        const applied = appliedTopologyAnswer.parse(
+          resultOf(
+            await other.post(
+              "apply_topology",
+              {
+                commandId: "apply",
+                topology: "build",
+                baseVersion: 0,
+                document: { topology: "build", teams: { payments: { worker: { role: "worker", count: 2 } } } },
+              },
+              ADA,
+            ),
+          ),
+        );
+        const workers = applied.positions.map((position) => position.id);
+        for (const [index, position] of workers.entries()) await listReturns(other, position, [`to-${index}`]);
+        const invite = issuedRoleInviteAnswer.parse(
+          resultOf(
+            await other.post(
+              "issue_role_invite",
+              { commandId: "invite", topology: "build", team: "payments", role: "worker", uses: 2 },
+              ADA,
+            ),
+          ),
+        );
+        const reportIn = async (id: string, reads: Reads) =>
+          reportedInAnswer.parse(
+            resultOf(
+              await other.post(
+                "report_in",
+                { commandId: id, code: invite.code },
+                reads === "reads returns" ? { headers: READS_RETURNS } : {},
+              ),
+            ),
+          );
+
+        const reading = await reportIn("reading", "reads returns");
+        const notReading = await reportIn("not-reading", "does not");
+
+        expect([reading.position, notReading.position]).toEqual(workers);
+        expect({ returns: deliveries(reading.mail.returns), more: reading.mail.moreReturns }).toEqual({
+          returns: ["to-0"],
+          more: false,
+        });
+        expect(Object.hasOwn(notReading.mail, "returns")).toBe(false);
+      } finally {
+        other.dispose();
+      }
     });
   });
 

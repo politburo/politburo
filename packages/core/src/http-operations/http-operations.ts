@@ -413,10 +413,17 @@ export type ReportedInAnswer = {
   readonly charters: readonly CharterAnswer[];
   readonly token: string;
   readonly mailboxToken: { readonly text: string; readonly validUntil: number };
+  /**
+   * `returns` and `moreReturns` are in it only for a request that reads
+   * returns, by `politburo-returns: reads`, since a CLI up to 0.4.1 reads it with
+   * a strict schema.
+   */
   readonly mail: {
     readonly notices: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
     readonly next: number;
     readonly more: boolean;
+    readonly returns?: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
+    readonly moreReturns?: boolean;
   };
 };
 
@@ -433,6 +440,8 @@ export const reportedInAnswer: z.ZodType<ReportedInAnswer> = answerObject({
     notices: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
     next: z.int(),
     more: z.boolean(),
+    returns: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })).exactOptional(),
+    moreReturns: z.boolean().exactOptional(),
   }),
 });
 
@@ -451,7 +460,7 @@ const reportInRoute: Route<ReportInError> = route({
     // several sessions, each under the command id its client gives.
     const owner = { kind: presented.kind, id: presented.id };
     const stored = await storedCommandId({ operation, owner, given: input.commandId });
-    // Report-in gives no returns, so a client that reads them is given a cursor short of them.
+    // A client that reads returns is given them beside its mail, a released one none.
     const returns = readsReturns ? "given" : "passed_over";
     const reported =
       presented.kind === "enrolment_code"

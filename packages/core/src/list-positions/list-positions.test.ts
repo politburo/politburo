@@ -100,6 +100,7 @@ async function boundUnheard(position: string, name: string): Promise<void> {
     core.reportIn(host, {
       command: { commandId: made(core.commandId(`report-${name}`)), code: new core.Secret(code) },
       context,
+      returns: "passed_over",
     }),
   );
   if (!reported.ok) throw new Error(`The report-in was refused: ${reported.error.code}`);

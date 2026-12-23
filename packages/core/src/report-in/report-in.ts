@@ -161,7 +161,9 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
  * decides nothing, as a role invite's positions are read.
  *
  * Then the position's outstanding mail is handed over to the session by the
- * route `report_in`, first page only, and returned with whether more waits.
+ * route `report_in`, first page only, and returned with whether more waits;
+ * with `returns` given, the mailbox's returns are listed beside it, as
+ * {@link handOverWaiting} says.
  *
  * A retry of the same command id with the same code returns the same binding
  * and session token, and redeems and binds nothing again, unless the
@@ -181,7 +183,7 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
  */
 export async function reportIn(
   host: ReportInHost,
-  call: { readonly command: ReportIn; readonly context: CallContext; readonly returns?: ReturnsRead },
+  call: { readonly command: ReportIn; readonly context: CallContext; readonly returns: ReturnsRead },
 ): Promise<Result<ReportedIn, ReportInError>> {
   const { command, context } = call;
   // Fetched first, so a host with no key never binds a session nobody could be given a token for.
@@ -210,7 +212,7 @@ export async function reportIn(
     credentialKey,
     binding: { position, generation, charterVersion },
     context,
-    returns: call.returns ?? "passed_over",
+    returns: call.returns,
   });
 }
 
@@ -247,7 +249,7 @@ function issuedFor(code: EnrolmentCode): PositionId | undefined {
  */
 export async function reportInWithRoleInvite(
   host: ReportInHost,
-  call: { readonly command: ReportInWithRoleInvite; readonly context: CallContext; readonly returns?: ReturnsRead },
+  call: { readonly command: ReportInWithRoleInvite; readonly context: CallContext; readonly returns: ReturnsRead },
 ): Promise<Result<ReportedIn, ReportInError>> {
   const { command, context } = call;
   const credentialKey = await CredentialKey.fetch(host.secrets);
@@ -258,7 +260,7 @@ export async function reportInWithRoleInvite(
     context,
   });
   if (!redeemed.ok) return redeemed;
-  return sessionFor(host, { credentialKey, binding: redeemed.value, context, returns: call.returns ?? "passed_over" });
+  return sessionFor(host, { credentialKey, binding: redeemed.value, context, returns: call.returns });
 }
 
 /**

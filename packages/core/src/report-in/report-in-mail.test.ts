@@ -18,6 +18,7 @@ import { command, firstOwnerBound, made } from "../../test-support/topology/topo
 import { CREDENTIAL_KEY_NAME, CredentialKey } from "../credential/credential.ts";
 import type { EnrolmentCodeIssued } from "../enrolment-code/enrolment-code.ts";
 import type { StoredEvent } from "../event/event.ts";
+import type { ReturnsRead } from "../mailbox/mailbox.ts";
 import type { MailboxCaller } from "../mailbox-caller/mailbox-caller.ts";
 import type { SendMessage } from "../message/message.ts";
 import type { Result } from "../result/result.ts";
@@ -409,7 +410,7 @@ describe("a session replaced while its report-in hands over", () => {
    * of the code's position, the second its command, the third its reading
    * of the position, the fourth the mail's, and each handover one more.
    */
-  function reportInReplacedAt(before: number, text: string) {
+  function reportInReplacedAt(before: number, text: string, returns: ReturnsRead = "passed_over") {
     return world.unopened(async (core, host) => {
       await core.openWorkspace(host.storage, { at: made(core.instant(9_000)) });
       let transactions = 0;
@@ -432,7 +433,11 @@ describe("a session replaced while its report-in hands over", () => {
       };
       return core.reportIn(
         { storage, secrets: host.secrets },
-        { command: { commandId: command("report"), code: new core.Secret(text) }, context: sendingAt(9_000, "r") },
+        {
+          command: { commandId: command("report"), code: new core.Secret(text) },
+          context: sendingAt(9_000, "r"),
+          returns,
+        },
       );
     });
   }
@@ -450,6 +455,41 @@ describe("a session replaced while its report-in hands over", () => {
     });
     expect((await handovers()).map((each) => each.stream.id)).toEqual(["a-2"]);
   });
+
+  it.each([
+    { replacedAt: 6, notices: [{ delivery: "a-2", message: "a-1", cursor: GIVEN + 2 }], next: GIVEN + 2 },
+    { replacedAt: 5, notices: [], next: 0 },
+  ])(
+    "lists the mailbox's returns beside what it handed over, when it reads them, replaced at $replacedAt",
+    async ({ replacedAt, notices, next }) => {
+      await sent("a");
+      await sent("b");
+      await world.exec(
+        "INSERT INTO inbox_returns (sequence, delivery_id, mailbox, message_id, recipient, sender, kind, reason, returned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+          GIVEN + 10,
+          "r-2",
+          JSON.stringify(["position", WORKER]),
+          "r-1",
+          LEAD,
+          JSON.stringify(FIRST_SESSION),
+          "direct",
+          "hand_over",
+          8_000,
+        ],
+      );
+
+      const answer = reported(await reportInReplacedAt(replacedAt, await codeText("code-a"), "given"));
+
+      expect(answer.mail).toEqual({
+        notices,
+        next,
+        more: true,
+        returns: [{ delivery: "r-2", message: "r-1", cursor: GIVEN + 10 }],
+        moreReturns: false,
+      });
+    },
+  );
 
   it("returns no mail, with next 0, when replaced before its first handover", async () => {
     await sent("a");

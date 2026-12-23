@@ -146,7 +146,13 @@ export function enrolmentCodeWorld(
     issue: (command, context) => call((loaded, host) => loaded.issueEnrolmentCode(host, { command, context })),
     check: (text) => call((loaded, host) => loaded.checkEnrolmentCode(host, new loaded.Secret(text))),
     reportIn: ({ commandId, code }, context) =>
-      call((loaded, host) => loaded.reportIn(host, { command: { commandId, code: new loaded.Secret(code) }, context })),
+      call((loaded, host) =>
+        loaded.reportIn(host, {
+          command: { commandId, code: new loaded.Secret(code) },
+          context,
+          returns: "passed_over",
+        }),
+      ),
     fetchCharter: (command, context) => call((loaded, host) => loaded.fetchCharter(host, { command, context })),
     charterChanged: (session) =>
       harness.call(
