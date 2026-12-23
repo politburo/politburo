@@ -3,7 +3,7 @@ import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import { type Caller, isPersonId } from "../identity/identity.ts";
-import { recordContact } from "../last-heard/last-heard.ts";
+import { type Contact, recordContact } from "../last-heard/last-heard.ts";
 import type { MailboxTokenCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { checkMailboxToken, type MailboxTokenInvalid, mailboxTokenSubject } from "../mailbox-token/mailbox-token.ts";
 import {
@@ -27,8 +27,12 @@ import { unreachable } from "../unreachable/unreachable.ts";
 //
 // A token that checks is a contact from its session, recorded here, where the
 // token is accepted, so no route can forget it: whatever the route then
-// refuses, a person's route included, the session was alive to call. A token
-// refused records nothing.
+// refuses, a person's route included, the session was alive to call. The
+// receive rule records a mailbox token's contact as an ask for mail too, since
+// only a listener holds that token and receive is the one route that takes
+// it; a receive under the session token, as `inbox` makes, is a contact alone.
+// So a session whose listener has gone shows as heard from and not asking. A
+// token refused records nothing.
 
 /** A person the host identified. */
 export type PersonCaller = Extract<Caller, { readonly kind: "person" }>;
@@ -110,10 +114,12 @@ export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller,
     const token = bearerToken(request);
     if (token === undefined) return personOf(request, host);
     const claimed = mailboxTokenSubject(claimedSubject(token) ?? "");
-    if (!claimed.ok) return sessionOf({ host, token, context });
+    // A receive under the session token, as `inbox` makes, is no ask: only a
+    // listener holds the mailbox token, and an ask says a listener is there.
+    if (!claimed.ok) return sessionOf({ host, token, context, kind: "other" });
     const listener = await checkMailboxToken(host, { token, now: context.now });
     if (!listener.ok) return listener;
-    await heardFrom(host, { session: listener.value, now: context.now });
+    await heardFrom(host, { session: listener.value, now: context.now, kind: "receive" });
     // The token checked, and its kind's reader accepts one text per value, so
     // the subject the text claims is the one its code covers.
     return ok({ ...listener.value, validUntil: claimed.value.validUntil });
@@ -147,23 +153,25 @@ async function callerOf(call: {
 }): Promise<Result<PersonCaller | SessionCaller, CallerUnidentified | SessionTokenError>> {
   const { request, host, context } = call;
   const token = bearerToken(request);
-  return token === undefined ? personOf(request, host) : sessionOf({ host, token, context });
+  return token === undefined ? personOf(request, host) : sessionOf({ host, token, context, kind: "other" });
 }
 
-/** The session a bearer token speaks for, with the contact recorded when it checks. */
+/** The session a bearer token speaks for, with the contact, of the kind the route makes, recorded when it checks. */
 async function sessionOf(checked: {
   readonly host: Host;
   readonly token: Secret<string>;
   readonly context: CallContext;
+  readonly kind: Contact["kind"];
 }): Promise<Result<SessionCaller, SessionTokenError>> {
-  const { host, token, context } = checked;
+  const { host, token, context, kind } = checked;
   const session = await authenticateSessionToken(host, token);
-  if (session.ok) await heardFrom(host, { session: session.value, now: context.now });
+  if (session.ok) await heardFrom(host, { session: session.value, now: context.now, kind });
   return session;
 }
 
 /**
- * Records that a session was heard from at `now`, in a transaction of its
+ * Records that a session was heard from at `now`, and for a `receive` that it
+ * asked for mail then too, in a transaction of its
  * own, after its token was checked in another. A later binding can come
  * between the two, and the record then names the earlier generation: a row of
  * the later generation, which its report-in writes, is kept over it, and
@@ -172,11 +180,11 @@ async function sessionOf(checked: {
  */
 export async function heardFrom(
   host: Pick<Host, "storage">,
-  heard: { readonly session: SessionToken; readonly now: Instant },
+  heard: { readonly session: SessionToken; readonly now: Instant; readonly kind: Contact["kind"] },
 ): Promise<void> {
-  const { session, now } = heard;
+  const { session, now, kind } = heard;
   await host.storage.transaction((tx) =>
-    recordContact(tx, { position: session.position, generation: session.generation, at: now }),
+    recordContact(tx, { position: session.position, generation: session.generation, at: now, kind }),
   );
 }
 

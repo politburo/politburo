@@ -163,6 +163,7 @@ export {
   type ListPositionsRequest,
   listedPositionsAnswer,
   listPositionsRequest,
+  type MailWatchAnswer,
   type MessageSenderEarlierSession,
   type OperationName,
   type OperationRefusal,
@@ -218,8 +219,11 @@ export {
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";
 export {
+  ASK_GRANULARITY,
   CONTACT_GRANULARITY,
+  type Contact,
   type LastHeard,
+  type Listening,
   lastHeardFrom,
   PRESENCE_WINDOW,
   type Presence,
@@ -231,6 +235,7 @@ export {
   type ListedPosition,
   type ListPositions,
   listPositions,
+  type MailWatch,
   type PositionList,
   type PositionListError,
 } from "./list-positions/list-positions.ts";

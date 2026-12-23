@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
+  ASK_GRANULARITY,
   appliedTopologyAnswer,
   CONTACT_GRANULARITY,
   instant,
@@ -184,29 +185,45 @@ describe("the rows a call writes", () => {
     await measure("a person's list of positions", () =>
       post(AS_OWNER, "list_positions", { topology: "build", after: 0 }),
     );
-    // The one cost left for an idle listener: the first contact a minute or
-    // more after the time kept writes one row. The time kept is set back by a
-    // minute before each, as the test does not wait a real minute.
-    const aMinuteAgo = (): Promise<void> =>
+    // What an idle listener still costs: a contact a minute or more after the
+    // contact kept writes one row, and so does a receive five minutes or more
+    // after the ask kept, the contact kept moving with it, so a listener
+    // whose receives come every 45 seconds writes four rows every 315
+    // seconds. A row is written once whichever moves, as the first two
+    // below set both times back and the third sets back the ask alone. The
+    // test sets a time kept back by its granularity, as it does not wait.
+    const setBack = (times: { readonly contact: boolean }): Promise<void> =>
       runInDurableObject(env.WORKSPACE.getByName(workspace), (instance) =>
         instance.storage.transaction((tx) =>
-          tx.exec("UPDATE last_heard SET heard_at = ? WHERE position_id = ?", [
-            Date.now() - CONTACT_GRANULARITY - 1_000,
-            worker.position,
-          ]),
+          tx.exec(
+            "UPDATE last_heard SET heard_at = CASE WHEN ? THEN ? ELSE heard_at END, asked_at = ? WHERE position_id = ?",
+            [
+              times.contact ? 1 : 0,
+              Date.now() - CONTACT_GRANULARITY - 1_000,
+              Date.now() - ASK_GRANULARITY - 1_000,
+              worker.position,
+            ],
+          ),
         ),
       );
-    await aMinuteAgo();
+    await setBack({ contact: true });
     await measure("a heartbeat a minute after the time kept", () => post(asWorker, "heartbeat", {}));
-    await aMinuteAgo();
+    await setBack({ contact: true });
     await measure("an empty held receive a minute after the time kept", () =>
+      post(listener, "receive", { topology: "build", after: received.next, wait: 1 }),
+    );
+    await setBack({ contact: false });
+    await measure("an empty held receive five minutes after the ask kept, the contact recent", () =>
       post(listener, "receive", { topology: "build", after: received.next, wait: 1 }),
     );
 
     // Each session's calls come within a minute of its report-in, which wrote
-    // its first contact, so none writes `last_heard` again: a contact moves
-    // the time kept only by a minute or more (`CONTACT_GRANULARITY`). The
-    // first contact a minute later writes one row, as the last two show.
+    // its first contact, so none writes `last_heard` again but the first
+    // receive, the session's first ask for mail, which report-in is not: a
+    // contact moves its time kept only by a minute or more
+    // (`CONTACT_GRANULARITY`), and an ask by five (`ASK_GRANULARITY`). A
+    // contact a minute later writes one row, and so does an ask five minutes
+    // later, as the last three show.
     // The calls take about a second, well inside that minute. Setting the
     // time kept ahead instead would let the forward-only rule, not the
     // granularity, keep them from writing.
@@ -215,7 +232,7 @@ describe("the rows a call writes", () => {
       "issue an enrolment code": 4,
       "report in": 9,
       "a call to an opened workspace that no route takes": 0,
-      "an empty receive with no wait": 0,
+      "an empty receive with no wait": 1,
       "an empty held receive": 0,
       "a heartbeat": 0,
       "a send to one position": 12,
@@ -226,6 +243,7 @@ describe("the rows a call writes", () => {
       "a person's list of positions": 0,
       "a heartbeat a minute after the time kept": 1,
       "an empty held receive a minute after the time kept": 1,
+      "an empty held receive five minutes after the ask kept, the contact recent": 1,
     });
   });
 });

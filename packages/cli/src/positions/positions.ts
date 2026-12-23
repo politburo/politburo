@@ -1,4 +1,10 @@
-import { type Addressing, type ListedPositionsAnswer, listedPositionsAnswer, unreachable } from "@politburo/core";
+import {
+  type Addressing,
+  type ListedPositionsAnswer,
+  listedPositionsAnswer,
+  type MailWatchAnswer,
+  unreachable,
+} from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -18,7 +24,7 @@ export const POSITIONS_OPTIONS: Options = OPTIONS;
 // server judged it at its own time. An enrolled session lists those of its
 // own topology it may send to, its own included, each saying how it may
 // address it; with `--as-person` an owner lists every position of the
-// topology named. It pages through `list_positions` from the start, up to a
+// topology named, each with its unread mail and whether a listener asks. It pages through `list_positions` from the start, up to a
 // bound.
 
 /**
@@ -77,7 +83,8 @@ export async function positions(io: Io, args: readonly string[]): Promise<ExitCo
 
 // One position: key, team, role and id, each with its control characters
 // shown, since they are text from the server; then its binding, presence
-// and when it was last heard from; then, for a session, how it may address it.
+// and when it was last heard from; then, for a session, how it may address
+// it, or for an owner whether its mail is read.
 function lineOf(position: Position, now: number): string {
   const named = [position.key, `team ${position.team}`, `role ${position.role}`, `id ${position.id}`].map(visibleLine);
   const bound = position.generation === undefined ? "unbound" : `generation ${position.generation}`;
@@ -87,7 +94,26 @@ function lineOf(position: Position, now: number): string {
       ? "never heard from"
       : `last heard ${age(now - position.lastHeardAt)} ago at ${when(position.lastHeardAt)}`;
   const addressed = position.addressing === undefined ? [] : [addressingText(position.addressing)];
-  return [...named, bound, present, heard, ...addressed].join("  ");
+  const mail = position.mail === undefined ? [] : mailText(position.mail, now);
+  return [...named, bound, present, heard, ...addressed, ...mail].join("  ");
+}
+
+/**
+ * What an owner's line says of a position's mail: how much waits unread and
+ * since when, when its binding last asked for mail, whether it listens, and,
+ * last, the mark an owner should look for.
+ */
+function mailText(mail: MailWatchAnswer, now: number): readonly string[] {
+  const unread =
+    mail.oldestUnreadAt === undefined
+      ? "no unread mail"
+      : `${mail.unread} unread, oldest ${age(now - mail.oldestUnreadAt)} ago`;
+  const asked =
+    mail.lastAskedAt === undefined
+      ? "never asked for mail"
+      : `last asked ${age(now - mail.lastAskedAt)} ago at ${when(mail.lastAskedAt)}`;
+  const listening = mail.listening ? "listening" : "not listening";
+  return [unread, asked, listening, ...(mail.unattended ? ["mail waiting, no listener"] : [])];
 }
 
 /** How a session may address a position, as its line says it. */

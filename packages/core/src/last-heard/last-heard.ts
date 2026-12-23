@@ -4,7 +4,10 @@ import type { StorageTransaction } from "../storage/storage.ts";
 import { type Duration, duration, type Instant, instant } from "../time/time.ts";
 
 // When the control plane last heard from each position's session: one row per
-// position, holding the generation of the binding heard from and the time.
+// position, holding the generation of the binding heard from, the time, and
+// when that binding's session last asked for mail, which only a receive under
+// its listener's mailbox token records (issue #256). A session that works on with its listener gone is
+// still heard from; only the time it last asked shows its mail is not read.
 // A contact is not an event: it changes no model, and the log would grow with
 // every call a session makes. Only what follows from a lapse, wake's, will be
 // an event (package 12). The table is a write-side table of the core, not a
@@ -37,6 +40,30 @@ function fifteenMinutes(): Duration {
  * to this much late.
  */
 export const CONTACT_GRANULARITY: Duration = oneMinute();
+
+/**
+ * How far an ask for mail must move the ask kept for the same generation
+ * before it is written: five minutes. The ask and the contact are kept in one
+ * row, and a session at work calls between its listener's asks, so with the
+ * contact's minute the two times could each move a minute apart and write two
+ * rows a minute where issue #218 left one. At five minutes a working session
+ * writes no more than one row a minute and a fifth, and an idle listener, whose
+ * asks are its only calls, writes at most one row more per ask moved, one in
+ * five minutes, than its contacts alone would: a receive that moves the ask
+ * when the contact is not due writes a row of its own. With a receive every
+ * 45 seconds that is 23 rows in half an hour against 21 (found in review);
+ * at 30, 60 or 90 seconds the two are equal. The ask kept may lag
+ * the last ask by up to this much, so listening counts the window from the ask
+ * kept plus this (see {@link listeningOf}): a listener never reads gone early,
+ * and may read listening up to this much late (issue #256).
+ */
+export const ASK_GRANULARITY: Duration = fiveMinutes();
+
+function fiveMinutes(): Duration {
+  const made = duration(5 * 60 * 1_000);
+  if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
+  return made.value;
+}
 
 function oneMinute(): Duration {
   const made = duration(60 * 1_000);
@@ -92,7 +119,62 @@ export type LastHeard = {
   /** The generation of the binding whose token, or report-in, made the contact. */
   readonly generation: number;
   readonly at: Instant;
+  /** The time kept of the binding's last receive; absent when its session has asked for no mail. */
+  readonly askedAt?: Instant;
 };
+
+/**
+ * One contact from a position's session, as a caller rule records it: a
+ * `receive` is a receive under the listener's mailbox token, an ask for mail
+ * as well as a contact, and any other call, a receive under the session token
+ * among them, is a contact alone.
+ */
+export type Contact = {
+  readonly position: PositionId;
+  readonly generation: number;
+  readonly at: Instant;
+  readonly kind: "receive" | "other";
+};
+
+/** When a position's current binding last asked for mail, and whether it still does (see {@link listeningOf}). */
+export type Listening = { readonly lastAskedAt?: Instant; readonly listening: boolean };
+
+/**
+ * Whether a position's current binding is listening: its session asked for
+ * mail no more than {@link PRESENCE_WINDOW} plus {@link ASK_GRANULARITY}
+ * before `now`, as the ask kept says, since the ask kept may lag the last ask
+ * by up to that granularity.
+ * A listener asks at least every five minutes, so one that has not asked in
+ * that window is gone, whatever else its session calls. An ask of an earlier
+ * generation says nothing of the current binding, and a position with no
+ * binding listens to nothing. Throws as {@link presenceOf} does on a contact
+ * past the binding.
+ */
+export function listeningOf(seen: {
+  readonly generation: number | undefined;
+  readonly heard: LastHeard | undefined;
+  readonly now: Instant;
+}): Listening {
+  const { generation, heard, now } = seen;
+  if (heard === undefined) return { listening: false };
+  if (generation === undefined || heard.generation > generation) {
+    throw new Error(
+      `Position ${heard.position} was heard from in generation ${heard.generation}, past its binding's ${generation ?? "none"}`,
+    );
+  }
+  if (heard.generation < generation || heard.askedAt === undefined) return { listening: false };
+  return {
+    lastAskedAt: heard.askedAt,
+    listening: now - heard.askedAt <= PRESENCE_WINDOW + ASK_GRANULARITY,
+  };
+}
+
+const storedInstant = z.int().transform((input, context) => {
+  const made = instant(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
 
 const lastHeardRow = z
   .strictObject({
@@ -103,46 +185,91 @@ const lastHeardRow = z
       return z.NEVER;
     }),
     generation: z.int().min(1).max(Number.MAX_SAFE_INTEGER),
-    heard_at: z.int().transform((input, context) => {
-      const made = instant(input);
-      if (made.ok) return made.value;
-      context.issues.push({ code: "custom", input, message: made.error.code });
-      return z.NEVER;
-    }),
+    heard_at: storedInstant,
+    asked_at: storedInstant.nullable(),
   })
-  .transform((row): LastHeard => ({ position: row.position_id, generation: row.generation, at: row.heard_at }));
+  .transform(
+    (row): LastHeard => ({
+      position: row.position_id,
+      generation: row.generation,
+      at: row.heard_at,
+      ...(row.asked_at === null ? {} : { askedAt: row.asked_at }),
+    }),
+  );
 
 /**
- * Records a contact from a session, in the caller's transaction. The time
- * only moves forward within a generation, and only by
- * {@link CONTACT_GRANULARITY} or more: a contact less than that after the time
- * kept for the same generation, or at or before it, writes nothing, so a run
- * of calls writes a row a minute. A later generation replaces
- * the row whatever its time, since a new binding starts its own record, and a
+ * Records a contact from a session, in the caller's transaction, and for a
+ * `receive` its ask for mail too. Each time only moves forward within a
+ * generation: the contact by {@link CONTACT_GRANULARITY} or more and the ask
+ * by {@link ASK_GRANULARITY} or more. A contact less than its granularity
+ * after the time kept for the same generation, or at or before it, leaves
+ * that time as it is, so a run of calls writes a row a minute, and a working
+ * session's asks add a row at most every five minutes. A receive moves both
+ * times in the one row when both are due, so a listener whose asks are its
+ * only calls writes at most one row more per ask moved, one in five minutes,
+ * than before the ask was kept (issue #256), when the ask is due and the
+ * contact is not; and a
+ * receive that moves the ask moves the contact to it too, by any amount
+ * forward, since the row is written anyway. A
+ * later generation replaces the row whatever its times, and keeps no ask
+ * unless the contact is one, since a new binding starts its own record; a
  * contact from an earlier generation than the row's writes nothing, so an
- * earlier session's time is never read as a later one's. Contacts can arrive
- * out of order, a held receive's ask beside a heartbeat, so the rule is kept
- * by the statement itself, not by the caller.
+ * earlier session's times are never read as a later one's. Contacts can
+ * arrive out of order, a held receive's ask beside a heartbeat, so the rule
+ * is kept by the statement itself, not by the caller.
  *
  * The caller has already checked that the generation was the position's
  * current one. The row goes through the reader's parser first, so a row is
  * never written that could not be read; throws, writing nothing, if it does
  * not parse.
  */
-export async function recordContact(tx: StorageTransaction, contact: LastHeard): Promise<void> {
-  const row = { position_id: contact.position, generation: contact.generation, heard_at: contact.at };
+export async function recordContact(tx: StorageTransaction, contact: Contact): Promise<void> {
+  const row = {
+    position_id: contact.position,
+    generation: contact.generation,
+    heard_at: contact.at,
+    asked_at: contact.kind === "receive" ? contact.at : null,
+  };
   const readable = lastHeardRow.safeParse(row);
   if (!readable.success) {
     throw new Error(
       `A contact from position ${contact.position} could not be read back:\n${z.prettifyError(readable.error)}`,
     );
   }
+  // Every expression of SET reads the row as it was, so each time's test
+  // compares with the time kept, and the generation is compared before it
+  // changes. The WHERE writes nothing when neither time would move.
   await tx.exec(
-    `INSERT INTO last_heard (position_id, generation, heard_at) VALUES (?, ?, ?)
-ON CONFLICT (position_id) DO UPDATE SET generation = excluded.generation, heard_at = excluded.heard_at
+    `INSERT INTO last_heard (position_id, generation, heard_at, asked_at) VALUES (?, ?, ?, ?)
+ON CONFLICT (position_id) DO UPDATE SET
+  generation = excluded.generation,
+  heard_at = CASE
+    WHEN excluded.generation > last_heard.generation OR excluded.heard_at >= last_heard.heard_at + ?
+    THEN excluded.heard_at
+    WHEN excluded.asked_at IS NOT NULL AND (last_heard.asked_at IS NULL OR excluded.asked_at >= last_heard.asked_at + ?)
+    THEN MAX(last_heard.heard_at, excluded.heard_at)
+    ELSE last_heard.heard_at END,
+  asked_at = CASE
+    WHEN excluded.generation > last_heard.generation THEN excluded.asked_at
+    WHEN excluded.asked_at IS NOT NULL AND (last_heard.asked_at IS NULL OR excluded.asked_at >= last_heard.asked_at + ?)
+    THEN excluded.asked_at ELSE last_heard.asked_at END
 WHERE excluded.generation > last_heard.generation
-   OR (excluded.generation = last_heard.generation AND excluded.heard_at >= last_heard.heard_at + ?)`,
-    [row.position_id, row.generation, row.heard_at, CONTACT_GRANULARITY],
+   OR (excluded.generation = last_heard.generation AND (
+     excluded.heard_at >= last_heard.heard_at + ?
+     OR (excluded.asked_at IS NOT NULL AND (last_heard.asked_at IS NULL OR excluded.asked_at >= last_heard.asked_at + ?))))`,
+    // Each granularity is bound once for each place it is read, by position
+    // alone, which every host's SQL takes.
+    [
+      row.position_id,
+      row.generation,
+      row.heard_at,
+      row.asked_at,
+      CONTACT_GRANULARITY,
+      ASK_GRANULARITY,
+      ASK_GRANULARITY,
+      CONTACT_GRANULARITY,
+      ASK_GRANULARITY,
+    ],
   );
 }
 
@@ -155,9 +282,10 @@ WHERE excluded.generation > last_heard.generation
  * not parse: only {@link recordContact} writes the table.
  */
 export async function lastHeardFrom(tx: StorageTransaction, position: PositionId): Promise<LastHeard | undefined> {
-  const [row] = await tx.query("SELECT position_id, generation, heard_at FROM last_heard WHERE position_id = ?", [
-    position,
-  ]);
+  const [row] = await tx.query(
+    "SELECT position_id, generation, heard_at, asked_at FROM last_heard WHERE position_id = ?",
+    [position],
+  );
   if (row === undefined) return undefined;
   const parsed = lastHeardRow.safeParse(row);
   if (!parsed.success) {

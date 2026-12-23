@@ -84,11 +84,14 @@ export type InboxPage = { readonly entries: readonly InboxEntry[]; readonly next
  * Keeps the `inbox` table: one row per delivery, keyed by the log sequence
  * number of its `DeliveryCreated`, with its mailbox, its state and the grant
  * its stamp names. Version 2 added the grant, so a workspace written before
- * it rebuilds the table and finds every earlier delivery's.
+ * it rebuilds the table and finds every earlier delivery's. Version 3 added
+ * the generation of the session whose receipt the row last took, so an
+ * owner's list can count mail an earlier session acked as unread by the
+ * session now bound (second review of #256).
  */
 export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
   name: "inbox",
-  version: 2,
+  version: 3,
   source: Delivery,
   tables: ["inbox"],
   async project(tx, event) {
@@ -103,7 +106,7 @@ export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
       // From whatever the row is: the delivery decided the acks' order, and a
       // later session's receipt leaves it receipt acked.
       case "ReceiptAcked":
-        await updateState(tx, { delivery: event.stream.id, to: "receipt_acked" });
+        await takeReceipt(tx, { delivery: event.stream.id, generation: event.payload.generation });
         return;
       case "ProcessingAcked":
         await updateState(tx, { delivery: event.stream.id, to: "processing_acked" });
@@ -210,6 +213,62 @@ export async function countOutstanding(tx: StorageTransaction, mailbox: Mailbox)
 
 const countRow = z.strictObject({ outstanding: z.int().min(0) });
 
+/**
+ * The mail in a position's mailbox that the session now bound has not read:
+ * how many deliveries have no receipt ack from that session, whether handed
+ * over or not, and when the oldest of them was created. A listener `--once`
+ * prints a notice and ends, so a session gone after its listener printed
+ * leaves a delivery handed over and unacknowledged, which is unread as much
+ * as one never handed over; and a session replaced after it acked a receipt
+ * leaves mail its successor has not read, which the core treats as unread
+ * too, refusing that successor's processing ack until it acks the receipt.
+ */
+export type Unread =
+  | { readonly kind: "none" }
+  | { readonly kind: "waiting"; readonly count: number; readonly oldestAt: Instant };
+
+/**
+ * The unread mail in `position`'s mailbox for the session of `generation`,
+ * the binding now current, or none when no session is bound: its deliveries
+ * in state `created` or `handed_over`, and those in state `receipt_acked`
+ * whose receipt came from another session, counted, with the creation time
+ * of the oldest. With no session bound every receipt is another's.
+ *
+ * Throws on a row that does not parse.
+ */
+export async function readUnread(
+  tx: StorageTransaction,
+  read: { readonly position: PositionId; readonly generation: number | undefined },
+): Promise<Unread> {
+  // The states are constants of the code written into the text, with the
+  // partial index's own condition, so the index serves the read. `IS NOT`
+  // compares with NULL as with a number, so an unbound position's bound
+  // NULL counts every receipt.
+  const rows = await tx.query(
+    `SELECT COUNT(*) AS unread, MIN(created_at) AS oldest FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.processing_acked}' AND (state IN ('${INBOX_STATES.created}', '${INBOX_STATES.handed_over}') OR (state = '${INBOX_STATES.receipt_acked}' AND receipt_generation IS NOT ?))`,
+    [mailboxKey({ kind: "position", position: read.position }), read.generation ?? null],
+  );
+  return unreadRow.parse(rows[0]);
+}
+
+const unreadRow = z
+  .union([
+    z.strictObject({ unread: z.literal(0), oldest: z.null() }),
+    z.strictObject({
+      unread: z.int().min(1),
+      oldest: z.int().transform((input, context) => {
+        const made = instant(input);
+        if (made.ok) return made.value;
+        context.issues.push({ code: "custom", input, message: made.error.code });
+        return z.NEVER;
+      }),
+    }),
+  ])
+  .transform(
+    (row): Unread =>
+      row.oldest === null ? { kind: "none" } : { kind: "waiting", count: row.unread, oldestAt: row.oldest },
+  );
+
 /** One read of a mailbox: from the cursor `after`, at most `limit` deliveries. */
 export type InboxRead = { readonly mailbox: Mailbox; readonly after: number; readonly limit: number };
 
@@ -243,6 +302,7 @@ const COLUMNS = [
   "created_at",
   "state",
   "relied",
+  "receipt_generation",
 ] as const;
 
 type Column = (typeof COLUMNS)[number];
@@ -287,6 +347,7 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
     created_at: event.occurredAt,
     state: "created",
     relied: JSON.stringify(reliedGrant(payload.stamp)),
+    receipt_generation: null,
   };
   // Through the reader's parser first, so no row is written that could not be read.
   parseRow(row);
@@ -314,6 +375,24 @@ async function updateState(
   ]);
 }
 
+/**
+ * Moves a delivery's row to `receipt_acked` from whatever it is, keeping the
+ * generation of the session whose receipt it is, or none for a person's.
+ * The delivery decided the acks' order: a later session's receipt replaces
+ * an earlier one's.
+ */
+async function takeReceipt(
+  tx: StorageTransaction,
+  receipt: { readonly delivery: string; readonly generation: number | undefined },
+): Promise<void> {
+  storedReceiptGeneration.parse(receipt.generation ?? null);
+  await tx.exec("UPDATE inbox SET state = ?, receipt_generation = ? WHERE delivery_id = ?", [
+    INBOX_STATES.receipt_acked,
+    receipt.generation ?? null,
+    receipt.delivery,
+  ]);
+}
+
 function branded<T>(make: (text: string) => Result<T, { readonly code: string }>): z.ZodType<T, string> {
   return z.string().transform((input, context) => {
     const made = make(input);
@@ -334,6 +413,8 @@ const INBOX_STATES: { readonly [State in InboxState]: State } = {
 // A text column, not a CHECK constraint, so a later state needs no new schema step.
 const storedState: z.ZodType<InboxState> = z.enum(INBOX_STATES);
 
+const storedReceiptGeneration = z.union([z.null(), z.int().min(1)]);
+
 const inboxRow = z.object({
   sequence: z.int().min(1),
   delivery_id: branded(deliveryId),
@@ -352,6 +433,7 @@ const inboxRow = z.object({
   }),
   state: storedState,
   relied: jsonText.pipe(storedReliedGrant),
+  receipt_generation: storedReceiptGeneration,
 });
 
 function parseRow(row: StorageRow): InboxEntry {

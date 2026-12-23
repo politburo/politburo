@@ -1,6 +1,7 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
+  ASK_GRANULARITY,
   appliedTopologyAnswer,
   CONTACT_GRANULARITY,
   issuedEnrolmentCodeAnswer,
@@ -284,19 +285,20 @@ describe("a waiting receive through the Worker", () => {
     expect(await holdsOf(workspace)).toBe(0);
   }, 20_000);
 
-  it("records the contact of the ask at the hold's end, once it moves the time kept by a minute", async () => {
+  it("records the contact and the ask at the hold's end, once they move the times kept by their granularities", async () => {
     const workspace = "held-gamma-heard";
     const { listen, worker, workerPosition } = await world(workspace);
     // The platform's clock moves only across I/O, so this is read after the report-in.
     const started = Date.now();
-    // A contact writes only once it moves the time kept by a minute, so the
-    // time kept is set back to a minute before the hold's end: the asks at
-    // its start, which come at once, are too early to write, and the ask
-    // after the wait is the first that can.
+    // A contact writes only once it moves its time kept by a minute, and an
+    // ask by five, so each time kept is set back by its own granularity to
+    // just before the hold's end: the asks at its start, which come at once,
+    // are too early to write, and the ask after the wait is the first that can.
     await runInDurableObject(stubOf(workspace), ({ storage }: WorkspaceObject) =>
       storage.transaction((tx) =>
-        tx.exec("UPDATE last_heard SET heard_at = ? WHERE position_id = ?", [
+        tx.exec("UPDATE last_heard SET heard_at = ?, asked_at = ? WHERE position_id = ?", [
           started + 1_000 - CONTACT_GRANULARITY,
+          started + 1_000 - ASK_GRANULARITY,
           workerPosition,
         ]),
       ),
@@ -307,9 +309,15 @@ describe("a waiting receive through the Worker", () => {
 
     expect(receivedAnswer.parse(resultOf(answer)).notices).toEqual([]);
     const heard = await lastHeard(workspace, workerPosition);
-    expect(heard).toEqual({ position: workerPosition, generation: worker.generation, at: expect.any(Number) });
+    expect(heard).toEqual({
+      position: workerPosition,
+      generation: worker.generation,
+      at: expect.any(Number),
+      askedAt: expect.any(Number),
+    });
     // The first ask came at once; only the ask after the wait can be this late.
     expect(heard?.at ?? 0).toBeGreaterThanOrEqual(started + 1_000);
+    expect(heard?.askedAt).toBe(heard?.at);
     expect(heard?.at ?? 0).toBeGreaterThan(reported?.at ?? Number.POSITIVE_INFINITY);
   }, 20_000);
 

@@ -17,7 +17,14 @@ import { MAILBOX_TOKEN_LIFETIME } from "../mailbox-token/mailbox-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import type { SqlValue } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
-import { CONTACT_GRANULARITY, type LastHeard, PRESENCE_WINDOW, presenceOf } from "./last-heard.ts";
+import {
+  CONTACT_GRANULARITY,
+  type Contact,
+  type LastHeard,
+  listeningOf,
+  PRESENCE_WINDOW,
+  presenceOf,
+} from "./last-heard.ts";
 
 // When the control plane last heard from a position's session: the table
 // through its own writer and reader, then every way a call over HTTP records
@@ -36,8 +43,26 @@ function heard(generation: number, at: number, position: PositionId = POSITION):
   return { position, generation, at: made(instant(at)) };
 }
 
+/** A contact as `heard` gives it, recorded as any call but a receive is. */
 function record(contact: LastHeard): Promise<void> {
-  return world.core((core, host) => host.storage.transaction((tx) => core.recordContact(tx, contact)));
+  return recordAs(contact, "other");
+}
+
+function recordAs(contact: LastHeard, kind: Contact["kind"]): Promise<void> {
+  const { position, generation, at } = contact;
+  return world.core((core, host) =>
+    host.storage.transaction((tx) => core.recordContact(tx, { position, generation, at, kind })),
+  );
+}
+
+/** A receive's contact, which records an ask for mail as well. */
+function asked(contact: LastHeard): Promise<void> {
+  return recordAs(contact, "receive");
+}
+
+/** What the table holds after a contact and asks at the times given. */
+function heardAsked(generation: number, at: number, askedAt: number, position: PositionId = POSITION): LastHeard {
+  return { ...heard(generation, at, position), askedAt: made(instant(askedAt)) };
 }
 
 function lastHeard(position: string = POSITION): Promise<LastHeard | undefined> {
@@ -49,7 +74,12 @@ function lastHeard(position: string = POSITION): Promise<LastHeard | undefined> 
 function insertRow(row: readonly SqlValue[]): Promise<void> {
   return world.core((_core, host) =>
     host.storage.transaction((tx) =>
-      tx.exec("INSERT INTO last_heard (position_id, generation, heard_at) VALUES (?, ?, ?)", row),
+      tx.exec(
+        row.length === 3
+          ? "INSERT INTO last_heard (position_id, generation, heard_at) VALUES (?, ?, ?)"
+          : "INSERT INTO last_heard (position_id, generation, heard_at, asked_at) VALUES (?, ?, ?, ?)",
+        row,
+      ),
     ),
   );
 }
@@ -143,11 +173,136 @@ describe("the table", () => {
     expect(await lastHeard()).toBeUndefined();
   });
 
+  it("keeps no ask for a contact that is not a receive", async () => {
+    await record(heard(1, 5_000));
+
+    const kept = await lastHeard();
+    expect(kept).toEqual(heard(1, 5_000));
+    expect(kept !== undefined && Object.hasOwn(kept, "askedAt")).toBe(false);
+  });
+
+  it("keeps a receive's time as its ask and as its contact", async () => {
+    await asked(heard(1, 5_000));
+
+    expect(await lastHeard()).toEqual(heardAsked(1, 5_000, 5_000));
+  });
+
+  it("moves the contact but not the ask for a heartbeat, or any call but a receive, a minute on", async () => {
+    await asked(heard(1, 5_000));
+
+    await record(heard(1, 65_000));
+
+    expect(await lastHeard()).toEqual(heardAsked(1, 65_000, 5_000));
+  });
+
+  it("moves both times for a receive five minutes after both, the ask's granularity", async () => {
+    await asked(heard(1, 5_000));
+
+    await asked(heard(1, 305_000));
+
+    expect(await lastHeard()).toEqual(heardAsked(1, 305_000, 305_000));
+  });
+
+  it("moves the contact but not the ask for a receive a minute on and less than five minutes after the ask", async () => {
+    await asked(heard(1, 5_000));
+
+    await asked(heard(1, 304_999));
+
+    expect(await lastHeard()).toEqual(heardAsked(1, 304_999, 5_000));
+  });
+
+  it("moves the ask, and the contact with it, for a receive five minutes after the ask, less than a minute after the contact", async () => {
+    await asked(heard(1, 5_000));
+    await record(heard(1, 300_000));
+
+    await asked(heard(1, 305_000));
+
+    expect(await lastHeard()).toEqual(heardAsked(1, 305_000, 305_000));
+  });
+
+  it("moves the ask for a receive that arrives after a later contact, and leaves the later contact kept", async () => {
+    await asked(heard(1, 5_000));
+    await record(heard(1, 400_000));
+
+    await asked(heard(1, 310_000));
+
+    expect(await lastHeard()).toEqual(heardAsked(1, 400_000, 310_000));
+  });
+
+  it("writes a working session's row no more than once a minute and a fifth, its asks and contacts interleaved", async () => {
+    // For half an hour, a heartbeat every thirty seconds and a listener's
+    // receive every ninety, fifteen seconds after a heartbeat: were the ask
+    // moved by the contact's minute, nearly every receive would write a row of
+    // its own, some fifty in all.
+    const calls = [
+      ...Array.from({ length: 60 }, (_, index) => ({ at: (index + 1) * 30_000, kind: "other" as const })),
+      ...Array.from({ length: 20 }, (_, index) => ({ at: index * 90_000 + 15_000, kind: "receive" as const })),
+    ].sort((one, other) => one.at - other.at);
+    let writes = 0;
+    let before = await lastHeard();
+    for (const call of calls) {
+      await (call.kind === "receive" ? asked(heard(1, call.at)) : record(heard(1, call.at)));
+      const after = await lastHeard();
+      if (JSON.stringify(after) !== JSON.stringify(before)) writes += 1;
+      before = after;
+    }
+    expect(writes).toBeLessThanOrEqual(36);
+  }, 30_000);
+
+  it("keeps a first ask whenever it comes, less than a minute after the contact kept", async () => {
+    await record(heard(1, 5_000));
+
+    await asked(heard(1, 5_001));
+
+    expect(await lastHeard()).toEqual(heardAsked(1, 5_001, 5_001));
+  });
+
+  it.each([
+    ["a millisecond less than the ask's granularity after", 304_999, 304_999],
+    ["a millisecond less than the contact's granularity after", 64_999, 5_000],
+    ["at the same instant", 5_000, 5_000],
+    ["before", 4_999, 5_000],
+  ])("leaves the ask for a receive of the same generation %s it", async (_name, at, contact) => {
+    await asked(heard(1, 5_000));
+
+    await asked(heard(1, at));
+
+    expect(await lastHeard()).toEqual(heardAsked(1, contact, 5_000));
+  });
+
+  it("clears the ask when a later generation's contact is not a receive", async () => {
+    await asked(heard(1, 5_000));
+
+    await record(heard(2, 6_000));
+
+    const kept = await lastHeard();
+    expect(kept).toEqual(heard(2, 6_000));
+    expect(kept !== undefined && Object.hasOwn(kept, "askedAt")).toBe(false);
+  });
+
+  it("starts a later generation's ask from its own receive, whatever its time", async () => {
+    await asked(heard(1, 5_000));
+
+    await asked(heard(2, 4_000));
+
+    expect(await lastHeard()).toEqual(heardAsked(2, 4_000, 4_000));
+  });
+
+  it("writes no ask for an earlier generation's receive", async () => {
+    await record(heard(2, 5_000));
+
+    await asked(heard(1, 500_000));
+
+    expect(await lastHeard()).toEqual(heard(2, 5_000));
+  });
+
   it.each([
     ["a generation of 0", ["position-1", 0, 5_000]],
     ["a generation that is not an integer", ["position-1", 1.5, 5_000]],
     ["a time that is not an integer", ["position-1", 1, 5_000.5]],
     ["a time stored as text", ["position-1", 1, new TextEncoder().encode("5000")]],
+    ["an ask that is not an integer", ["position-1", 1, 5_000, 5_000.5]],
+    ["an ask stored as text", ["position-1", 1, 5_000, new TextEncoder().encode("5000")]],
   ] satisfies readonly (readonly [string, readonly SqlValue[]])[])(
     "throws when a stored row does not parse: %s",
     async (_name, row) => {
@@ -261,10 +416,10 @@ describe("a contact over HTTP", () => {
       const now = REPORTED_AT + (index + 1) * 60_000;
       await world.post(operation, body, { ...bearer(token), now });
 
-      expect({ operation, heard: await lastHeard(position) }).toEqual({
-        operation,
-        heard: heard(1, now, made(positionId(position))),
-      });
+      // No call under the session token is an ask, the receive included.
+      const kept = await lastHeard(position);
+      expect({ operation, heard: kept }).toEqual({ operation, heard: heard(1, now, made(positionId(position))) });
+      expect(kept !== undefined && Object.hasOwn(kept, "askedAt")).toBe(false);
     }
   });
 
@@ -279,7 +434,32 @@ describe("a contact over HTTP", () => {
     );
 
     expect(answer.status).toBe(200);
-    expect(await lastHeard(position)).toEqual(heard(1, 90_000, made(positionId(position))));
+    expect(await lastHeard(position)).toEqual(heardAsked(1, 90_000, 90_000, made(positionId(position))));
+  });
+
+  it("is no ask for mail at report-in, though its answer lists the mail waiting", async () => {
+    const position = await applied();
+
+    await reportIn(position, "first");
+
+    const kept = await lastHeard(position);
+    expect(kept).toEqual(heard(1, REPORTED_AT, made(positionId(position))));
+    expect(kept !== undefined && Object.hasOwn(kept, "askedAt")).toBe(false);
+  });
+
+  it("is no ask for a receive under the session token, as `inbox` makes, since only a listener holds the mailbox token", async () => {
+    const position = await applied();
+    const { token, mailboxToken } = await reportIn(position, "first");
+
+    await world.post("receive", { topology: "build", after: 0 }, { ...bearer(token), now: 90_000 });
+    const afterInbox = await lastHeard(position);
+    await world.post("receive", { topology: "build", after: 0 }, { ...bearer(mailboxToken.text), now: 150_000 });
+    await world.post("heartbeat", {}, { ...bearer(token), now: 210_000 });
+
+    expect(afterInbox).toEqual(heard(1, 90_000, made(positionId(position))));
+    expect(afterInbox !== undefined && Object.hasOwn(afterInbox, "askedAt")).toBe(false);
+    // The listener's ask is kept, and a heartbeat after it moves the contact alone.
+    expect(await lastHeard(position)).toEqual(heardAsked(1, 210_000, 150_000, made(positionId(position))));
   });
 
   it("starts a new binding's record at its report-in, even at an earlier time than the last binding's", async () => {
@@ -292,6 +472,29 @@ describe("a contact over HTTP", () => {
 
     expect(await lastHeard(position)).toEqual(heard(second.generation, 45_000, made(positionId(position))));
     expect(second.generation).toBe(first.generation + 1);
+  });
+});
+
+describe("a workspace written before the ask was kept", () => {
+  it("opens with each contact kept and no ask, which the next receive records", async () => {
+    const position = await applied();
+    const { token, mailboxToken } = await reportIn(position, "first");
+    // As a workspace stood before step 10: no column for the ask, nor the step after it.
+    await world.core((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        await tx.exec("ALTER TABLE last_heard DROP COLUMN asked_at", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN receipt_generation", []);
+        await tx.exec("DELETE FROM schema_migrations WHERE step >= 10", []);
+      }),
+    );
+
+    await world.post("heartbeat", {}, { ...bearer(token), now: 90_000 });
+    const kept = await lastHeard(position);
+    expect(kept).toEqual(heard(1, 90_000, made(positionId(position))));
+    expect(kept !== undefined && Object.hasOwn(kept, "askedAt")).toBe(false);
+
+    await world.post("receive", { topology: "build", after: 0 }, { ...bearer(mailboxToken.text), now: 95_000 });
+    expect(await lastHeard(position)).toEqual(heardAsked(1, 95_000, 95_000, made(positionId(position))));
   });
 });
 
@@ -442,5 +645,52 @@ describe("presence", () => {
     expect(() => presenceOf({ generation, heard: heard(contact, HEARD_AT), now: at(HEARD_AT) })).toThrow(
       /past its binding's/,
     );
+  });
+});
+
+describe("listening", () => {
+  const ASKED_AT = 100_000;
+  const at = (milliseconds: number) => made(instant(milliseconds));
+
+  it.each([
+    ["asked just now", ASKED_AT, true],
+    ["at the window's end from the time kept", ASKED_AT + 900_000, true],
+    ["at the window's end plus the contact's granularity", ASKED_AT + 960_000, true],
+    ["at the window's end plus the ask's granularity", ASKED_AT + 1_200_000, true],
+    ["a millisecond past the window plus the ask's granularity", ASKED_AT + 1_200_001, false],
+    ["long after", ASKED_AT + 86_400_000, false],
+  ])("for the current binding's session that %s, gives the time, listening %s", (_name, now, listening) => {
+    expect(listeningOf({ generation: 2, heard: heardAsked(2, now, ASKED_AT), now: at(now) })).toEqual({
+      lastAskedAt: ASKED_AT,
+      listening,
+    });
+  });
+
+  it("is not listening, with no time, when the binding's session was heard from but never asked", () => {
+    const listening = listeningOf({ generation: 1, heard: heard(1, ASKED_AT), now: at(ASKED_AT) });
+
+    expect(listening).toEqual({ listening: false });
+    expect(Object.hasOwn(listening, "lastAskedAt")).toBe(false);
+  });
+
+  it("is not listening, with no time, for a position with no contact, bound or not", () => {
+    expect(listeningOf({ generation: 1, heard: undefined, now: at(ASKED_AT) })).toEqual({ listening: false });
+    expect(listeningOf({ generation: undefined, heard: undefined, now: at(ASKED_AT) })).toEqual({ listening: false });
+  });
+
+  it("is not listening, with no time, when the ask is an earlier session's, however recent", () => {
+    const listening = listeningOf({ generation: 2, heard: heardAsked(1, ASKED_AT, ASKED_AT), now: at(ASKED_AT) });
+
+    expect(listening).toEqual({ listening: false });
+    expect(Object.hasOwn(listening, "lastAskedAt")).toBe(false);
+  });
+
+  it.each([
+    ["a later generation than the binding's", 2, 3],
+    ["any generation for a position never bound", undefined, 1],
+  ])("throws on a contact of %s", (_name, generation, contact) => {
+    expect(() =>
+      listeningOf({ generation, heard: heardAsked(contact, ASKED_AT, ASKED_AT), now: at(ASKED_AT) }),
+    ).toThrow(/past its binding's/);
   });
 });

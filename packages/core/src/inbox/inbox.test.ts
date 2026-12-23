@@ -20,6 +20,7 @@ import type { StoredEvent } from "../event/event.ts";
 import type { SendMessage } from "../message/message.ts";
 import type { MessageRecipient } from "../message-party/message-party.ts";
 import type { EventBody } from "../model/model.ts";
+import type { PositionId } from "../position-id/position-id.ts";
 import type { Projector } from "../projection/projection.ts";
 import type { RoleBound } from "../role-bindings/role-bindings.ts";
 import type { SqlValue, StorageTransaction } from "../storage/storage.ts";
@@ -31,6 +32,8 @@ import {
   type Mailbox,
   type OutstandingDirective,
   readOutstandingDirectives,
+  readUnread,
+  type Unread,
 } from "./inbox.ts";
 
 // Given a topology, its positions and its owners, when messages are sent or
@@ -364,7 +367,13 @@ describe("a mailbox's outstanding mail", () => {
     });
   });
 
-  it("is read through the partial index of deliveries not yet processed", async () => {
+  it.each([
+    [
+      "the outstanding mail",
+      (core: Core, tx: StorageTransaction) => core.readOutstanding(tx, { mailbox: WORKERS, after: 0, limit: 100 }),
+    ],
+    ["the unread mail", (_core: Core, tx: StorageTransaction) => readUnread(tx, { position: WORKER, generation: 1 })],
+  ] as const)("reads %s through the partial index of deliveries not yet processed", async (_what, read) => {
     expect(await world.query("SELECT sql FROM sqlite_schema WHERE name = 'inbox_outstanding'", [])).toEqual([
       { sql: "CREATE INDEX inbox_outstanding ON inbox (mailbox, sequence) WHERE state <> 'processing_acked'" },
     ]);
@@ -378,7 +387,7 @@ describe("a mailbox's outstanding mail", () => {
           return tx.query(sql, params);
         },
       };
-      await core.readOutstanding(watched, { mailbox: WORKERS, after: 0, limit: 100 });
+      await read(core, watched);
       const [statement, ...rest] = ran;
       if (statement === undefined || rest.length > 0) throw new Error("Expected one statement");
       return tx.query(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params);
@@ -414,6 +423,21 @@ function processedEvents(id: string): readonly DeliveryEvent[] {
   ];
 }
 
+describe("a position's unread mail", () => {
+  it("is counted from the oldest delivery unread, not the newest, and an acked receipt passes to the next", async () => {
+    const [oldest] = await sent(send({ commandId: command("unread-1") }), "unread-1", 5_000);
+    await sent(send({ commandId: command("unread-2") }), "unread-2", 6_000);
+    await sent(send({ commandId: command("unread-3") }), "unread-3", 7_000);
+    const unread = (): Promise<Unread> =>
+      world.inTransaction((_core, tx) => readUnread(tx, { position: WORKER, generation: 1 }));
+
+    expect(await unread()).toEqual({ kind: "waiting", count: 3, oldestAt: made(instant(5_000)) });
+
+    await workedOn(oldest ?? fail(), "receipt");
+    expect(await unread()).toEqual({ kind: "waiting", count: 2, oldestAt: made(instant(6_000)) });
+  });
+});
+
 describe("a position's mailbox and a person's", () => {
   it("each list only their own deliveries, though the person's id is the position's", async () => {
     await world.given(ownerBound(WORKER));
@@ -444,16 +468,24 @@ const MAILBOXES: readonly Mailbox[] = [LEADS, WORKERS, { kind: "person", person:
 
 /**
  * How far one delivery went: up to two handovers, then a receipt when it was
- * handed over, then a processing ack when it was acked, then one more
- * handover when it was handed over at all, which a later receive or fetch
- * makes. Each later step only where the one before it came, as the delivery
- * decides.
+ * handed over, from the session of generation 1 or 2, and when it was 1, a
+ * later session's receipt after it, then a processing ack when it was acked,
+ * then one more handover when it was handed over at all, which a later
+ * receive or fetch makes. Each later step only where the one before it came,
+ * as the delivery decides.
  */
 const lifecycle = fc
-  .tuple(fc.nat(2), fc.boolean(), fc.boolean(), fc.boolean())
-  .map(([handovers, receipt, processing, again]) => {
+  .tuple(fc.nat(2), fc.boolean(), fc.integer({ min: 1, max: 2 }), fc.boolean(), fc.boolean(), fc.boolean())
+  .map(([handovers, receipt, receiptGeneration, replaced, processing, again]) => {
     const acked = handovers > 0 && receipt;
-    return { handovers, receipt: acked, processing: acked && processing, again: handovers > 0 && again };
+    return {
+      handovers,
+      receipt: acked,
+      receiptGeneration,
+      replaced: acked && receiptGeneration === 1 && replaced,
+      processing: acked && processing,
+      again: handovers > 0 && again,
+    };
   });
 
 /**
@@ -498,11 +530,17 @@ function laterEvents(
   steps: {
     readonly handovers: number;
     readonly receipt: boolean;
+    readonly receiptGeneration: number;
+    readonly replaced: boolean;
     readonly processing: boolean;
     readonly again: boolean;
   },
 ): readonly DeliveryEvent[] {
-  const session = kind === "position" ? { generation: 1 } : {};
+  const position = kind === "position";
+  const session = position ? { generation: 1 } : {};
+  // A person's receipt records no generation, and a person's session is never replaced.
+  const receiptSession = position ? { generation: steps.receiptGeneration } : {};
+  const lastSession = position && steps.replaced ? { generation: 2 } : receiptSession;
   const asserter =
     kind === "position" ? ({ kind: "position", id: LEAD } as const) : ({ kind: "person", id: "ada" } as const);
   const envelope = (step: string) => ({
@@ -520,7 +558,18 @@ function laterEvents(
   return [
     ...Array.from({ length: steps.handovers }, (_, index) => handover(index)),
     ...(steps.receipt
-      ? [{ ...envelope("receipt"), type: "ReceiptAcked", v: 1, assertedBy: asserter, payload: session } as const]
+      ? [{ ...envelope("receipt"), type: "ReceiptAcked", v: 1, assertedBy: asserter, payload: receiptSession } as const]
+      : []),
+    ...(position && steps.replaced
+      ? [
+          {
+            ...envelope("receipt-again"),
+            type: "ReceiptAcked",
+            v: 1,
+            assertedBy: asserter,
+            payload: lastSession,
+          } as const,
+        ]
       : []),
     ...(steps.processing
       ? [
@@ -529,7 +578,7 @@ function laterEvents(
             type: "ProcessingAcked",
             v: 1,
             assertedBy: asserter,
-            payload: { outcome: "finished", ...session },
+            payload: { outcome: "finished", ...lastSession },
           } as const,
         ]
       : []),
@@ -606,6 +655,38 @@ function expected(events: readonly StoredEvent[]): readonly InboxPage[] {
   });
 }
 
+/**
+ * The unread mail of `position`'s session of `generation`, read from the
+ * events alone: its deliveries with no processing ack and no receipt ack from
+ * that session, an ack from another session or none counting as no ack.
+ */
+function expectedUnread(
+  events: readonly StoredEvent[],
+  read: { readonly position: PositionId; readonly generation: number | undefined },
+): Unread {
+  const processed = having(events, "ProcessingAcked");
+  const receiptOf = new Map(
+    events.filter((event) => event.type === "ReceiptAcked").map((event) => [event.stream.id, generationOf(event)]),
+  );
+  const unread = events.filter(
+    (event) =>
+      event.type === "DeliveryCreated" &&
+      sameMailbox({ kind: "position", position: read.position }, recipientOf(event)) &&
+      !processed.has(event.stream.id) &&
+      !(receiptOf.has(event.stream.id) && receiptOf.get(event.stream.id) === read.generation),
+  );
+  const oldest = Math.min(...unread.map((event) => event.occurredAt));
+  return unread.length === 0
+    ? { kind: "none" }
+    : { kind: "waiting", count: unread.length, oldestAt: made(instant(oldest)) };
+}
+
+/** The generation a receipt ack records, absent for a person's. */
+function generationOf(event: StoredEvent): number | undefined {
+  const generation = event.payload.generation;
+  return typeof generation === "number" ? generation : undefined;
+}
+
 /** The page of a mailbox's outstanding mail that a page of its whole inbox holds. */
 function outstandingOf(page: InboxPage): InboxPage {
   const entries = page.entries.filter((entry) => entry.state !== "processing_acked");
@@ -627,9 +708,11 @@ function sameMailbox(mailbox: Mailbox, recipient: MessageRecipient): boolean {
 describe("the inbox's projector", () => {
   it("gives every mailbox the same answer for the same events in two arrival orders that keep each delivery's own, the answer the events give", async () => {
     await world.inTransaction(async (core, tx) => {
-      async function projectAndRead(
-        events: readonly StoredEvent[],
-      ): Promise<{ readonly pages: readonly InboxPage[]; readonly directives: readonly OutstandingDirective[][] }> {
+      async function projectAndRead(events: readonly StoredEvent[]): Promise<{
+        readonly pages: readonly InboxPage[];
+        readonly directives: readonly OutstandingDirective[][];
+        readonly unread: readonly Unread[];
+      }> {
         await tx.exec("DELETE FROM inbox", []);
         await core.projectEvents(tx, { projectors: [core.inboxProjector], events });
         const pages: InboxPage[] = [];
@@ -638,7 +721,12 @@ describe("the inbox's projector", () => {
         // The relied grant is in no inbox answer, so the directives a plan reads are compared too.
         const directives: OutstandingDirective[][] = [];
         for (const position of [LEAD, WORKER]) directives.push([...(await readOutstandingDirectives(tx, position))]);
-        return { pages, directives };
+        // The receipt's generation is in no inbox answer either, so the unread mail of each session is compared too.
+        const unread: Unread[] = [];
+        for (const position of [LEAD, WORKER]) {
+          for (const generation of [undefined, 1, 2]) unread.push(await readUnread(tx, { position, generation }));
+        }
+        return { pages, directives, unread };
       }
       await fc.assert(
         fc.asyncProperty(
@@ -652,6 +740,11 @@ describe("the inbox's projector", () => {
             expect(second).toEqual(first);
             const inbox = expected(events);
             expect(first.pages).toEqual([...inbox, ...inbox.map(outstandingOf)]);
+            expect(first.unread).toEqual(
+              [LEAD, WORKER].flatMap((position) =>
+                [undefined, 1, 2].map((generation) => expectedUnread(events, { position, generation })),
+              ),
+            );
             expect(first.directives).toEqual(
               [LEADS, WORKERS].map((mailbox) =>
                 outstandingOf(inbox[MAILBOXES.indexOf(mailbox)] ?? fail()).entries.map((entry) => ({
@@ -697,6 +790,17 @@ async function everyPositionsDirectives(): Promise<readonly (readonly Outstandin
   ]);
 }
 
+/**
+ * The worker's unread mail for its session and for a later one, which hold
+ * the receipt's generation that no other answer gives.
+ */
+async function workersUnread(): Promise<readonly Unread[]> {
+  return world.inTransaction(async (_core, tx) => [
+    await readUnread(tx, { position: WORKER, generation: 1 }),
+    await readUnread(tx, { position: WORKER, generation: 2 }),
+  ]);
+}
+
 describe("rebuilding the inbox", () => {
   beforeEach(async () => {
     await world.given(ownerBound("grace"));
@@ -707,26 +811,34 @@ describe("rebuilding the inbox", () => {
   });
 
   it("gives the same answer over its rows, and after they are deleted", async () => {
+    const [acked] = ids(await world.inbox(WORKERS));
+    if (acked === undefined) throw new Error("The worker has no mail");
+    await workedOn(acked, "receipt");
     const before = await everyMailbox();
     expect(before.map((page) => page.entries.length)).toEqual([1, 2, 1, 1]);
     const directivesBefore = await everyPositionsDirectives();
     expect(directivesBefore.map((listed) => listed.length)).toEqual([0, 2]);
+    const unreadBefore = await workersUnread();
+    expect(unreadBefore.map((unread) => (unread.kind === "waiting" ? unread.count : 0))).toEqual([1, 2]);
 
     await world.inTransaction((core, tx) =>
       core.rebuildProjector(tx, { projector: core.inboxProjector, at: made(instant(9_000)) }),
     );
     expect(await everyMailbox()).toEqual(before);
     expect(await everyPositionsDirectives()).toEqual(directivesBefore);
+    expect(await workersUnread()).toEqual(unreadBefore);
 
     await world.exec("DELETE FROM inbox", []);
     expect((await everyMailbox()).every((page) => page.entries.length === 0)).toBe(true);
     expect(await everyPositionsDirectives()).toEqual([[], []]);
+    expect(await workersUnread()).toEqual([{ kind: "none" }, { kind: "none" }]);
 
     await world.inTransaction((core, tx) =>
       core.rebuildProjector(tx, { projector: core.inboxProjector, at: made(instant(9_000)) }),
     );
     expect(await everyMailbox()).toEqual(before);
     expect(await everyPositionsDirectives()).toEqual(directivesBefore);
+    expect(await workersUnread()).toEqual(unreadBefore);
   });
 
   it("is done when the workspace is opened and no version is recorded, from deliveries appended without a projection", async () => {
@@ -742,7 +854,7 @@ describe("rebuilding the inbox", () => {
     expect(rest).toEqual(before.slice(1));
     expect(
       await world.query("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 2, rebuilt_at: GIVEN_AT }]);
+    ).toEqual([{ projector: "inbox", version: 3, rebuilt_at: GIVEN_AT }]);
   });
 
   // A rebuild reads the log 500 events at a time.
@@ -813,7 +925,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 2, rebuilt_at: GIVEN_AT },
+      { projector: "inbox", version: 3, rebuilt_at: GIVEN_AT },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
   });
@@ -823,7 +935,7 @@ describe("a projector's version", () => {
     await exec("DELETE FROM inbox");
     await exec("DELETE FROM tally");
 
-    await world.openProjections((core) => [{ ...core.inboxProjector, version: 3 }, tally(core)], T2);
+    await world.openProjections((core) => [{ ...core.inboxProjector, version: 4 }, tally(core)], T2);
 
     expect(await rows("SELECT delivery_id FROM inbox ORDER BY sequence")).toEqual([
       { delivery_id: "a-2" },
@@ -831,7 +943,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM tally")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 3, rebuilt_at: T2 },
+      { projector: "inbox", version: 4, rebuilt_at: T2 },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
 
@@ -841,7 +953,7 @@ describe("a projector's version", () => {
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 2 }]);
     expect(
       await rows("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 2, rebuilt_at: T3 }]);
+    ).toEqual([{ projector: "inbox", version: 3, rebuilt_at: T3 }]);
   });
 
   it("forgets the version of a projector the code no longer holds, so it is rebuilt when it comes back", async () => {
@@ -947,13 +1059,38 @@ describe("the directives a plan reads", () => {
     }
   });
 
+  it("keep the generation of the receipt's session, found in a workspace written before the inbox kept it, once it is opened", async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    const [handover, receipt] = processedEvents("a-2");
+    await world.given(handover ?? fail(), receipt ?? fail());
+    // As a workspace stood before step 11: no column for the receipt's
+    // generation, and the inbox at version 2.
+    await world.unopened((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        await tx.exec("ALTER TABLE inbox DROP COLUMN receipt_generation", []);
+        await tx.exec("DELETE FROM schema_migrations WHERE step >= 11", []);
+        await tx.exec("UPDATE projector_versions SET version = 2 WHERE projector = 'inbox'", []);
+      }),
+    );
+
+    expect(await world.query("SELECT delivery_id, state, receipt_generation FROM inbox")).toEqual([
+      { delivery_id: "a-2", state: "receipt_acked", receipt_generation: 1 },
+    ]);
+    expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
+      { projector: "inbox", version: 3 },
+    ]);
+  });
+
   it("are found in a workspace written before the inbox kept the grant, once it is opened", async () => {
     await sent(send({ commandId: command("a") }), "a");
-    // As a workspace stood before step 9: no column for the grant, and the inbox at version 1.
+    // As a workspace stood before step 9: no column for the grant, none of the
+    // steps after it, and the inbox at version 1.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
         await tx.exec("ALTER TABLE inbox DROP COLUMN relied", []);
-        await tx.exec("DELETE FROM schema_migrations WHERE step = 9", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN receipt_generation", []);
+        await tx.exec("ALTER TABLE last_heard DROP COLUMN asked_at", []);
+        await tx.exec("DELETE FROM schema_migrations WHERE step >= 9", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'inbox'", []);
       }),
     );
@@ -962,7 +1099,7 @@ describe("the directives a plan reads", () => {
       ["a-2", "direct"],
     ]);
     expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
-      { projector: "inbox", version: 2 },
+      { projector: "inbox", version: 3 },
     ]);
   });
 });
