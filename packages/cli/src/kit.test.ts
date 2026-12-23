@@ -1011,7 +1011,7 @@ describe("status", () => {
 });
 
 describe("positions --as-person", () => {
-  it("lists each position with its binding, presence and when it was last heard from", async () => {
+  it("lists each position with its binding, presence, when it was last heard from and its mail", async () => {
     const { enrol, positionOf } = await workspace();
     const lead = await enrol("payments/lead");
     now += 90_000;
@@ -1022,8 +1022,8 @@ describe("positions --as-person", () => {
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toBe(
       [
-        `payments/lead  team payments  role lead  id ${lead.position}  generation 1  present  last heard 90s ago at 2026-12-17T09:00:00.000Z`,
-        `payments/worker  team payments  role worker  id ${positionOf("payments/worker")}  unbound  not present  never heard from`,
+        `payments/lead  team payments  role lead  id ${lead.position}  generation 1  present  last heard 90s ago at 2026-12-17T09:00:00.000Z  no unread mail  never asked for mail  not listening`,
+        `payments/worker  team payments  role worker  id ${positionOf("payments/worker")}  unbound  not present  never heard from  no unread mail  never asked for mail  not listening`,
         "",
       ].join("\n"),
     );
@@ -1073,6 +1073,68 @@ describe("positions --as-person", () => {
     );
   });
 
+  it("says how much mail waits unread and since when, when the binding last asked, whether it listens, and marks mail no listener reads", async () => {
+    const position = (id: string, mail: object) => ({
+      id,
+      key: `a/${id}`,
+      team: "a",
+      role: "b",
+      generation: 1,
+      lastHeardAt: now - 60_000,
+      present: true,
+      mail,
+    });
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                positions: [
+                  position("read", {
+                    unread: 2,
+                    oldestUnreadAt: now - 3 * MINUTE,
+                    lastAskedAt: now - 30_000,
+                    listening: true,
+                    unattended: false,
+                  }),
+                  position("gone", {
+                    unread: 3,
+                    oldestUnreadAt: now - 20 * MINUTE,
+                    lastAskedAt: now - 40 * MINUTE,
+                    listening: false,
+                    unattended: true,
+                  }),
+                  position("never", {
+                    unread: 1,
+                    oldestUnreadAt: now - 17 * MINUTE,
+                    listening: false,
+                    unattended: true,
+                  }),
+                ],
+                next: 3,
+                more: false,
+              },
+            }),
+          }
+        : undefined,
+    );
+
+    const ran = await asAda(["positions", "--as-person"]);
+
+    const heard = `last heard 60s ago at ${new Date(now - 60_000).toISOString()}`;
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(
+      [
+        `a/read  team a  role b  id read  generation 1  present  ${heard}  2 unread, oldest 3m ago  last asked 30s ago at ${new Date(now - 30_000).toISOString()}  listening`,
+        `a/gone  team a  role b  id gone  generation 1  present  ${heard}  3 unread, oldest 20m ago  last asked 40m ago at ${new Date(now - 40 * MINUTE).toISOString()}  not listening  mail waiting, no listener`,
+        `a/never  team a  role b  id never  generation 1  present  ${heard}  1 unread, oldest 17m ago  never asked for mail  not listening  mail waiting, no listener`,
+        "",
+      ].join("\n"),
+    );
+  });
+
   it("tells an age in seconds, minutes, hours and days, each up to its bound and the next past it", () => {
     const second = 1_000;
     const hour = 60 * MINUTE;
@@ -1099,6 +1161,7 @@ describe("positions --as-person", () => {
           generation: 1,
           lastHeardAt: START,
           present: true,
+          mail: { unread: 0, listening: false, unattended: false },
         },
         {
           id: positionOf("payments/worker"),
@@ -1106,6 +1169,7 @@ describe("positions --as-person", () => {
           team: "payments",
           role: "worker",
           present: false,
+          mail: { unread: 0, listening: false, unattended: false },
         },
       ],
       next: expect.any(Number),
