@@ -8,6 +8,7 @@ import {
 } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import type { NewEvent } from "../event/event.ts";
+import type { CallContext } from "../handler/call-context.ts";
 import type { Storage } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
 import {
@@ -257,45 +258,76 @@ describe("dropping a count over a running workspace, while the key removed is he
   });
 });
 
-describe("a topology applied between the apply's look and its command", () => {
+describe("the topology moving between the apply's look and its command", () => {
+  type Core = Parameters<Parameters<HttpWorld["core"]>[0]>[0];
+  type Host = Parameters<Parameters<HttpWorld["core"]>[0]>[1];
+  type Between = (core: Core, host: Host, context: CallContext) => Promise<void>;
+
+  const applying = (core: Core, commandId: string, baseVersion: number, document: object, by = "ada") => ({
+    commandId: command(commandId),
+    topology: made(core.topologyName("build")),
+    baseVersion,
+    document,
+    appliedBy: { kind: "person", id: by } as const,
+  });
+
+  /** Applies `document` at `baseVersion` between the look and the command, refusing nothing. */
+  const applied =
+    (baseVersion: number, document: object): Between =>
+    async (core, host, context) => {
+      const between = await core.applyTopology(host.storage, {
+        command: applying(core, "between", baseVersion, document),
+        context,
+      });
+      if (!between.ok) throw new Error(`The apply between refused: ${between.error.code}`);
+    };
+
+  /** Binds `person` as an owner of the topology between the look and the command, refusing nothing. */
+  const bound =
+    (person: string): Between =>
+    async (core, host, context) => {
+      const binding = await core.handle(host.storage, {
+        handler: core.bindRole,
+        command: {
+          commandId: command("bind-between"),
+          topology: made(core.topologyName("build")),
+          person,
+          role: "owner",
+          boundBy: { kind: "person", id: "ada" },
+        },
+        context,
+      });
+      if (!binding.ok) throw new Error(`The binding between refused: ${binding.error.code}`);
+    };
+
   /**
-   * Applies `raced` through a storage that applies `between` (base 1, four
-   * builders) before the operation's second transaction, the command's: the
-   * first is the look.
+   * Applies `raced` through a storage that runs `between` (by default an
+   * apply at base 1 of four builders) before the operation's second
+   * transaction, the command's: the first is the look.
    */
-  async function race(raced: { readonly baseVersion: number; readonly document: object }) {
+  async function race(
+    raced: { readonly baseVersion: number; readonly document: object; readonly by?: string },
+    between: Between = applied(1, builders(4)),
+  ) {
     return world.core(async (core, host) => {
       let transactions = 0;
       let ids = 0;
-      const context = {
+      const context: CallContext = {
         now: made(instant(REAPPLIED_AT)),
         newId: () => {
           ids += 1;
           return `race-${ids}`;
         },
       };
-      const applying = (commandId: string, baseVersion: number, document: object) => ({
-        commandId: command(commandId),
-        topology: made(core.topologyName("build")),
-        baseVersion,
-        document,
-        appliedBy: { kind: "person", id: "ada" } as const,
-      });
       const storage: Storage = {
         transaction: async (work) => {
           transactions += 1;
-          if (transactions === 2) {
-            const between = await core.applyTopology(host.storage, {
-              command: applying("between", 1, builders(4)),
-              context,
-            });
-            if (!between.ok) throw new Error(`The apply between refused: ${between.error.code}`);
-          }
+          if (transactions === 2) await between(core, host, context);
           return host.storage.transaction(work);
         },
       };
       const answer = await core.applyTopology(storage, {
-        command: applying("raced", raced.baseVersion, raced.document),
+        command: applying(core, "raced", raced.baseVersion, raced.document, raced.by),
         context,
       });
       return { answer, transactions };
@@ -337,6 +369,48 @@ describe("a topology applied between the apply's look and its command", () => {
     const { answer } = await race({ baseVersion: 1, document: builders(2) });
 
     expect(answer).toEqual({ ok: false, error: { code: "topology_version_conflict", current: 2 } });
+  });
+
+  // The look stops at a refusal it leaves to the decision before it judges
+  // the mail of a key removed. Mail there before the look is not the race
+  // accepted, so a refusal gone by the command must not retire it.
+  it("refuses as topology_version_moved a key removed that held mail when the look stopped at a conflict the apply between ended", async () => {
+    // The look reads version 1, where base 2 is not current; the apply
+    // between makes version 2 with the same keys, so the ids named still match.
+    const { ids } = await running();
+    const third = idOf(ids, "politburo/builders-3");
+    await direct(ADA, third, "to-builders-3");
+
+    const { answer, transactions } = await race({ baseVersion: 2, document: builders(2) }, applied(1, builders(3)));
+
+    expect(transactions).toBe(2);
+    expect(answer).toEqual({ ok: false, error: { code: "topology_version_moved" } });
+    expect((await world.log()).filter((event) => event.type === "PositionRetired")).toEqual([]);
+  });
+
+  it("refuses as topology_version_moved a key removed that held mail when the look found the caller no owner and one was bound between", async () => {
+    const { ids } = await running();
+    const third = idOf(ids, "politburo/builders-3");
+    await direct(ADA, third, "to-builders-3");
+
+    const { answer } = await race({ baseVersion: 1, document: builders(2), by: "bob" }, bound("bob"));
+
+    expect(answer).toEqual({ ok: false, error: { code: "topology_version_moved" } });
+    expect((await world.log()).filter((event) => event.type === "PositionRetired")).toEqual([]);
+  });
+
+  it("retires a key removed that held no mail when the look found the caller no owner and one was bound between", async () => {
+    // Mail that lands after the look is the race accepted, so a look that
+    // found none leaves the command to the decision.
+    const { ids } = await running();
+
+    const { answer } = await race({ baseVersion: 1, document: builders(2), by: "bob" }, bound("bob"));
+
+    expect(answer.ok).toBe(true);
+    expect((await world.log()).at(-1)).toMatchObject({
+      type: "PositionRetired",
+      stream: { id: idOf(ids, "politburo/builders-3") },
+    });
   });
 });
 

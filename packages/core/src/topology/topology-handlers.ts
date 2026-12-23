@@ -63,28 +63,34 @@ const applyTopologyHandler: Handler<ApplyTopology, TopologyError> = {
  * refusal lasts only until step 8c returns what a retired position holds,
  * which takes the look away (ruled on #247, 23 Dec 2026). A message that
  * lands between the look and the command stays with the retired position;
- * that race is accepted. A command id with an outcome stored is not looked
- * at: `handle` replays it whatever the command holds.
+ * that race is accepted. Mail there before the look is not: when the look
+ * stops at a refusal it leaves to the decision while a key removed holds
+ * mail, it marks the command `mailUnjudged`, and the decision refuses it if
+ * that refusal is gone by then (23 Dec 2026). A command id with an outcome
+ * stored is not looked at: `handle` replays it whatever the command holds.
  */
 export async function applyTopology(
   storage: Storage,
-  call: { readonly command: Omit<ApplyTopology, "removing">; readonly context: CallContext },
+  call: { readonly command: Omit<ApplyTopology, "removing" | "mailUnjudged">; readonly context: CallContext },
 ): Promise<Result<readonly StoredEvent[], TopologyError>> {
   const looked = await storage.transaction((tx) => look(tx, call.command));
   if (!looked.ok) return looked;
   return handle(storage, {
     handler: applyTopologyHandler,
-    command: { ...call.command, removing: looked.value },
+    command: { ...call.command, ...looked.value },
     context: call.context,
   });
 }
 
-/** The ids the command removes, or a removal's refusal for the mail it holds. */
+/** What the look names in the command, or a removal's refusal for the mail it holds. */
+type Looked = Pick<ApplyTopology, "removing" | "mailUnjudged">;
+
+/** The ids the command removes and whether mail was left unjudged, or a removal's refusal for the mail it holds. */
 async function look(
   tx: StorageTransaction,
-  command: Omit<ApplyTopology, "removing">,
-): Promise<Result<readonly PositionId[], TopologyError>> {
-  if ((await readOutcome(tx, command.commandId)) !== undefined) return ok([]);
+  command: Omit<ApplyTopology, "removing" | "mailUnjudged">,
+): Promise<Result<Looked, TopologyError>> {
+  if ((await readOutcome(tx, command.commandId)) !== undefined) return ok({ removing: [] });
   const { model: topology } = await load(tx, Topology, command.topology);
   const { model: bindings } = await load(tx, RoleBindings, command.topology);
   const removed = topology.removedBy(command);
@@ -100,7 +106,12 @@ async function look(
   if (refusal?.code === "topology_reapply_not_supported" && refusal.detail?.change === "position_removed") {
     if ("heldBy" in refusal.detail && refusal.detail.heldBy === "mail") return err(refusal);
   }
-  return ok(named.removing);
+  // A key removed held mail, and yet the look gave no refusal of mail's: a
+  // refusal of another kind came first, so the mail was not judged. The
+  // decision, which is given no mail, must not retire on it should that
+  // refusal be gone by the command.
+  const unjudged = [...holds.values()].includes("mail");
+  return ok(unjudged ? { removing: named.removing, mailUnjudged: true } : { removing: named.removing });
 }
 
 /**

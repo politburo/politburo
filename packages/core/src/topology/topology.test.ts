@@ -544,8 +544,9 @@ function grow(teams: TeamTrees, growth: number[]): TeamTrees {
 }
 
 // A key removed whose position a session was bound to or holds mail is
-// refused too: the HTTP tests of retiring a position (topology-retire.test.ts)
-// show it, since this world projects no session and no mail.
+// refused too: the HTTP tests of retiring a position
+// (http-operations/http-retire.test.ts) show it, since this world projects no
+// session and no mail.
 describe("what a re-apply does not take yet", () => {
   const cases: readonly { readonly name: string; readonly document: unknown; readonly detail: unknown }[] = [
     {
@@ -1818,6 +1819,28 @@ describe("re-applies that drop and bring back keys, as a property", () => {
     expect(
       first().apply(shrink(["position-1", "position-4"]), { bindings: owner, context: noNewIds(6_000), removing }).ok,
     ).toBe(true);
+  });
+
+  it("refuses as topology_version_moved a command whose mail the look left unjudged, once every other check passes", () => {
+    const removing = new Map([
+      [made(positionId("position-1")), positionOf("position-1", "payments/api/reviewer", false)],
+      [made(positionId("position-4")), positionOf("position-4", "payments/workers-2", false)],
+    ]);
+    const unjudged: ApplyTopology = { ...shrink(["position-1", "position-4"]), mailUnjudged: true };
+    expect(first().apply(unjudged, { bindings: owner, context: noNewIds(6_000), removing })).toEqual(
+      err({ code: "topology_version_moved" }),
+    );
+    // A session's hold is judged first, since the decision knows it.
+    const held = new Map([
+      ...removing,
+      [made(positionId("position-4")), positionOf("position-4", "payments/workers-2", true)],
+    ]);
+    expect(first().apply(unjudged, { bindings: owner, context: noNewIds(6_000), removing: held })).toEqual(
+      err({
+        code: "topology_reapply_not_supported",
+        detail: { change: "position_removed", key: "payments/workers-2", heldBy: "session" },
+      }),
+    );
   });
 
   it("judges a removal by the session alone: a position the look found holding mail is no hold of the decision's", () => {

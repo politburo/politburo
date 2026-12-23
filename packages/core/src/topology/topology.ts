@@ -53,7 +53,7 @@ export type TopologyAppliedPayload = {
    * The keys of the version before that this apply took away, each with the
    * id that version gave it, in its order of keys. A key retired is in no
    * list above, since the document no longer holds it, so its id is kept
-   * here. Empty until an apply may remove a key.
+   * here. Empty when the apply removes no key.
    */
   readonly retired: readonly PositionIdEntry[];
   readonly appliedBy: Applier;
@@ -191,11 +191,13 @@ export type TopologyError =
   /** The base the command names is not the topology's current version, which this carries. */
   | { readonly code: "topology_version_conflict"; readonly current: number }
   /**
-   * The base is current, but was not when the operation read the topology
-   * before the command: another apply came between, so the keys the command
-   * names as removed are another version's, and it was not judged. Its own
-   * code, since a conflict would carry as current the base the command sent
-   * (#247, 23 Dec 2026).
+   * The topology moved while the operation read it before the command, so the
+   * apply was not judged as it now stands: another apply came between, so
+   * the keys the command names as removed are another version's, or the read
+   * stopped at a refusal that is gone by the command, an owner bound or a
+   * base made current, before it judged the mail of a key removed (see
+   * {@link ApplyTopology.mailUnjudged}). Its own code, since a conflict would
+   * carry as current the base the command sent (#247, 23 Dec 2026).
    */
   | { readonly code: "topology_version_moved" }
   /**
@@ -344,6 +346,16 @@ export type ApplyTopology = Command & {
    * loaded version gives.
    */
   readonly removing: readonly PositionId[];
+  /**
+   * Set by that operation when its read stopped at a refusal it leaves to the
+   * decision, such as a caller not an owner or a base not current, while a
+   * key removed held mail, which it then never judged. The decision is given
+   * no mail, so once every other check passes it refuses such a command as
+   * `topology_version_moved` rather than retire a position that held mail
+   * before the read (#247, 23 Dec 2026). Absent for a command whose mail the
+   * read judged, or whose keys removed held none.
+   */
+  readonly mailUnjudged?: true;
 };
 
 /**
@@ -518,8 +530,9 @@ export class Topology {
   /**
    * Every check an apply makes before it decides its event, in order: the
    * owner, the base, the document, its name, the plan's hash, the ids the
-   * command names as removed, then each change of the diff, held as
-   * `holdsOf` says for the keys removed. The normalised document when all pass.
+   * command names as removed, each change of the diff, held as `holdsOf`
+   * says for the keys removed, then mail the read before the command left
+   * unjudged. The normalised document when all pass.
    */
   #judge(
     command: ApplyTopology,
@@ -557,6 +570,10 @@ export class Topology {
         if (detail !== undefined) return err({ code: "topology_reapply_not_supported", detail });
       }
     }
+    // The read before the command stopped short of a key removed that held
+    // mail, at a refusal gone since: the topology moved under it, and its
+    // mail was never judged, so nothing is retired on its word.
+    if (command.mailUnjudged === true) return err({ code: "topology_version_moved" });
     return ok(document.value);
   }
 
@@ -624,7 +641,9 @@ export class Topology {
         // A key added is a new position, under an id no earlier version gave,
         // so a key that comes back after it was retired never reaches the
         // retired position's log or mail.
-        const given = this.#idsGiven();
+        // Gathered only for an apply that adds a key, since it costs every id
+        // of every earlier version, and most applies change grants alone.
+        const given = payload.added.length === 0 ? new Set<PositionId>() : this.#idsGiven();
         const reused = payload.added.find((key) => {
           const id = ids.get(key);
           return id !== undefined && given.has(id);
