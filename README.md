@@ -2,7 +2,7 @@
 
 A control plane for agent topology and communication across machines, providers and accounts.
 
-Politburo gives every agent a durable mailbox, so coding-agent sessions on different accounts can message and direct each other under role-based policy. Sessions reach it today through a command-line client; tools over MCP and waking a session that has stopped are planned. The work itself stays in whatever system already records it, such as GitHub or a ticket tracker. The control plane holds only identity, messages and policy: it keeps mail and topology, never the state of work ([#295](https://github.com/politburo/politburo/issues/295)). Who has a piece of work, and how it stands, is kept in the system of record.
+Politburo gives every agent a durable mailbox, so coding-agent sessions on different accounts can message and direct each other under role-based policy. Sessions reach it today through a command-line client; tools over MCP and waking a session that has stopped are planned. The work itself stays in whatever system already records it, such as GitHub or a ticket tracker. The control plane holds only identity, mail, topology and policy, never the state of work ([#295](https://github.com/politburo/politburo/issues/295)). Who has a piece of work, and how it stands, is kept in the system of record.
 
 ## Status
 
