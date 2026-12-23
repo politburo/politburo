@@ -27,6 +27,8 @@ type Scenario = {
   readonly first: unknown;
   readonly second: unknown;
   readonly supervisor: string;
+  /** The same apply drains the supervisor too. */
+  readonly bothDrain?: boolean;
   readonly drains: string;
 };
 
@@ -83,6 +85,40 @@ const TEAM_AND_MESSAGE_GRANT_REMOVED: Scenario = {
     roles: { lead: { grants: [{ may: "direct", over: "subtree" }] } },
     teams: { pay: { lead: { role: "lead" } } },
   },
+};
+
+/**
+ * Two pairs in `cards`, each of which may direct and message its team, so
+ * each supervises the other, and a dev that may only message it; version 2
+ * removes both roles, so all three drain, last held at version 1, beside a
+ * clerk who stays.
+ */
+const PEERS_ROLE_REMOVED: Scenario = {
+  first: {
+    topology: "build",
+    roles: {
+      pair: {
+        grants: [
+          { may: "direct", over: "team" },
+          { may: "message", over: "team" },
+        ],
+      },
+      dev: { grants: [{ may: "message", over: "team" }] },
+    },
+    teams: {
+      pay: {
+        lead: { role: "lead" },
+        teams: { cards: { pair: { role: "pair", count: 2 }, dev: { role: "dev" }, clerk: { role: "worker" } } },
+      },
+    },
+  },
+  second: {
+    topology: "build",
+    teams: { pay: { lead: { role: "lead" }, teams: { cards: { clerk: { role: "worker" } } } } },
+  },
+  supervisor: "pay/cards/pair-1",
+  drains: "pay/cards/pair-2",
+  bothDrain: true,
 };
 
 /** A chief whose grant to direct reaches its subtree at version 1, and its own team alone at version 2. */
@@ -193,7 +229,8 @@ async function given(scenario: Scenario): Promise<{ readonly world: MessageWorld
   // The log is one an apply could have written: the drained key is gone at version 2, the supervisor's kept.
   expect(keys(1)).toContain(keyed(scenario.drains));
   expect(keys(2)).not.toContain(keyed(scenario.drains));
-  expect(keys(2)).toContain(keyed(scenario.supervisor));
+  // A supervisor the apply kept is at version 2; one the same apply drained is gone from it too.
+  expect(keys(2)?.includes(keyed(scenario.supervisor))).toBe(!(scenario.bothDrain ?? false));
   return { world: opened, count: all.length };
 }
 
@@ -282,5 +319,43 @@ describe("a send to a position drained by an apply that removed its role", () =>
 describe("a send to a draining position from a supervisor whose grant no longer covers its path", () => {
   it("is position_draining, though the grant to direct is still given, since at the current version it reaches only the supervisor's own team", async () => {
     await expectRefused(OUT_OF_REACH, "direct");
+  });
+});
+
+describe("a send between two positions drained by an apply that removed the role they shared", () => {
+  it("goes through as an inform, judged at the sender's last version alone, where each supervises the other", async () => {
+    const { world, count } = await given(PEERS_ROLE_REMOVED);
+    const result = await world.send(send(PEERS_ROLE_REMOVED, "supervisor", "inform"), sendingAt(5_000));
+
+    expect(result.ok).toBe(true);
+    const [message] = (await world.log()).slice(count);
+    expect(message).toMatchObject({
+      type: "MessageStored",
+      payload: {
+        stamp: { topologyVersion: 1, membership: { team: "pay/cards", role: "pair" }, grantKind: "message" },
+      },
+    });
+    expect(world.notices()).toEqual([idOf(PEERS_ROLE_REMOVED.drains)]);
+  });
+
+  it("is position_draining as a directive, which a draining session never sends", async () => {
+    await expectRefused(PEERS_ROLE_REMOVED, "direct");
+  });
+
+  it("is position_draining as an inform to a draining position that is not the sender's supervisor, and stores nothing", async () => {
+    // The dev holds no grant to direct, so it supervises neither pair.
+    const { world, count } = await given(PEERS_ROLE_REMOVED);
+    const result = await world.send(
+      {
+        ...send(PEERS_ROLE_REMOVED, "supervisor", "inform"),
+        to: { kind: "position", position: idOf("pay/cards/dev") },
+      },
+      sendingAt(5_000),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: "position_draining" } });
+    expect(await world.log()).toHaveLength(count);
+    expect(await world.bodies()).toEqual([]);
+    expect(world.notices()).toEqual([]);
   });
 });

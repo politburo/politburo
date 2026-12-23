@@ -1130,6 +1130,35 @@ describe("a draining session", () => {
     ]);
   });
 
+  it("is given a peer that supervises it and that the same apply drained, by removing the role they shared, as the send to it goes through", async () => {
+    const peers = {
+      topology: "build",
+      roles: {
+        peer: {
+          grants: [
+            { may: "direct", over: "team" },
+            { may: "message", over: "team" },
+          ],
+        },
+      },
+      teams: { payments: { lead: { role: "lead" }, peer: { role: "peer", count: 2 } } },
+    };
+    const ids = await appliedIds(peers);
+    const token = await reportIn(ids("payments/peer-2"), "peer");
+    await drainedAt2(ids, {
+      before: peers,
+      after: { topology: "build", teams: { payments: { lead: { role: "lead" } } } },
+      drained: ["payments/peer-1", "payments/peer-2"],
+    });
+
+    const answer = await drainerLists(token);
+
+    expect(answer.positions.map(({ key, addressing }) => ({ key, addressing }))).toEqual([
+      { key: "payments/lead", addressing: "message" },
+      { key: "payments/peer-1", addressing: "message" },
+    ]);
+  });
+
   describe("paging", () => {
     /**
      * The drainer, `t00/x`, which version 2 drops; then `teams` teams of ten

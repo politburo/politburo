@@ -94,7 +94,8 @@ export function reaches(grant: Grant, target: RoleInTeam): boolean {
  * `topology` declares a team there. A grant set holds only the teams a
  * version declares, so it cannot say this of a position whose team or role
  * an apply removed; a draining position's supervisors are judged by it at
- * the current version (see `supervisesByPath` in the authority check). A role
+ * the current version (see `grantedByPath` in the authority check, which
+ * `supervisesDrained` in the message model calls). A role
  * `topology` does not declare gives no grant, and a grant that names roles
  * names only roles it declares, so a role it no longer declares is reached
  * only by a grant that names none.
