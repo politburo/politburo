@@ -399,6 +399,50 @@ describe("deciding an issue", () => {
 
     expect(decide).toThrow(/IssueEnrolmentCode decided an event its own schema refuses/);
   });
+
+  describe("for a retired position", () => {
+    const RETIRED = Position.fromEvents([
+      { ...positionCreated("position-1"), streamVersion: 1, sequence: 1, recordedAt: made(instant(500)) },
+      {
+        type: "PositionRetired",
+        v: 1,
+        stream: { kind: "position", id: "position-1" },
+        assertedBy: { kind: "control_plane" },
+        occurredAt: made(instant(600)),
+        commandId: command("reapply"),
+        payload: { topologyVersion: 2 },
+        streamVersion: 2,
+        sequence: 4,
+        recordedAt: made(instant(600)),
+      },
+    ]);
+    const OWNED = RoleBindings.fromEvents([
+      { ...firstOwnerBound("ada"), streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
+    ]);
+
+    // No apply retires a position before #247, so this pins the throw #246
+    // replaces; another topology's case below holds after it.
+    it("throws for one of the topology named, since no read answers a retired position yet", () => {
+      const decide = () =>
+        EnrolmentCode.fromEvents([]).issue(
+          { ...issue(), code: CODE },
+          { position: RETIRED, bindings: OWNED },
+          issuingAt(5_000),
+        );
+
+      expect(decide).toThrow(/An enrolment code was asked for retired position position-1/);
+    });
+
+    it("refuses one of another topology as unknown, as it does whatever the position's state", () => {
+      expect(
+        EnrolmentCode.fromEvents([]).issue(
+          { ...issue({ topology: made(topologyName("prod")) }), code: CODE },
+          { position: RETIRED, bindings: OWNED },
+          issuingAt(5_000),
+        ),
+      ).toEqual({ ok: false, error: { code: "position_unknown", issuer: "ada" } });
+    });
+  });
 });
 
 describe("replaying a code's stream", () => {

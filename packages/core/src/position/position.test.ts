@@ -26,7 +26,9 @@ import {
   type PositionCreated,
   type PositionCreatedPayload,
   type PositionEvent,
+  type PositionRetired,
   type PositionVersionApplied,
+  type RetirePosition,
   type SessionBound,
 } from "./position.ts";
 import {
@@ -392,30 +394,71 @@ describe("one bound session at a time", () => {
   // position is at,
   // the last charter is that of the latest handover since the latest binding,
   // else the binding's, and only the latest generation's token is admitted.
+  // A retirement is taken only while no session was ever bound, at a version
+  // past the position's, which stays the last it held; every decision after
+  // it is refused, and a retired position admits no token.
   it("holds the latest binding alone, numbered by how many came before it, each at the version it was made at", () => {
     const step = fc.oneof(
-      fc.record({ kind: fc.constant("bind" as const), code: fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,11}$/) }),
-      fc.record({ kind: fc.constant("apply" as const) }),
+      {
+        arbitrary: fc.record({
+          kind: fc.constant("bind" as const),
+          code: fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,11}$/),
+        }),
+        weight: 3,
+      },
+      { arbitrary: fc.record({ kind: fc.constant("apply" as const) }), weight: 3 },
       // How far the handover's generation is from the bound one's: the
       // current session, an earlier one or one never bound.
-      fc.record({ kind: fc.constant("handOver" as const), offset: fc.constantFrom(0, 0, -1, -2, 1) }),
+      {
+        arbitrary: fc.record({ kind: fc.constant("handOver" as const), offset: fc.constantFrom(0, 0, -1, -2, 1) }),
+        weight: 3,
+      },
+      // Rarer than the others, so most runs bind and apply for a while first.
+      { arbitrary: fc.record({ kind: fc.constant("retire" as const) }), weight: 1 },
     );
     fc.assert(
       fc.property(fc.array(step, { maxLength: 25 }), (steps) => {
         let events: readonly PositionEvent[] = [created("position-1")];
         let version = 1;
+        const codes: string[] = [];
         const versionsBound: number[] = [];
         const versionsHandedOver: number[] = [];
         // The version of the latest handover since the latest binding.
         let handedOver: number | undefined;
+        // The version that retired the position, once one has.
+        let retiredIn: number | undefined;
         steps.forEach((each, index) => {
           const position = Position.fromEvents(stored(events));
+          const context = at(6_000 + index);
+          if (retiredIn !== undefined) {
+            const decided =
+              each.kind === "bind"
+                ? position.bind(bind(each.code, `report-${index}`), context)
+                : each.kind === "apply"
+                  ? position.applyVersion(applyVersion(version + 1), context)
+                  : each.kind === "retire"
+                    ? position.retire(retire(retiredIn + 1), context)
+                    : position.handOverCharter(handOver(Math.max(0, versionsBound.length + each.offset)), context);
+            expect(decided).toEqual({ ok: false, error: { code: "position_retired" } });
+            return;
+          }
+          if (each.kind === "retire") {
+            const decided = position.retire(retire(version + 1), context);
+            if (versionsBound.length > 0) {
+              expect(decided).toEqual({ ok: false, error: { code: "position_session_bound" } });
+              return;
+            }
+            if (!decided.ok) throw new Error(`A retirement was refused: ${decided.error.code}`);
+            retiredIn = version + 1;
+            events = [...events, ...decided.value];
+            return;
+          }
           if (each.kind === "handOver") {
             const generation = versionsBound.length + each.offset;
             if (generation < 0) return;
             const decided = position.handOverCharter(
               { commandId: command(`charter-${index}`), position: id("position-1"), generation },
-              at(6_000 + index),
+              context,
             );
             if (each.offset !== 0 || versionsBound.length === 0) {
               expect(decided).toEqual({ ok: false, error: { code: "charter_session_not_current" } });
@@ -429,22 +472,22 @@ describe("one bound session at a time", () => {
           }
           if (each.kind === "apply") version += 1;
           else {
+            codes.push(each.code);
             versionsBound.push(version);
             handedOver = undefined;
           }
           const decided =
             each.kind === "bind"
-              ? position.bind(bind(each.code, `report-${index}`), at(6_000 + index))
+              ? position.bind(bind(each.code, `report-${index}`), context)
               : position.applyVersion(
                   { commandId: command(`reapply-${index}`), position: id("position-1"), topologyVersion: version },
-                  at(6_000 + index),
+                  context,
                 );
           if (!decided.ok) throw new Error(`A ${each.kind} was refused: ${decided.error.code}`);
           events = [...events, ...decided.value];
         });
         const position = Position.fromEvents(stored(events));
         const bindings = events.flatMap((event) => (event.type === "SessionBound" ? [event.payload] : []));
-        const codes = steps.flatMap((each) => (each.kind === "bind" ? [each.code] : []));
 
         expect(bindings.map((binding) => binding.generation)).toEqual(codes.map((_code, index) => index + 1));
         expect(bindings.map((binding) => binding.charterVersion)).toEqual(versionsBound);
@@ -454,7 +497,13 @@ describe("one bound session at a time", () => {
         expect(position.lastCharterVersion()).toBe(handedOver ?? versionsBound.at(-1));
         expect(position.state.status !== "absent" && position.state.topologyVersion).toBe(version);
         const last = codes.at(-1);
-        if (last === undefined) {
+        if (retiredIn !== undefined) {
+          expect(position.state).toEqual({
+            status: "retired",
+            ...created("position-1", { topologyVersion: version }).payload,
+            retiredIn,
+          });
+        } else if (last === undefined) {
           expect(position.state.status).toBe("created");
         } else {
           expect(position.state.status === "bound" && position.state.session).toEqual({
@@ -1053,6 +1102,229 @@ describe("replaying a charter's handover", () => {
         await each.given(created("position-1"), bound("position-1", 1), raw);
         await expect(each.loadPosition(id("position-1"))).rejects.toThrow(
           /Event CharterHandedOver v[12] in position\/position-1 at stream version 3 does not parse/,
+        );
+      } finally {
+        each.dispose();
+      }
+    }
+  });
+});
+
+/** A PositionRetired as an earlier re-apply would have recorded it. */
+function retired(position: string, topologyVersion: number): PositionRetired {
+  return {
+    type: "PositionRetired",
+    v: 1,
+    stream: { kind: "position", id: position },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(900)),
+    commandId: command(`retire-${topologyVersion}`),
+    payload: { topologyVersion },
+  };
+}
+
+function retire(topologyVersion: number): RetirePosition {
+  return { commandId: command("retire"), position: id("position-1"), topologyVersion };
+}
+
+describe("deciding a retirement", () => {
+  it("records the version that retires the position, asserted by the control plane", () => {
+    const position = Position.fromEvents(stored([created("position-1")]));
+
+    expect(position.retire(retire(2), at(9_000))).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "PositionRetired",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: 9_000,
+          commandId: "retire",
+          payload: { topologyVersion: 2 },
+        },
+      ],
+    });
+  });
+
+  it("records only the version, whatever else the command carries", () => {
+    const position = Position.fromEvents(stored([created("position-1")]));
+
+    // A key beyond the command's type, as a caller's object may carry: the event's schema is strict.
+    const command_ = { ...retire(2), key: "payments/lead" };
+
+    const decided = position.retire(command_, at(9_000));
+
+    expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([{ topologyVersion: 2 }]);
+  });
+
+  it("retires a position carried to later versions, by a version past the last it holds", () => {
+    const position = Position.fromEvents(stored([created("position-1"), versionApplied("position-1", 3)]));
+
+    expect([3, 4].map((version) => position.retire(retire(version), at(9_000)).ok)).toEqual([false, true]);
+  });
+
+  it("refuses a version at or below the position's own with position_version_not_later, and takes the next one", () => {
+    const position = Position.fromEvents(stored([created("position-1", { topologyVersion: 2 })]));
+
+    expect([1, 2, 3].map((version) => position.retire(retire(version), at(9_000)).ok)).toEqual([false, false, true]);
+    expect(position.retire(retire(2), at(9_000))).toEqual({
+      ok: false,
+      error: { code: "position_version_not_later" },
+    });
+  });
+
+  it("refuses a position with a session bound with position_session_bound, a session replaced included", () => {
+    for (const events of [
+      [created("position-1"), bound("position-1", 1)],
+      [created("position-1"), bound("position-1", 1), bound("position-1", 2)],
+    ]) {
+      expect(Position.fromEvents(stored(events)).retire(retire(2), at(9_000))).toEqual({
+        ok: false,
+        error: { code: "position_session_bound" },
+      });
+    }
+  });
+
+  it("refuses a position already retired with position_retired, at any version", () => {
+    const position = Position.fromEvents(stored([created("position-1"), retired("position-1", 2)]));
+
+    for (const version of [2, 3]) {
+      expect(position.retire(retire(version), at(9_000))).toEqual({ ok: false, error: { code: "position_retired" } });
+    }
+  });
+
+  it("refuses a position never created with position_unknown", () => {
+    expect(Position.fromEvents([]).retire(retire(2), at(9_000))).toEqual({
+      ok: false,
+      error: { code: "position_unknown" },
+    });
+  });
+
+  it("throws when it would record an event its own schema refuses, such as a fraction", () => {
+    const position = Position.fromEvents(stored([created("position-1")]));
+
+    expect(() => position.retire(retire(2.5), at(9_000))).toThrow(
+      /RetirePosition decided an event its own schema refuses/,
+    );
+  });
+});
+
+describe("a retired position", () => {
+  const position = (): Position =>
+    Position.fromEvents(stored([created("position-1", { topologyVersion: 2 }), retired("position-1", 3)]));
+
+  it("keeps what it was: its topology, the last version it held, its key, team and role, and the version that retired it", () => {
+    expect(position().state).toEqual({
+      status: "retired",
+      ...created("position-1", { topologyVersion: 2 }).payload,
+      retiredIn: 3,
+    });
+  });
+
+  it("refuses a binding, a later version and a charter's handover with position_retired", () => {
+    const retiredPosition = position();
+
+    expect([
+      retiredPosition.bind(bind("code-1"), at(9_500)),
+      retiredPosition.applyVersion(applyVersion(4), at(9_500)),
+      retiredPosition.handOverCharter(handOver(1), at(9_500)),
+    ]).toEqual([
+      { ok: false, error: { code: "position_retired" } },
+      { ok: false, error: { code: "position_retired" } },
+      { ok: false, error: { code: "position_retired" } },
+    ]);
+  });
+
+  it("is not created again", () => {
+    const creation: CreatePosition = {
+      commandId: command("create"),
+      position: id("position-1"),
+      ...created("position-1").payload,
+    };
+
+    expect(position().create(creation, at(9_500))).toEqual({ ok: false, error: { code: "position_already_created" } });
+  });
+
+  it("admits no session token, has every generation unbound and no charter handed over", () => {
+    const retiredPosition = position();
+
+    expect([0, 1, 2].map((generation) => retiredPosition.admits(generation))).toEqual([false, false, false]);
+    expect([0, 1, 2].map((generation) => retiredPosition.standing(generation))).toEqual([
+      "unbound",
+      "unbound",
+      "unbound",
+    ]);
+    expect(retiredPosition.lastCharterVersion()).toBeUndefined();
+  });
+});
+
+describe("replaying a retirement", () => {
+  it("throws on one that follows no creation, a session bound or a retirement", () => {
+    const cases = [
+      {
+        events: [retired("position-1", 2)],
+        message: /a position that is absent, in position\/position-1 at stream version 1/,
+      },
+      {
+        events: [created("position-1"), bound("position-1", 1), retired("position-1", 2)],
+        message: /a position that is bound/,
+      },
+      {
+        events: [created("position-1"), retired("position-1", 2), retired("position-1", 3)],
+        message: /a position that is retired, in position\/position-1 at stream version 3/,
+      },
+    ];
+    for (const { events, message } of cases) {
+      expect(() => Position.fromEvents(stored(events))).toThrow(
+        new RegExp(`PositionRetired cannot follow ${message.source}`),
+      );
+    }
+  });
+
+  it("throws on one naming a version at or below the position's own, since an apply only moves a position forward", () => {
+    const cases = [
+      { events: [created("position-1"), retired("position-1", 1)], message: /version 1 to a position at version 1/ },
+      {
+        events: [created("position-1"), versionApplied("position-1", 3), retired("position-1", 2)],
+        message: /version 2 to a position at version 3, in position\/position-1 at stream version 3/,
+      },
+    ];
+    for (const { events, message } of cases) {
+      expect(() => Position.fromEvents(stored(events))).toThrow(new RegExp(`PositionRetired gives ${message.source}`));
+    }
+  });
+
+  it("throws on every event after it, since nothing is decided for a retired position", () => {
+    const cases = [
+      { event: created("position-1"), type: "PositionCreated" },
+      { event: bound("position-1", 1), type: "SessionBound" },
+      { event: versionApplied("position-1", 3), type: "PositionVersionApplied" },
+      { event: handedOver("position-1", 1, 1), type: "CharterHandedOver" },
+    ];
+    for (const { event, type } of cases) {
+      expect(() => Position.fromEvents(stored([created("position-1"), retired("position-1", 2), event]))).toThrow(
+        new RegExp(`${type} cannot follow a position that is retired, in position/position-1 at stream version 3`),
+      );
+    }
+  });
+
+  it("throws on one its schema refuses: version 0, a fraction, a missing or unknown key, an unknown version", async () => {
+    const event = retired("position-1", 2);
+    const refused = [
+      { ...event, payload: { topologyVersion: 0 } },
+      { ...event, payload: { topologyVersion: 2.5 } },
+      { ...event, payload: { topologyVersion: "2" } },
+      { ...event, payload: {} },
+      { ...event, payload: { topologyVersion: 2, key: "payments/lead" } },
+      { ...event, v: 2 },
+    ];
+    for (const raw of refused) {
+      const each = topologyWorld();
+      try {
+        await each.given(created("position-1"), raw);
+        await expect(each.loadPosition(id("position-1"))).rejects.toThrow(
+          /Event PositionRetired v[12] in position\/position-1 at stream version 2 does not parse/,
         );
       } finally {
         each.dispose();

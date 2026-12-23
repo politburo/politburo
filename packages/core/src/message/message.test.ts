@@ -589,6 +589,38 @@ describe("a refused send", () => {
   });
 });
 
+describe("a send naming a retired position", () => {
+  beforeEach(async () => {
+    await world.given({
+      type: "PositionRetired",
+      v: 1,
+      stream: { kind: "position", id: WORKER },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(900)),
+      commandId: command("reapply"),
+      payload: { topologyVersion: 2 },
+    });
+  });
+
+  // No apply retires a position before #247, so this pins the throw #246
+  // replaces; another topology's case below holds after it.
+  it("throws for one of the topology named, since no read answers a retired position yet", async () => {
+    await expect(world.send(send(), sendingAt(5_000))).rejects.toThrow(
+      /A send named retired position payments\/worker of topology build/,
+    );
+  });
+
+  it("is message_recipient_unknown for one of another topology, as for any of its positions", async () => {
+    const result = await world.send(
+      send({ topology: PROD, sender: { kind: "position", position: ELSEWHERE, generation: 1 } }),
+      sendingAt(5_000),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: "message_recipient_unknown" } });
+    expect(await world.log()).toHaveLength(GIVEN + 1);
+  });
+});
+
 describe("sending the same command twice", () => {
   it("stores one message and one body, and returns the same message id", async () => {
     const first = await world.send(send(), sendingAt(5_000));

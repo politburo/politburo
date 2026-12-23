@@ -358,6 +358,12 @@ function positionParty(position: Position, topology: TopologyName): PositionPart
         topologyVersion: state.topologyVersion,
         memberships: [{ role: state.role, team: state.team }],
       };
+    case "retired":
+      // Another topology's position is no party whatever its state, so a sender learns nothing of it.
+      if (state.topology !== topology) return undefined;
+      // No apply retires a position until the re-apply's policy does (#247), and the reads that answer one as retired
+      // (#246) come before it, so a retired position here is a bug.
+      throw new Error(`A send named retired position ${state.key} of topology ${state.topology}`);
     default:
       return unreachable(state);
   }
