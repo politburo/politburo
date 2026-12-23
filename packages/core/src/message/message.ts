@@ -1,13 +1,16 @@
 import { z } from "zod";
 import {
+  type AuthoritySource,
   type AuthorityStamp,
   authoriseSend,
   grantKindFor,
   type PositionParty,
   type Recipient,
+  type Send,
   type Sender,
   type SendNotAuthorised,
   storedAuthorityStamp,
+  supervises,
 } from "../authority/authority.ts";
 import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
@@ -115,6 +118,15 @@ export type SendError =
   | { readonly code: "message_recipient_unknown" }
   /** The position addressed is a position of the topology the send names that an apply retired: nothing is delivered to it again. */
   | { readonly code: "message_recipient_retired" }
+  /**
+   * A position of the send is draining, and the send is not one a drain
+   * allows: a draining position's session sends only an inform, and only to
+   * a supervisor of its position, and only a supervisor sends to a draining
+   * position. A supervisor is a party that may direct the position at the
+   * version it last held: a position holding a `direct` grant that reaches
+   * it there, or an owner.
+   */
+  | { readonly code: "position_draining" }
   | MessageBodyError
   /** The reference is not a URI, or is longer than 2,048 characters. */
   | { readonly code: "message_reference_invalid" };
@@ -139,6 +151,7 @@ export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", 
   z.strictObject({ code: z.literal("session_position_retired"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_recipient_unknown"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_recipient_retired"), sender: storedMessageSender }),
+  z.strictObject({ code: z.literal("position_draining"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_body_empty"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_body_too_large"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_body_invalid"), sender: storedMessageSender }),
@@ -215,8 +228,9 @@ export class Message {
    * topology named, or whose session is not the current one, and a person
    * who holds no role in it, learn nothing of its positions. Then the
    * recipient, a position of another topology refused like one never
-   * created; then the check; then the body and the reference. A refused send
-   * stores nothing.
+   * created; then, where a position of the send drains, what a drain allows
+   * (see {@link judgedSend}); then the check; then the body and the
+   * reference. A refused send stores nothing.
    *
    * Takes a new id from the context for each delivery, recorded in the
    * event, so the policy that creates them reads them from it.
@@ -240,16 +254,9 @@ export class Message {
     if (!from.ok) return refuse(from.error);
     const to = recipientParty(command, reading);
     if (!to.ok) return refuse(to.error);
-    const { topology } = reading;
-    if (topology.state.status !== "applied") {
-      // Every party passed is of this topology, which only its apply can make.
-      throw new Error(`A send passed its parties in topology ${command.topology}, which was never applied`);
-    }
-    const authorised = authoriseSend(topology.state, {
-      sender: from.value,
-      recipient: to.value.party,
-      kind: command.kind,
-    });
+    const judged = judgedSend(reading.topology, { sender: from.value, recipient: to.value.side, kind: command.kind });
+    if (!judged.ok) return refuse(judged.error);
+    const authorised = authoriseSend(judged.value.source, judged.value.send);
     if (!authorised.ok) return refuse(authorised.error);
     const bodyBytes = measureBody(command.body);
     if (!bodyBytes.ok) return refuse(bodyBytes.error);
@@ -304,7 +311,7 @@ export class Message {
 }
 
 /** The sender as the authority check sees it, from loaded state alone, or why it may not send. */
-function senderParty(command: SendMessageAs, reading: SendReading): Result<Sender, SendError> {
+function senderParty(command: SendMessageAs, reading: SendReading): Result<Side<Sender>, SendError> {
   const { sender } = command;
   switch (sender.kind) {
     case "position": {
@@ -317,9 +324,10 @@ function senderParty(command: SendMessageAs, reading: SendReading): Result<Sende
         // never comes, so the sender is told why it stops.
         case "retired":
           return err({ code: "session_position_retired" });
-        case "party":
+        case "holding":
+        case "draining":
           if (!position.admits(sender.generation)) return err({ code: "message_sender_not_current" });
-          return ok(party.party);
+          return ok(party);
         default:
           return unreachable(party);
       }
@@ -328,7 +336,10 @@ function senderParty(command: SendMessageAs, reading: SendReading): Result<Sende
       const roles = loadedBindings(reading).rolesOf(sender.person);
       // Judged before the recipient, so a person with no role learns nothing of the topology's positions.
       if (roles.length === 0) return err({ code: "send_not_authorised", grantKind: grantKindFor(command.kind) });
-      return ok({ kind: "person", topology: command.topology, person: sender.person, roles });
+      return ok({
+        kind: "holding",
+        party: { kind: "person", topology: command.topology, person: sender.person, roles },
+      });
     }
     default:
       return unreachable(sender);
@@ -339,7 +350,7 @@ function senderParty(command: SendMessageAs, reading: SendReading): Result<Sende
 function recipientParty(
   command: SendMessageAs,
   reading: SendReading,
-): Result<{ readonly party: Recipient; readonly recipients: readonly MessageRecipient[] }, SendError> {
+): Result<{ readonly side: Side<Recipient>; readonly recipients: readonly MessageRecipient[] }, SendError> {
   const { to } = command;
   switch (to.kind) {
     case "position": {
@@ -349,8 +360,9 @@ function recipientParty(
           return err({ code: "message_recipient_unknown" });
         case "retired":
           return err({ code: "message_recipient_retired" });
-        case "party":
-          return ok({ party: party.party, recipients: [{ kind: "position", position: to.position }] });
+        case "holding":
+        case "draining":
+          return ok({ side: party, recipients: [{ kind: "position", position: to.position }] });
         default:
           return unreachable(party);
       }
@@ -359,7 +371,7 @@ function recipientParty(
       const holders = loadedBindings(reading).holdersOf(to.role);
       if (holders.length === 0) return err({ code: "message_recipient_unknown" });
       return ok({
-        party: { kind: "person_role", topology: command.topology, role: to.role },
+        side: { kind: "holding", party: { kind: "person_role", topology: command.topology, role: to.role } },
         recipients: holders.map((person) => ({ kind: "person", person, role: to.role })),
       });
     }
@@ -368,17 +380,24 @@ function recipientParty(
   }
 }
 
+/**
+ * A party to a send as the check sees it: one that holds its place in the
+ * topology's current version, or a position that drains, judged at the
+ * version it last held.
+ */
+type Side<P extends Sender | Recipient> =
+  | { readonly kind: "holding"; readonly party: P }
+  | { readonly kind: "draining"; readonly party: PositionParty };
+
 /** What a send's position is to the check: a party, unknown, or a position of the topology that is retired. */
-type PositionStanding =
-  | { readonly kind: "party"; readonly party: PositionParty }
-  | { readonly kind: "unknown" }
-  | { readonly kind: "retired" };
+type PositionStanding = Side<PositionParty> | { readonly kind: "unknown" } | { readonly kind: "retired" };
 
 /**
  * A position as the check sees it, from its state: unknown for a position
  * never created or of another topology, and retired for one of this topology
  * an apply retired, which is no party, since a retired position holds no
- * membership the topology still has.
+ * membership the topology still has. A draining position is a party at the
+ * version it last held, the one it keeps.
  */
 function positionParty(position: Position, topology: TopologyName): PositionStanding {
   const { state } = position;
@@ -387,30 +406,111 @@ function positionParty(position: Position, topology: TopologyName): PositionStan
       return { kind: "unknown" };
     case "created":
     case "bound":
-      if (state.topology !== topology) return { kind: "unknown" };
-      return {
-        kind: "party",
-        party: {
-          kind: "position",
-          topology: state.topology,
-          topologyVersion: state.topologyVersion,
-          memberships: [{ role: state.role, team: state.team }],
-        },
-      };
-    case "retired":
+    case "draining": {
       // Another topology's position is unknown whatever its state, so a sender learns nothing of it.
       if (state.topology !== topology) return { kind: "unknown" };
-      return { kind: "retired" };
-    // Nothing writes a drain yet: step 8a's later pull requests define who may send to or from one. Another
-    // topology's draining position is unknown first, as a retired one is, so a fault tells no sender of it.
-    case "draining":
+      const party: PositionParty = {
+        kind: "position",
+        topology: state.topology,
+        topologyVersion: state.topologyVersion,
+        memberships: [{ role: state.role, team: state.team }],
+      };
+      return state.status === "draining" ? { kind: "draining", party } : { kind: "holding", party };
+    }
+    case "retired":
       if (state.topology !== topology) return { kind: "unknown" };
-      throw new Error(
-        `A send met a position of topology ${state.topology} draining, which step 8a does not answer yet`,
-      );
+      return { kind: "retired" };
     default:
       return unreachable(state);
   }
+}
+
+/**
+ * The grant set a send is judged under and its parties there, or
+ * `position_draining` for a send a drain does not allow.
+ *
+ * A send that names no draining position is judged at the topology's current
+ * version, which every other position is at. One that names a draining
+ * position is judged at the version that position last held: a draining
+ * sender's own, or else a draining recipient's. There a draining sender may
+ * send only an inform, and only to a supervisor of its position, and a
+ * draining recipient is sent to only by a supervisor of its; a send that
+ * names two draining positions meets both rules, each at its own position's
+ * version. The authority check then judges the send at that version, so a
+ * drain narrows what a session may send and never widens it: a draining
+ * session informs a supervisor its own `message` grant reaches there, or the
+ * owners. A position's membership is its key's team and role, which no apply
+ * changes for a key it keeps, so the other party holds at that version what
+ * it holds now.
+ *
+ * Throws when the topology was never applied, never applied the version a
+ * draining position keeps, or a party that does not drain is not at its
+ * current version: each a bug, since every party passed is of this topology.
+ */
+function judgedSend(
+  topology: Topology,
+  sides: { readonly sender: Side<Sender>; readonly recipient: Side<Recipient>; readonly kind: MessageKind },
+): Result<{ readonly source: AuthoritySource; readonly send: Send }, SendError> {
+  const { sender, recipient, kind } = sides;
+  if (sender.kind === "draining") {
+    const source = sourceAt(topology, sender.party.topologyVersion);
+    const supervisor = recipientAt(topology, recipient, source.version);
+    if (kind !== "inform" || !supervises(source, { supervisor, position: sender.party })) {
+      return err({ code: "position_draining" });
+    }
+  }
+  if (recipient.kind === "draining") {
+    const source = sourceAt(topology, recipient.party.topologyVersion);
+    const supervisor = senderAt(topology, sender, source.version);
+    if (!supervises(source, { supervisor, position: recipient.party })) return err({ code: "position_draining" });
+  }
+  const version =
+    sender.kind === "draining"
+      ? sender.party.topologyVersion
+      : recipient.kind === "draining"
+        ? recipient.party.topologyVersion
+        : topology.version;
+  return ok({
+    source: sourceAt(topology, version),
+    send: { sender: senderAt(topology, sender, version), recipient: recipientAt(topology, recipient, version), kind },
+  });
+}
+
+/** The version `version` of `topology`, as the authority check reads it. */
+function sourceAt(topology: Topology, version: number): AuthoritySource {
+  const applied = topology.at(version);
+  if (applied === undefined) {
+    throw new Error(`A send is judged at version ${version} of a topology that never applied it`);
+  }
+  return applied;
+}
+
+function senderAt(topology: Topology, side: Side<Sender>, version: number): Sender {
+  return side.party.kind === "position"
+    ? positionAt(topology, { kind: side.kind, party: side.party }, version)
+    : side.party;
+}
+
+function recipientAt(topology: Topology, side: Side<Recipient>, version: number): Recipient {
+  return side.party.kind === "position"
+    ? positionAt(topology, { kind: side.kind, party: side.party }, version)
+    : side.party;
+}
+
+/**
+ * A position party as it holds at `version`: its membership, which no apply
+ * changes for a key it keeps. A party that does not drain must be at the
+ * topology's current version, as the authority check asks of every party it
+ * is given.
+ */
+function positionAt(topology: Topology, side: Side<PositionParty>, version: number): PositionParty {
+  const { party } = side;
+  if (side.kind === "holding" && party.topologyVersion !== topology.version) {
+    throw new Error(
+      `Topology ${party.topology} is at version ${topology.version}, but a party of a send is at version ${party.topologyVersion}`,
+    );
+  }
+  return { ...party, topologyVersion: version };
 }
 
 // A position or the bindings missing from what was read is a handler that
