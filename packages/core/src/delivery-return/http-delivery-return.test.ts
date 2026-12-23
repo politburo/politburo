@@ -212,10 +212,14 @@ describe("the senders' mailboxes, while nothing shows a return", () => {
   });
 });
 
-describe("a drain's end over more uncollected mail than one page of the mailbox", () => {
-  it("returns all of it", { timeout: 60_000 }, async () => {
+describe("a drain's end over a page of uncollected mail or more", () => {
+  // At the bound, the second read of the mailbox finds nothing; one past it, the one delivery left.
+  it.each([
+    { count: INBOX_PAGE_MAX, at: "a page" },
+    { count: INBOX_PAGE_MAX + 1, at: "one past a page" },
+  ])("returns all of it, $at", { timeout: 60_000 }, async ({ count }) => {
     const sent: string[] = [];
-    for (let each = 0; each <= INBOX_PAGE_MAX; each += 1) sent.push(await send(`mail-${each}`, asSession(lead)));
+    for (let each = 0; each < count; each += 1) sent.push(await send(`mail-${each}`, asSession(lead)));
 
     await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
 

@@ -398,25 +398,15 @@ function mailboxKey(mailbox: Mailbox): string {
   }
 }
 
-function senderMailbox(sender: MessageSender): Mailbox {
-  switch (sender.kind) {
+/** The mailbox of a party to a message: the recipient's, or the sender's, where its returns are listed. */
+function mailboxOf(party: MessageRecipient | MessageSender): Mailbox {
+  switch (party.kind) {
     case "position":
-      return { kind: "position", position: sender.position };
+      return { kind: "position", position: party.position };
     case "person":
-      return { kind: "person", person: sender.person };
+      return { kind: "person", person: party.person };
     default:
-      return unreachable(sender);
-  }
-}
-
-function mailboxOf(recipient: MessageRecipient): Mailbox {
-  switch (recipient.kind) {
-    case "position":
-      return { kind: "position", position: recipient.position };
-    case "person":
-      return { kind: "person", person: recipient.person };
-    default:
-      return unreachable(recipient);
+      return unreachable(party);
   }
 }
 
@@ -464,7 +454,7 @@ async function insertReturn(tx: StorageTransaction, event: StoredEvent & EventBo
   const row: Readonly<Record<ReturnColumn, SqlValue>> = {
     sequence: event.sequence,
     delivery_id: event.stream.id,
-    mailbox: mailboxKey(senderMailbox(payload.sender)),
+    mailbox: mailboxKey(mailboxOf(payload.sender)),
     message_id: payload.message,
     recipient: payload.recipient.position,
     sender: JSON.stringify(payload.sender),
@@ -540,6 +530,13 @@ const storedState: z.ZodType<StoredState> = z.enum(STORED_STATES);
 
 const storedReceiptGeneration = z.union([z.null(), z.int().min(1)]);
 
+const storedInstant = z.number().transform((milliseconds, context) => {
+  const made = instant(milliseconds);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input: milliseconds, message: made.error.code });
+  return z.NEVER;
+});
+
 const inboxRow = z.object({
   sequence: z.int().min(1),
   delivery_id: branded(deliveryId),
@@ -550,12 +547,7 @@ const inboxRow = z.object({
   kind: storedMessageKind,
   body_bytes: z.int().min(0).max(MESSAGE_BODY_MAX_BYTES),
   reference: z.union([z.null(), storedMessageReference]),
-  created_at: z.number().transform((milliseconds, context) => {
-    const made = instant(milliseconds);
-    if (made.ok) return made.value;
-    context.issues.push({ code: "custom", input: milliseconds, message: made.error.code });
-    return z.NEVER;
-  }),
+  created_at: storedInstant,
   state: storedState,
   relied: jsonText.pipe(storedReliedGrant),
   receipt_generation: storedReceiptGeneration,
@@ -593,13 +585,6 @@ function parseStoredRow(row: StorageRow): { readonly entry: InboxEntry; readonly
   return { entry, relied: columns.relied };
 }
 
-const storedInstant = z.number().transform((milliseconds, context) => {
-  const made = instant(milliseconds);
-  if (made.ok) return made.value;
-  context.issues.push({ code: "custom", input: milliseconds, message: made.error.code });
-  return z.NEVER;
-});
-
 const returnRow = z.object({
   sequence: z.int().min(1),
   delivery_id: branded(deliveryId),
@@ -617,7 +602,7 @@ function parseReturnRow(row: StorageRow): ReturnEntry {
   if (!parsed.success) throw new Error(`An inbox return row does not parse:\n${z.prettifyError(parsed.error)}`);
   const columns = parsed.data;
   // The key is derived from the sender, so a row whose two disagree is corrupt.
-  if (columns.mailbox !== mailboxKey(senderMailbox(columns.sender))) {
+  if (columns.mailbox !== mailboxKey(mailboxOf(columns.sender))) {
     throw new Error(`The return row of delivery ${columns.delivery_id} is keyed to another mailbox than its sender's`);
   }
   return {

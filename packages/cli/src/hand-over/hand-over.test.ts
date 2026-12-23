@@ -305,7 +305,7 @@ describe("a closed output (#285)", () => {
     expect(ran).toEqual({
       exit: EXIT.fault,
       stdout: "",
-      stderr: `politburo: the drain of position ${worker.position} was ended; it is retired at topology version 2. Running end-drain again is refused, since the position is retired. Its answer could not be written to standard output (EPIPE).\n`,
+      stderr: `politburo: the drain of position ${worker.position} was ended; it is retired at topology version 2. Running end-drain again is refused, since the position is retired, and still returns any of its mail a cut-off end left. Its answer could not be written to standard output (EPIPE).\n`,
     });
     // Run again, it is refused as retired, which a closed output does not change.
     expect(json.exit).toBe(EXIT.refused);

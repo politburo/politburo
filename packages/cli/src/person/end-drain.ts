@@ -68,7 +68,7 @@ export async function endDrain(io: PrintingIo, args: readonly string[]): Promise
       : `Ended the drain of position ${visibleLine(ended.position)}, which is retired at topology version ${ended.retiredIn}.\n`,
     json,
     taken: {
-      said: `the drain of position ${visibleLine(ended.position)} was ended; it is retired at topology version ${ended.retiredIn}. Running end-drain again is refused, since the position is retired.`,
+      said: `the drain of position ${visibleLine(ended.position)} was ended; it is retired at topology version ${ended.retiredIn}. Running end-drain again is refused, since the position is retired, and still returns any of its mail a cut-off end left.`,
       fields: { position: ended.position, retiredIn: ended.retiredIn },
     },
   });
