@@ -547,7 +547,8 @@ describe("ack --as-person", () => {
       `Owner ${ADA_TOKEN}`,
       { commandId: receipt.made[0], topology: "build", delivery },
     ]);
-    expect(bodyOf(second)).toEqual({ commandId: processed.made[0], topology: "build", delivery });
+    // `finished`, for a server from before #296, which requires an outcome.
+    expect(bodyOf(second)).toEqual({ commandId: processed.made[0], topology: "build", delivery, outcome: "finished" });
     const acks = (await world.log()).filter(
       (event) => event.type === "ReceiptAcked" || event.type === "ProcessingAcked",
     );

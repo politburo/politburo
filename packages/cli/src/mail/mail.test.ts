@@ -16,6 +16,7 @@ import {
   type SeenRequest,
 } from "@politburo/core/test-support/http-server";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
@@ -927,8 +928,13 @@ describe("ack", () => {
     expect([receipt.exit, receipt.stdout]).toEqual([EXIT.ok, `Acked receipt of ${delivery}.\n`]);
     expect([done.exit, done.stdout]).toEqual([EXIT.ok, `Acked ${delivery} as done.\n`]);
     expect(bodyOf(callsTo("ack_receipt")[0])).toEqual({ commandId: receipt.made[0], topology: "build", delivery });
-    // No outcome: the ack says the session is done with the message, not how the work went.
-    expect(bodyOf(callsTo("ack_processing")[0])).toEqual({ commandId: done.made[0], topology: "build", delivery });
+    // `finished` whatever was given, for a server from before #296, which requires an outcome.
+    expect(bodyOf(callsTo("ack_processing")[0])).toEqual({
+      commandId: done.made[0],
+      topology: "build",
+      delivery,
+      outcome: "finished",
+    });
     expect(receipt.made[0]).not.toBe(done.made[0]);
     expect(callsTo("ack_receipt")[0]?.headers.authorization).toBe(`Bearer ${worker.token}`);
     const acks = (await world.log()).filter(
@@ -961,7 +967,7 @@ describe("ack", () => {
     [["--blocked"], "processing of {d}: blocked"],
     [["--done", "--blocked"], "{d} as done"],
     [["--finished", "--declined"], "{d} as done"],
-  ])("acks with %j, which help no longer names, sending no outcome", async (options, said) => {
+  ])("acks with %j, which help no longer names, sending the outcome finished", async (options, said) => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
@@ -973,10 +979,41 @@ describe("ack", () => {
     const help = await worker.as(["ack", "--help"]);
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, `Acked ${said.replace("{d}", delivery)}.\n`]);
-    expect(Object.hasOwn(bodyOf(callsTo("ack_processing").at(-1)), "outcome")).toBe(false);
+    expect(bodyOf(callsTo("ack_processing").at(-1))).toMatchObject({ outcome: "finished" });
     expect(help.stdout).toContain("--done");
     expect(help.stdout).not.toMatch(/--finished|--declined|--blocked/);
   });
+
+  /**
+   * How a server from before #296 reads a processing ack, copied from
+   * `ackProcessingRequest` at main before this change: strict, with an
+   * outcome it requires, so an ack without one is `request_invalid` there.
+   */
+  const SERVER_BEFORE_296 = z.strictObject({
+    commandId: z.string(),
+    topology: z.string(),
+    delivery: z.string(),
+    outcome: z.enum(["finished", "declined", "blocked"]),
+  });
+
+  // A CLI from main meets a deployed server older than itself.
+  it.each([["--done"], ["--finished"], ["--declined"], ["--blocked"]])(
+    "sends with %s a processing ack a server from before #296 reads",
+    async (option) => {
+      const { enrol } = await workspace();
+      const lead = await enrol("payments/lead");
+      const worker = await enrol("payments/worker");
+      await sent(lead, ["--to", worker.position, "--body", "One."]);
+      const [delivery = ""] = await inboxOf(worker);
+      await worker.as(["ack", delivery]);
+
+      const ran = await worker.as(["ack", delivery, option]);
+
+      expect(ran.exit).toBe(EXIT.ok);
+      const read = SERVER_BEFORE_296.safeParse(JSON.parse(callsTo("ack_processing").at(-1)?.body ?? "null"));
+      expect(read.success).toBe(true);
+    },
+  );
 
   // Kept so a script written for a kit before #296 reads what it read then.
   it.each([
@@ -1264,7 +1301,7 @@ describe("a closed output (#285)", () => {
       "",
       `politburo: the processing of ${other} was acked. Acking its processing again is refused, with 1. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
-    expect(callsTo("ack_processing").map((call) => Object.hasOwn(bodyOf(call), "outcome"))).toEqual([false, false]);
+    expect(callsTo("ack_processing").map((call) => bodyOf(call).outcome)).toEqual(["finished", "finished"]);
     // As the lines say: each, run again, is refused.
     expect((await worker.as(["ack", delivery, "--finished"])).exit).toBe(EXIT.refused);
     expect((await worker.as(["ack", other, "--declined"])).exit).toBe(EXIT.refused);

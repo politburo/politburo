@@ -105,7 +105,7 @@ function ackReceipt(from: PostOptions, delivery: string, commandId = "receipt"):
   return world.post("ack_receipt", { commandId, topology: "build", delivery }, from);
 }
 
-/** A processing ack as the CLI sends it, with no outcome, or with the one a CLI from before #296 names. */
+/** A processing ack with no outcome, which the route takes, or with the one a CLI names: `finished` from #296 on, any of the three before. */
 function ackProcessing(from: PostOptions, delivery: string, commandId = "processing", ...outcome: [string?]) {
   const [named] = outcome;
   const body = { commandId, topology: "build", delivery, ...(named === undefined ? {} : { outcome: named }) };
