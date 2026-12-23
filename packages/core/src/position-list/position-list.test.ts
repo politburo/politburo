@@ -260,7 +260,8 @@ describe("a page of a topology's list", () => {
  * mix, all later in the log than every creation; a binding and a handover
  * record the version their position is at, and a handover drawn before any
  * binding is an apply instead, since the fold refuses one. A position never
- * bound may be retired last, at the version after its own.
+ * bound may be retired last, at the version after its own; one bound may
+ * drain at that version instead, and then have its drain ended.
  */
 const positions = fc
   .uniqueArray(
@@ -269,6 +270,7 @@ const positions = fc
       fc.boolean(),
       fc.integer({ min: 1, max: 3 }),
       fc.array(fc.constantFrom("bind" as const, "apply" as const, "handOver" as const), { maxLength: 8 }),
+      fc.boolean(),
       fc.boolean(),
     ),
     { minLength: 1, maxLength: 15, selector: ([id]) => id },
@@ -280,7 +282,7 @@ const positions = fc
       const event = positionCreated(id, inProd ? "prod" : "build");
       return { ...event, streamVersion: 1, sequence, recordedAt: event.occurredAt };
     });
-    const later = drawn.flatMap(([id, , , steps, retire]) => {
+    const later = drawn.flatMap(([id, , , steps, retire, endDrain]) => {
       let generation = 0;
       let version = 1;
       const events = steps.map((step, index): StoredEvent => {
@@ -293,11 +295,16 @@ const positions = fc
               : versionApplied(id, ++version);
         return { ...event, streamVersion: index + 2, sequence, recordedAt: event.occurredAt };
       });
-      // A position that ends is retired if it was never bound, and drains if it was; nothing follows either.
+      // A position that ends is retired if it was never bound, and drains if it was, which may then end in its
+      // retirement at the drain's version; nothing follows either.
       if (!retire) return events;
       sequence += 1;
       const event = generation > 0 ? drained(id, version + 1, generation) : retired(id, version + 1);
-      return [...events, { ...event, streamVersion: steps.length + 2, sequence, recordedAt: event.occurredAt }];
+      const ended = [...events, { ...event, streamVersion: steps.length + 2, sequence, recordedAt: event.occurredAt }];
+      if (generation === 0 || !endDrain) return ended;
+      sequence += 1;
+      const end = retired(id, version + 1);
+      return [...ended, { ...end, streamVersion: steps.length + 3, sequence, recordedAt: end.occurredAt }];
     });
     return [...creations, ...later];
   });
@@ -330,14 +337,25 @@ const TOPOLOGIES: readonly TopologyName[] = [BUILD, PROD];
  * by the sequence number of their creation, but those retired, each with as
  * many bindings as it has `SessionBound` events, the last generation being
  * their count, at the version its last `PositionVersionApplied` names or the
- * first, and draining since its drain's `recordedAt` if it has one.
+ * first, and draining since its drain's `recordedAt` if it has one; a
+ * position whose drain ended is listed with the version it retired in, and
+ * no session or drain. No two positions drawn share a key.
  */
 function expected(events: readonly StoredEvent[]): readonly PositionListPage[] {
-  const retiredIds = new Set(events.filter((event) => event.type === "PositionRetired").map((each) => each.stream.id));
+  const drainedIds = new Set(
+    events.filter((event) => event.type === "PositionDrainApplied").map((each) => each.stream.id),
+  );
+  const retiredIn = new Map(
+    events.flatMap((event) =>
+      event.type === "PositionRetired" && typeof event.payload.topologyVersion === "number"
+        ? [[event.stream.id, event.payload.topologyVersion] as const]
+        : [],
+    ),
+  );
   return TOPOLOGIES.map((topology) => {
     const entries = events
       .filter((event) => event.type === "PositionCreated" && event.payload.topology === topology)
-      .filter((event) => !retiredIds.has(event.stream.id))
+      .filter((event) => !retiredIn.has(event.stream.id) || drainedIds.has(event.stream.id))
       .sort((a, b) => a.sequence - b.sequence)
       .map((event): PositionListEntry => {
         const generation = events.filter(
@@ -351,6 +369,18 @@ function expected(events: readonly StoredEvent[]): readonly PositionListPage[] {
             : [],
         );
         const drain = own.find((each) => each.type === "PositionDrainApplied");
+        const retiredVersion = retiredIn.get(event.stream.id);
+        if (retiredVersion !== undefined)
+          return {
+            cursor: event.sequence,
+            position: made(positionId(event.stream.id)),
+            topology,
+            key: payload.key,
+            team: payload.team,
+            role: payload.role,
+            topologyVersion: versions.at(-1) ?? 1,
+            retiredIn: retiredVersion,
+          };
         return {
           cursor: event.sequence,
           position: made(positionId(event.stream.id)),
@@ -436,7 +466,7 @@ describe("rebuilding the position list", () => {
       await world.query(
         "SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'position_list'",
       ),
-    ).toEqual([{ projector: "position_list", version: 2, rebuilt_at: GIVEN_AT }]);
+    ).toEqual([{ projector: "position_list", version: 3, rebuilt_at: GIVEN_AT }]);
   });
 
   it("is done when the workspace is opened over a list built at version 1, whose rows hold no version and no drain", async () => {
@@ -448,15 +478,21 @@ describe("rebuilding the position list", () => {
       host.storage.transaction(async (tx) => {
         await tx.exec("ALTER TABLE position_list DROP COLUMN topology_version", []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN draining_since", []);
+        // Step 13's column and index too, which a workspace before step 12 lacks as well.
+        await tx.exec("DROP INDEX position_list_by_key", []);
+        await tx.exec("ALTER TABLE position_list DROP COLUMN retired_in", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),
     );
 
     expect(await everyTopology()).toEqual(before);
-    expect(await world.query("SELECT step FROM schema_migrations WHERE step >= 12")).toEqual([{ step: 12 }]);
+    expect(await world.query("SELECT step FROM schema_migrations WHERE step >= 12")).toEqual([
+      { step: 12 },
+      { step: 13 },
+    ]);
     expect(await world.query("SELECT version FROM projector_versions WHERE projector = 'position_list'")).toEqual([
-      { version: 2 },
+      { version: 3 },
     ]);
     const entries = before.flatMap((page) => page.entries);
     expect(entries.find((each) => each.position === WORKER)).toMatchObject({
@@ -472,6 +508,123 @@ describe("a retirement given to the position list", () => {
     await givenProjected(created(LEAD, "lead"), created(WORKER, "worker"), retired(WORKER, 2));
 
     expect(ids(await read(BUILD))).toEqual([LEAD]);
+  });
+});
+
+describe("a drain's end given to the position list", () => {
+  const LATER = "position-3";
+
+  it("keeps the position's row with the version it retired in, and no session or drain", async () => {
+    await givenProjected(created(LEAD, "lead"), created(WORKER, "worker"), bound(WORKER, 1), drained(WORKER, 2, 1));
+    await world.given(retired(WORKER, 2));
+    await rebuildOnNextOpen();
+
+    const worker = (await read(BUILD)).entries.find((entry) => entry.position === WORKER);
+
+    expect(worker).toEqual({
+      cursor: await cursorOf(WORKER),
+      position: WORKER,
+      topology: BUILD,
+      key: "payments/worker",
+      team: "payments",
+      role: "worker",
+      topologyVersion: 1,
+      retiredIn: 2,
+    });
+  });
+
+  it("leaves the row out once a position not retired holds its key in the topology", async () => {
+    await givenProjected(
+      created(LEAD, "lead"),
+      created(WORKER, "worker"),
+      bound(WORKER, 1),
+      drained(WORKER, 2, 1),
+      retired(WORKER, 2),
+      created(LATER, "worker"),
+    );
+
+    expect(ids(await read(BUILD))).toEqual([LEAD, LATER]);
+  });
+
+  it("shows the row again once the position that held its key is retired with no session", async () => {
+    await givenProjected(
+      created(LEAD, "lead"),
+      created(WORKER, "worker"),
+      bound(WORKER, 1),
+      drained(WORKER, 2, 1),
+      retired(WORKER, 2),
+      created(LATER, "worker"),
+      retired(LATER, 3),
+    );
+
+    expect(ids(await read(BUILD))).toEqual([LEAD, WORKER]);
+  });
+
+  it("leaves the row in while the position holding its key is in another topology", async () => {
+    await givenProjected(
+      created(WORKER, "worker"),
+      bound(WORKER, 1),
+      drained(WORKER, 2, 1),
+      retired(WORKER, 2),
+      created(LATER, "worker", "prod"),
+    );
+
+    expect(ids(await read(BUILD))).toEqual([WORKER]);
+    expect(ids(await read(PROD))).toEqual([LATER]);
+  });
+
+  it("gives the same rows whether the later position's creation or the drain's end is projected first", async () => {
+    await world.given(
+      created(WORKER, "worker"),
+      bound(WORKER, 1),
+      drained(WORKER, 2, 1),
+      retired(WORKER, 2),
+      created(LATER, "worker"),
+    );
+    const log = await world.log();
+    const laterCreated = log.filter((event) => event.stream.id === LATER);
+    const ending = log.filter((event) => event.stream.id === WORKER);
+    const [workerCreated, ...afterCreation] = ending;
+    if (workerCreated === undefined) throw new Error("No creation given");
+
+    const pages = await world.inTransaction(async (core, tx) => {
+      const each: PositionListPage[] = [];
+      for (const events of [
+        [...ending, ...laterCreated],
+        [workerCreated, ...laterCreated, ...afterCreation],
+      ]) {
+        await tx.exec("DELETE FROM position_list", []);
+        await core.projectEvents(tx, { projectors: [core.positionListProjector], events });
+        each.push(await core.readPositionList(tx, { topology: BUILD, after: 0, limit: 100 }));
+      }
+      return each;
+    });
+
+    expect(pages.map(ids)).toEqual([[LATER], [LATER]]);
+  });
+
+  it("pages over the rows it gives, so a row left out is never a page's cursor and only rows left out after a page end it", async () => {
+    // Rows left out lie between the rows given and after the last of them.
+    const ends = (id: string, role: "lead" | "worker") => [
+      created(id, role),
+      bound(id, 1),
+      drained(id, 2, 1),
+      retired(id, 2),
+    ];
+    await givenProjected(
+      created(LEAD, "lead"),
+      ...ends("position-10", "worker"),
+      ...ends("position-11", "worker"),
+      created(WORKER, "worker"),
+      ...ends("position-12", "lead"),
+    );
+
+    const first = await read(BUILD, 0, 1);
+    const second = await read(BUILD, first.next, 1);
+
+    expect([ids(first), first.more]).toEqual([[LEAD], true]);
+    expect(first.next).toBe(await cursorOf(LEAD));
+    expect([ids(second), second.next, second.more]).toEqual([[WORKER], await cursorOf(WORKER), false]);
   });
 });
 

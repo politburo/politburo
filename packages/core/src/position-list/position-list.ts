@@ -17,9 +17,11 @@ import { unreachable } from "../unreachable/unreachable.ts";
 
 // The position list: every topology's positions, in the order their apply
 // created them, each with the generation of its current binding, the version
-// it is at, and when it began to drain if it drains. A query
-// model over position streams alone; who was last heard from is joined at
-// read time, by the operation that lists them. No decision reads it.
+// it is at, when it began to drain if it drains, and the version it retired
+// in if its drain ended. A query model over position streams alone; who was
+// last heard from is joined at read time, by the operation that lists them,
+// and so is whether a later position holds a retired row's key. No decision
+// reads it.
 
 /** The most positions one read of the list returns. */
 export const POSITION_LIST_PAGE_MAX = 100;
@@ -39,6 +41,13 @@ export type PositionListEntry = {
   readonly topologyVersion: number;
   /** When the position began to drain, the `recordedAt` of its `PositionDrainApplied`; absent while it does not. */
   readonly drainingSince?: Instant;
+  /**
+   * For a position whose drain ended, by its session's hand-over or an
+   * owner's end, the version whose apply began the drain, which it retired
+   * in; absent for one not retired. Such a position has no session, so no
+   * generation and no drain either.
+   */
+  readonly retiredIn?: number;
 };
 
 /**
@@ -60,13 +69,17 @@ export type PositionListRead = { readonly topology: TopologyName; readonly after
  * Keeps the `position_list` table: one row per position, keyed by the log
  * sequence number of its `PositionCreated`, with what the position's
  * creation named, the generation of its latest binding, the version it is at
- * and when it began to drain, until the position is retired, when its row
- * goes.
+ * and when it began to drain. A position retired with no session loses its
+ * row; one whose drain ended keeps it, with the version it retired in, so an
+ * owner sees where its session went. Whether a later position holds its key
+ * is judged when the list is read, since that position's creation is in
+ * another stream and may be projected first.
  */
 export const positionListProjector: Projector<EventBody<PositionEvent>> = {
   name: "position_list",
-  // Version 2 keeps the version each position is at and when it began to drain (#257).
-  version: 2,
+  // Version 2 keeps the version each position is at and when it began to drain (#257); version 3 keeps the row of a
+  // position whose drain ended, with the version it retired in (#258).
+  version: 3,
   source: Position,
   tables: ["position_list"],
   async project(tx, event) {
@@ -97,10 +110,15 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         // The list holds no charter: a handover leaves the position's binding as it was.
         return;
       case "PositionRetired":
-        // A retired position is in no one's list, so its row goes. Before this case the projector threw on a
-        // retirement, so no workspace's list was built from a log that holds one, and that change needed no new
-        // version.
-        await tx.exec("DELETE FROM position_list WHERE position_id = ?", [event.stream.id]);
+        // A draining position's row holds when it began to drain, and its stream's own drain comes before its
+        // retirement, so the row alone says which retirement this is: the end of a drain keeps the row, with no
+        // session and no drain left, and a retirement with no session takes it away, as before.
+        storedVersion.parse(event.payload.topologyVersion);
+        await tx.exec(
+          "UPDATE position_list SET retired_in = ?, generation = NULL, draining_since = NULL WHERE position_id = ? AND draining_since IS NOT NULL",
+          [event.payload.topologyVersion, event.stream.id],
+        );
+        await tx.exec("DELETE FROM position_list WHERE position_id = ? AND retired_in IS NULL", [event.stream.id]);
         return;
       case "PositionDrainApplied":
         // When the drain began is the event's own time, which the payload does not repeat. A draining position
@@ -124,7 +142,10 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
  * The positions of `topology` after `after`, in the order of their
  * `PositionCreated` sequence numbers, which is the order of the keys in the
  * apply that created them, at most `limit`. Start at 0, then pass the page's
- * `next` while `more` is true.
+ * `next` while `more` is true. A position whose drain ended is left out once
+ * a position of the same topology that is not retired holds its key, or a
+ * team that shrinks and grows would collect them; one left out is passed
+ * over as if it had no row, so `next` is never its cursor.
  *
  * Throws when `after` is not an integer of zero or more, or `limit` is not an
  * integer from 1 to {@link POSITION_LIST_PAGE_MAX}: the operation that reads
@@ -141,7 +162,7 @@ export async function readPositionList(tx: StorageTransaction, read: PositionLis
   }
   // One more than the page, to tell whether more follow it.
   const rows = await tx.query(
-    `SELECT ${COLUMNS.join(", ")} FROM position_list WHERE topology = ? AND sequence > ? ORDER BY sequence LIMIT ?`,
+    `SELECT ${COLUMNS.join(", ")} FROM position_list AS listed WHERE topology = ? AND sequence > ? AND NOT (retired_in IS NOT NULL AND EXISTS (SELECT 1 FROM position_list AS holder WHERE holder.topology = listed.topology AND holder.key = listed.key AND holder.retired_in IS NULL)) ORDER BY sequence LIMIT ?`,
     [topology, after, limit + 1],
   );
   const entries = rows.slice(0, limit).map(parseRow);
@@ -153,8 +174,8 @@ export type DrainingEntry = { readonly key: PositionKey; readonly since: Instant
 
 /**
  * Every position of `topology` that drains, in the order of the list. A
- * drain ends with the position's retirement, which takes its row away, so a
- * row that holds a time is a position that drains now. Throws on a row that
+ * drain ends with the position's retirement, which clears its row's time, so
+ * a row that holds a time is a position that drains now. Throws on a row that
  * does not parse, as a read of the list does.
  */
 export async function readDraining(tx: StorageTransaction, topology: TopologyName): Promise<readonly DrainingEntry[]> {
@@ -179,6 +200,7 @@ const COLUMNS = [
   "generation",
   "topology_version",
   "draining_since",
+  "retired_in",
 ] as const;
 
 type Column = (typeof COLUMNS)[number];
@@ -195,6 +217,7 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
     generation: null,
     topology_version: payload.topologyVersion,
     draining_since: null,
+    retired_in: null,
   };
   // Through the reader's parser first, so no row is written that could not be read.
   parseRow(row);
@@ -230,6 +253,7 @@ const positionListRow = z.strictObject({
   generation: z.union([z.null(), storedGeneration]),
   topology_version: storedVersion,
   draining_since: z.union([z.null(), storedInstant]),
+  retired_in: z.union([z.null(), storedVersion]),
 });
 
 function parseRow(row: StorageRow): PositionListEntry {
@@ -246,5 +270,6 @@ function parseRow(row: StorageRow): PositionListEntry {
     ...(columns.generation === null ? {} : { generation: columns.generation }),
     topologyVersion: columns.topology_version,
     ...(columns.draining_since === null ? {} : { drainingSince: columns.draining_since }),
+    ...(columns.retired_in === null ? {} : { retiredIn: columns.retired_in }),
   };
 }

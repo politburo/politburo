@@ -1132,6 +1132,8 @@ export type ListedPositionAnswer = {
   readonly generation?: number;
   /** When it began to drain, in milliseconds since the epoch; absent while it does not. */
   readonly drainingSince?: number;
+  /** For a position whose drain ended, the version it retired in; absent for one not retired, and for a session. */
+  readonly retiredIn?: number;
   /**
    * The time kept of its current binding's session's last contact, in milliseconds since the epoch; absent when it
    * has made none. A contact moves it only by a minute or more, unless it is a receive that moves the ask kept,
@@ -1183,6 +1185,7 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
       role: z.string(),
       generation: z.int().exactOptional(),
       drainingSince: z.int().exactOptional(),
+      retiredIn: z.int().exactOptional(),
       lastHeardAt: z.int().exactOptional(),
       present: z.boolean(),
       addressing: z.enum(ADDRESSINGS).exactOptional(),
@@ -1213,19 +1216,21 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
       request: { topology: input.topology, caller, after: input.after },
       context,
     });
-    // `mail` and `drainingSince` came after the released CLI 0.4.1, which
-    // reads this answer with a strict schema and would refuse either key:
-    // they go only to a client whose request says it reads the charter
-    // header, as every CLI from #205 does, and which passes over a key it
-    // does not know.
+    // `mail`, `drainingSince` and `retiredIn` came after the released CLI
+    // 0.4.1, which reads this answer with a strict schema and would refuse
+    // any of them: they go only to a client whose request says it reads the
+    // charter header, as every CLI from #205 does, and which passes over a
+    // key it does not know. The released CLI is shown a retired row as a
+    // position with no session, which it is; leaving the row out instead
+    // would make a page's `next` a row it was not given.
     return !list.ok || readsCharter ? list : ok({ ...list.value, positions: list.value.positions.map(asReleased) });
   },
   answer: (list: PositionList): ListedPositionsAnswer => list,
 });
 
-/** A listed position with only the keys the released CLI 0.4.1 reads: without its mail and when it began to drain. */
+/** A listed position with only the keys the released CLI 0.4.1 reads: without its mail, its drain or its retirement. */
 function asReleased(position: PositionList["positions"][number]): PositionList["positions"][number] {
-  const { mail: _mail, drainingSince: _drainingSince, ...rest } = position;
+  const { mail: _mail, drainingSince: _drainingSince, retiredIn: _retiredIn, ...rest } = position;
   return rest;
 }
 

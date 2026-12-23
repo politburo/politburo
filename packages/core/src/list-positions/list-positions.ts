@@ -61,6 +61,11 @@ export type ListedPosition = {
   /** When the position began to drain; absent while it does not (see `PositionDrainApplied`). */
   readonly drainingSince?: Instant;
   /**
+   * For a position whose drain ended, the version it retired in; absent for one not retired. Given to an owner
+   * alone, until a position not retired holds its key (see `readPositionList`).
+   */
+  readonly retiredIn?: number;
+  /**
    * The time kept of the current binding's session's last contact; absent when it has made none. A contact
    * moves it only by `CONTACT_GRANULARITY` or more, unless it is a receive that moves the ask kept, which moves it
    * by any amount forward (see `recordContact`), so the session may have been heard from up to a minute later.
@@ -213,8 +218,10 @@ function drainedAddressingOf(
  * is given every position. A session, from its position: one of another
  * topology is `position_list_session_unknown`, one whose position was
  * retired since its token was checked is `session_position_retired`, and one
- * a later binding replaced since then is `session_replaced`. A retired
- * position is in no one's list: the list's projector drops its row. A session is
+ * a later binding replaced since then is `session_replaced`. A position
+ * retired with no session is in no one's list, and one whose drain ended is
+ * in an owner's alone, with the version it retired in, until a position not
+ * retired holds its key. A session is
  * given its own position and each its charter says it may direct or message
  * (see {@link addressingOf}), each with how. A draining session, whose
  * position an apply no longer holds, is judged at the version its position
@@ -263,7 +270,10 @@ export function listPositions(
     // One after another: calls on one storage transaction are never made together.
     for (const { entry, addressing } of page.chosen) {
       const { generation } = entry;
-      const heard = await lastHeardFrom(tx, entry.position);
+      // A position whose drain ended holds no binding, and the contact kept is its last session's, which says
+      // nothing of it now: it is read as never heard from, not present and not listening, with any mail still
+      // waiting there shown to its owner.
+      const heard = entry.retiredIn === undefined ? await lastHeardFrom(tx, entry.position) : undefined;
       const presence = presenceOf({ generation, heard, now });
       const mail =
         caller.kind === "person"
@@ -276,6 +286,7 @@ export function listPositions(
         role: entry.role,
         ...(generation === undefined ? {} : { generation }),
         ...(entry.drainingSince === undefined ? {} : { drainingSince: entry.drainingSince }),
+        ...(entry.retiredIn === undefined ? {} : { retiredIn: entry.retiredIn }),
         ...presence,
         ...(addressing === undefined ? {} : { addressing }),
         ...(mail === undefined ? {} : { mail }),
@@ -365,6 +376,7 @@ async function chooserFor(
       if (state.status === "draining") {
         const viewer = { position: caller.position, charter: charterAt(state.topologyVersion, caller.position) };
         return ok((entry) => {
+          if (entry.retiredIn !== undefined) return { kind: "passed_over" };
           const addressing = drainingAddressingOf(viewer, entry);
           if (addressing === undefined) return { kind: "passed_over" };
           // A draining row is sent to only by a supervisor of it at the version it last held, which a draining
@@ -383,6 +395,8 @@ async function chooserFor(
       const viewer = { position: caller.position, charter: buildCharter(applied.state, membership) };
       const current = applied.state.document;
       return ok((entry) => {
+        // A retired position takes no mail, so a session, which is given only what it may send to, passes it over.
+        if (entry.retiredIn !== undefined) return { kind: "passed_over" };
         const addressing =
           entry.drainingSince === undefined
             ? addressingOf(viewer, entry)

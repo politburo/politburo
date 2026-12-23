@@ -248,4 +248,17 @@ END`,
       "ALTER TABLE position_list ADD COLUMN draining_since INTEGER",
     ],
   },
+  {
+    step: 13,
+    name: "position_list_drain_end",
+    statements: [
+      // The version a position whose drain ended retired in: NULL for every
+      // position not retired, the only rows before the step. The position
+      // list's version 3 rebuilds the table on the open that runs this step.
+      // The index serves the read that leaves such a row out once a position
+      // not retired holds its key (#258).
+      "ALTER TABLE position_list ADD COLUMN retired_in INTEGER",
+      "CREATE INDEX position_list_by_key ON position_list (topology, key)",
+    ],
+  },
 ];

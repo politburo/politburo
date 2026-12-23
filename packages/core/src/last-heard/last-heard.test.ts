@@ -484,9 +484,11 @@ describe("a workspace written before the ask was kept", () => {
       host.storage.transaction(async (tx) => {
         await tx.exec("ALTER TABLE last_heard DROP COLUMN asked_at", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN receipt_generation", []);
-        // Step 12's columns too, and the list's version, which its step's open rebuilds.
+        // Step 12's and 13's columns too, step 13's index, and the list's version, which their open rebuilds.
         await tx.exec("ALTER TABLE position_list DROP COLUMN topology_version", []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN draining_since", []);
+        await tx.exec("DROP INDEX position_list_by_key", []);
+        await tx.exec("ALTER TABLE position_list DROP COLUMN retired_in", []);
         await tx.exec("DELETE FROM projector_versions WHERE projector = 'position_list'", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 10", []);
       }),
