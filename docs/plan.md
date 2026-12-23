@@ -44,7 +44,7 @@ flowchart TB
   Bo["17 Bootstrap<br/>the invite, join, issue-code printing the prompt, role invites and init built; the CLI published; the recorded run to come"]
   M["10 MCP surface<br/>deferred beside 14"]
   W["12 Wake<br/>receipt timeout, routine fire, fire budget"]
-  R["13 Topology re-apply<br/>apply that adds positions and changes grants, plan, charter handover, a session told its charter changed, standing directives built; an apply that retires a position nothing holds, and a retired position answered as retired, built; step 8a of the drain built (a draining position judged at its last version, its token narrowed, its codes refused, the lists and the plan showing it, the header that tells its session to hand over), 8b built (a hand-over and an owner's end of a drain, a retired session told to stop, the CLI's hand-over and end-drain), 8c's event built, its return to come"]
+  R["13 Topology re-apply<br/>apply that adds positions and changes grants, plan, charter handover, a session told its charter changed, standing directives built; an apply that retires a position nothing holds, and a retired position answered as retired, built; step 8a of the drain built (a draining position judged at its last version, its token narrowed, its codes refused, the lists and the plan showing it, the header that tells its session to hand over), 8b built (a hand-over and an owner's end of a drain, a retired session told to stop, the CLI's hand-over and end-drain), 8c's event built, and its return at both ends of a drain; the CLI that shows a return to come"]
   V["14 Web view and sign-in"]
   Dir["15 Directory, descriptors, usage"]
   X["16 Search, timed delivery, bridges"]

@@ -239,7 +239,13 @@ describe("hand-over", () => {
     const ran = await cli(worker.home, ["hand-over", "--json"]);
 
     expect(ran.exit).toBe(EXIT.ok);
-    expect(JSON.parse(ran.stdout)).toEqual({ position: worker.position, retired: true, handedOver: "earlier" });
+    expect(JSON.parse(ran.stdout)).toEqual({
+      position: worker.position,
+      retired: true,
+      handedOver: "earlier",
+      uncollected:
+        "If that end was cut off before its returns, any mail it left uncollected waits until an owner runs `end-drain` for the position, which returns it: tell your person so.",
+    });
   });
 
   it("is refused for a position that holds its key, with the sentence for it, and keeps no stop", async () => {
@@ -285,12 +291,14 @@ describe("a closed output (#285)", () => {
         position: worker.position,
         retired: true,
         handedOver: "earlier",
+        uncollected:
+          "If that end was cut off before its returns, any mail it left uncollected waits until an owner runs `end-drain` for the position, which returns it: tell your person so.",
       },
     });
     expect(againPlain).toEqual({
       exit: EXIT.fault,
       stdout: "",
-      stderr: `politburo: position ${worker.position} is retired. Stop working as it: send and ack nothing more as it, and do not arm its listener. Its answer could not be written to standard output (EPIPE).\n`,
+      stderr: `politburo: position ${worker.position} is retired. If that end was cut off before its returns, any mail it left uncollected waits until an owner runs \`end-drain\` for the position, which returns it: tell your person so. Stop working as it: send and ack nothing more as it, and do not arm its listener. Its answer could not be written to standard output (EPIPE).\n`,
     });
     expect(stopKept(worker)).toMatchObject({ code: "session_position_retired" });
   });

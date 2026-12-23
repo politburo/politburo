@@ -33,6 +33,12 @@ export const HAND_OVER_OPTIONS: Options = OPTIONS;
 // keeps one, so the hooks tell the session to stop rather than to arm its
 // listener again.
 
+// What a session meets here cannot tell whether that end returned the mail it left: a hand-over cut off
+// before its returns leaves the rest to an owner's `end-drain`. Every form of the answer says so, the
+// JSON's `uncollected` too, so a session that reads any of them can tell its person.
+const UNCOLLECTED =
+  "If that end was cut off before its returns, any mail it left uncollected waits until an owner runs `end-drain` for the position, which returns it: tell your person so.";
+
 export async function handOver(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
@@ -49,14 +55,15 @@ export async function handOver(io: PrintingIo, args: readonly string[]): Promise
   );
   if (result.kind === "stop") await keepStopTold(io, { home, session: state, code: result.code, json });
   if (result.kind === "stop" && result.code === POSITION_RETIRED) {
+    const answer = { position: state.position, retired: true, handedOver: "earlier", uncollected: UNCOLLECTED };
     return printAnswer(io, {
       text: json
-        ? `${JSON.stringify({ position: state.position, retired: true, handedOver: "earlier" })}\n`
-        : `Position ${state.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over. If that end was cut off before its returns, any mail it left uncollected waits until an owner runs \`end-drain\` for the position, which returns it: tell your person so. Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
+        ? `${JSON.stringify(answer)}\n`
+        : `Position ${state.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
       json,
       taken: {
-        said: `position ${state.position} is retired. Stop working as it: send and ack nothing more as it, and do not arm its listener.`,
-        fields: { position: state.position, retired: true, handedOver: "earlier" },
+        said: `position ${state.position} is retired. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.`,
+        fields: answer,
       },
     });
   }
