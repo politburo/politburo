@@ -19,6 +19,7 @@ import {
   charterNotKeptLine,
   charterStandingLine,
   charterUnreadLine,
+  DRAINING_LINE,
   type Notice,
   noticeLine,
 } from "../notice/notice.ts";
@@ -146,6 +147,8 @@ class Listener {
   // server said it changed, or an earlier run left it due, and no line has
   // told it yet.
   #charterDue = false;
+  // Whether this run printed the draining line, which it prints once however often the server tells it.
+  #drainPrinted = false;
   // How many fetches of a due charter have failed in a row, in this run: the
   // count its waits are made from. It is the charter's own, apart from
   // `#failures`, so a receive between two fetches, told or held, does not
@@ -316,7 +319,14 @@ class Listener {
       return this.#failed(result, { timing, counter: "receive" });
     }
     const { notices, next } = result.value;
-    // The charter first, so mail in the same answer is read under the charter
+    // The drain before the charter, which can end the turn before anything
+    // else is printed: telling it takes no fetch, and a charter that cannot
+    // be fetched or kept would otherwise keep it from the session.
+    if (result.drainTold === true) {
+      const closed = await this.#drain();
+      if (closed !== undefined) return closed;
+    }
+    // Then the charter, so mail in the same answer is read under the charter
     // it was sent under. A fetch that ends listen, or one that failed and is
     // to be asked again, keeps no cursor, so the notices come again with the
     // next receive, after the charter.
@@ -363,6 +373,15 @@ class Listener {
   // to be asked for again before the next receive, or after it once the
   // backoff has reached its cap. It is no longer due only once its line is
   // written.
+  // Says the position drains, once a run, from whichever answer tells it first.
+  async #drain(): Promise<Turn | undefined> {
+    if (this.#drainPrinted) return undefined;
+    const line = this.#json ? visibleJson({ draining: true }) : DRAINING_LINE;
+    if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
+    this.#drainPrinted = true;
+    return undefined;
+  }
+
   async #charterChanged(): Promise<Turn> {
     const { home } = this.#session;
     const started = this.#io.now();
@@ -376,6 +395,12 @@ class Listener {
       case "failed":
         return this.#failed(obtained.failure, { timing: this.#timing(started), counter: "charter" });
       case "obtained": {
+        // A drain the fetch's answer told is said before the charter's line, which may end the run: a charter
+        // already due that cannot be kept ends every run here, before any receive could tell it.
+        if (obtained.drainTold === true) {
+          const closed = await this.#drain();
+          if (closed !== undefined) return closed;
+        }
         const { version, printed } = obtained;
         const kept = obtained.exit === EXIT.ok;
         // A later charter standing is kept even when the state no longer reads, so the JSON says it is (#250),

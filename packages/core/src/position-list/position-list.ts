@@ -145,6 +145,27 @@ export async function readPositionList(tx: StorageTransaction, read: PositionLis
   return { entries, next: entries.at(-1)?.cursor ?? after, more: rows.length > limit };
 }
 
+/** A position of a topology that drains: its key, and when it began to drain. */
+export type DrainingEntry = { readonly key: PositionKey; readonly since: Instant };
+
+/**
+ * Every position of `topology` that drains, in the order of the list. A
+ * drain ends with the position's retirement, which takes its row away, so a
+ * row that holds a time is a position that drains now. Throws on a row that
+ * does not parse, as a read of the list does.
+ */
+export async function readDraining(tx: StorageTransaction, topology: TopologyName): Promise<readonly DrainingEntry[]> {
+  const rows = await tx.query(
+    `SELECT ${COLUMNS.join(", ")} FROM position_list WHERE topology = ? AND draining_since IS NOT NULL ORDER BY sequence`,
+    [topology],
+  );
+  return rows.map((row) => {
+    const { key, drainingSince } = parseRow(row);
+    if (drainingSince === undefined) throw new Error(`A draining row of topology ${topology} holds no time`);
+    return { key, since: drainingSince };
+  });
+}
+
 const COLUMNS = [
   "sequence",
   "position_id",

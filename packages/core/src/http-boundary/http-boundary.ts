@@ -2,7 +2,14 @@ import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import type { DrainingSessionCall } from "../http-caller/http-caller.ts";
 import { DRAINING_SESSION_CALLS, OPERATIONS, type OperationRefusal } from "../http-operations/http-operations.ts";
-import { CHARTER_CHANGED, CHARTER_HEADER, type MailWait, type Route } from "../http-route/http-route.ts";
+import {
+  CHARTER_CHANGED,
+  CHARTER_HEADER,
+  DRAIN_HEADER,
+  DRAIN_TOLD,
+  type MailWait,
+  type Route,
+} from "../http-route/http-route.ts";
 import type { DomainError } from "../result/result.ts";
 
 // The way in over HTTP. A host routes a request to its workspace, opens the
@@ -183,8 +190,10 @@ export async function serveRoutes<Name extends string>(
   if (drainingSession === undefined) throw new Error(`The route ${operation} has no class for a draining session`);
   const done = await found.serve({ operation, request, host, context, drainingSession });
   if (!done.ok) return refused(done.error);
-  const headers: Readonly<Record<string, string>> =
-    done.value.charterChanged === true ? { [CHARTER_HEADER]: CHARTER_CHANGED } : {};
+  const headers: Readonly<Record<string, string>> = {
+    ...(done.value.charterChanged === true ? { [CHARTER_HEADER]: CHARTER_CHANGED } : {}),
+    ...(done.value.drainTold === true ? { [DRAIN_HEADER]: DRAIN_TOLD } : {}),
+  };
   const response = answer({ status: 200, body: { result: done.value.result }, headers });
   return done.value.wait === undefined ? { response } : { response, wait: done.value.wait };
 }

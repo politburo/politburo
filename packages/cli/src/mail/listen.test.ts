@@ -11,7 +11,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { appliedTopologyAnswer, CHARTER_CHANGED, CHARTER_HEADER, issuedEnrolmentCodeAnswer } from "@politburo/core";
+import {
+  appliedTopologyAnswer,
+  CHARTER_CHANGED,
+  CHARTER_HEADER,
+  DRAIN_HEADER,
+  DRAIN_READS,
+  DRAIN_TOLD,
+  issuedEnrolmentCodeAnswer,
+} from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -358,7 +366,171 @@ function toldOnce(): (seen: SeenRequest) => Interception | undefined {
   };
 }
 
+/** Answers each receive with the header that tells a draining session to hand over, the third with a notice and the first two with none. */
+function drainTold(notice: {
+  readonly delivery: string;
+  readonly message: string;
+}): (seen: SeenRequest) => Interception | undefined {
+  let answered = 0;
+  return (seen) => {
+    if (!seen.path.endsWith("/receive")) return undefined;
+    answered += 1;
+    const notices = answered === 3 ? [{ ...notice, cursor: 1 }] : [];
+    return {
+      kind: "answer",
+      status: 200,
+      body: JSON.stringify({ result: { notices, next: answered } }),
+      headers: { [DRAIN_HEADER]: DRAIN_TOLD },
+    };
+  };
+}
+
 describe("listen", () => {
+  it("asks to be told a drain, and prints the line that says to hand over once however often it is told (#257)", async () => {
+    const { worker } = await team();
+    const notice = { delivery: "delivery-1", message: "message-1" };
+    interceptions.push(drainTold(notice));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    // The interception answers at once, so the two receives with no mail back off, as from a busy host.
+    expect(
+      heard.stderr
+        .trimEnd()
+        .split("\n")
+        .map((line) => line.includes("answered at once with no mail")),
+    ).toEqual([true, true]);
+    expect(heard.stdout).toBe(
+      "draining: an apply no longer holds this position, so hand over: inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then stop\n" +
+        "delivery-1 message-1 1\n",
+    );
+    expect(callsTo("receive").map((each) => each.headers[DRAIN_HEADER])).toEqual([
+      DRAIN_READS,
+      DRAIN_READS,
+      DRAIN_READS,
+    ]);
+  });
+
+  it("says a drain in a JSON object of its own with --json (#257)", async () => {
+    const { worker } = await team();
+    interceptions.push(drainTold({ delivery: "delivery-1", message: "message-1" }));
+
+    const heard = await worker.as(["listen", "--once", "--json"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    // The interception answers at once, so the two receives with no mail back off, as from a busy host.
+    expect(
+      heard.stderr
+        .trimEnd()
+        .split("\n")
+        .map((line) => line.includes('"not_held"')),
+    ).toEqual([true, true]);
+    expect(heard.stdout.split("\n")[0]).toBe(JSON.stringify({ draining: true }));
+  });
+
+  it("takes no other value of the header as a drain (#257)", async () => {
+    const { worker } = await team();
+    interceptions.push((seen) =>
+      seen.path.endsWith("/receive")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({ result: { notices: [{ delivery: "d-1", message: "m-1", cursor: 1 }], next: 1 } }),
+            headers: { [DRAIN_HEADER]: `${DRAIN_TOLD}-not` },
+          }
+        : undefined,
+    );
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect([heard.exit, heard.stdout]).toEqual([EXIT.ok, "d-1 m-1 1\n"]);
+  });
+
+  it("ends when standard output closes on the drain's line, keeping no cursor and receiving no more (#257)", async () => {
+    const { worker } = await team();
+    interceptions.push(drainTold({ delivery: "delivery-1", message: "message-1" }));
+
+    const heard = await worker.as(["listen", "--once"], { printsBeforeClosing: 0 });
+
+    expect([heard.exit, heard.stdout]).toEqual([EXIT.fault, ""]);
+    expect(callsTo("receive")).toHaveLength(1);
+    expect(stateIn(worker.file).cursor).toBe(0);
+  });
+
+  it("prints the drain's line before the charter told in the same answer, which a failed fetch cannot hold back (#257)", async () => {
+    const { worker } = await team();
+    let told = false;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive") || told) return undefined;
+      told = true;
+      return {
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify({ result: { notices: [], next: 0 } }),
+        headers: { [CHARTER_HEADER]: CHARTER_CHANGED, [DRAIN_HEADER]: DRAIN_TOLD },
+      };
+    });
+    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, 1));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    // The fetch fails once, so the charter's line comes from the fetch asked again, which ends the run.
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toBe(
+      "draining: an apply no longer holds this position, so hand over: inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then stop\n" +
+        "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+    expect(callsTo("receive")).toHaveLength(1);
+  });
+
+  it("says a drain the charter's fetch told when a charter already due cannot be kept, which ends every run before a receive (#257)", async () => {
+    const { worker } = await team();
+    const charterFile = join(worker.home, "sessions", "acme", `${worker.position}.charter.json`);
+    interceptions.push(toldOnce());
+    let blocked = false;
+    interceptions.push((seen) => {
+      // A folder in the charter file's place, left there for every later run.
+      if (seen.path.endsWith("/fetch_charter") && !blocked) {
+        blocked = true;
+        rmSync(charterFile);
+        mkdirSync(join(charterFile, "in-the-way"), { recursive: true });
+      }
+      return undefined;
+    });
+    const first = await worker.as(["listen", "--once"]);
+    expect([first.exit, existsSync(dueFile(worker))]).toEqual([EXIT.fault, true]);
+    // The server's own handover of the charter, answered with the header a draining position's calls carry.
+    const handedOver = await server
+      .world("acme")
+      .post(
+        "fetch_charter",
+        { commandId: nextId("fetch") },
+        { authorization: `Bearer ${stateIn(worker.file).sessionToken}` },
+      );
+    expect(handedOver.status).toBe(200);
+    interceptions.push((seen) =>
+      seen.path.endsWith("/fetch_charter")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify(handedOver.body),
+            headers: { [DRAIN_HEADER]: DRAIN_TOLD },
+          }
+        : undefined,
+    );
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(heard.stdout).toBe(
+      "draining: an apply no longer holds this position, so hand over: inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then stop\n" +
+        "charter changed: the charter at topology version 1 was fetched but not kept, and mail waits until it is; fetch and read it with the fetch-charter command\n",
+    );
+    // The first run's receive, which told the charter; the second fetched it before any.
+    expect(callsTo("receive")).toHaveLength(1);
+  });
+
   it("prints a line for a notice as mail arrives, with a held receive and the mailbox token", async () => {
     const { lead, worker } = await team();
     holding = true;

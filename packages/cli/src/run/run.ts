@@ -95,6 +95,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             When the server says the session's charter changed, fetches and
             keeps it and prints a line that begins "charter changed:", or
             with --json {"charter":{"changed":true,"version":N,"kept":K}}.
+            When the server says the position drains, prints a line that
+            begins "draining:", or with --json {"draining":true}, once a run.
             A person is never notified, so --as-person is refused.
 `,
   },
@@ -234,8 +236,8 @@ const PERSON_SECTIONS: readonly Section[] = [
             whether that apply goes through, each position of that version
             with whether it is kept, whether a session is bound and its
             outstanding mail, the directives no grant in the file covers,
-            which still stand, and the plan's hash to give apply. A read:
-            nothing is stored.
+            which still stand, the positions draining and since when, and
+            the plan's hash to give apply. A read: nothing is stored.
 `,
   },
   {

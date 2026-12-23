@@ -109,12 +109,26 @@ function standingLines(directives: readonly ListedDirective[] | undefined): read
   ];
 }
 
+type ListedDrain = NonNullable<TopologyPlanAnswer["consequences"]["draining"]>[number];
+
+// A position that drains is of no version the plan lists, since an earlier
+// apply retired its key, so it has lines of its own, each with when its drain
+// began. A server from before #257 gives no list, and then it is not known.
+function drainingLines(draining: readonly ListedDrain[] | undefined): readonly string[] {
+  if (draining === undefined) return ["Positions draining: not known from this server."];
+  if (draining.length === 0) return ["Positions draining: none."];
+  return [
+    "Positions draining, whose sessions may still be handing their work over:",
+    ...draining.map(({ key, since }) => `  ${visibleLine(key)} since ${when(since)}`),
+  ];
+}
+
 // A removal refused is refused for what its position holds, which the plan
 // lists among the positions: a session bound first, as the apply's refusal
 // names it, then mail. Only a removal refused names it; one taken holds
 // neither, and an apply retires it.
 function holds(change: ListedChange, positions: TopologyPlanAnswer["consequences"]["positions"]): string {
-  // A key added is refused only while the position it had before drains, which the plan lists nowhere else.
+  // A key added is refused only while the position it had before drains, which the plan lists under the positions draining.
   if (change.change === "position_added" && change.mark === "refused") {
     return ", the position it had before is still draining: once its drain ends, the key is taken";
   }
@@ -127,9 +141,9 @@ function holds(change: ListedChange, positions: TopologyPlanAnswer["consequences
 
 // The version it would replace, the changes, each marked, whether an apply
 // would take them, a line per position of that version with what it holds,
-// and last the hash, the one line apply needs.
+// the positions that drain, and last the hash, the one line apply needs.
 function describe(planned: TopologyPlanAnswer): string {
-  const { positions, olderCharters, standingDirectives } = planned.consequences;
+  const { positions, olderCharters, standingDirectives, draining } = planned.consequences;
   const mail = (count: number) => (count === 1 ? "1 delivery outstanding" : `${count} deliveries outstanding`);
   return [
     `Plan for topology ${visibleLine(planned.topology)} over version ${planned.baseVersion}.`,
@@ -147,6 +161,7 @@ function describe(planned: TopologyPlanAnswer): string {
       olderCharters.map(({ key, generation }) => `${visibleLine(key)} (generation ${generation})`).join(", ") || "none"
     }.`,
     ...standingLines(standingDirectives),
+    ...drainingLines(draining),
     `Plan hash: ${visibleLine(planned.hash)}`,
     "",
   ].join("\n");

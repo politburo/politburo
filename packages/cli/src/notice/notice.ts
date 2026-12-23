@@ -15,6 +15,15 @@ export function noticeLine(notice: Notice): string {
 }
 
 /**
+ * The line the listener prints, once a run, when the server told the session
+ * its position drains: an apply no longer holds it, so the session is to hand
+ * over, as the standing instructions say. It begins with a word, never a
+ * delivery id's shape, so no reader takes it for a notice.
+ */
+export const DRAINING_LINE =
+  "draining: an apply no longer holds this position, so hand over: inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then stop";
+
+/**
  * The line the listener prints when the server told the session its role
  * charter changed and the listener has fetched and kept the new one. It
  * begins with a word, never a delivery id's shape, so no reader takes it

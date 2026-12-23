@@ -5,6 +5,9 @@ import {
   appliedTopologyAnswer,
   CHARTER_CHANGED,
   CHARTER_HEADER,
+  DRAIN_HEADER,
+  DRAIN_READS,
+  DRAIN_TOLD,
   grantSet,
   issuedEnrolmentCodeAnswer,
   type NewEvent,
@@ -33,13 +36,22 @@ if (OWNER_TOKEN === undefined) throw new Error("The test configuration sets OWNE
 
 async function post(
   workspace: string,
-  request: { readonly operation: string; readonly body: unknown; readonly authorization?: string },
+  request: {
+    readonly operation: string;
+    readonly body: unknown;
+    readonly authorization?: string;
+    readonly headers?: Readonly<Record<string, string>>;
+  },
 ): Promise<Response> {
-  const { operation, body, authorization } = request;
+  const { operation, body, authorization, headers } = request;
   return exports.default.fetch(
     new Request(`${ORIGIN}/w/${workspace}/v1/${operation}`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(authorization === undefined ? {} : { authorization }) },
+      headers: {
+        "content-type": "application/json",
+        ...headers,
+        ...(authorization === undefined ? {} : { authorization }),
+      },
       body: JSON.stringify(body),
     }),
   );
@@ -137,7 +149,49 @@ function carriedOn(workspace: string, position: string): Promise<void> {
   );
 }
 
+/** Appends a drain of the lead's position, for the generation bound, at a version 2 no apply made, inside the object. */
+function drained(workspace: string, position: string): Promise<void> {
+  return inWorkspace(workspace, ({ storage }) =>
+    storage.transaction(async (tx) => {
+      const events = await readStream(tx, { kind: "position", id: position });
+      const [first] = events;
+      if (first === undefined) throw new Error("No position was created");
+      const drain: NewEvent = {
+        type: "PositionDrainApplied",
+        v: 1,
+        stream: { kind: "position", id: position },
+        assertedBy: { kind: "control_plane" },
+        occurredAt: first.occurredAt,
+        commandId: first.commandId,
+        payload: { topologyVersion: 2, generation: 1 },
+      };
+      const appended = await appendEvents(tx, {
+        stream: drain.stream,
+        expectedVersion: events.length,
+        recordedAt: first.recordedAt,
+        events: [drain],
+      });
+      if (!appended.ok) throw new Error(`The given drain did not append: ${appended.error.code}`);
+    }),
+  );
+}
+
 describe("the Worker", () => {
+  it("passes on the drain header of a heartbeat to a draining session whose client reads it (#257)", async () => {
+    const workspace = "drain-told";
+    const { position, token } = await boundLead(workspace);
+    const asked = { authorization: `Bearer ${token}`, headers: { [DRAIN_HEADER]: DRAIN_READS } };
+    const before = await post(workspace, { operation: "heartbeat", body: {}, ...asked });
+    await before.body?.cancel();
+
+    await drained(workspace, position);
+    const beat = await post(workspace, { operation: "heartbeat", body: {}, ...asked });
+
+    expect(before.headers.get(DRAIN_HEADER)).toBeNull();
+    expect(beat.headers.get(DRAIN_HEADER)).toBe(DRAIN_TOLD);
+    expect(await resultOf(beat)).toEqual({});
+  });
+
   // Its own timeout: the receive, sent without the header that asks to be answered at once, is held for its whole
   // second of real time, which no clock of the test's own can stand in for inside the object (#268).
   it("passes on the charter header of a heartbeat and a receive once the session's charter changed", async () => {

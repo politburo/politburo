@@ -19,6 +19,7 @@ import {
   receivedAnswer,
   reportedInAnswer,
   sentAnswer,
+  topologyPlanAnswer,
 } from "../http-operations/http-operations.ts";
 import type { JsonObject } from "../json/json.ts";
 import { positionId } from "../position-id/position-id.ts";
@@ -1260,6 +1261,73 @@ describe("a draining session", () => {
     });
   });
 
+  describe("in the plan of an apply", () => {
+    // The plan reads the drains from the list the owners read, so this compares it with that list's own answer.
+    it("is named with when its drain was recorded, as the owner's list shows it, and a released client is told neither", async () => {
+      const ids = await appliedIds(SCRIBED);
+      await reportIn(ids("payments/worker-1"), "worker");
+      const after = { topology: "build", teams: { payments: { lead: { role: "lead" }, scribe: { role: "worker" } } } };
+      // worker-1 drains, and worker-2, which no session held, is retired.
+      await drainedAt2(ids, { before: SCRIBED, after, drained: ["payments/worker-1"] });
+      const plan = (headers: Readonly<Record<string, string>>) =>
+        world.post("plan_topology", { topology: "build", document: after }, { ...ADA, headers });
+
+      const reads = topologyPlanAnswer.parse(resultOf(await plan(READS_CHARTER)));
+      const released = topologyPlanAnswer.parse(resultOf(await plan({})));
+      const owners = await listed(REPORTED_AT + 2_000);
+
+      expect(reads.consequences.draining).toEqual([{ key: "payments/worker-1", since: REPORTED_AT + 1_000 }]);
+      expect(reads.consequences.draining).toEqual(
+        owners.positions.flatMap(({ key, drainingSince }) =>
+          drainingSince === undefined ? [] : [{ key, since: drainingSince }],
+        ),
+      );
+      expect(Object.hasOwn(released.consequences, "draining")).toBe(false);
+    });
+
+    it("names none of another topology's, whose owners its own owners may not be", async () => {
+      const ids = await appliedIds(SCRIBED);
+      await reportIn(ids("payments/worker-1"), "worker");
+      const after = { topology: "build", teams: { payments: { lead: { role: "lead" }, scribe: { role: "worker" } } } };
+      await drainedAt2(ids, { before: SCRIBED, after, drained: ["payments/worker-1"] });
+      const ops = { topology: "ops", teams: { ops: { lead: { role: "lead" } } } };
+      expect(
+        (
+          await world.post(
+            "apply_topology",
+            { commandId: "apply-ops", topology: "ops", baseVersion: 0, document: ops },
+            ADA,
+          )
+        ).status,
+      ).toBe(200);
+      const plan = (topology: string, document: object) =>
+        world.post("plan_topology", { topology, document }, { ...ADA, headers: READS_CHARTER });
+
+      const opsPlan = topologyPlanAnswer.parse(resultOf(await plan("ops", ops)));
+      const buildPlan = topologyPlanAnswer.parse(resultOf(await plan("build", after)));
+
+      expect(opsPlan.consequences.draining).toEqual([]);
+      // The drain is there to be found, in its own topology's plan.
+      expect(buildPlan.consequences.draining?.map(({ key }) => key)).toEqual(["payments/worker-1"]);
+    });
+
+    it("names none while no position drains", async () => {
+      await appliedIds(SCRIBED);
+
+      const planned = topologyPlanAnswer.parse(
+        resultOf(
+          await world.post(
+            "plan_topology",
+            { topology: "build", document: SCRIBED },
+            { ...ADA, headers: READS_CHARTER },
+          ),
+        ),
+      );
+
+      expect(planned.consequences.draining).toEqual([]);
+    });
+  });
+
   describe("in a holding session's list", () => {
     it("is given as a position it directs when it directed it at its last version and directs its role at the current one, as the send to it goes through", async () => {
       const ids = await appliedIds(SCRIBED);
@@ -1422,7 +1490,7 @@ describe("a draining session", () => {
       expect(sent).toEqual(listed);
     });
 
-    it("gives a draining session a draining position it directed only at the version that position last held, as the send reaches it", async () => {
+    it("gives a draining session a draining position it directed at the version that position last held but not at its own, as the send reaches it", async () => {
       // Two roles, so directing goes one way: at version 1 a beta directs an alpha, which may only message it, and
       // from version 2 each directs the other. Version 2 drains alpha-1, last held at 1, and version 3 drains beta-1,
       // last held at 2; version 4 changes nothing more. alpha-1 did not direct beta-1 at its own last version, and

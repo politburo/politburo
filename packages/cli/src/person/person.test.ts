@@ -636,6 +636,7 @@ describe("plan", () => {
         "  payments/worker kept, no session bound, 0 deliveries outstanding",
         "Sessions left on an older charter: none.",
         "Directives that no grant in the file covers: none.",
+        "Positions draining: none.",
         `Plan hash: ${hashIn(ran.stdout)}`,
         "",
       ].join("\n"),
@@ -757,6 +758,7 @@ describe("plan", () => {
       [
         "Directives that no grant in the file covers, which still stand:",
         `  ${message} from payments/lead to payments/worker, sent 1970-01-01T00:00:10.000Z`,
+        "Positions draining: none.",
         "Plan hash: ",
       ].join("\n"),
     );
@@ -810,8 +812,57 @@ describe("plan", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toContain(
-      "\nDirectives that no grant in the file covers: not known from this server.\nPlan hash: ",
+      "\nDirectives that no grant in the file covers: not known from this server.\nPositions draining: none.\nPlan hash: ",
     );
+  });
+
+  it("names each position that drains and since when, showing a control character in its key (#257)", async () => {
+    await applied();
+    const path = file("grown.yaml", GROWN);
+    const answer = topologyPlanAnswer.parse(JSON.parse((await cli(["plan", path, "--json"])).stdout));
+    // Nothing writes a drain yet over HTTP, so the server's own answer is taken and the drains given.
+    const draining = [
+      { key: "payments/reviewer", since: 10_000 },
+      { key: "payments/old\u009b", since: 20_000 },
+    ];
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({ result: { ...answer, consequences: { ...answer.consequences, draining } } }),
+          }
+        : undefined,
+    );
+
+    const ran = await cli(["plan", path]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(
+      [
+        "Positions draining, whose sessions may still be handing their work over:",
+        "  payments/reviewer since 1970-01-01T00:00:10.000Z",
+        "  payments/old\\u009b since 1970-01-01T00:00:20.000Z",
+        "Plan hash: ",
+      ].join("\n"),
+    );
+  });
+
+  it("says a server from before #257 gives no drains, rather than none draining", async () => {
+    await applied();
+    const path = file("grown.yaml", GROWN);
+    const answer = topologyPlanAnswer.parse(JSON.parse((await cli(["plan", path, "--json"])).stdout));
+    const { draining: _draining, ...older } = answer.consequences;
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: { ...answer, consequences: older } }) }
+        : undefined,
+    );
+
+    const ran = await cli(["plan", path]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain("\nPositions draining: not known from this server.\nPlan hash: ");
   });
 
   it("reads a plan from a server from before marks, with each change not marked and the verdict not known", async () => {

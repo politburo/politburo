@@ -442,8 +442,11 @@ function positionParty(position: Position, topology: TopologyName): PositionStan
  * is not draining itself, still supervises it at the current version too (see
  * {@link supervisesDrained}); a send that names two draining positions meets
  * both rules, each at its own position's version alone, so a draining session
- * still informs every supervisor its last version names. The authority check then judges the send at that version, so a
- * drain narrows what a session may send and never widens it: a draining
+ * still informs every supervisor its last version names, but for one that
+ * drains too, which it informs only when it directed that supervisor at the
+ * version the supervisor last held. The authority check then judges the send
+ * at that version, so a drain narrows what a session may send and never
+ * widens it: a draining
  * session informs a supervisor its own `message` grant reaches there, or the
  * owners. A position's membership is its key's team and role, which no apply
  * changes for a key it keeps, so the other party holds at that version what
