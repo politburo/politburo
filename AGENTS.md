@@ -226,11 +226,11 @@ Events are permanent, so these rules matter more than the rest.
 
 ## Design habits
 
-- **Mail and topology, never the state of work** (23 Dec 2026, #295). Who has a piece of work, whether it is started, blocked or done, and where it stands are kept in the system of record, such as an issue tracker. A message may name a piece of work by its reference; no model, event or table records a fact about the work, and no decision reads one. [docs/design.md](docs/design.md#out-of-scope) has the rule.
+- **Mail and topology, never the state of work** (23 Dec 2026, #295). Who has a piece of work, whether it is started, blocked or done, and where it stands are kept in the system of record, such as an issue tracker. A message may name a piece of work by its reference; no model, event or table records a fact about the work, and no decision reads one. A processing ack's outcome, `finished`, `declined` or `blocked`, is the recipient's report of how its handling of one delivery ended: it closes the delivery and is a fact about mail, not a state of the work kept for anyone to read. [docs/design.md](docs/design.md#out-of-scope) has the rule.
 - **Make illegal states unrepresentable.** Each variant of a state carries only the data that exists in that state.
 - **Parse, don't validate.** A check returns a narrower type, and later functions demand that type.
 - **Pure decisions, I/O at the edges.** A decision is a function of state, command and time that returns events or an error. Only handlers touch storage or the network.
-- **One word per concept, taken from the Concepts table in the design.** Message, delivery, position and topology mean one thing each in code, tests and messages.
+- **One word per concept, taken from the Concepts table in the design.** Delivery, position, thread and topology mean one thing each in code, tests and messages.
 - **Organise by model, not by layer.** A model's events, state, decisions and tests sit in one folder. There is no shared `types` or `utils` folder.
 - **Derive, don't duplicate.** The event union is the single source; the fold, each projector's list of handled events and the schemas derive from it.
 - **Keep types readable.** If a type needs a paragraph to explain, simplify the design.
