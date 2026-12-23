@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -39,8 +40,10 @@ import {
 import { inviteText } from "../invite/invite.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
+import { joinedHomeKept, KEPT_READER, type KeptReader } from "../mail/session.ts";
 import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
+import { readJoined } from "../state/kept-join.ts";
 
 // `politburo join` run in-process against the core over real HTTP on the
 // loopback, with the fake host behind it. Each test issues codes through the
@@ -945,6 +948,70 @@ describe("join", () => {
       EXIT.refused,
       "politburo: refused: enrolment_code_invalid\nThe code or invite is not one this workspace issued: check the server, the workspace and the invite, which must be copied whole.\n",
     ]);
+  });
+
+  // No `Io` step falls between the listing and the reads, so these change the folder through the reader's seam, at the
+  // first read, which the first listing has already been made for.
+  /** The kept reader, with `change` run once, at the first read. */
+  function changingAtFirstRead(change: () => void): KeptReader {
+    let changed = false;
+    return {
+      list: KEPT_READER.list,
+      read: async (at, state) => {
+        if (!changed) {
+          changed = true;
+          change();
+        }
+        return KEPT_READER.read(at, state);
+      },
+    };
+  }
+
+  it("takes the home as empty when its workspace's folder is removed between the listing and the reads", async () => {
+    const { invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const joined = await readJoined(home);
+    if (!joined.ok) throw new Error("the join kept no record");
+    const folder = join(home, "sessions", "acme");
+
+    const kept = await joinedHomeKept({
+      home,
+      joined: joined.value,
+      reader: changingAtFirstRead(() => rmSync(folder, { recursive: true })),
+    });
+
+    expect(kept).toBeUndefined();
+  });
+
+  it("names a state written back under a name already read, between the listing and the reads", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+    const joined = await readJoined(home);
+    if (!joined.ok) throw new Error("the join kept no record");
+    const file = join(home, "sessions", "acme", `${lead}.json`);
+    const aside = join(home, "aside.json");
+    // The first read finds the state gone; it is written back before the second listing, as an enrol that writes its
+    // state anew leaves it.
+    let back = (): void => undefined;
+    const reader: KeptReader = {
+      list: async (at, workspace) => {
+        back();
+        return KEPT_READER.list(at, workspace);
+      },
+      read: changingAtFirstRead(() => {
+        renameSync(file, aside);
+        back = () => {
+          renameSync(aside, file);
+          back = () => undefined;
+        };
+      }).read,
+    };
+
+    const kept = await joinedHomeKept({ home, joined: joined.value, reader });
+
+    expect(kept?.line).toBe(keptHere(lead, server.url));
+    expect([kept?.kept, kept?.joinedSessions]).toEqual([1, 1]);
   });
 
   // A state gone between the listing and its read, as another command's clean-up may leave it, is not kept; a link
