@@ -211,8 +211,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             classifier then judges none of them, so the text of a message
             a session sends is not looked at before it goes. The rules
             allow a session's commands, which can act as a person where an
-            owner token is in the environment, so keep an owner token out
-            of the environment of a session that runs under these rules.
+            owner token is in its environment or in a file it can read, so
+            keep an owner token out of the environment of a session that
+            runs under these rules, and out of any file it can read.
             They never allow the commands that change the team or write
             settings: apply, plan, issue-code, bind-role, unbind-role,
             end-drain and init. Rules an earlier init wrote stay where

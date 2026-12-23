@@ -1655,7 +1655,7 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
   ];
   const RULES = SESSION_COMMANDS.map((command) => `Bash(./node_modules/.bin/politburo ${command} *)`);
   const allows = (verb: string): string =>
-    ` Its allow rules ${verb} a session's commands, each run as ./node_modules/.bin/politburo <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. A session's commands can act as a person where an owner token is in the environment, so keep an owner token out of the environment of a session that runs under these rules. They never allow the commands that change the team or write settings: apply, plan, issue-code, bind-role, unbind-role, end-drain and init.`;
+    ` Its allow rules ${verb} a session's commands, each run as ./node_modules/.bin/politburo <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. A session's commands can act as a person where an owner token is in its environment or in a file it can read, so keep an owner token out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team or write settings: apply, plan, issue-code, bind-role, unbind-role, end-drain and init.`;
   const remaining = (count: number): string =>
     ` ${count} allow rules for a session's commands, which an earlier init wrote, are still in its permissions.allow, since init takes no rule away: remove them by hand if a session is no longer to run its commands unjudged.`;
   const pin = (manifest: unknown, folder: string = repository): void =>

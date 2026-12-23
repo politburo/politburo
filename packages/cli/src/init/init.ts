@@ -1005,7 +1005,7 @@ function allowSentence(given: {
   if (rules.length > 0) {
     const verb = added.length === 0 ? "already allow" : act === "write" ? "now allow" : "would allow";
     const never = `${person.slice(0, -1).join(", ")} and ${person.at(-1) ?? ""}`;
-    return ` Its allow rules ${verb} a session's commands, each run as ${INSTALLED_CLI} <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. A session's commands can act as a person where an owner token is in the environment, so keep an owner token out of the environment of a session that runs under these rules. They never allow the commands that change the team or write settings: ${never}.`;
+    return ` Its allow rules ${verb} a session's commands, each run as ${INSTALLED_CLI} <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. A session's commands can act as a person where an owner token is in its environment or in a file it can read, so keep an owner token out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team or write settings: ${never}.`;
   }
   // Said wherever init writes none: a person who declined the rules, or whose pin no longer has them, may think them gone.
   const remaining =
