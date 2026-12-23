@@ -900,10 +900,7 @@ describe("a stored DeliveryReturned", () => {
     ["a person as its recipient", { ...payload, recipient: { kind: "person", person: "ada" } }],
     ["a reason it does not know", { ...payload, reason: "drain_ended" }],
     ["a key it does not know", { ...payload, receiptAcked: false }],
-    [
-      "no reason",
-      { sender: payload.sender, recipient: payload.recipient, message: payload.message, kind: payload.kind },
-    ],
+    ["no reason", withoutReason],
   ])("is refused with %s", (_case, refused) => {
     expect(stored(refused).success).toBe(false);
   });

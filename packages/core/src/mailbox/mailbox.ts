@@ -41,12 +41,13 @@ import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // Mail coming out again, and its recipient's acks. Receiving reads the
-// caller's mailbox from the inbox and hands over each delivery it returns,
-// each by a command of its own; fetching hands over one delivery and returns
-// its message with the body. Both return at once: waiting for mail is the
+// caller's mailbox from the inbox and hands over each delivery it lists,
+// each by a command of its own; fetching hands over one delivery and answers
+// with its message and the body. Both answer at once: waiting for mail is the
 // host's, which asks again when the notice for the mailbox comes. Neither is
 // replayed from a stored outcome: every call takes new command ids from its
-// context, so returning a message twice hands it over twice. An ack is a
+// context, so giving out a message twice hands it over twice. A return is
+// something else, which goes to the sender, not here. An ack is a
 // command the caller names, so a retry returns what the first call did.
 
 /** What receiving, fetching and acking need of the host: its storage alone. */
