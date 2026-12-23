@@ -311,8 +311,9 @@ const PERSON_SECTIONS: readonly Section[] = [
             listener last asked (up to five minutes behind), whether it
             listens, and "mail waiting, no listener" when mail has
             waited past the window with no listener asking. A
-            position retired is listed until its key is held again, and
-            one draining with no session to hand over names end-drain.
+            position whose drain ended is listed as retired until an
+            apply adds its key again, and one draining with no session
+            present names end-drain.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },
