@@ -1,19 +1,18 @@
 import type { Machine } from "../machine/machine.ts";
 
 /**
- * What a command reads and writes outside itself, given by the entry point
- * from the process and by a test from its own values, so the commands run
- * in-process in tests with no global touched.
- */
-
-/**
  * The reason `Io.interrupt` aborts with when the process that started this one
  * again for a proxy has ended (#264). Nobody asked `listen` to stop, so it
- * keeps no promise to be armed again, and the hooks tell the session at once
+ * promises no time to be armed again, and the next hook tells the session
  * that its listener is gone.
  */
 export const STARTER_GONE = "starter_gone";
 
+/**
+ * What a command reads and writes outside itself, given by the entry point
+ * from the process and by a test from its own values, so the commands run
+ * in-process in tests with no global touched.
+ */
 export type Io = {
   /** The arguments after the program's own: the command and its options. */
   readonly argv: readonly string[];
