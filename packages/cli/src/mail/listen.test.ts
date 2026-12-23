@@ -141,7 +141,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
     },
     print: (text) => {
       if (given.printsBeforeClosing !== undefined && prints >= given.printsBeforeClosing) {
-        return Promise.resolve("closed");
+        return Promise.resolve({ unwritten: "EPIPE" });
       }
       prints += 1;
       io.stdout(text);
@@ -600,7 +600,7 @@ describe("listen", () => {
     const heard = await worker.as(["listen", "--json"], { printsBeforeClosing: 1 });
 
     expect(heard.exit).toBe(EXIT.fault);
-    expect(JSON.parse(heard.stderr)).toEqual({ error: { code: "output_closed" } });
+    expect(JSON.parse(heard.stderr)).toEqual({ error: { code: "output_closed", reason: "EPIPE" } });
     expect(stateIn(worker.file).cursor).toBe(JSON.parse(heard.stdout).cursor);
   });
 

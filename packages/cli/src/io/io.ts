@@ -1,5 +1,7 @@
 import type { Machine } from "../machine/machine.ts";
 
+/** How a `print` ended: written, or not, with the reason the system gave, such as `EPIPE`. */
+export type Printed = "written" | { readonly unwritten: string };
 /**
  * What a command reads and writes outside itself, given by the entry point
  * from the process and by a test from its own values, so the commands run
@@ -13,14 +15,22 @@ export type Io = {
   readonly stdin: () => Promise<Uint8Array>;
   /** Whether standard input is a terminal, which a person would have to end by hand. */
   readonly stdinIsTerminal: boolean;
+  /**
+   * Writes to standard output and returns at once. A command that also prints
+   * through `print` must write nothing here: the entry point listens for the
+   * stream's errors from the first `print` on, so text lost here would then be
+   * lost without a word (#239).
+   */
   readonly stdout: (text: string) => void;
   /**
    * Writes to standard output and settles once the text has left the process,
-   * `closed` if it could not, such as when the reader has gone. `listen` keeps
-   * a notice's cursor only after this, so a crash cannot keep the cursor of a
-   * line still waiting in the process's own buffer.
+   * or with why it could not, such as `EPIPE` when the reader has gone or
+   * `ENOSPC` on a full disk. `listen` keeps a notice's cursor only after this,
+   * so a crash cannot keep the cursor of a line still waiting in the process's
+   * own buffer. A command that prints through it writes nothing through
+   * `stdout`, as `stdout` says.
    */
-  readonly print: (text: string) => Promise<"written" | "closed">;
+  readonly print: (text: string) => Promise<Printed>;
   /** Whether standard output is a terminal, which reads control characters in text as commands to itself. */
   readonly stdoutIsTerminal: boolean;
   readonly stderr: (text: string) => void;

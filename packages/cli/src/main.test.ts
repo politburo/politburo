@@ -208,7 +208,7 @@ describe("the entry point", () => {
       exit: EXIT.fault,
       stdout: "",
       stderr:
-        "politburo: standard output closed before the charter was written; it is still due. Run fetch-charter again.\n",
+        "politburo: the charter was fetched but could not be written to standard output (EPIPE). Run fetch-charter again.\n",
     });
     expect(server.seen.at(-1)?.path.endsWith("/fetch_charter")).toBe(true);
     // Two processes, each starting Node and stripping the types: seconds under a full run's load.
@@ -232,9 +232,68 @@ describe("the entry point", () => {
       exit: EXIT.fault,
       stdout: "",
       stderr:
-        "politburo: the code was issued but could not be written to standard output. Run issue-code again for a new code.\n",
+        "politburo: the code was issued but could not be written to standard output (EPIPE). Run issue-code again for a new code.\n",
     });
     expect(server.seen.at(-1)?.path.endsWith("/issue_enrolment_code")).toBe(true);
+  }, 30_000);
+
+  it("still ends with its exit code when a command that prints through plain standard output meets a closed one (#239)", async () => {
+    // The entry point listens for standard output's errors only from a
+    // command's first print through Io.print: listening from the start would
+    // swallow this write's error, and the version would end with 0 though
+    // nothing was written.
+    const version = await politburoOutputClosed(["--version"], {});
+
+    expect(version.exit).not.toBe(EXIT.ok);
+    expect(version.stdout).toBe("");
+  }, 30_000);
+
+  it("adds one listener for standard output's errors, not one for each line listen prints (#239)", async () => {
+    const server = await serve();
+    const code = await codeFor(server);
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(folder, "state") };
+    expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+    const world = server.world("acme");
+    const lead = appliedTopologyAnswer.parse(
+      bodyResult(
+        (
+          await world.post(
+            "apply_topology",
+            { commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT },
+            ADA,
+          )
+        ).body,
+      ),
+    ).positions[0]?.id;
+    // Node warns of a leak at an eleventh listener for one event, so twelve
+    // lines would warn if each print added one.
+    for (const n of Array.from({ length: 12 }, (_, i) => i)) {
+      const direct = {
+        commandId: `direct-${n}`,
+        topology: "build",
+        to: { kind: "position", position: lead },
+        kind: "direct",
+      };
+      expect((await world.post("send", { ...direct, body: `Mail ${n}.` }, ADA)).status).toBe(200);
+    }
+
+    // Standard error read whole: the warning is Node's own, which `politburo` leaves out.
+    const heard = await new Promise<Exited>((resolve) => {
+      execFile(
+        process.execPath,
+        [MAIN, "listen", "--once"],
+        { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 30_000 },
+        (error, stdout, stderr) => {
+          const exit = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+          resolve({ exit, stdout, stderr });
+        },
+      );
+    });
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout.trimEnd().split("\n")).toHaveLength(12);
+    expect(heard.stderr).not.toContain("MaxListenersExceededWarning");
+    // Two processes, each starting Node and stripping the types: seconds under a full run's load.
   }, 30_000);
 
   it("ends listen cleanly, with exit 0, on an interrupt during a held receive", async () => {

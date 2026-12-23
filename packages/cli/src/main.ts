@@ -12,6 +12,7 @@ import { cliCommand } from "./hook/shell-word.ts";
 import { thisMachine } from "./machine/machine.ts";
 import { type ProxyLaunch, proxyLaunch, USE_ENV_PROXY } from "./proxy/proxy.ts";
 import { callsServer, endsOnSignal, run } from "./run/run.ts";
+import { errorCode } from "./state/state.ts";
 
 // The entry point. Runs from source: Node strips the types itself, so there
 // is no build step. It decides how to reach the network, then hands the
@@ -65,7 +66,7 @@ switch (launch.kind) {
             process.stdout.on("error", () => {});
           }
           return new Promise((resolve) => {
-            process.stdout.write(written, (error) => resolve(error ? "closed" : "written"));
+            process.stdout.write(written, (error) => resolve(error ? { unwritten: errorCode(error) } : "written"));
           });
         },
         stdoutIsTerminal: process.stdout.isTTY === true,

@@ -160,11 +160,12 @@ export async function issueCode(io: Io, args: readonly string[], version: string
           invite: handed.invite.reveal(),
         });
   // The code is the command's whole point: if it never left the process, say so.
-  if ((await io.print(line)) === "closed") {
+  const written = await io.print(line);
+  if (written !== "written") {
     io.stderr(
       json
-        ? `${JSON.stringify({ error: { code: "not_printed" } })}\n`
-        : `politburo: the ${handed.what} was issued but could not be written to standard output. Run issue-code again for a new ${handed.what}${given.value === undefined ? "" : ", or with the same --command-id for this one"}.\n`,
+        ? `${JSON.stringify({ error: { code: "not_printed", reason: written.unwritten } })}\n`
+        : `politburo: the ${handed.what} was issued but could not be written to standard output (${written.unwritten}). Run issue-code again for a new ${handed.what}${given.value === undefined ? "" : ", or with the same --command-id for this one"}.\n`,
     );
     return EXIT.fault;
   }

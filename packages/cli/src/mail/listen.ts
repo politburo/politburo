@@ -13,7 +13,7 @@ import { CALL_TIMEOUT_DEFAULT, type CallResult, call } from "../client/client.ts
 import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import type { Io, Printed } from "../io/io.ts";
 import {
   charterChangedLine,
   charterNotKeptLine,
@@ -338,7 +338,8 @@ class Listener {
       if (told.kind === "end" || (this.#charterDue && !this.#receiveOwed)) return told;
     }
     for (const notice of notices) {
-      if ((await this.#print(notice)) === "closed") return this.#closed();
+      const printed = await this.#print(notice);
+      if (printed !== "written") return this.#unwritten(printed.unwritten);
       const kept = await this.#keepCursor(notice.cursor);
       if (kept.kind === "end") return kept;
     }
@@ -377,7 +378,8 @@ class Listener {
   async #drain(): Promise<Turn | undefined> {
     if (this.#drainPrinted) return undefined;
     const line = this.#json ? visibleJson({ draining: true }) : DRAINING_LINE;
-    if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
+    const printed = await this.#io.print(`${line}\n`);
+    if (printed !== "written") return this.#unwritten(printed.unwritten);
     this.#drainPrinted = true;
     return undefined;
   }
@@ -416,7 +418,8 @@ class Listener {
               : obtained.state === "unread"
                 ? charterUnreadLine(version)
                 : charterNotKeptLine(version);
-        if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
+        const printedLine = await this.#io.print(`${line}\n`);
+        if (printedLine !== "written") return this.#unwritten(printedLine.unwritten);
         if (!kept) return { kind: "end", exit: obtained.exit };
         await clearCharterDue(home, this.#state);
         this.#charterDue = false;
@@ -438,16 +441,17 @@ class Listener {
     return { at, ran: at - started };
   }
 
-  #print(notice: Notice): Promise<"written" | "closed"> {
+  #print(notice: Notice): Promise<Printed> {
     return this.#io.print(this.#json ? `${visibleJson(notice)}\n` : `${noticeLine(notice)}\n`);
   }
 
-  // Standard output is gone, so a notice may not have reached anyone: its cursor is not kept.
-  #closed(): Turn {
+  // A line that did not leave the process may not have reached anyone: its cursor is not kept. The
+  // reason is the system's, such as `EPIPE` for a reader gone or `ENOSPC` for a full disk.
+  #unwritten(reason: string): Turn {
     this.#io.stderr(
       this.#json
-        ? `${JSON.stringify({ error: { code: "output_closed" } })}\n`
-        : "politburo: standard output closed before a notice was written; its cursor was not kept. Run listen again.\n",
+        ? `${JSON.stringify({ error: { code: "output_closed", reason } })}\n`
+        : `politburo: a notice could not be written to standard output (${reason}); its cursor was not kept. Run listen again.\n`,
     );
     return { kind: "end", exit: EXIT.fault };
   }
