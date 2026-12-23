@@ -962,12 +962,12 @@ describe("ack", () => {
 
   // An older kit's standing instructions name these, and a session running one must not fail.
   it.each([
-    [["--finished"], "processing of {d}: finished"],
-    [["--declined"], "processing of {d}: declined"],
-    [["--blocked"], "processing of {d}: blocked"],
-    [["--done", "--blocked"], "{d} as done"],
-    [["--finished", "--declined"], "{d} as done"],
-  ])("acks with %j, which help no longer names, sending the outcome finished", async (options, said) => {
+    [["--finished"], "processing of {d}: finished", "finished"],
+    [["--declined"], "processing of {d}: declined", "declined"],
+    [["--blocked"], "processing of {d}: blocked", "blocked"],
+    [["--done", "--blocked"], "{d} as done", "finished"],
+    [["--finished", "--declined"], "{d} as done", "finished"],
+  ])("acks with %j, which help no longer names, sending the outcome it prints", async (options, said, outcome) => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
@@ -979,7 +979,7 @@ describe("ack", () => {
     const help = await worker.as(["ack", "--help"]);
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, `Acked ${said.replace("{d}", delivery)}.\n`]);
-    expect(bodyOf(callsTo("ack_processing").at(-1))).toMatchObject({ outcome: "finished" });
+    expect(bodyOf(callsTo("ack_processing").at(-1))).toMatchObject({ outcome });
     expect(help.stdout).toContain("--done");
     expect(help.stdout).not.toMatch(/--finished|--declined|--blocked/);
   });
@@ -996,24 +996,28 @@ describe("ack", () => {
     outcome: z.enum(["finished", "declined", "blocked"]),
   });
 
-  // A CLI from main meets a deployed server older than itself.
-  it.each([["--done"], ["--finished"], ["--declined"], ["--blocked"]])(
-    "sends with %s a processing ack a server from before #296 reads",
-    async (option) => {
-      const { enrol } = await workspace();
-      const lead = await enrol("payments/lead");
-      const worker = await enrol("payments/worker");
-      await sent(lead, ["--to", worker.position, "--body", "One."]);
-      const [delivery = ""] = await inboxOf(worker);
-      await worker.as(["ack", delivery]);
+  // A CLI from main meets a deployed server older than itself, which records
+  // the outcome, so each old option sends the word it prints.
+  it.each([
+    ["--done", "finished"],
+    ["--finished", "finished"],
+    ["--declined", "declined"],
+    ["--blocked", "blocked"],
+  ])("sends with %s a processing ack a server from before #296 reads, naming %s", async (option, outcome) => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+    await worker.as(["ack", delivery]);
 
-      const ran = await worker.as(["ack", delivery, option]);
+    const ran = await worker.as(["ack", delivery, option]);
 
-      expect(ran.exit).toBe(EXIT.ok);
-      const read = SERVER_BEFORE_296.safeParse(JSON.parse(callsTo("ack_processing").at(-1)?.body ?? "null"));
-      expect(read.success).toBe(true);
-    },
-  );
+    expect(ran.exit).toBe(EXIT.ok);
+    const read = SERVER_BEFORE_296.safeParse(JSON.parse(callsTo("ack_processing").at(-1)?.body ?? "null"));
+    expect(read.success).toBe(true);
+    expect(read.data?.outcome).toBe(outcome);
+  });
 
   // Kept so a script written for a kit before #296 reads what it read then.
   it.each([
@@ -1301,7 +1305,7 @@ describe("a closed output (#285)", () => {
       "",
       `politburo: the processing of ${other} was acked. Acking its processing again is refused, with 1. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
-    expect(callsTo("ack_processing").map((call) => bodyOf(call).outcome)).toEqual(["finished", "finished"]);
+    expect(callsTo("ack_processing").map((call) => bodyOf(call).outcome)).toEqual(["finished", "declined"]);
     // As the lines say: each, run again, is refused.
     expect((await worker.as(["ack", delivery, "--finished"])).exit).toBe(EXIT.refused);
     expect((await worker.as(["ack", other, "--declined"])).exit).toBe(EXIT.refused);

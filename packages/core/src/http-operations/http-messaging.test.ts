@@ -925,7 +925,7 @@ describe("a processing ack from a CLI released before #296", () => {
     expect(acked.map((event) => event.payload)).toEqual([{ generation: 1 }]);
   });
 
-  it("and the CLI from #296 on, which names none, are the same ack when the released one named finished", async () => {
+  it("and a request that names none are the same ack when the first named finished", async () => {
     const { lead, worker } = await staffed();
     const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
     resultOf(await fetchMail(as(worker.token), delivery));

@@ -90,11 +90,13 @@ export async function ack(io: PrintingIo, args: readonly string[]): Promise<Exit
   const named = { commandId, topology, delivery: delivery.value };
   // A server from before #296 requires an outcome and refuses a processing ack
   // without one as request_invalid, and a CLI from main meets servers older
-  // than itself. One from #296 on reads it and does nothing with it, and
-  // scopes the stored command id as it does an ack with none, so the word is
-  // on the wire only: whichever option was given, it is `finished`. It goes
-  // once no server from before #296 needs reaching.
-  const processing = { ...named, outcome: "finished" } as const;
+  // than itself. Such a server records the outcome in the session's
+  // ProcessingAcked, so an old option given alone sends its own word, the one
+  // the command prints, and `--done` sends `finished`. One from #296 on records
+  // nothing of it and scopes the stored command id by it, so a retry sends the
+  // same word and finds its answer. It goes once no server from before #296
+  // needs reaching.
+  const processing = { ...named, outcome: kind === "done" ? "finished" : kind } as const;
   const result = await callRetrying(
     done
       ? { server, operation: "ack_processing", body: processing, credential, answer: ackedAnswer }
