@@ -1996,6 +1996,58 @@ describe("listen", () => {
       expect(listenerIn(worker)).toEqual(later);
     });
 
+    it("replaces a promise another session left when its starter ended before it listened, since the hooks would not read it for this one (#264)", async () => {
+      const { worker } = await team();
+      // Left at this position's path by a session of another server, which the hooks do not read for this session.
+      const another = {
+        format: 1,
+        server: "https://another.example",
+        workspace: "acme",
+        position: worker.position,
+        generation: 1,
+        id: "another-session",
+        until: START + 600_000,
+        machine: thisMachine().name,
+        process: process.pid,
+        state: "listening",
+      };
+      writeFileSync(listenerFileOf(worker), `${JSON.stringify(another, null, 2)}\n`);
+      const interrupt = new AbortController();
+      interrupt.abort(STARTER_GONE);
+
+      const heard = await worker.as(["listen"], { interrupt });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(listenerIn(worker)).toMatchObject({
+        server: server.url,
+        until: START + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS,
+        state: "listening",
+      });
+    });
+
+    it("shortens its own longer promise when its starter ends while it listens, so a zombie is told as soon as one with no file (#264)", async () => {
+      const { worker } = await team();
+      const interrupt = new AbortController();
+      let promisedAtReceive: unknown;
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) {
+          // By its receive this run has promised the whole hold and more.
+          promisedAtReceive = listenerIn(worker)?.until;
+          interrupt.abort(STARTER_GONE);
+        }
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen"], { interrupt });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(promisedAtReceive).toBeGreaterThan(START + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS);
+      expect(listenerIn(worker)).toMatchObject({
+        until: START + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS,
+        state: "listening",
+      });
+    });
+
     it("keeps a promise that it is listening when its starter ended before it listened and none was kept (#264)", async () => {
       const { worker } = await team();
       const interrupt = new AbortController();
