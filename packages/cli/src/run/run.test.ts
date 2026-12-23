@@ -191,6 +191,9 @@ describe("help", () => {
     expect(init).not.toContain("A person's commands");
     // A session whose folder is below a repository's top runs none of the hooks written there.
     expect(init).toContain("in any other folder, a subfolder included, needs --here.");
+    // What --replace does to the prompt hook, joined by hand or for a CLI that has none (#263).
+    expect(init).toContain("joined among a person's own is moved, one copy kept.");
+    expect(init).toContain("before 0.7.0 has no prompt hook: none is written for it, and");
   });
 
   it("prints only the command's own part, never another's", async () => {
