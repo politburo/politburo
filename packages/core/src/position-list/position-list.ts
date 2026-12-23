@@ -20,8 +20,8 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // it is at, when it began to drain if it drains, and the version it retired
 // in if its drain ended. A query model over position streams alone; who was
 // last heard from is joined at read time, by the operation that lists them,
-// and so is whether a later position holds a retired row's key. No decision
-// reads it.
+// and so is whether a later position of a retired row's key has a row. No
+// decision reads it.
 
 /** The most positions one read of the list returns. */
 export const POSITION_LIST_PAGE_MAX = 100;
@@ -71,9 +71,9 @@ export type PositionListRead = { readonly topology: TopologyName; readonly after
  * creation named, the generation of its latest binding, the version it is at
  * and when it began to drain. A position retired with no session loses its
  * row; one whose drain ended keeps it, with the version it retired in, so an
- * owner sees where its session went. Whether a later position holds its key
- * is judged when the list is read, since that position's creation is in
- * another stream and may be projected first.
+ * owner sees where its session went. Whether a later position of its key
+ * has a row is judged when the list is read, since that position's creation
+ * is in another stream and may be projected first.
  */
 export const positionListProjector: Projector<EventBody<PositionEvent>> = {
   name: "position_list",
@@ -142,10 +142,15 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
  * The positions of `topology` after `after`, in the order of their
  * `PositionCreated` sequence numbers, which is the order of the keys in the
  * apply that created them, at most `limit`. Start at 0, then pass the page's
- * `next` while `more` is true. A position whose drain ended is left out once
- * a position of the same topology that is not retired holds its key, or a
- * team that shrinks and grows would collect them; one left out is passed
- * over as if it had no row, so `next` is never its cursor.
+ * `next` while `more` is true. A position whose drain ended is listed only
+ * while it is its key's last row in the topology: once a later position of
+ * the same key has a row, whether it holds the key now or its own drain has
+ * ended, the earlier is left out, or a team that shrinks and grows would
+ * collect them (the owners' ruling on #281, 23 Dec 2026). A key is held by one
+ * position at a time, so the later row is the one whose key the later version
+ * removed. A later position an apply retired with no session has no row, so
+ * the earlier is listed again: the last row kept, not the last position. One
+ * left out is passed over as if it had no row, so `next` is never its cursor.
  *
  * Throws when `after` is not an integer of zero or more, or `limit` is not an
  * integer from 1 to {@link POSITION_LIST_PAGE_MAX}: the operation that reads
@@ -162,7 +167,7 @@ export async function readPositionList(tx: StorageTransaction, read: PositionLis
   }
   // One more than the page, to tell whether more follow it.
   const rows = await tx.query(
-    `SELECT ${COLUMNS.join(", ")} FROM position_list AS listed WHERE topology = ? AND sequence > ? AND NOT (retired_in IS NOT NULL AND EXISTS (SELECT 1 FROM position_list AS holder WHERE holder.topology = listed.topology AND holder.key = listed.key AND holder.retired_in IS NULL)) ORDER BY sequence LIMIT ?`,
+    `SELECT ${COLUMNS.join(", ")} FROM position_list AS listed WHERE topology = ? AND sequence > ? AND NOT (retired_in IS NOT NULL AND EXISTS (SELECT 1 FROM position_list AS later WHERE later.topology = listed.topology AND later.key = listed.key AND later.sequence > listed.sequence)) ORDER BY sequence LIMIT ?`,
     [topology, after, limit + 1],
   );
   const entries = rows.slice(0, limit).map(parseRow);

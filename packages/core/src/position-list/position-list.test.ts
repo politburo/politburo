@@ -546,7 +546,30 @@ describe("a drain's end given to the position list", () => {
     expect(ids(await read(BUILD))).toEqual([LEAD, LATER]);
   });
 
-  it("shows the row again once the position that held its key is retired with no session", async () => {
+  it("lists only the last of two positions of one key whose drains ended", async () => {
+    await givenProjected(
+      created(LEAD, "lead"),
+      created(WORKER, "worker"),
+      bound(WORKER, 1),
+      drained(WORKER, 2, 1),
+      retired(WORKER, 2),
+      created(LATER, "worker"),
+      bound(LATER, 1),
+      drained(LATER, 4, 1),
+      retired(LATER, 4),
+    );
+
+    expect((await read(BUILD)).entries.map((each) => [each.position, each.retiredIn])).toEqual([
+      [LEAD, undefined],
+      [LATER, 4],
+    ]);
+  });
+
+  // The owners asked that the later position's retirement keep the earlier
+  // row out too, since that key's last position is the later one. An apply's
+  // retirement of a position with no session leaves no row to tell it by, so
+  // the list shows the last row it keeps (23 Dec 2026, #281).
+  it("shows the row again once the later position of its key is retired with no session, which leaves no row", async () => {
     await givenProjected(
       created(LEAD, "lead"),
       created(WORKER, "worker"),
@@ -603,8 +626,30 @@ describe("a drain's end given to the position list", () => {
     expect(pages.map(ids)).toEqual([[LATER], [LATER]]);
   });
 
-  it("pages over the rows it gives, so a row left out is never a page's cursor and only rows left out after a page end it", async () => {
-    // Rows left out lie between the rows given and after the last of them.
+  it("pages across rows of a key's earlier drains, which it leaves out, to the rows it gives", async () => {
+    const ends = (id: string, role: "lead" | "worker", version: number) => [
+      created(id, role),
+      bound(id, 1),
+      drained(id, version, 1),
+      retired(id, version),
+    ];
+    await givenProjected(
+      ...ends("position-10", "lead", 2),
+      created(LEAD, "lead"),
+      ...ends("position-11", "worker", 2),
+      ...ends("position-12", "worker", 3),
+      ...ends(WORKER, "worker", 4),
+    );
+
+    const first = await read(BUILD, 0, 1);
+    const second = await read(BUILD, first.next, 1);
+
+    expect([ids(first), first.next, first.more]).toEqual([[LEAD], await cursorOf(LEAD), true]);
+    expect([ids(second), second.next, second.more]).toEqual([[WORKER], await cursorOf(WORKER), false]);
+  });
+
+  // A key's last row is always given, so rows left out lie only between rows given, never after the last of them.
+  it("pages over the rows it gives, so a row left out is never a page's cursor", async () => {
     const ends = (id: string, role: "lead" | "worker") => [
       created(id, role),
       bound(id, 1),
@@ -616,7 +661,6 @@ describe("a drain's end given to the position list", () => {
       ...ends("position-10", "worker"),
       ...ends("position-11", "worker"),
       created(WORKER, "worker"),
-      ...ends("position-12", "lead"),
     );
 
     const first = await read(BUILD, 0, 1);
