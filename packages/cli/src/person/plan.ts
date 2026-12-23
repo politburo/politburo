@@ -109,6 +109,18 @@ function standingLines(directives: readonly ListedDirective[] | undefined): read
   ];
 }
 
+// A removal refused is refused for what its position holds, which the plan
+// lists among the positions: a session bound first, as the apply's refusal
+// names it, then mail. Only a removal refused names it; one taken holds
+// neither, and an apply retires it.
+function holds(change: ListedChange, positions: TopologyPlanAnswer["consequences"]["positions"]): string {
+  if (change.change !== "position_removed" || change.mark !== "refused") return "";
+  const holding = positions.find(({ key }) => key === change.key);
+  if (holding === undefined) return "";
+  if (holding.bound) return ", a session was bound to it";
+  return holding.outstanding > 0 ? ", it holds mail" : "";
+}
+
 // The version it would replace, the changes, each marked, whether an apply
 // would take them, a line per position of that version with what it holds,
 // and last the hash, the one line apply needs.
@@ -118,7 +130,9 @@ function describe(planned: TopologyPlanAnswer): string {
   return [
     `Plan for topology ${visibleLine(planned.topology)} over version ${planned.baseVersion}.`,
     planned.changes.length === 0 ? "No change." : "Changes:",
-    ...planned.changes.map((change) => `  ${changeLine(change)}: ${change.mark ?? "not marked"}`),
+    ...planned.changes.map(
+      (change) => `  ${changeLine(change)}: ${change.mark ?? "not marked"}${holds(change, positions)}`,
+    ),
     ...verdict(planned),
     "Positions of that version:",
     ...positions.map(

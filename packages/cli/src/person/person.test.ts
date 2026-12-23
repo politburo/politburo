@@ -195,6 +195,13 @@ function inviteIn(stdout: string, version = "0.0.0-test"): { readonly invite: st
   return { invite, code };
 }
 
+/** Binds a session to `position` through the world, with a code issue-code printed. */
+async function reportedIn(position: string): Promise<void> {
+  const code = await issued(position);
+  const reported = await server.world("acme").post("report_in", { commandId: `report-${position}`, code });
+  secrets.add(reportedInAnswer.parse(resultIn(reported.body)).token);
+}
+
 /** Issues a code with `politburo issue-code`, expecting success, and gives the code its invite holds. */
 async function issued(position: string, ...argv: string[]): Promise<string> {
   const ran = await cli(["issue-code", position, "--topology", "build", ...argv]);
@@ -328,17 +335,41 @@ describe("apply", () => {
     expect(new Set(ids).size).toBe(3);
   });
 
-  it("refuses a re-apply that removes a position, with the change it names and a sentence", async () => {
-    await applied();
+  it("refuses a re-apply that removes a position a session was bound to, with the change it names and a sentence", async () => {
+    const positions = await applied();
+    await reportedIn(positions["payments/worker"] ?? "");
     const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
 
+    const planned = await cli(["plan", removed]);
     const ran = await cli(["apply", removed, "--base-version", "1"]);
 
+    expect(planned.stdout).toContain("  payments/worker removed: refused, a session was bound to it\n");
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.refused,
       "",
-      `politburo: refused: topology_reapply_not_supported {"detail":{"change":"position_removed","key":"payments/worker"}}\n${REFUSAL_SENTENCES.topology_reapply_not_supported}\n`,
+      `politburo: refused: topology_reapply_not_supported {"detail":{"change":"position_removed","key":"payments/worker","heldBy":"session"}}\n${REFUSAL_SENTENCES.topology_reapply_not_supported}\n`,
     ]);
+  });
+
+  it("names mail as what holds a position no session was bound to, in the plan", async () => {
+    const positions = await applied();
+    const sent = await server.world("acme").post(
+      "send",
+      {
+        commandId: "to-worker",
+        topology: "build",
+        to: { kind: "position", position: positions["payments/worker"] ?? "" },
+        kind: "direct",
+        body: "Ship it.",
+      },
+      { person: ADA_TOKEN },
+    );
+    expect(sent.status).toBe(200);
+    const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+
+    const planned = await cli(["plan", removed]);
+
+    expect(planned.stdout).toContain("  payments/worker removed: refused, it holds mail\n");
   });
 
   it("shows a replayed conflict's version as at the first run, plan the version now, and --fresh a new try whose sentence does not call it the first run's", async () => {
@@ -610,7 +641,8 @@ describe("plan", () => {
       [
         "Changes:",
         "  payments/lead role changed: refused",
-        "  payments/worker removed: refused",
+        // Nothing holds it, so an apply would retire it.
+        "  payments/worker removed: taken",
         "  the roles held in a team change: taken",
         "An apply over version 1 refuses this file, at its first change refused: payments/lead role changed.",
         "",
