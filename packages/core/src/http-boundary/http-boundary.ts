@@ -1,6 +1,7 @@
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
-import { OPERATIONS, type OperationRefusal } from "../http-operations/http-operations.ts";
+import type { DrainingSessionCall } from "../http-caller/http-caller.ts";
+import { DRAINING_SESSION_CALLS, OPERATIONS, type OperationRefusal } from "../http-operations/http-operations.ts";
 import { CHARTER_CHANGED, CHARTER_HEADER, type MailWait, type Route } from "../http-route/http-route.ts";
 import type { DomainError } from "../result/result.ts";
 
@@ -153,25 +154,34 @@ export function serveHttp(call: {
   readonly host: Host;
   readonly context: CallContext;
 }): Promise<Served> {
-  return serveRoutes(OPERATIONS, call);
+  return serveRoutes({ routes: OPERATIONS, drainingSession: DRAINING_SESSION_CALLS }, call);
 }
 
 /**
- * {@link serveHttp} over any table of routes, so a test can serve a route of
- * its own. The table's own refusals must be in {@link REFUSALS}.
+ * {@link serveHttp} over any table of routes, with what each does with a
+ * draining session's token, so a test can serve a route of its own. The
+ * table's own refusals must be in {@link REFUSALS}.
  */
-export async function serveRoutes(
-  routes: { readonly [operation: string]: Route<DomainError & { readonly code: RefusalCode }> },
+export async function serveRoutes<Name extends string>(
+  table: {
+    readonly routes: { readonly [Each in Name]: Route<DomainError & { readonly code: RefusalCode }> };
+    readonly drainingSession: { readonly [Each in Name]: DrainingSessionCall };
+  },
   call: { readonly request: Request; readonly host: Host; readonly context: CallContext },
 ): Promise<Served> {
   const { request, host, context } = call;
+  const routes: { readonly [operation: string]: Route<DomainError & { readonly code: RefusalCode }> } = table.routes;
+  const classes: { readonly [operation: string]: DrainingSessionCall } = table.drainingSession;
   const operation = PATH.exec(new URL(request.url).pathname)?.groups?.operation;
   // Own keys only: a path such as /v1/constructor names nothing.
   const found = operation === undefined || !Object.hasOwn(routes, operation) ? undefined : routes[operation];
   if (operation === undefined || found === undefined) return refused({ code: "route_unknown" });
   if (request.method !== "POST") return refused({ code: "method_not_allowed" });
   if (!isJson(request.headers.get("content-type"))) return refused({ code: "request_content_type_unsupported" });
-  const done = await found.serve({ operation, request, host, context });
+  const drainingSession = Object.hasOwn(classes, operation) ? classes[operation] : undefined;
+  // The table's type gives every route a class, so a route without one is a bug in the table.
+  if (drainingSession === undefined) throw new Error(`The route ${operation} has no class for a draining session`);
+  const done = await found.serve({ operation, request, host, context, drainingSession });
   if (!done.ok) return refused(done.error);
   const headers: Readonly<Record<string, string>> =
     done.value.charterChanged === true ? { [CHARTER_HEADER]: CHARTER_CHANGED } : {};

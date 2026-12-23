@@ -336,13 +336,16 @@ describe("a replaced session", () => {
     for (const code of [...codes, ...others]) {
       const answer = await world.serveRoutes(
         ({ route, caller, result }: RouteModules) => ({
-          refuse: route.route({
-            caller: caller.CREDENTIAL_IN_BODY,
-            input: z.strictObject({}),
-            run: (): Promise<Result<JsonObject, { readonly code: typeof code }>> =>
-              Promise.resolve(result.err({ code })),
-            answer: (value) => value,
-          }),
+          routes: {
+            refuse: route.route({
+              caller: caller.CREDENTIAL_IN_BODY,
+              input: z.strictObject({}),
+              run: (): Promise<Result<JsonObject, { readonly code: typeof code }>> =>
+                Promise.resolve(result.err({ code })),
+              answer: (value) => value,
+            }),
+          },
+          drainingSession: { refuse: "reads_no_token" },
         }),
         () =>
           new Request("https://workspace.example.org/v1/refuse", {
