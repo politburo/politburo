@@ -894,7 +894,8 @@ async function tellListenerGone(
   if (input.subagent === true) return "none";
   if (input.session === undefined || (await readBinding(home, state)) !== input.session) return "none";
   if (!(await readCharters(home, state)).ok) return "none";
-  const now = io.now();
+  // Read again after the tool-use hook's wait, so a hook that told meanwhile is not taken for one in the future.
+  let now = io.now();
   const judge = (listener: KeptListener | undefined): "gone" | "lapsed" | "none" =>
     listener === undefined ? "none" : judgeListener(io, listener, now);
   const first = await readListener(home, state);
@@ -910,9 +911,11 @@ async function tellListenerGone(
   // claim, so a hook ended during it leaves no claim to quiet the hooks after it; one told within ten minutes
   // tells nothing whatever the wait finds, so it is not made.
   if (hook === "tool-use" && judgedFirst === "gone" && !(await toldRecently(home, state, first, now))) {
-    if ((await armedWhileWaiting(io, found, first)) === "armed") return "none";
+    // A clock that jumped leaves the wait unjudged, so the next hook decides.
+    if ((await armedWhileWaiting(io, found, first)) !== "not_armed") return "none";
     // The heartbeat this hook started may have learned a stop meanwhile, which is the word to give.
     if ((await readStop(home, state)) !== undefined) return "stopped";
+    now = io.now();
   }
   const claimed = await tryKeeping(() =>
     withFileClaim({
@@ -980,11 +983,17 @@ async function toldRecently(
  * Waits, up to {@link LISTENER_ARMING_WAIT_MS} by the clock, for the
  * listener's file to hold anything but the gone listener the hook found: a
  * new listener's promise, or no file once a stop took it away. The wait is
- * bounded by time, not by a count of looks, so a slow machine waits no longer,
- * and a clock that goes back during it ends it, since the wait would
- * otherwise outlast the hook's own timeout.
+ * bounded by time, not by a count of looks, so a slow machine waits no longer.
+ * A clock that jumps during it, back by any amount or forward by a whole
+ * wait, ends it as `jumped`, which tells nothing: a step back would otherwise
+ * stretch the wait past the hook's own timeout, and either jump would tell an
+ * agent that may just have armed a listener to arm a second.
  */
-async function armedWhileWaiting(io: Io, found: FoundKept, gone: KeptListener): Promise<"armed" | "not_armed"> {
+async function armedWhileWaiting(
+  io: Io,
+  found: FoundKept,
+  gone: KeptListener,
+): Promise<"armed" | "not_armed" | "jumped"> {
   const from = io.now();
   let last = from;
   for (;;) {
@@ -998,7 +1007,11 @@ async function armedWhileWaiting(io: Io, found: FoundKept, gone: KeptListener): 
       return "armed";
     }
     const at = io.now();
-    if (at < last || at - from >= LISTENER_ARMING_WAIT_MS) return "not_armed";
+    // A step back by any amount, or forward by a whole wait, is the clock moving, not time passing, as in the wait
+    // for the told list; read against the last reading, since a step back that leaves the clock past the start
+    // lengthens the wait too.
+    if (at < last || at - last >= LISTENER_ARMING_WAIT_MS) return "jumped";
+    if (at - from >= LISTENER_ARMING_WAIT_MS) return "not_armed";
     last = at;
     await io.sleep(LISTENER_ARMING_LOOK_MS);
   }

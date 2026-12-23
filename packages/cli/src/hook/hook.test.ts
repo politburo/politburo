@@ -95,6 +95,8 @@ let sleepError: () => Error;
 let startsThrow: boolean;
 // Run at the next wait, once: how a test acts while a hook waits.
 let atSleep: (() => void) | undefined;
+/** What the next wait ends only after, such as a hook that `atSleep` started, so it runs within the wait. */
+let sleepAwaits: Promise<unknown> | undefined;
 // Whether a wait moves the clock on by its length, as a real one does; held still, a hook waiting for a claim waits for its holder alone.
 let sleepMovesClock: boolean;
 // The machine the hooks run on: this one, unless a test names another.
@@ -108,6 +110,7 @@ beforeEach(async () => {
   sleepError = () => new TypeError("a bug");
   startsThrow = false;
   atSleep = undefined;
+  sleepAwaits = undefined;
   sleepMovesClock = true;
   machine = thisMachine();
   server = await loopbackServer({ now: () => now });
@@ -179,7 +182,10 @@ async function cli(
       const act = atSleep;
       atSleep = undefined;
       act?.();
-      return sleepFails ? Promise.reject(sleepError()) : Promise.resolve();
+      const awaited = sleepAwaits;
+      sleepAwaits = undefined;
+      const ends = (): Promise<void> => (sleepFails ? Promise.reject(sleepError()) : Promise.resolve());
+      return awaited === undefined ? ends() : awaited.then(ends);
     },
     now: () => now,
     interrupt: new AbortController().signal,
@@ -2380,17 +2386,55 @@ describe("telling a session its listener is gone (#255)", () => {
       const before = now;
       const first = await toolUseAs(home, bashCall("session-a", "ls"));
       const waited = now - before;
-      now += LISTENER_TELL_AGAIN_MS - 1 - waited;
+      // Ten minutes counted from when it told, after the wait.
+      now += LISTENER_TELL_AGAIN_MS - 1;
+      const beforeQuiet = now;
       const quiet = await toolUseAs(home, bashCall("session-a", "ls"));
+      const quietWaited = now - beforeQuiet;
       now += 1;
+      const beforeAgain = now;
       const again = await toolUseAs(home, bashCall("session-a", "ls"));
 
       expect([first.exit, first.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
       // It waited for a new listener first, by the clock.
       expect(waited).toBeGreaterThanOrEqual(LISTENER_ARMING_WAIT_MS);
       expect(waited).toBeLessThan(LISTENER_ARMING_WAIT_MS + 1_000);
-      expect([quiet.exit, quiet.stderr]).toEqual([EXIT.ok, ""]);
+      // Told within ten minutes, it makes no wait, which would come after every tool call until then.
+      expect([quiet.exit, quiet.stderr, quietWaited]).toEqual([EXIT.ok, "", 0]);
+      // Ten minutes on, it waits again before telling.
       expect([again.exit, again.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+      expect(now - beforeAgain).toBeGreaterThanOrEqual(LISTENER_ARMING_WAIT_MS);
+    });
+
+    it("waits before telling again a listener's end told at a time in its future, after the clock went back", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+      await toolUseAs(home, bashCall("session-a", "ls"));
+      // The clock goes back a minute: the time the end was told is in its future, which counts as long ago.
+      now -= 60_000;
+
+      const before = now;
+      const again = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect([again.exit, again.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+      expect(now - before).toBeGreaterThanOrEqual(LISTENER_ARMING_WAIT_MS);
+    });
+
+    it("tells nothing after a tool call whose wait a prompt's hook told during, so the agent hears it once", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+      // A prompt's hook runs a second into the tool-use hook's wait, and tells.
+      let atPrompt: Promise<Ran> | undefined;
+      atSleep = () => {
+        now += 1_000;
+        atPrompt = promptSubmitAs(home, promptOf("session-a", "carry on"));
+        sleepAwaits = atPrompt;
+      };
+
+      const tool = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect([(await atPrompt)?.exit, (await atPrompt)?.stdout]).toEqual([EXIT.ok, promptLine(position)]);
+      expect([tool.exit, tool.stderr]).toEqual([EXIT.ok, ""]);
     });
 
     it("judges by its promise and the second look a listener whose id a running process holds, which may be no listener", async () => {
@@ -2474,19 +2518,50 @@ describe("telling a session its listener is gone (#255)", () => {
       expect([atPrompt.exit, atPrompt.stdout]).toEqual([EXIT.ok, promptLine(position)]);
     });
 
-    it("ends the tool-use hook's wait when the clock goes back during it, which would otherwise outlast the hook's timeout", async () => {
+    it("ends the tool-use hook's wait when the clock goes back during it, by any amount, and leaves the telling to the next hook", async () => {
       const { home, position } = await bound();
       keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
       const before = now;
+      // A small correction: the look's wait moves the clock on, and the step back takes all of it and a millisecond.
       atSleep = () => {
-        now -= 60_000;
+        now -= LISTENER_ARMING_LOOK_MS + 1;
+      };
+
+      const jumped = await toolUseAs(home, bashCall("session-a", "ls"));
+      const afterJump = now;
+      const keptTold = existsSync(toldFile(home, position));
+      const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+      expect([jumped.exit, jumped.stderr, keptTold]).toEqual([EXIT.ok, "", false]);
+      // One wait, then the step back ends it: no more waits move the clock on, which would outlast the timeout.
+      expect(afterJump).toBe(before - 1);
+      expect([atPrompt.exit, atPrompt.stdout]).toEqual([EXIT.ok, promptLine(position)]);
+    });
+
+    it("ends the tool-use hook's wait when the clock leaps forward a whole wait in one look, and tells nothing", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+      // The look's own wait and the leap together make a step of a whole wait, as a machine that slept makes one.
+      atSleep = () => {
+        now += LISTENER_ARMING_WAIT_MS - LISTENER_ARMING_LOOK_MS;
+      };
+
+      const leapt = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect([leapt.exit, leapt.stderr]).toEqual([EXIT.ok, ""]);
+      expect(existsSync(toldFile(home, position))).toBe(false);
+    });
+
+    it("tells after a step forward a millisecond short of a whole wait, which is time passing", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+      atSleep = () => {
+        now += LISTENER_ARMING_WAIT_MS - LISTENER_ARMING_LOOK_MS - 1;
       };
 
       const told = await toolUseAs(home, bashCall("session-a", "ls"));
 
       expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
-      // One wait, then the step back ends it: no more waits move the clock on.
-      expect(now).toBe(before + LISTENER_ARMING_LOOK_MS - 60_000);
     });
 
     it("tells a stop learned during the tool-use hook's wait, not the listener's end", async () => {

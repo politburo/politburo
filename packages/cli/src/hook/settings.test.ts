@@ -9,6 +9,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { workspaceId } from "../configuration/configuration.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
+import { TOOL_USE_TIMEOUT } from "../init/init.ts";
+import { NOTE_TOLD_TOOL_USE_LIMIT_MS } from "../state/kept-binding.ts";
+import { LISTENER_ARMING_WAIT_MS } from "../state/kept-listener.ts";
 import { STATE_FORMAT, sessionStateFrom, writeState } from "../state/state.ts";
 import { HEARTBEAT_SKIP_TEST } from "./heartbeat-skip.ts";
 import { HOOK_TELLS_AGENT } from "./hook.ts";
@@ -109,6 +112,14 @@ describe("the repository's Claude Code settings", () => {
     // Without it a hook reads no input, so it has no session to bind or compare.
     expect(parsed.hooks.SessionStart[0].hooks[0].command).toMatch(/ hook session-start --hook-input$/);
     expect(parsed.hooks.PostToolUse[0].hooks[0].command).toMatch(/ hook tool-use --hook-input$/);
+  });
+
+  it("give the tool-use hook more time than its two waits together, which one run can meet", () => {
+    // Binding's wait for the told list and the wait for a new listener, with Node's start and the hook's work on top.
+    const waits = NOTE_TOLD_TOOL_USE_LIMIT_MS + LISTENER_ARMING_WAIT_MS;
+    for (const seconds of [settings().hooks.PostToolUse[0].hooks[0].timeout, TOOL_USE_TIMEOUT]) {
+      expect(waits).toBeLessThan(seconds * 1_000);
+    }
   });
 
   it("allow exactly the two tools a session uses to read and set its own title, and nothing more", () => {

@@ -56,7 +56,7 @@ export const LISTENER_CONFIRM_MS = 90_000;
  * (`NOTE_TOLD_TOOL_USE_LIMIT_MS`, five seconds) in the same run, which only
  * sessions starting at once in one home meet, the hook comes close to the ten
  * seconds this repository's settings give it, so the two together must stay
- * under that; the prompt hook tells at the first look, since a person's prompt
+ * under that, which the settings test holds; the prompt hook tells at the first look, since a person's prompt
  * arms nothing.
  */
 export const LISTENER_ARMING_WAIT_MS = 4_000;
