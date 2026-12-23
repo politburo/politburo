@@ -13,7 +13,7 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { noticeLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
-import { dropBindingClaim, keepBindingClaim } from "../state/kept-binding.ts";
+import { dropBindingClaim, keepBindingClaim, readBinding, toldAny } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { forgetReportIn, keepReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
@@ -530,6 +530,22 @@ export async function redeem(
       commandId: command.commandId,
       kept: { position: keeping.position },
     });
+  }
+  // A state told retired by the stop beside it holds a session no report-in gives back, whichever credential took
+  // it, so every report-in that succeeds takes such a state away when no session is bound to it or was told it: a home that joins
+  // with a new invite after its old one was refused would otherwise keep two states, and a command with no
+  // --position would end with 2. One a session holds stays, since the kit's hooks read it to tell the session bound to it
+  // that the position retired (#246, #255); clearing it once told is #290's (23 Dec 2026, #258). The id kept for the
+  // other credential stays too, and its next replay is told retired.
+  if (cleared) {
+    for (const position of await toldRetired(home, server)) {
+      if (position === keeping.position || earlier.includes(position)) continue;
+      const kept = await readStateAt(home, { workspace: server.workspace, position });
+      // Bound, or told to a session by the hooks, which bind a state only at a tool call after telling it.
+      if (kept.ok && ((await readBinding(home, kept.value)) !== undefined || (await toldAny(home, kept.value))))
+        continue;
+      if (!(await dropRetired(io, { home, server, position, json }))) break;
+    }
   }
   // The claim the next tool-use hook binds the state with, when the session
   // that runs this command is an agent's and the kit's hooks run: they find

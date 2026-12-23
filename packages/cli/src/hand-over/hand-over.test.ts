@@ -19,6 +19,7 @@ import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
+import { KEPT_BINDING_FORMAT } from "../state/kept-binding.ts";
 
 // Given a lead and a worker that enrolled with the CLI, and a re-apply that
 // leaves the worker's position draining, when the worker runs `hand-over` or
@@ -503,6 +504,87 @@ describe("join again after a hand-over, to a position the topology has again", (
     // One state left, so a command with no --position finds it.
     expect(heartbeat.exit).toBe(EXIT.ok);
   });
+
+  for (const ending of ["hand-over", "end-drain"] as const) {
+    it(`takes away the retired session's state at a join with a new invite, after ${ending}`, async () => {
+      const { world, home, worker, free } = await joinedAndDraining();
+      const ended =
+        ending === "hand-over" ? await cli(home, ["hand-over"]) : await asAda(["end-drain", "--position", worker]);
+      expect(ended.exit).toBe(EXIT.ok);
+      // The session hears the end, so the stop beside its state says it is retired.
+      if (ending === "end-drain") expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.stop);
+      const issued = issuedRoleInviteAnswer.parse(
+        resultOf(
+          await world.post(
+            "issue_role_invite",
+            { commandId: "invite-new", topology: "build", team: "payments", role: "worker", uses: 1 },
+            { ...ADA, now: NOW },
+          ),
+        ),
+      );
+      const workspace = workspaceId("acme");
+      const topology = topologyName("build");
+      if (!workspace.ok || !topology.ok) throw new Error("A test's names are valid");
+      const fresh = inviteText({
+        server: { base: server.url, workspace: workspace.value },
+        topology: topology.value,
+        code: new Secret(issued.code),
+      }).reveal();
+
+      const again = await cli(home, ["join", fresh]);
+      const heartbeat = await cli(home, ["heartbeat"]);
+
+      expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+      expect(again.stdout).toContain(`It is position ${free} `);
+      expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.startsWith(worker))).toEqual([]);
+      // One state left, so a command with no --position finds it.
+      expect(heartbeat.exit).toBe(EXIT.ok);
+    });
+  }
+
+  for (const held of ["bound", "told"] as const) {
+    it(`keeps the retired session's state at a join with a new invite while a session is ${held} to it, for the hooks to tell`, async () => {
+      const { world, home, worker, free } = await joinedAndDraining();
+      expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+      const folder = join(home, "sessions", "acme");
+      const state = z
+        .object({ server: z.string(), workspace: z.string(), position: z.string(), generation: z.int() })
+        .parse(JSON.parse(readFileSync(join(folder, `${worker}.json`), "utf8")));
+      const of = { format: KEPT_BINDING_FORMAT, server: state.server, workspace: state.workspace, position: worker };
+      if (held === "bound") {
+        writeFileSync(
+          join(folder, `${worker}.binding-${state.generation}.json`),
+          JSON.stringify({ ...of, generation: state.generation, session: "session-a" }),
+        );
+      } else {
+        writeFileSync(join(folder, `${worker}.binding-told.json`), JSON.stringify({ ...of, told: ["session-a"] }));
+      }
+      const issued = issuedRoleInviteAnswer.parse(
+        resultOf(
+          await world.post(
+            "issue_role_invite",
+            { commandId: "invite-new", topology: "build", team: "payments", role: "worker", uses: 1 },
+            { ...ADA, now: NOW },
+          ),
+        ),
+      );
+      const workspace = workspaceId("acme");
+      const topology = topologyName("build");
+      if (!workspace.ok || !topology.ok) throw new Error("A test's names are valid");
+      const fresh = inviteText({
+        server: { base: server.url, workspace: workspace.value },
+        topology: topology.value,
+        code: new Secret(issued.code),
+      }).reveal();
+
+      const again = await cli(home, ["join", fresh]);
+
+      expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+      expect(again.stdout).toContain(`It is position ${free} `);
+      expect(readdirSync(folder)).toContain(`${worker}.json`);
+      expect(readdirSync(folder)).toContain(`${worker}.stop.json`);
+    });
+  }
 
   it("leaves a state another server keeps for the position, which this server's answer says nothing of", async () => {
     const { home, invite, worker } = await joinedAndDraining();
