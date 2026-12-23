@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
@@ -596,6 +596,45 @@ describe("enrol's endings", () => {
     expect(old.stderr).toContain("this session must stop (session_replaced)");
     expect(readFileSync(join(home, "sessions", "acme", `${lead}.json`), "utf8")).toBe(current);
     expect(stateOf("acme", lead).generation).toBe(2);
+  });
+
+  it("changes nothing kept for an older code where no state is kept but a later session's charters are", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const first = await issue("payments/lead");
+    expect((await enrolWith(first)).exit).toBe(EXIT.ok);
+    expect((await enrolWith(await issue("payments/lead"))).exit).toBe(EXIT.ok);
+    const charters = join(home, "sessions", "acme", `${lead}.charter.json`);
+    const current = readFileSync(charters, "utf8");
+    // The state is gone, as when a person removed it; the later session's charters stay.
+    rmSync(join(home, "sessions", "acme", `${lead}.json`));
+
+    const old = await enrolWith(first);
+
+    expect([old.exit, old.stdout]).toEqual([EXIT.stop, ""]);
+    expect(old.stderr).toContain("this session must stop (session_replaced)");
+    expect(readFileSync(charters, "utf8")).toBe(current);
+    expect(existsSync(join(home, "sessions", "acme", `${lead}.json`))).toBe(false);
+  });
+
+  it.each([
+    ["another server's", { server: "https://other.example.org" }],
+    ["another workspace's", { workspace: "elsewhere" }],
+    ["another position's", { position: "another-position" }],
+  ])("replaces %s charters at a later generation where no state is kept", async (_, other) => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    expect((await enrolWith(await issue("payments/lead"))).exit).toBe(EXIT.ok);
+    const charters = join(home, "sessions", "acme", `${lead}.charter.json`);
+    const kept = JSON.parse(readFileSync(charters, "utf8"));
+    writeFileSync(charters, JSON.stringify({ ...kept, ...other, generation: 7 }), { mode: 0o600 });
+    rmSync(join(home, "sessions", "acme", `${lead}.json`));
+
+    const ran = await enrolWith(await issue("payments/lead"));
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(stateOf("acme", lead)).toMatchObject({ server: server.url, generation: 2 });
+    expect(JSON.parse(readFileSync(charters, "utf8"))).toMatchObject({ server: server.url, generation: 2 });
   });
 
   it("replaces state a later generation kept from another server", async () => {
