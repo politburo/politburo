@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
+import { isFileSystemError } from "../state/kept-heartbeat.ts";
 
 /**
  * The machine this CLI runs on, as the hooks need it to tell whether a
@@ -29,23 +30,36 @@ export function thisMachine(): Machine {
         // EPERM: it exists, and belongs to another user.
         if (error instanceof Error && "code" in error && error.code === "ESRCH") return "not_running";
       }
-      return stateOf(id) === "Z" ? "not_running" : "running";
+      return zombie(id) ? "not_running" : "running";
     },
   };
 }
 
 /**
- * The state Linux gives a process in `/proc/<id>/stat`, or undefined where
- * there is no such file, as on macOS, or it cannot be read; signal 0's answer
- * then stands.
+ * Whether Linux says the process has ended and is not yet reaped. Its state in
+ * `/proc/<id>/stat` is its first thread's, which also reads `Z` when that
+ * thread alone has ended and others still run, so a zombie is one whose task
+ * folder holds that one thread. Where there is no such file, as on macOS, or
+ * it cannot be read, it is no zombie, and signal 0's answer stands.
  */
-function stateOf(id: number): string | undefined {
+function zombie(id: number): boolean {
   try {
     // Latin-1 reads every byte as one character, so a name that is not UTF-8 changes nothing after it.
-    return stateIn(readFileSync(`/proc/${id}/stat`, "latin1"));
-  } catch {
-    return undefined;
+    if (stateIn(readFileSync(`/proc/${id}/stat`, "latin1")) !== "Z") return false;
+    return endedIn(readdirSync(`/proc/${id}/task`).length);
+  } catch (error) {
+    if (isFileSystemError(error)) return false;
+    throw error;
   }
+}
+
+/**
+ * Whether a process whose first thread reads `Z` has ended, from how many
+ * threads its task folder holds: the zombie's one, and none if it was reaped
+ * between the two reads, or that one and others still running.
+ */
+export function endedIn(threads: number): boolean {
+  return threads <= 1;
 }
 
 /**

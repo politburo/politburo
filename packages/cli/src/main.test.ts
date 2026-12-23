@@ -608,8 +608,21 @@ async function startedBy(parent: ChildProcess): Promise<number> {
   throw new Error("The process started nothing");
 }
 
-/** When the process of this pid began, as `ps` tells it, or "" when no process holds the pid. */
+/**
+ * When the process of this pid began, or "" when no process holds the pid: in clock ticks since boot from
+ * `/proc/<pid>/stat` where Linux gives one, and to the second from `ps` elsewhere, as on macOS.
+ */
 function startTime(pid: string): string {
+  if (existsSync("/proc/self/stat")) {
+    try {
+      // The fields after the name, which ends at the last closing bracket, start at the third; the start is the 22nd.
+      const stat = readFileSync(`/proc/${pid}/stat`, "latin1");
+      return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+    } catch (error) {
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return "";
+      throw error;
+    }
+  }
   try {
     return execFileSync("ps", ["-o", "lstart=", "-p", pid], { encoding: "utf8" }).trim();
   } catch (error) {
@@ -628,8 +641,11 @@ function fifoForWriting(path: string): Promise<FileHandle> {
   const writing = open(path, "w");
   closers.push(async () => {
     const reading = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
-    await (await writing).close();
-    await reading.close();
+    try {
+      await (await writing).close();
+    } finally {
+      await reading.close();
+    }
   });
   return writing;
 }
