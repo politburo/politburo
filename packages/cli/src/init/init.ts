@@ -250,6 +250,14 @@ const PROMPT_SUBMIT_SINCE: Release = [0, 7, 0];
  */
 const HOOK_INPUT_SINCE: Release = [0, 3, 0];
 
+/**
+ * The first release whose kit prints a session's commands through the
+ * folder's installed copy, the form `init`'s allow rules match (#288): a
+ * pin before it gets the hooks and no rules, since its kit prints `npx`,
+ * which they do not match (23 Dec 2026).
+ */
+const INSTALLED_FORM_SINCE: Release = [0, 9, 0];
+
 /** A release as it is written, such as 0.3.0. */
 function releaseText(release: Release): string {
   return release.join(".");
@@ -549,13 +557,16 @@ export async function init(
           ),
         );
   const withHooks = existing.kind === "absent" ? { hooks } : { ...existing.settings, hooks: { ...kept, ...hooks } };
-  const rules = pin.kind === "exact" && !hooksOnly ? sessionCommands.map(allowRule) : [];
+  const rules =
+    pin.kind === "exact" && !hooksOnly && atLeast(pin.version, INSTALLED_FORM_SINCE)
+      ? sessionCommands.map(allowRule)
+      : [];
   const allowed = withRules({ settings: withHooks, rules, where });
   if (allowed.kind === "refused") return failUsage(io, { json: false, message: allowed.message });
   const settings = allowed.settings;
   // What every ending that reports on the hooks says of the allow rules, or of why there are none.
   const rulesSentence = (act: "preview" | "write"): string =>
-    allowSentence({ pin, rules, added: allowed.added, act, named });
+    allowSentence({ pin, hooksOnly, rules, added: allowed.added, act, named });
   // A preview of hooks already in place prints the settings as they stand, as any preview prints what it would write; --write reports on standard output, as every write does.
   if (existing.kind === "current" && allowed.added.length === 0) {
     const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}${rules.length === 0 ? "" : ", and its allow rules"}. Nothing was written.${byHand("preview")}${belowTop}${rulesSentence("preview")}\n`;
@@ -950,14 +961,19 @@ function withRules(given: {
  */
 function allowSentence(given: {
   readonly pin: Pin;
+  readonly hooksOnly: boolean;
   readonly rules: readonly string[];
   readonly added: readonly string[];
   readonly act: "preview" | "write";
   readonly named: string;
 }): string {
-  const { pin, rules, added, act, named } = given;
+  const { pin, hooksOnly, rules, added, act, named } = given;
   if (pin.kind === "exact") {
-    if (rules.length === 0) return " With --hooks-only it writes no allow rules.";
+    if (hooksOnly) return " With --hooks-only it writes no allow rules.";
+    if (!atLeast(pin.version, INSTALLED_FORM_SINCE)) {
+      const since = releaseText(INSTALLED_FORM_SINCE);
+      return `\npolitburo: ${PACKAGE_FILE} pins ${CLI_PACKAGE} at ${pin.version}, whose kit prints a session's commands in a form the allow rules do not match, so init writes no allow rules: to have them, raise the pin to "${CLI_PACKAGE}": "${since}" or later, install it and run init again.`;
+    }
     const verb = added.length === 0 ? "already allow" : act === "write" ? "now allow" : "would allow";
     return ` Its allow rules ${verb} a session to run ${INSTALLED_CLI} with each command a session runs, a person's never, without a harness's classifier judging it, so the text of a message a session sends is not looked at before it goes.`;
   }

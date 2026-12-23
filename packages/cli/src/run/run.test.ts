@@ -167,6 +167,7 @@ describe("help", () => {
       "fetch-charter",
       "status",
       "positions",
+      "hand-over",
     ]);
   });
 

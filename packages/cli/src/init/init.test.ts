@@ -1648,6 +1648,7 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
     "fetch-charter",
     "status",
     "positions",
+    "hand-over",
   ];
   const RULES = SESSION_COMMANDS.map((command) => `Bash(./node_modules/.bin/politburo ${command} *)`);
   const allows = (verb: string): string =>
@@ -1683,7 +1684,7 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
   });
 
   it("allows no command a person runs, nor the hooks", () => {
-    for (const person of ["apply", "plan", "issue-code", "bind-role", "unbind-role", "init", "hook"]) {
+    for (const person of ["apply", "plan", "issue-code", "bind-role", "unbind-role", "end-drain", "init", "hook"]) {
       expect(SESSION_COMMANDS).not.toContain(person);
     }
   });
@@ -1851,5 +1852,66 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
   it("matches the commands the dispatch runs as a session's", async () => {
     const { sessionCommandNames } = await import("../run/run.ts");
     expect(sessionCommandNames()).toEqual(SESSION_COMMANDS);
+  });
+
+  describe("a pin before 0.9.0, whose kit prints a form the rules do not match", () => {
+    const floor = (version: string): string =>
+      `\npolitburo: package.json pins @politburo/cli at ${version}, whose kit prints a session's commands in a form the allow rules do not match, so init writes no allow rules: to have them, raise the pin to "@politburo/cli": "0.9.0" or later, install it and run init again.`;
+
+    it("writes the hooks at 0.8.0 and no allow rules, and says to raise the pin", async () => {
+      pin({ devDependencies: { "@politburo/cli": "0.8.0" } });
+
+      const ran = await cli(["init", "--write"]);
+
+      expect(ran).toEqual({
+        exit: EXIT.ok,
+        stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@0.8.0. Review it, and commit it so every session that runs at the repository's top runs them.${floor("0.8.0")}\n`,
+        stderr: "",
+      });
+      expect(settings()).toEqual({ hooks: kitHooks("0.8.0") });
+    });
+
+    it("counts a pre-release of 0.9.0 as before it", async () => {
+      pin({ devDependencies: { "@politburo/cli": "0.9.0-rc.1" } });
+
+      const ran = await cli(["init", "--write"]);
+
+      expect(ran.stdout).toContain(floor("0.9.0-rc.1"));
+      expect(settings()).toEqual({ hooks: kitHooks("0.9.0-rc.1") });
+    });
+
+    it("writes the allow rules at 0.9.0", async () => {
+      pin({ devDependencies: { "@politburo/cli": "0.9.0" } });
+
+      const ran = await cli(["init", "--write"]);
+
+      expect(ran).toEqual({
+        exit: EXIT.ok,
+        stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@0.9.0. Review it, and commit it so every session that runs at the repository's top runs them.${allows("now allow")}\n`,
+        stderr: "",
+      });
+      expect(settings()).toEqual({ hooks: kitHooks("0.9.0"), permissions: { allow: RULES } });
+    });
+
+    it("says only that --hooks-only writes no rules, at 0.8.0 too", async () => {
+      pin({ devDependencies: { "@politburo/cli": "0.8.0" } });
+
+      const ran = await cli(["init", "--write", "--hooks-only"]);
+
+      expect(ran.stdout).toBe(
+        `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@0.8.0. Review it, and commit it so every session that runs at the repository's top runs them. With --hooks-only it writes no allow rules.\n`,
+      );
+    });
+
+    it("finds the hooks at 0.8.0 current on a second run, and says to raise the pin again", async () => {
+      pin({ devDependencies: { "@politburo/cli": "0.8.0" } });
+      await cli(["init", "--write"]);
+
+      const ran = await cli(["init", "--write"]);
+
+      expect(ran.stdout).toBe(
+        `politburo: ${settingsFile()} already has the hooks init writes to run @politburo/cli@0.8.0. Nothing was written.${floor("0.8.0")}\n`,
+      );
+    });
   });
 });
