@@ -202,7 +202,16 @@ const SESSION_SECTIONS: readonly Section[] = [
             before 0.7.0 has no prompt hook: none is written for it; the
             one an init wrote is taken away with --replace, and one
             joined among a person's own is left for them to take away.
-            Its other settings are kept.
+            Its other settings are kept. Where package.json at that top
+            names @politburo/cli at one exact version, as a dependency or
+            a development one, the hooks run that version, and init adds
+            to permissions.allow one rule for each command a session runs,
+            a person's never, run as ./node_modules/.bin/politburo from
+            the folder's root, leaving the person's own rules as they are:
+            a harness's classifier then judges none of them, so the text
+            of a message a session sends is not looked at before it goes.
+            Anywhere else it writes the hooks alone and says what to add.
+            It never edits package.json and installs nothing.
               --write              Write the file instead of printing it.
               --replace            Put this version's hooks in place of
                                    the ones an init wrote.
@@ -215,6 +224,10 @@ const SESSION_SECTIONS: readonly Section[] = [
                                    the --hook-input the lines pass.
                                    Default: this CLI's own, which run
                                    from source is none: then give it.
+                                   Where package.json pins the CLI, that
+                                   version, and naming another is refused.
+              --hooks-only         Write the hooks alone, and no allow
+                                   rules, where package.json pins the CLI.
 `,
   },
 ];
@@ -481,39 +494,57 @@ export function endsOnSignal(command: string | undefined): boolean {
   return command === "listen";
 }
 
-/** A command: what runs it, and the options it parses, from which its help is made. */
+/**
+ * Who runs a command: a session, which `init` writes an allow rule for, a
+ * person, whose commands change the team or write settings and so stay with
+ * a harness's classifier or the person, or the harness itself, as a hook.
+ */
+type Caller = "session" | "person" | "harness";
+
+/** A command: what runs it, the options it parses, from which its help is made, and who runs it. */
 type Command = {
   readonly run: (io: Io, args: readonly string[], version: string) => Promise<ExitCode>;
   readonly options: Options;
+  readonly caller: Caller;
 };
 
 const COMMANDS: { readonly [command: string]: Command } = {
-  join: { run: join, options: JOIN_OPTIONS },
-  enrol: { run: enrol, options: ENROL_OPTIONS },
-  send: { run: send, options: SEND_OPTIONS },
-  inbox: { run: inbox, options: INBOX_OPTIONS },
-  read: { run: read, options: READ_OPTIONS },
-  ack: { run: ack, options: ACK_OPTIONS },
-  listen: { run: listen, options: LISTEN_OPTIONS },
-  apply: { run: apply, options: APPLY_OPTIONS },
-  plan: { run: plan, options: PLAN_OPTIONS },
-  "issue-code": { run: issueCode, options: ISSUE_CODE_OPTIONS },
-  "bind-role": { run: bindRole, options: ROLE_OPTIONS },
-  "unbind-role": { run: unbindRole, options: ROLE_OPTIONS },
-  heartbeat: { run: heartbeat, options: HEARTBEAT_OPTIONS },
-  charter: { run: charter, options: CHARTER_OPTIONS },
-  "fetch-charter": { run: fetchCharter, options: FETCH_CHARTER_OPTIONS },
-  status: { run: status, options: STATUS_OPTIONS },
-  positions: { run: positions, options: POSITIONS_OPTIONS },
-  "hand-over": { run: handOver, options: HAND_OVER_OPTIONS },
-  "end-drain": { run: endDrain, options: END_DRAIN_OPTIONS },
-  hook: { run: hook, options: HOOK_OPTIONS },
-  init: { run: init, options: INIT_OPTIONS },
+  join: { run: join, options: JOIN_OPTIONS, caller: "session" },
+  enrol: { run: enrol, options: ENROL_OPTIONS, caller: "session" },
+  send: { run: send, options: SEND_OPTIONS, caller: "session" },
+  inbox: { run: inbox, options: INBOX_OPTIONS, caller: "session" },
+  read: { run: read, options: READ_OPTIONS, caller: "session" },
+  ack: { run: ack, options: ACK_OPTIONS, caller: "session" },
+  listen: { run: listen, options: LISTEN_OPTIONS, caller: "session" },
+  apply: { run: apply, options: APPLY_OPTIONS, caller: "person" },
+  plan: { run: plan, options: PLAN_OPTIONS, caller: "person" },
+  "issue-code": { run: issueCode, options: ISSUE_CODE_OPTIONS, caller: "person" },
+  "bind-role": { run: bindRole, options: ROLE_OPTIONS, caller: "person" },
+  "unbind-role": { run: unbindRole, options: ROLE_OPTIONS, caller: "person" },
+  heartbeat: { run: heartbeat, options: HEARTBEAT_OPTIONS, caller: "session" },
+  charter: { run: charter, options: CHARTER_OPTIONS, caller: "session" },
+  "fetch-charter": { run: fetchCharter, options: FETCH_CHARTER_OPTIONS, caller: "session" },
+  status: { run: status, options: STATUS_OPTIONS, caller: "session" },
+  positions: { run: positions, options: POSITIONS_OPTIONS, caller: "session" },
+  "hand-over": { run: handOver, options: HAND_OVER_OPTIONS, caller: "session" },
+  "end-drain": { run: endDrain, options: END_DRAIN_OPTIONS, caller: "person" },
+  hook: { run: hook, options: HOOK_OPTIONS, caller: "harness" },
+  // init writes an allow rule for each session command, so it is given them from this table.
+  init: {
+    run: (io, args, version) => init(io, args, version, sessionCommandNames()),
+    options: INIT_OPTIONS,
+    caller: "person",
+  },
 };
 
 /** The names of the commands the dispatch runs, so the help tests can check they cover every one. */
 export function commandNames(): readonly string[] {
   return Object.keys(COMMANDS);
+}
+
+/** The commands a session runs, in the table's order: those `init` writes an allow rule for. */
+export function sessionCommandNames(): readonly string[] {
+  return Object.entries(COMMANDS).flatMap(([name, command]) => (command.caller === "session" ? [name] : []));
 }
 
 /** The command a name runs, looked up through `Object.hasOwn`, since the name comes from the command line. */

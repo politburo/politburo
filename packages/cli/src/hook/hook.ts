@@ -51,6 +51,7 @@ import { visibleLine } from "../visible/visible.ts";
 import {
   boundHomeLine,
   charterAgain,
+  enrolStep,
   listenerCommand,
   POSITION_RETIRED,
   replacedLines,
@@ -560,7 +561,7 @@ function reportInText(cli: string, server: Server, unreadable: string | undefine
     `Politburo: no session is kept here for workspace ${server.workspace} at ${visibleLine(server.base)}. To report in:`,
     "1. Take the invite or the enrolment code from this session's first prompt. If it carries neither, ask the person who started this session for an invite.",
     `2. With an invite, run \`${cli} join <the invite>\`: it reports in and prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
-    `3. With an enrolment code, run \`${ENV.enrolmentCode}=<the code> ${cli} enrol\`, with the code in that one command's environment and nowhere else, then \`${ENV.position}=<the position id enrol printed> ${cli} hook session-start\`: it prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
+    `3. With an enrolment code, run ${enrolStep(cli)}, then \`${ENV.position}=<the position id enrol printed> ${cli} hook session-start\`: it prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
     "If this session was not started to take part in the control plane, its first prompt carries neither: carry on with its work and leave this be.",
     "",
   ].join("\n");

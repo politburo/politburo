@@ -8,7 +8,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { HEARTBEAT_SKIP_TEST } from "../hook/heartbeat-skip.ts";
 import { PROMPT_SUBMIT_SKIP_TEST } from "../hook/prompt-skip.ts";
-import { shellWord } from "../hook/shell-word.ts";
+import { INSTALLED_CLI, shellWord } from "../hook/shell-word.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { exactVersion, SOURCE_VERSION } from "../person/issue-code.ts";
 import { isAbsent } from "../state/state.ts";
@@ -39,6 +39,17 @@ import { visibleJson, visibleLine } from "../visible/visible.ts";
 // runs in, whether or not it is a repository, and refuses there all it
 // refuses at a repository's top (22 Dec 2026, #227).
 //
+// A harness that judges each command with a classifier, such as Claude Code's
+// auto mode, drops every allow rule that starts with `npx`, so `init` allows a
+// session's commands only through the copy a repository installs, which its
+// lockfile fixes: where `package.json` at the top names `@politburo/cli` at an
+// exact version, as a dependency or a development one, `init` writes the hooks
+// for that version and one allow rule for each session command, run as
+// `./node_modules/.bin/politburo <command>`. It adds them to the person's own
+// list and changes none of theirs. It never edits `package.json` and installs
+// nothing: anywhere else it writes the hooks alone and says what to add
+// (23 Dec 2026, #288).
+//
 // The prompt-submit hook is written only for a CLI that has it, 0.7.0 and
 // later: an older one would refuse the hook it runs at every prompt's minute,
 // so for it `init` writes the other two events, and `--replace` takes away
@@ -49,6 +60,7 @@ const OPTIONS = {
   replace: { type: "boolean" },
   here: { type: "boolean" },
   "cli-version": { type: "string" },
+  "hooks-only": { type: "boolean" },
 } as const;
 
 /** The options the command parses, which its help is made from. */
@@ -409,10 +421,38 @@ function ownVersion(event: KitEvent, value: unknown): string | undefined {
     : undefined;
 }
 
-export async function init(io: Io, args: readonly string[], version: string): Promise<ExitCode> {
+/** The allow rule for one session command, run through the installed copy, with any arguments. */
+export function allowRule(command: string): string {
+  return `Bash(${INSTALLED_CLI} ${command} *)`;
+}
+
+export async function init(
+  io: Io,
+  args: readonly string[],
+  version: string,
+  sessionCommands: readonly string[],
+): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   if (!options.ok) return failUsage(io, { json: false, message: options.error.message });
-  const named = options.value["cli-version"] ?? version;
+  const here = options.value.here === true;
+  const top = here ? io.cwd : await repositoryTop(io.cwd);
+  if (top === undefined) {
+    return failUsage(io, {
+      json: false,
+      message:
+        "No repository here: run init inside the repository whose sessions are to run the hooks, or give --here to write into this folder, for the sessions that run in it.",
+    });
+  }
+  const pin = await pinnedCli(join(top, PACKAGE_FILE));
+  const given = options.value["cli-version"];
+  // The version given is not repeated: it may be a secret pasted in the wrong place; the pinned one is an exact version.
+  if (pin.kind === "exact" && given !== undefined && given !== pin.version) {
+    return failUsage(io, {
+      json: false,
+      message: `${PACKAGE_FILE} pins @politburo/cli at ${pin.version}, which the hooks and the allow rules run: give --cli-version ${pin.version}, or none.`,
+    });
+  }
+  const named = pin.kind === "exact" ? pin.version : (given ?? version);
   if (named === SOURCE_VERSION) {
     return failUsage(io, {
       json: false,
@@ -433,17 +473,9 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     });
   }
 
-  const here = options.value.here === true;
+  const hooksOnly = options.value["hooks-only"] === true;
   // The options that chose what to write, named again in every command init says to run.
-  const flags = `${options.value.replace === true ? " --replace" : ""}${here ? " --here" : ""}`;
-  const top = here ? io.cwd : await repositoryTop(io.cwd);
-  if (top === undefined) {
-    return failUsage(io, {
-      json: false,
-      message:
-        "No repository here: run init inside the repository whose sessions are to run the hooks, or give --here to write into this folder, for the sessions that run in it.",
-    });
-  }
+  const flags = `${options.value.replace === true ? " --replace" : ""}${here ? " --here" : ""}${hooksOnly ? " --hooks-only" : ""}`;
   // A repository at the top of the home folder would have init write the person's own settings.
   // Compared as real paths: a home reached through a link, or named with a trailing separator, is still the home.
   const realTop = await realOrAsGiven(top);
@@ -516,10 +548,17 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
             ([event]) => promptKept || event !== "UserPromptSubmit" || "UserPromptSubmit" in kit,
           ),
         );
-  const settings = existing.kind === "absent" ? { hooks } : { ...existing.settings, hooks: { ...kept, ...hooks } };
+  const withHooks = existing.kind === "absent" ? { hooks } : { ...existing.settings, hooks: { ...kept, ...hooks } };
+  const rules = pin.kind === "exact" && !hooksOnly ? sessionCommands.map(allowRule) : [];
+  const allowed = withRules({ settings: withHooks, rules, where });
+  if (allowed.kind === "refused") return failUsage(io, { json: false, message: allowed.message });
+  const settings = allowed.settings;
+  // What every ending that reports on the hooks says of the allow rules, or of why there are none.
+  const rulesSentence = (act: "preview" | "write"): string =>
+    allowSentence({ pin, rules, added: allowed.added, act, named });
   // A preview of hooks already in place prints the settings as they stand, as any preview prints what it would write; --write reports on standard output, as every write does.
-  if (existing.kind === "current") {
-    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}. Nothing was written.${byHand("preview")}${belowTop}\n`;
+  if (existing.kind === "current" && allowed.added.length === 0) {
+    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}${rules.length === 0 ? "" : ", and its allow rules"}. Nothing was written.${byHand("preview")}${belowTop}${rulesSentence("preview")}\n`;
     if (options.value.write === true) {
       io.stdout(current);
     } else {
@@ -547,7 +586,7 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   if (options.value.write !== true) {
     io.stdout(text);
     io.stderr(
-      `politburo: this is what ${again} would write to ${where}${from}.${takenAway("would take away")} Nothing was written.${byHand("preview")}${belowTop}\n`,
+      `politburo: this is what ${again} would write to ${where}${from}.${takenAway("would take away")} Nothing was written.${byHand("preview")}${belowTop}${rulesSentence("preview")}\n`,
     );
     return EXIT.ok;
   }
@@ -555,7 +594,7 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     folder,
     file,
     text,
-    replacing: existing.kind === "found" ? { mode: existing.mode, bytes: existing.bytes } : undefined,
+    replacing: existing.kind === "absent" ? undefined : { mode: existing.mode, bytes: existing.bytes },
   });
   // The command to run again is the one that ran: without --replace it would be refused over the file's own hooks.
   if (written === "changed") {
@@ -574,7 +613,7 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     ? "Review it: a harness runs the hooks of the folder a session runs in, so every session that runs in this folder runs them."
     : "Review it, and commit it so every session that runs at the repository's top runs them.";
   io.stdout(
-    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}.${takenAway("took away")} ${review}${byHand("write")}${belowTop}\n`,
+    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}.${takenAway("took away")} ${review}${byHand("write")}${belowTop}${rulesSentence("write")}\n`,
   );
   return EXIT.ok;
 }
@@ -689,6 +728,8 @@ type Existing =
     }
   | {
       readonly kind: "current";
+      readonly mode: number;
+      readonly bytes: Uint8Array;
       readonly promptKept: boolean;
       readonly joined: readonly string[];
       readonly joinedOther: readonly string[];
@@ -779,7 +820,7 @@ async function readExisting(given: {
   // older CLI's has no prompt-submit hook): there is nothing to replace, but for a hook joined by hand for another
   // version or joined more than once, which only --replace moves, and which the ending names otherwise.
   if ((!moves || taking === "add") && events.every((event) => isDeepStrictEqual(hooks[event], writes[event])))
-    return { kind: "current", promptKept, joined, joinedOther, copies, settings: value, hooks };
+    return { kind: "current", mode, bytes, promptKept, joined, joinedOther, copies, settings: value, hooks };
   // init's own prompt-submit hooks, which a CLI without the hook has nothing to put in place of.
   const dropped = own.find(({ event }) => writes[event] === undefined)?.version;
   if (taken.length > 0 && taking === "add") {
@@ -821,6 +862,108 @@ async function readExisting(given: {
     replaced,
     ...(dropped === undefined ? {} : { dropped }),
   };
+}
+
+/** The file at the repository's top whose dependencies say whether a copy of the CLI is installed there. */
+const PACKAGE_FILE = "package.json";
+
+/** The dependency kinds `init` reads the CLI's pin from: a copy installed either way is at `./node_modules/.bin`. */
+const DEPENDENCY_KINDS = ["dependencies", "devDependencies"] as const;
+
+/** What `package.json` says of `@politburo/cli`: an exact version, a range or anything else, or nothing. */
+type Pin =
+  | { readonly kind: "exact"; readonly version: string }
+  | { readonly kind: "inexact" }
+  | { readonly kind: "none" };
+
+/**
+ * How `package.json` names the CLI. Only an exact version fixes, with the
+ * lockfile, what the allow rules let a session run; a range, a tag or a
+ * path does not. A file that is not plain or does not read names nothing,
+ * as no file does: `init` reads it, never writes it.
+ */
+async function pinnedCli(file: string): Promise<Pin> {
+  if ((await kindOf(file)) !== "file") return { kind: "none" };
+  const text = utf8Text(new Uint8Array(await readFile(file)));
+  let value: unknown;
+  try {
+    value = text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    return { kind: "none" };
+  }
+  if (!isObject(value)) return { kind: "none" };
+  const named = DEPENDENCY_KINDS.flatMap((kind) => {
+    const dependencies = Object.hasOwn(value, kind) ? value[kind] : undefined;
+    return isObject(dependencies) && Object.hasOwn(dependencies, CLI_PACKAGE) ? [dependencies[CLI_PACKAGE]] : [];
+  });
+  if (named.length === 0) return { kind: "none" };
+  const [first] = named;
+  // Named in both with two versions, it is not one version the repository fixes.
+  return typeof first === "string" && exactVersion(first) && named.every((each) => each === first)
+    ? { kind: "exact", version: first }
+    : { kind: "inexact" };
+}
+
+/** The package the rules allow, as `package.json` names it. */
+const CLI_PACKAGE = "@politburo/cli";
+
+/**
+ * The settings with the allow rules added after the person's own, each once,
+ * and none of theirs changed or moved: what is already there is not added
+ * again, so a second `init` adds nothing. Settings whose permissions or
+ * allow list are not what Claude Code reads are refused, not put right.
+ */
+function withRules(given: {
+  readonly settings: Readonly<Record<string, unknown>>;
+  readonly rules: readonly string[];
+  readonly where: string;
+}):
+  | { readonly kind: "ready"; readonly settings: Readonly<Record<string, unknown>>; readonly added: readonly string[] }
+  | { readonly kind: "refused"; readonly message: string } {
+  const { settings, rules, where } = given;
+  if (rules.length === 0) return { kind: "ready", settings, added: [] };
+  const permissions = Object.hasOwn(settings, "permissions") ? settings.permissions : {};
+  if (!isObject(permissions)) {
+    return { kind: "refused", message: `${where} has permissions that are not an object: put them right first.` };
+  }
+  const allow = Object.hasOwn(permissions, "allow") ? permissions.allow : [];
+  if (!Array.isArray(allow) || !allow.every((rule) => typeof rule === "string")) {
+    return {
+      kind: "refused",
+      message: `${where} has a permissions.allow that is not a list of rules: put it right first.`,
+    };
+  }
+  const added = rules.filter((rule) => !allow.includes(rule));
+  if (added.length === 0) return { kind: "ready", settings, added };
+  return {
+    kind: "ready",
+    settings: { ...settings, permissions: { ...permissions, allow: [...allow, ...added] } },
+    added,
+  };
+}
+
+/**
+ * What an ending says of the allow rules: which commands they let a session
+ * run without a classifier's judgement, and that a message's text is then
+ * sent unjudged; or, where there are none, on a line of its own, how to
+ * have them.
+ */
+function allowSentence(given: {
+  readonly pin: Pin;
+  readonly rules: readonly string[];
+  readonly added: readonly string[];
+  readonly act: "preview" | "write";
+  readonly named: string;
+}): string {
+  const { pin, rules, added, act, named } = given;
+  if (pin.kind === "exact") {
+    if (rules.length === 0) return " With --hooks-only it writes no allow rules.";
+    const verb = added.length === 0 ? "already allow" : act === "write" ? "now allow" : "would allow";
+    return ` Its allow rules ${verb} a session to run ${INSTALLED_CLI} with each command a session runs, a person's never, without a harness's classifier judging it, so the text of a message a session sends is not looked at before it goes.`;
+  }
+  return pin.kind === "inexact"
+    ? `\npolitburo: ${PACKAGE_FILE} names ${CLI_PACKAGE} at no one exact version, so init writes no allow rules and a harness's classifier may judge a session's commands: to have them allowed, pin it, as "${CLI_PACKAGE}": "${named}", install it and run init again.`
+    : `\npolitburo: init writes no allow rules, so a harness's classifier may judge a session's commands: to have them allowed, add "${CLI_PACKAGE}": "${named}" to ${PACKAGE_FILE}'s devDependencies, install it and run init again.`;
 }
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
