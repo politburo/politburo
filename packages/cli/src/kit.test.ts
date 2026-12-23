@@ -486,6 +486,12 @@ describe("fetch-charter", () => {
       "politburo: the charter was fetched but could not be written to standard output (ENOSPC). Run fetch-charter again.\n",
     );
     expect(existsSync(due)).toBe(true);
+
+    const json = await lead.as(["fetch-charter", "--json"], { outputClosed: true });
+
+    expect([json.exit, json.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "output_closed", reason: "ENOSPC" } });
+    expect(existsSync(due)).toBe(true);
   });
 
   it("prints the session, the version and the charters with --json", async () => {

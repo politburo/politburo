@@ -451,7 +451,7 @@ class Listener {
     this.#io.stderr(
       this.#json
         ? `${JSON.stringify({ error: { code: "output_closed", reason } })}\n`
-        : `politburo: a notice could not be written to standard output (${reason}); its cursor was not kept. Run listen again.\n`,
+        : `politburo: a line could not be written to standard output (${reason}); no cursor was kept for it. Run listen again.\n`,
     );
     return { kind: "end", exit: EXIT.fault };
   }

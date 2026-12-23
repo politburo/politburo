@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -213,6 +213,52 @@ describe("the entry point", () => {
     expect(server.seen.at(-1)?.path.endsWith("/fetch_charter")).toBe(true);
     // Two processes, each starting Node and stripping the types: seconds under a full run's load.
   }, 30_000);
+
+  // A device that refuses every write is Linux's; elsewhere there is none to send both streams to.
+  it.skipIf(!existsSync("/dev/full"))(
+    "ends fetch-charter and listen with their own exit code when standard error is the same lost place (#239)",
+    async () => {
+      const server = await serve();
+      const code = await codeFor(server);
+      const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(folder, "state") };
+      expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+      const world = server.world("acme");
+      const lead = appliedTopologyAnswer.parse(
+        bodyResult(
+          (
+            await world.post(
+              "apply_topology",
+              { commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT },
+              ADA,
+            )
+          ).body,
+        ),
+      ).positions[0]?.id;
+      const direct = {
+        commandId: "direct",
+        topology: "build",
+        to: { kind: "position", position: lead },
+        kind: "direct",
+      };
+      expect((await world.post("send", { ...direct, body: "Ship it." }, ADA)).status).toBe(200);
+
+      // The line telling the loss goes to the full device too, and its error must not end the process first.
+      const both = (command: string): Promise<number> =>
+        new Promise((resolve) => {
+          execFile(
+            "/bin/sh",
+            ["-c", `exec "$0" "$1" ${command} > /dev/full 2>&1`, process.execPath, MAIN],
+            { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 30_000 },
+            (error) => resolve(error === null ? 0 : typeof error.code === "number" ? error.code : -1),
+          );
+        });
+
+      expect(await both("fetch-charter")).toBe(EXIT.fault);
+      expect(await both("'listen' '--once'")).toBe(EXIT.fault);
+      // Four processes, each starting Node and stripping the types: seconds under a full run's load.
+    },
+    30_000,
+  );
 
   it("ends issue-code with its own exit code when standard output closes early, not an unhandled error (#239)", async () => {
     const server = await serve();

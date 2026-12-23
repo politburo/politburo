@@ -350,7 +350,9 @@ Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
 send, which may then send the message twice, and apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
-applied). listen ends with 0 when interrupted, its cursor kept, and waits
+applied). 4 also ends fetch-charter, issue-code and listen when a call that
+succeeded could not be written to standard output; issue-code has then
+issued a code no one saw, which lapses unused. listen ends with 0 when interrupted, its cursor kept, and waits
 out faults and network failures instead of ending. status ends with 1 when
 no session is kept, and with 3 when the one kept was told to stop, as a
 heartbeat that is told to stop does.

@@ -454,6 +454,10 @@ describe("listen", () => {
     const heard = await worker.as(["listen", "--once"], { printsBeforeClosing: 0 });
 
     expect([heard.exit, heard.stdout]).toEqual([EXIT.fault, ""]);
+    // The drain's line is no notice, so the line says only what is true of all three kinds.
+    expect(heard.stderr).toBe(
+      "politburo: a line could not be written to standard output (EPIPE); no cursor was kept for it. Run listen again.\n",
+    );
     expect(callsTo("receive")).toHaveLength(1);
     expect(stateIn(worker.file).cursor).toBe(0);
   });
