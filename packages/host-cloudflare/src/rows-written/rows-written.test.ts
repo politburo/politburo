@@ -188,8 +188,8 @@ describe("the rows a call writes", () => {
     // What an idle listener still costs: a contact a minute or more after the
     // contact kept writes one row, and so does a receive five minutes or more
     // after the ask kept, the contact kept moving with it, so a listener
-    // whose receives come every minute writes about four rows each five
-    // minutes. A row is written once whichever moves, as the first two
+    // whose receives come every 45 seconds writes four rows every 315
+    // seconds. A row is written once whichever moves, as the first two
     // below set both times back and the third sets back the ask alone. The
     // test sets a time kept back by its granularity, as it does not wait.
     const setBack = (times: { readonly contact: boolean }): Promise<void> =>
