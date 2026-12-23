@@ -1363,9 +1363,10 @@ describe("a draining session", () => {
     });
 
     it("gives a draining session a draining peer only when it directed it at the version that peer last held, as the send judges it", async () => {
-      // Peers direct each other at versions 1 and 3 and only message each other at 2. Version 2 drains peer-2,
-      // last held at 1, and version 3 drains peer-1, last held at 2, so peer-2's own last version, the first and
-      // the current one each differ from the one peer-1 is judged at.
+      // Peers direct each other at versions 1, 3 and 4 and only message each other at 2. Version 2 drains peer-2,
+      // last held at 1, and version 3 drains peer-1, last held at 2; version 4 changes nothing more, so peer-2's
+      // own last version, the first, the current one and the one before it each differ from the one peer-1 is
+      // judged at. peer-3, which every version keeps, holds the role at each, so a charter of any of them names it.
       const peers = (grants: "message" | "direct", keys: readonly string[]) => ({
         topology: "build",
         roles: {
@@ -1383,19 +1384,25 @@ describe("a draining session", () => {
           },
         },
       });
-      const v1 = peers("direct", ["peer-1", "peer-2"]);
-      const v2 = peers("message", ["peer-1"]);
-      const v3 = peers("direct", []);
+      const v1 = peers("direct", ["peer-1", "peer-2", "peer-3"]);
+      const v2 = peers("message", ["peer-1", "peer-3"]);
+      const v3 = peers("direct", ["peer-3"]);
+      const v4 = peers("direct", ["peer-3"]);
       const ids = await appliedIds(v1);
       const drainer = await reportIn(ids("payments/peer-2"), "peer-2");
       await reportIn(ids("payments/peer-1"), "peer-1");
       await reappliedAt(ids, { version: 2, before: v1, after: v2, drained: ["payments/peer-2"] });
       await reappliedAt(ids, { version: 3, before: v2, after: v3, drained: ["payments/peer-1"] });
+      await reappliedAt(ids, { version: 4, before: v3, after: v4, drained: [] });
 
       const { listed, sent } = await listedAndSent(drainer, ids("payments/peer-2"));
 
-      expect(listed).toEqual({ "payments/lead": "message", "payments/peer-1": "not given" });
-      expect(sent).toEqual({ "payments/lead": "message", "payments/peer-1": "refused" });
+      expect(listed).toEqual({
+        "payments/lead": "message",
+        "payments/peer-1": "not given",
+        "payments/peer-3": "message",
+      });
+      expect(sent).toEqual({ "payments/lead": "message", "payments/peer-1": "refused", "payments/peer-3": "message" });
     });
   });
 
