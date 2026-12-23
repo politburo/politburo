@@ -177,10 +177,10 @@ export function addressingOf(
  * was never applied, or is at another version than its position. A position
  * exists only through an apply of its topology, which records the topology in
  * the same transaction, so a session whose topology was never applied is always
- * a bug. A position
- * moves to a later version only by a `PositionVersionApplied` in the apply's
- * own transaction, which a re-apply records for every position it keeps, so a
- * kept position left behind is one way to meet the version's throw, and a bug.
+ * a bug. A position moves to a later version only by a `PositionVersionApplied`
+ * in the apply's own transaction, which a re-apply records for every position
+ * it keeps, so a kept position left behind is one way to meet the version's
+ * throw, and a bug.
  * The other is a draining position: the apply that drained it moved the
  * topology past the version the position keeps, and its session passes the
  * caller check, so its list throws until step 8a decides what that list gives

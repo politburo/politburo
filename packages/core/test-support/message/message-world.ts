@@ -35,7 +35,7 @@ import type { ReportedIn, ReportInError } from "../../src/report-in/report-in.ts
 import type { Result } from "../../src/result/result.ts";
 import type { SqlValue, StorageTransaction } from "../../src/storage/storage.ts";
 import { type Instant, instant } from "../../src/time/time.ts";
-import type { TopologyApplied } from "../../src/topology/topology.ts";
+import type { Topology, TopologyApplied } from "../../src/topology/topology.ts";
 import { normaliseTopology } from "../../src/topology-document/topology-document.ts";
 import {
   parsePositionKey,
@@ -84,6 +84,8 @@ export interface MessageWorld {
   loadMessage(id: MessageId): Promise<Loaded<Message>>;
   /** Loads one delivery through the shared load function. */
   loadDelivery(id: DeliveryId): Promise<Loaded<Delivery>>;
+  /** Loads one topology through the shared load function, which throws on a log no apply could have written. */
+  loadTopology(name: TopologyName): Promise<Loaded<Topology>>;
   /** The body stored for a message, through the core's own reader. */
   body(id: MessageId): Promise<string | undefined>;
   /** Every row of the bodies table, behind the core's back. */
@@ -176,6 +178,8 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
       call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.Message, id))),
     loadDelivery: (id) =>
       call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.Delivery, id))),
+    loadTopology: (name) =>
+      call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.Topology, name))),
     body: (id) => call((loaded, { storage }) => storage.transaction((tx) => loaded.readMessageBody(tx, id))),
     bodies: async () =>
       (await query("SELECT message_id, body, recorded_at FROM message_bodies ORDER BY message_id")).map((row) =>

@@ -317,52 +317,58 @@ describe("who may receive", () => {
   });
 
   it("lets the session of a draining position receive, fetch and ack its mail through to processing, until step 8a narrows its token", async () => {
-    // Nothing writes a drain yet, so the apply that drains the worker is given after the mail, as a re-apply
-    // would record it: version 2 holds the lead alone, kept and carried to version 2, and the worker, whose
-    // first session is bound, drains at version 2.
+    // Nothing writes a drain yet, so the apply that drains the worker is recorded after the mail, as a re-apply
+    // would record it: version 2 holds the lead alone, kept and carried to version 2, and retires the worker's
+    // key, as every apply that takes a key away does, while the worker, whose first session is bound, drains.
     const document = normaliseTopology({ topology: "build", teams: { payments: { lead: { role: "lead" } } } });
     if (!document.ok) throw new Error("The given topology does not normalise");
     const lead = made(parsePositionKey("payments/lead"));
+    const worker = made(parsePositionKey("payments/worker"));
     const at = made(instant(5_500));
     const control = { kind: "control_plane" } as const;
-    await world.given(
-      {
-        type: "TopologyApplied",
-        v: 3,
-        stream: { kind: "topology", id: "build" },
-        assertedBy: control,
-        occurredAt: at,
-        commandId: command("reapply"),
-        payload: {
-          version: 2,
-          document: document.value,
-          grants: grantSet(document.value),
-          positions: [{ key: lead, id: LEAD }],
-          added: [],
-          kept: [lead],
-          retired: [],
-          appliedBy: { kind: "person", id: "ada" },
+    await world.record(
+      [
+        {
+          type: "TopologyApplied",
+          v: 3,
+          stream: { kind: "topology", id: "build" },
+          assertedBy: control,
+          occurredAt: at,
+          commandId: command("reapply"),
+          payload: {
+            version: 2,
+            document: document.value,
+            grants: grantSet(document.value),
+            positions: [{ key: lead, id: LEAD }],
+            added: [],
+            kept: [lead],
+            retired: [{ key: worker, id: WORKER }],
+            appliedBy: { kind: "person", id: "ada" },
+          },
+        } satisfies TopologyApplied,
+        {
+          type: "PositionVersionApplied",
+          v: 1,
+          stream: { kind: "position", id: LEAD },
+          assertedBy: control,
+          occurredAt: at,
+          commandId: command("reapply"),
+          payload: { topologyVersion: 2 },
         },
-      } satisfies TopologyApplied,
-      {
-        type: "PositionVersionApplied",
-        v: 1,
-        stream: { kind: "position", id: LEAD },
-        assertedBy: control,
-        occurredAt: at,
-        commandId: command("reapply"),
-        payload: { topologyVersion: 2 },
-      },
-      {
-        type: "PositionDrainApplied",
-        v: 1,
-        stream: { kind: "position", id: WORKER },
-        assertedBy: control,
-        occurredAt: at,
-        commandId: command("reapply"),
-        payload: { topologyVersion: 2, generation: 1 },
-      },
+        {
+          type: "PositionDrainApplied",
+          v: 1,
+          stream: { kind: "position", id: WORKER },
+          assertedBy: control,
+          occurredAt: at,
+          commandId: command("reapply"),
+          payload: { topologyVersion: 2, generation: 1 },
+        },
+      ],
+      at,
     );
+    // A log no apply could write would fail the first mailbox operation that loads the topology, for the wrong reason.
+    expect((await world.loadTopology(BUILD)).model.state).toMatchObject({ version: 2 });
 
     const mail = received(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive")));
     const receipt = await world.ackReceipt(
