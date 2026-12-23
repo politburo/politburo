@@ -253,8 +253,11 @@ describe("the entry point", () => {
           );
         });
 
-      expect(await both("fetch-charter")).toBe(EXIT.fault);
+      // listen goes first: fetch-charter's lost line leaves the charter due, and a listen after it would end on
+      // the charter's line without receiving the notice.
       expect(await both("'listen' '--once'")).toBe(EXIT.fault);
+      expect(server.seen.filter((seen) => seen.path.endsWith("/receive"))).toHaveLength(1);
+      expect(await both("fetch-charter")).toBe(EXIT.fault);
       // Four processes, each starting Node and stripping the types: seconds under a full run's load.
     },
     30_000,
