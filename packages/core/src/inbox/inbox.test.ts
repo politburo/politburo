@@ -291,10 +291,7 @@ async function workedOn(id: string, through: "fetched" | "receipt" | "processed"
   const receipt = await world.ackReceipt(ack, sendingAt(7_000));
   if (!receipt.ok) throw new Error(`The receipt was refused: ${receipt.error.code}`);
   if (through === "receipt") return;
-  const processed = await world.ackProcessing(
-    { ...ack, commandId: command(`processing-${id}`), outcome: "finished" },
-    sendingAt(8_000),
-  );
+  const processed = await world.ackProcessing({ ...ack, commandId: command(`processing-${id}`) }, sendingAt(8_000));
   if (!processed.ok) throw new Error(`The processing ack was refused: ${processed.error.code}`);
 }
 
@@ -417,9 +414,9 @@ function processedEvents(id: string): readonly DeliveryEvent[] {
     {
       ...envelope("processing"),
       type: "ProcessingAcked",
-      v: 1,
+      v: 2,
       assertedBy: worker,
-      payload: { outcome: "declined", generation: 1 },
+      payload: { generation: 1 },
     },
   ];
 }
@@ -611,9 +608,9 @@ function laterEvents(
           {
             ...envelope("processing"),
             type: "ProcessingAcked",
-            v: 1,
+            v: 2,
             assertedBy: asserter,
-            payload: { outcome: "finished", ...lastSession },
+            payload: lastSession,
           } as const,
         ]
       : []),

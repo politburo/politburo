@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Delivery } from "../../src/delivery/delivery.ts";
 import { deliveryId } from "../../src/delivery-id/delivery-id.ts";
 import type { NewEvent, StoredEvent } from "../../src/event/event.ts";
+import { parseEvent } from "../../src/model/model.ts";
 import { instant } from "../../src/time/time.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import {
@@ -17,11 +19,12 @@ import {
 } from "../message/message-world.ts";
 import { command, made } from "../topology/topology-world.ts";
 
-// The stored ProcessingAcked v1, written by version 1 and reopened by every
-// later one. It is written as the code writes it: the worker's current
-// session receives the message, acks receipt, then acks processing as
-// finished, so it records the outcome and the session's generation and is
-// asserted by the position.
+// The stored ProcessingAcked of each released version. Version 1, which also
+// recorded an outcome of the work, was written by that version and is only
+// reopened now, read through its upcaster, which drops the outcome (#296).
+// Version 2 is what the code writes: the worker's current session receives
+// the message, acks receipt, then acks processing, so it records the
+// session's generation alone and is asserted by the position.
 
 const SENT_AT = 1_797_379_200_000;
 const RECEIVED_AT = 1_797_379_260_000;
@@ -65,7 +68,7 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
   );
   if (!acked.ok) throw new Error(`Expected a receipt, got ${acked.error.code}`);
   const processed = await world.ackProcessing(
-    { commandId: command("processing"), delivery: notice.delivery, topology: BUILD, caller, outcome: "finished" },
+    { commandId: command("processing"), delivery: notice.delivery, topology: BUILD, caller },
     sendingAt(PROCESSED_AT, "unused"),
   );
   if (!processed.ok) throw new Error(`Expected a processing ack, got ${processed.error.code}`);
@@ -98,30 +101,77 @@ function handedOverAndAcked(delivery: string): readonly NewEvent[] {
   ];
 }
 
+/** Reopens `fixture` after its delivery's creation, handover and receipt, and gives the delivery's state. */
+async function reopened(fixture: StoredEvent) {
+  const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+  const creation = deliveryCreated(fixture.stream.id, { kind: "position", position: WORKER });
+  await world.given(creation, ...handedOverAndAcked(fixture.stream.id));
+  await world.record([event], recordedAt);
+  const { state } = (await world.loadDelivery(made(deliveryId(fixture.stream.id)))).model;
+  return { creation, state };
+}
+
 describe("the stored ProcessingAcked v1", () => {
-  // While v1 is the version the code writes. When v2 arrives, this test moves
-  // to the v2 fixture, and this one is only reopened.
-  it("is what the code writes now, field for field", async () => {
-    const written = await writtenByThisVersion();
-
-    expect(eventFixture(written)).toEqual(written);
-  });
-
-  it("reopens: it appends after its delivery's creation, handover and receipt unchanged and loads into the state it records", async () => {
+  it("reopens: it appends after its delivery's creation, handover and receipt unchanged", async () => {
     const fixture = readEventFixture("ProcessingAcked", 1);
-    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
-    const creation = deliveryCreated(fixture.stream.id, { kind: "position", position: WORKER });
 
-    await world.given(creation, ...handedOverAndAcked(fixture.stream.id));
-    await world.record([event], recordedAt);
+    await reopened(fixture);
 
     // In a fresh log it follows only its delivery's creation, handover and receipt; the scenario that wrote it ran longer.
     expect(fixture.sequence).toBeGreaterThan(4);
     expect(fixture.streamVersion).toBe(4);
     expect((await world.log()).at(-1)).toEqual({ ...fixture, sequence: 4 });
-    const { state } = (await world.loadDelivery(made(deliveryId(fixture.stream.id)))).model;
-    expect(state).toEqual({ status: "processing_acked", ...creation.payload, outcome: "finished" });
     expect(fixture.assertedBy).toEqual({ kind: "position", id: WORKER });
     expect(fixture.payload).toEqual({ outcome: "finished", generation: 2 });
+  });
+
+  it("loads as processing acked through its upcaster, which keeps the generation and drops the outcome", async () => {
+    const fixture = readEventFixture("ProcessingAcked", 1);
+
+    const { creation, state } = await reopened(fixture);
+
+    expect(state).toEqual({ status: "processing_acked", ...creation.payload });
+    expect(Object.hasOwn(state, "outcome")).toBe(false);
+    const read = parseEvent(Delivery, fixture);
+    expect(read).toMatchObject({ type: "ProcessingAcked", v: 2, payload: { generation: 2 } });
+    expect(Object.hasOwn(read.payload, "outcome")).toBe(false);
+  });
+});
+
+describe("a ProcessingAcked v1 from a person", () => {
+  // No fixture records one, so the upcaster's branch for an ack with no
+  // generation is read here from the v1 fixture made a person's.
+  it("reads as version 2 with no generation key at all", () => {
+    const fixture = readEventFixture("ProcessingAcked", 1);
+    const person = { ...fixture, assertedBy: { kind: "person", id: "ada" }, payload: { outcome: "blocked" } } as const;
+
+    const read = parseEvent(Delivery, person);
+
+    expect(read).toMatchObject({ type: "ProcessingAcked", v: 2, payload: {} });
+    expect(Object.hasOwn(read.payload, "generation")).toBe(false);
+    expect(Object.hasOwn(read.payload, "outcome")).toBe(false);
+  });
+});
+
+describe("the stored ProcessingAcked v2", () => {
+  // While v2 is the version the code writes. When v3 arrives, this test moves
+  // to the v3 fixture, and this one is only reopened.
+  it("is what the code writes now, field for field", async () => {
+    const written = await writtenByThisVersion();
+
+    expect(eventFixture(written)).toEqual(written);
+    expect(written.v).toBe(2);
+    expect(written.payload).toEqual({ generation: 2 });
+  });
+
+  it("reopens: it appends after its delivery's creation, handover and receipt unchanged and loads into the state it records", async () => {
+    const fixture = readEventFixture("ProcessingAcked", 2);
+
+    const { creation, state } = await reopened(fixture);
+
+    expect(fixture.sequence).toBeGreaterThan(4);
+    expect((await world.log()).at(-1)).toEqual({ ...fixture, sequence: 4 });
+    expect(state).toEqual({ status: "processing_acked", ...creation.payload });
+    expect(fixture.assertedBy).toEqual({ kind: "position", id: WORKER });
   });
 });

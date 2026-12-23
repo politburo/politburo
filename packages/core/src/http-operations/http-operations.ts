@@ -852,7 +852,10 @@ export const ackReceiptRequest: z.ZodType<AckReceiptRequest> = z.strictObject({
   delivery: idOf(deliveryId),
 });
 
-/** Ack that the work one delivery asked for has ended, and how. */
+/**
+ * Ack that the recipient is done with one delivery's message. The outcome is
+ * read and kept only in the stored command id's scope (#296).
+ */
 export type AckProcessingRequest = AckReceiptRequest & { readonly outcome: ProcessingOutcome };
 
 export const ackProcessingRequest: z.ZodType<AckProcessingRequest> = z.strictObject({
@@ -883,9 +886,11 @@ const ackProcessingRoute: Route<CallerRefusal | ProcessingAckError> = route({
   caller: PERSON_OR_SESSION,
   input: ackProcessingRequest,
   run: async (host, { operation, caller, input, context }) => {
-    const { commandId: given, ...named } = input;
-    // As a receipt, and the outcome too, which a stored processing ack is checked against.
-    const about = [named.delivery, named.outcome];
+    const { commandId: given, outcome, ...named } = input;
+    // As a receipt, and the outcome too: the event no longer records it
+    // (ProcessingAcked version 2), but an ack stored before is kept under a
+    // command id that names it, so a retry of one finds it here.
+    const about = [named.delivery, outcome];
     const stored = await storedCommandId({ operation, owner: sessionOwnerOf(caller), given, about });
     return ackProcessing(host, { command: { commandId: stored, ...named, caller: mailboxCallerOf(caller) }, context });
   },

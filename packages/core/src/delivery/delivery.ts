@@ -27,6 +27,7 @@ import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
+import { upcastProcessingAckedV1 } from "./delivery-upcasters.ts";
 
 // One message to one recipient, in a stream of its own whose id is the
 // delivery's id. The send that stores the message opens it, through a policy,
@@ -92,22 +93,36 @@ export type ReceiptAckedPayload = {
  */
 export type ReceiptAcked = NewEvent<"ReceiptAcked", 1, ReceiptAckedPayload>;
 
-/** How the work a delivery asked for ended, as its recipient says: any of the three ends the delivery. */
+/**
+ * How a recipient says it is done with a message: `finished`, `declined` or
+ * `blocked`. The route still takes one, and keeps it in the stored command
+ * id's scope so the ids of acks stored before #296 stay where they were, but
+ * the event no longer records it (23 Dec 2026, #296): it was a claim about the
+ * work, which Politburo does not keep. Version 1 of `ProcessingAcked` recorded it.
+ */
 export type ProcessingOutcome = "finished" | "declined" | "blocked";
 
+// Each outcome keyed by itself, so the compiler refuses an outcome missing or misspelled.
+export const PROCESSING_OUTCOMES: { readonly [Outcome in ProcessingOutcome]: Outcome } = {
+  finished: "finished",
+  declined: "declined",
+  blocked: "blocked",
+};
+
 export type ProcessingAckedPayload = {
-  readonly outcome: ProcessingOutcome;
   /** The generation of the position's session that acked, the one whose receipt it follows. Absent when a person acked. */
   readonly generation?: number;
 };
 
 /**
- * Asserted by the position or the person that acked: they say the work has
- * ended, and how. It claims only that they said so, not that the work was
- * done. It carries no text: an explanation, where one is wanted, is a
- * message of its own.
+ * Asserted by the position or the person that acked: they say they are done
+ * with the message, which ends the delivery. It claims only that they said
+ * so. It records nothing about the work the message asked for, which is the
+ * recipient's to report, in a message of its own where one is wanted
+ * (23 Dec 2026, #296). Version 1 also recorded an outcome; it is read
+ * through `upcastProcessingAckedV1`, which drops it.
  */
-export type ProcessingAcked = NewEvent<"ProcessingAcked", 1, ProcessingAckedPayload>;
+export type ProcessingAcked = NewEvent<"ProcessingAcked", 2, ProcessingAckedPayload>;
 
 /**
  * How the drain of the delivery's position ended: the draining session
@@ -139,13 +154,6 @@ export type DeliveryReturnedPayload = {
  */
 export type DeliveryReturned = NewEvent<"DeliveryReturned", 1, DeliveryReturnedPayload>;
 export type DeliveryEvent = DeliveryCreated | DeliveryHandedOver | ReceiptAcked | ProcessingAcked | DeliveryReturned;
-
-// Each outcome keyed by itself, so the compiler refuses an outcome missing or misspelled.
-export const PROCESSING_OUTCOMES: { readonly [Outcome in ProcessingOutcome]: Outcome } = {
-  finished: "finished",
-  declined: "declined",
-  blocked: "blocked",
-};
 
 // Each reason keyed by itself, so the compiler refuses a reason missing or misspelled.
 /** Every reason a return can give, which the compiler holds to `ReturnReason`. */
@@ -196,14 +204,23 @@ const deliveryEvents = z.discriminatedUnion("type", [
     v: z.literal(1),
     payload: z.strictObject({ generation: z.int().min(1).exactOptional() }),
   }),
-  z.strictObject({
-    type: z.literal("ProcessingAcked"),
-    v: z.literal(1),
-    payload: z.strictObject({
-      outcome: z.enum(PROCESSING_OUTCOMES),
-      generation: z.int().min(1).exactOptional(),
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({
+        type: z.literal("ProcessingAcked"),
+        v: z.literal(1),
+        payload: z.strictObject({
+          outcome: z.enum(PROCESSING_OUTCOMES),
+          generation: z.int().min(1).exactOptional(),
+        }),
+      })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastProcessingAckedV1(body.payload) })),
+    z.strictObject({
+      type: z.literal("ProcessingAcked"),
+      v: z.literal(2),
+      payload: z.strictObject({ generation: z.int().min(1).exactOptional() }),
     }),
-  }),
+  ]),
   z.strictObject({
     type: z.literal("DeliveryReturned"),
     v: z.literal(1),
@@ -219,8 +236,7 @@ const deliveryEvents = z.discriminatedUnion("type", [
 
 /**
  * Each status carries only what exists in it: a delivery not created has no
- * message, only a receipt acked one has a receipt, and only a processed one
- * an outcome. A delivery is handed over from its first handover on, receipt
+ * message, and only a receipt acked one has a receipt. A delivery is handed over from its first handover on, receipt
  * acked from its first receipt and processing acked from its processing
  * ack, which ends it; a handover after an ack leaves it as it is. The
  * receipt is the latest: a later session's replaces an earlier one's. A
@@ -231,7 +247,7 @@ export type DeliveryState =
   | ({ readonly status: "created" } & DeliveryCreatedPayload)
   | ({ readonly status: "handed_over" } & DeliveryCreatedPayload)
   | ({ readonly status: "receipt_acked"; readonly receipt: ReceiptAckedPayload } & DeliveryCreatedPayload)
-  | ({ readonly status: "processing_acked"; readonly outcome: ProcessingOutcome } & DeliveryCreatedPayload)
+  | ({ readonly status: "processing_acked" } & DeliveryCreatedPayload)
   | ({
       readonly status: "returned";
       readonly reason: ReturnReason;
@@ -287,8 +303,8 @@ export type AckReceipt = Command & {
   readonly caller: MailboxCaller;
 };
 
-/** `caller` says the work the delivery asked for has ended, with `outcome`, in `topology`. */
-export type AckProcessing = AckReceipt & { readonly outcome: ProcessingOutcome };
+/** `caller` says they are done with the delivery's message, in `topology`. */
+export type AckProcessing = AckReceipt;
 
 /** Create the delivery `delivery` of a message stored. Issued by the message's policy, never by a caller. */
 export type CreateDelivery = Command & { readonly delivery: DeliveryId } & DeliveryCreatedPayload;
@@ -297,9 +313,9 @@ type Decision<E extends DeliveryError | ReceiptAckError | ProcessingAckError> = 
 
 /** The type and payload of an event a recipient's call decides, each type with its own payload. */
 type RecipientEventBody =
-  | Pick<DeliveryHandedOver, "type" | "payload">
-  | Pick<ReceiptAcked, "type" | "payload">
-  | Pick<ProcessingAcked, "type" | "payload">;
+  | Pick<DeliveryHandedOver, "type" | "v" | "payload">
+  | Pick<ReceiptAcked, "type" | "v" | "payload">
+  | Pick<ProcessingAcked, "type" | "v" | "payload">;
 
 /** A delivery's state once it is created. */
 type CreatedState = Exclude<DeliveryState, { readonly status: "absent" }>;
@@ -379,7 +395,7 @@ export class Delivery {
     const payload: DeliveryHandedOverPayload = { route: command.route, ...sessionOf(command.caller) };
     return ok([
       this.#decided({
-        body: { type: "DeliveryHandedOver", payload },
+        body: { type: "DeliveryHandedOver", v: 1, payload },
         command,
         context,
         by: { kind: "control_plane" },
@@ -414,15 +430,15 @@ export class Delivery {
     }
     const payload: ReceiptAckedPayload = sessionOf(command.caller);
     return ok([
-      this.#decided({ body: { type: "ReceiptAcked", payload }, command, context, by: asserter(command.caller) }),
+      this.#decided({ body: { type: "ReceiptAcked", v: 1, payload }, command, context, by: asserter(command.caller) }),
     ]);
   }
 
   /**
-   * Record that the work the delivery asked for has ended, with the outcome
-   * `caller` gives, when the delivery's current receipt is from the caller's
-   * own session, or for a person's delivery from the person. Any outcome ends
-   * the delivery: every ack after it is refused. The caller is judged and the
+   * Record that `caller` is done with the delivery's message, when the
+   * delivery's current receipt is from the caller's own session, or for a
+   * person's delivery from the person. It ends the delivery: every ack after
+   * it is refused. The caller is judged and the
    * delivery found in their mailbox as for a handover.
    */
   ackProcessing(command: AckProcessing, reading: CallerReading, context: CallContext): Decision<ProcessingAckError> {
@@ -441,9 +457,14 @@ export class Delivery {
       default:
         return unreachable(state);
     }
-    const payload: ProcessingAckedPayload = { outcome: command.outcome, ...sessionOf(command.caller) };
+    const payload: ProcessingAckedPayload = sessionOf(command.caller);
     return ok([
-      this.#decided({ body: { type: "ProcessingAcked", payload }, command, context, by: asserter(command.caller) }),
+      this.#decided({
+        body: { type: "ProcessingAcked", v: 2, payload },
+        command,
+        context,
+        by: asserter(command.caller),
+      }),
     ]);
   }
 
@@ -483,8 +504,8 @@ export class Delivery {
     readonly by: AssertedBy;
   }): DeliveryEvent {
     const { body, command, context, by } = decided;
-    const { type, payload } = body;
-    const readBack = Delivery.events.safeParse({ type, v: 1, payload });
+    const { type, v, payload } = body;
+    const readBack = Delivery.events.safeParse({ type, v, payload });
     if (!readBack.success) {
       throw new Error(`${type} was decided with a payload its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
@@ -538,7 +559,7 @@ export class Delivery {
         if (state.receipt.generation !== event.payload.generation) {
           throw new Error(`ProcessingAcked from another session than the receipt's, ${where(event)}`);
         }
-        return new Delivery({ status: "processing_acked", ...createdOf(state), outcome: event.payload.outcome });
+        return new Delivery({ status: "processing_acked", ...createdOf(state) });
       }
       case "DeliveryReturned": {
         const state = this.#created(event);
@@ -621,7 +642,7 @@ function createdOf(state: CreatedState): DeliveryCreatedPayload {
       return created;
     }
     case "processing_acked": {
-      const { status: _status, outcome: _outcome, ...created } = state;
+      const { status: _status, ...created } = state;
       return created;
     }
     case "returned": {

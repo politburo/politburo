@@ -140,7 +140,6 @@ describe("the mail a session is given when it reports in afresh", () => {
         topology: BUILD,
         caller: FIRST_SESSION,
         delivery: delivery("done-2"),
-        outcome: "finished",
       },
       sendingAt(6_600, "processed"),
     );
@@ -210,7 +209,6 @@ describe("the mail a session is given when it reports in afresh", () => {
         topology: BUILD,
         caller: SECOND_SESSION,
         delivery: delivery("receipt-2"),
-        outcome: "finished",
       },
       sendingAt(9_600, "finish"),
     );
@@ -236,7 +234,6 @@ describe("the mail a session is given when it reports in afresh", () => {
         topology: BUILD,
         caller: FIRST_SESSION,
         delivery: delivery("last-2"),
-        outcome: "declined",
       },
       sendingAt(7_200, "done-last"),
     );
@@ -269,7 +266,6 @@ describe("the mail a session is given when it reports in afresh", () => {
         topology: BUILD,
         caller: FIRST_SESSION,
         delivery: delivery("only-2"),
-        outcome: "blocked",
       },
       sendingAt(6_200, "done"),
     );
@@ -350,7 +346,6 @@ describe("retrying a report-in", () => {
         topology: BUILD,
         caller: SECOND_SESSION,
         delivery: delivery("a-2"),
-        outcome: "finished",
       },
       sendingAt(9_200, "done-a"),
     );

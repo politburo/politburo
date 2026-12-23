@@ -1,0 +1,20 @@
+{
+  "type": "ProcessingAcked",
+  "v": 2,
+  "stream": {
+    "kind": "delivery",
+    "id": "id-2"
+  },
+  "streamVersion": 4,
+  "sequence": 11,
+  "assertedBy": {
+    "kind": "position",
+    "id": "position-2"
+  },
+  "occurredAt": 1797379900000,
+  "recordedAt": 1797379900000,
+  "commandId": "processing",
+  "payload": {
+    "generation": 2
+  }
+}

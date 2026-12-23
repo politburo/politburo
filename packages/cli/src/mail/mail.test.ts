@@ -940,7 +940,7 @@ describe("ack", () => {
     );
     expect(acks.map((event) => [event.type, event.payload])).toEqual([
       ["ReceiptAcked", { generation: 1 }],
-      ["ProcessingAcked", { outcome: "finished", generation: 1 }],
+      ["ProcessingAcked", { generation: 1 }],
     ]);
   });
 

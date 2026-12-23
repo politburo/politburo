@@ -382,7 +382,6 @@ describe("who may receive", () => {
         delivery: delivery("id-2"),
         topology: BUILD,
         caller: THE_WORKER,
-        outcome: "finished",
       },
       sendingAt(9_000, "unused"),
     );
@@ -401,7 +400,7 @@ describe("who may receive", () => {
       {
         type: "ProcessingAcked",
         stream: { kind: "delivery", id: "id-2" },
-        payload: { outcome: "finished", generation: 1 },
+        payload: { generation: 1 },
       },
     ]);
   });
