@@ -75,6 +75,16 @@ const ROLE_AND_GRANT_REMOVED: Scenario = {
   },
 };
 
+/** The team removed, and the lead given at version 2 a grant to direct its subtree but none to message it. */
+const TEAM_AND_MESSAGE_GRANT_REMOVED: Scenario = {
+  ...TEAM_REMOVED,
+  second: {
+    topology: "build",
+    roles: { lead: { grants: [{ may: "direct", over: "subtree" }] } },
+    teams: { pay: { lead: { role: "lead" } } },
+  },
+};
+
 /** A chief whose grant to direct reaches its subtree at version 1, and its own team alone at version 2. */
 const OUT_OF_REACH: Scenario = {
   first: {
@@ -244,6 +254,14 @@ describe("a send to a position drained by an apply that removed its whole team",
 
   it("goes through from an owner, whose built-in grant reaches it whatever the apply removed", async () => {
     await expectOwnerDirects(TEAM_AND_GRANT_REMOVED);
+  });
+
+  it("is position_draining informing it from a lead whose grant to message the same apply took away, though its grant to direct is kept", async () => {
+    await expectRefused(TEAM_AND_MESSAGE_GRANT_REMOVED, "inform");
+  });
+
+  it("goes through directing it from that lead, whose grant to direct the apply kept", async () => {
+    await expectDirected(TEAM_AND_MESSAGE_GRANT_REMOVED, { team: "pay", role: "lead" });
   });
 });
 
