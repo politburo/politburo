@@ -468,16 +468,24 @@ const MAILBOXES: readonly Mailbox[] = [LEADS, WORKERS, { kind: "person", person:
 
 /**
  * How far one delivery went: up to two handovers, then a receipt when it was
- * handed over, then a processing ack when it was acked, then one more
- * handover when it was handed over at all, which a later receive or fetch
- * makes. Each later step only where the one before it came, as the delivery
- * decides.
+ * handed over, from the session of generation 1 or 2, and when it was 1, a
+ * later session's receipt after it, then a processing ack when it was acked,
+ * then one more handover when it was handed over at all, which a later
+ * receive or fetch makes. Each later step only where the one before it came,
+ * as the delivery decides.
  */
 const lifecycle = fc
-  .tuple(fc.nat(2), fc.boolean(), fc.boolean(), fc.boolean())
-  .map(([handovers, receipt, processing, again]) => {
+  .tuple(fc.nat(2), fc.boolean(), fc.integer({ min: 1, max: 2 }), fc.boolean(), fc.boolean(), fc.boolean())
+  .map(([handovers, receipt, receiptGeneration, replaced, processing, again]) => {
     const acked = handovers > 0 && receipt;
-    return { handovers, receipt: acked, processing: acked && processing, again: handovers > 0 && again };
+    return {
+      handovers,
+      receipt: acked,
+      receiptGeneration,
+      replaced: acked && receiptGeneration === 1 && replaced,
+      processing: acked && processing,
+      again: handovers > 0 && again,
+    };
   });
 
 /**
@@ -522,11 +530,17 @@ function laterEvents(
   steps: {
     readonly handovers: number;
     readonly receipt: boolean;
+    readonly receiptGeneration: number;
+    readonly replaced: boolean;
     readonly processing: boolean;
     readonly again: boolean;
   },
 ): readonly DeliveryEvent[] {
-  const session = kind === "position" ? { generation: 1 } : {};
+  const position = kind === "position";
+  const session = position ? { generation: 1 } : {};
+  // A person's receipt records no generation, and a person's session is never replaced.
+  const receiptSession = position ? { generation: steps.receiptGeneration } : {};
+  const lastSession = position && steps.replaced ? { generation: 2 } : receiptSession;
   const asserter =
     kind === "position" ? ({ kind: "position", id: LEAD } as const) : ({ kind: "person", id: "ada" } as const);
   const envelope = (step: string) => ({
@@ -544,7 +558,18 @@ function laterEvents(
   return [
     ...Array.from({ length: steps.handovers }, (_, index) => handover(index)),
     ...(steps.receipt
-      ? [{ ...envelope("receipt"), type: "ReceiptAcked", v: 1, assertedBy: asserter, payload: session } as const]
+      ? [{ ...envelope("receipt"), type: "ReceiptAcked", v: 1, assertedBy: asserter, payload: receiptSession } as const]
+      : []),
+    ...(position && steps.replaced
+      ? [
+          {
+            ...envelope("receipt-again"),
+            type: "ReceiptAcked",
+            v: 1,
+            assertedBy: asserter,
+            payload: lastSession,
+          } as const,
+        ]
       : []),
     ...(steps.processing
       ? [
@@ -553,7 +578,7 @@ function laterEvents(
             type: "ProcessingAcked",
             v: 1,
             assertedBy: asserter,
-            payload: { outcome: "finished", ...session },
+            payload: { outcome: "finished", ...lastSession },
           } as const,
         ]
       : []),

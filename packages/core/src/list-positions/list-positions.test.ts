@@ -503,6 +503,19 @@ describe("an owner sees whether each position's mail is read", () => {
     expect(mail).toEqual({ unread: 1, oldestUnreadAt: SENT_AT, listening: false, unattended: true });
     expect(mail !== undefined && Object.hasOwn(mail, "lastAskedAt")).toBe(false);
   });
+
+  it("is read by a client only when its count and its oldest time agree", () => {
+    const answer = (mail: object) => ({
+      positions: [{ id: "p", key: "k", team: "t", role: "r", present: false, mail }],
+      next: 1,
+      more: false,
+    });
+    const watch = { listening: false, unattended: false };
+    expect(listedPositionsAnswer.safeParse(answer({ ...watch, unread: 0 })).success).toBe(true);
+    expect(listedPositionsAnswer.safeParse(answer({ ...watch, unread: 2, oldestUnreadAt: 5 })).success).toBe(true);
+    expect(listedPositionsAnswer.safeParse(answer({ ...watch, unread: 3 })).success).toBe(false);
+    expect(listedPositionsAnswer.safeParse(answer({ ...watch, unread: 0, oldestUnreadAt: 5 })).success).toBe(false);
+  });
 });
 
 describe("refusals", () => {

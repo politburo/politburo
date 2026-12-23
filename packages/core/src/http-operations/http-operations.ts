@@ -1156,7 +1156,13 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
         lastAskedAt: z.int().exactOptional(),
         listening: z.boolean(),
         unattended: z.boolean(),
-      }).exactOptional(),
+      })
+        // A count with no oldest time, or a time with no count, says two things
+        // at once, and a client would print one of them.
+        .refine((mail) => (mail.unread === 0) === (mail.oldestUnreadAt === undefined), {
+          message: "unread and oldestUnreadAt disagree",
+        })
+        .exactOptional(),
     }),
   ),
   next: z.int(),
