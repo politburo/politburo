@@ -553,7 +553,7 @@ export async function redeem(
   // it, so every report-in that succeeds takes such a state away when no session is bound to it or was told it: a home that joins
   // with a new invite after its old one was refused would otherwise keep two states, and a command with no
   // --position would end with 2. One a session holds stays, since the kit's hooks read it to tell the session bound to it
-  // that the position retired (#246, #255); clearing it once told is #290's (23 Dec 2026, #258). The id kept for the
+  // that the position retired (#246, #255); clearing it once told is #299's (23 Dec 2026, #258). The id kept for the
   // other credential stays too, and its next replay is told retired. A clean-up above that failed ends this one too, as
   // a failed one here ends at the state it failed on, whose stop stays for the next run to find.
   if (cleared) {

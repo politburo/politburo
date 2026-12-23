@@ -4,7 +4,7 @@ import { ENV, type Server, serverFrom, stateHome, type UsageError, usage } from 
 import type { PrintingIo } from "../io/io.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { type Joined, readJoined } from "../state/kept-join.ts";
-import { findState, type SessionState, type StateError } from "../state/state.ts";
+import { findState, keptPositions, readStateAt, type SessionState, type StateError } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 
 // What every command a session runs starts with: the server from the flags
@@ -57,7 +57,12 @@ export async function openSession(
   if (!state.ok) {
     // The environment named another server or workspace than the one this home joined, which has no session here.
     if (state.error.code === "state_absent") {
-      const elsewhere = await joinedElsewhere({ home, server, joined });
+      const elsewhere = await joinedElsewhere({
+        home,
+        server,
+        joined,
+        position: named === undefined || named === "" ? undefined : named,
+      });
       if (elsewhere !== undefined) return usage(elsewhere);
     }
     return usage(stateMessage(state.error, server));
@@ -78,28 +83,127 @@ export async function openSession(
 /**
  * What to tell a home that joined one server and workspace when the flags or
  * the environment name another with no session kept here, or undefined when
- * they name the one it joined or it joined none. While the joined session is
- * kept, `join` refuses another from this home, so the advice is a state folder
- * of its own; once its state is gone, a join here works, and unsetting the
- * variables would find no session, as it would where the session kept for
- * that workspace is another server's (22 Dec 2026, #226).
+ * they name the one it joined or it joined none. While any state is kept for
+ * the workspace it joined, `join` refuses another from this home, so the
+ * advice says what that refusal says, from {@link joinedHomeKept}, and adds
+ * that unsetting them acts as the session kept where it joined, when one is
+ * (23 Dec 2026, #240). Once none is kept, a join here works, and unsetting
+ * the variables would find no session (22 Dec 2026, #226). A position named
+ * is named in the opening, since a state kept at the server and workspace
+ * named, which the line goes on to list, is then another position's.
  */
 export async function joinedElsewhere(given: {
   readonly home: string;
   readonly server: Server;
   readonly joined: Joined | undefined;
+  readonly position?: string | undefined;
 }): Promise<string | undefined> {
-  const { home, server, joined } = given;
+  const { home, server, joined, position } = given;
   if (joined === undefined || (joined.server === server.base && joined.workspace === server.workspace))
     return undefined;
-  const named = `No session is kept here for workspace ${server.workspace} at ${server.base}, which ${ENV.url}, ${ENV.workspace} or a flag names`;
-  const where = `workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}`;
-  // A session kept for that workspace at another server, as an enrol after the joined state went leaves, is not the one that joined.
-  const kept = await findState({ home, workspace: joined.workspace, position: undefined });
-  if (kept.ok ? kept.value.server !== joined.server : kept.error.code === "state_absent") {
-    return `${named}; this home joined ${where}, and no session of it is kept here now. Join with an invite or enrol with a code for the one they name, or unset them and join that workspace again with its invite.`;
+  const of = position === undefined ? "" : `position ${visibleLine(position)} of `;
+  // A position named is among what to unset, or a stale one in the environment would still find no session.
+  const names =
+    position === undefined ? `${ENV.url}, ${ENV.workspace}` : `${ENV.url}, ${ENV.workspace}, ${ENV.position}`;
+  const named = `No session is kept here for ${of}workspace ${server.workspace} at ${server.base}, which ${names} or a flag names`;
+  const kept = await joinedHomeKept({ home, joined });
+  if (kept === undefined) {
+    return `${named}; this home joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}, and no session of it is kept here now. Join with an invite or enrol with a code for the one they name, or unset them and join that workspace again with its invite.`;
   }
-  return `${named}; the session here joined ${where}. Unset them to act as that session, or join or enrol for the one they name from a state folder of its own.`;
+  // Unset, a command finds a session only when one state is kept in all, since it counts every state in the folder.
+  const unset =
+    kept.joinedSessions === 0
+      ? ""
+      : kept.kept === 1
+        ? " Or unset them to act as the session kept for where this home joined."
+        : kept.joinedSessions === 1
+          ? " Or unset them and name the session's own position with --position to act as the session kept for where this home joined."
+          : " Or unset them and name the session's own position with --position to act as one of the sessions kept for where this home joined.";
+  return `${named}. ${kept.line}${unset}`;
+}
+
+/**
+ * How {@link joinedHomeKept} lists a workspace's folder and reads a state in
+ * it. The two are reached through this alone so a test can change the folder
+ * between the listing and the reads, which no `Io` step falls between.
+ */
+export interface KeptReader {
+  readonly list: typeof keptPositions;
+  readonly read: typeof readStateAt;
+}
+
+/** The folder as it is on disk. */
+export const KEPT_READER: KeptReader = { list: keptPositions, read: readStateAt };
+
+/**
+ * What `join` says when it refuses another server or workspace in this home,
+ * and the advice above says too, or undefined when the home keeps no state
+ * for the workspace it joined. One home keeps where one session joined, so
+ * while any state is kept there, at whatever server and whether or not its
+ * session was told to stop, a join elsewhere would leave that state where the
+ * home's commands still act, and the way on is a home of its own for the new
+ * workspace (23 Dec 2026, #240). Each position kept is named, so a home of
+ * several is told as one of one is. `kept` counts every name listed, as a
+ * command that names no position does, and
+ * `joinedSessions` those that read as kept for the server where the home
+ * joined, which unsetting the variables acts as, by `--position` when
+ * anything else is kept beside it.
+ */
+export async function joinedHomeKept(given: {
+  readonly home: string;
+  readonly joined: Joined;
+  readonly reader?: KeptReader;
+}): Promise<{ readonly line: string; readonly kept: number; readonly joinedSessions: number } | undefined> {
+  const { home, joined, reader = KEPT_READER } = given;
+  const listed = await reader.list(home, joined.workspace);
+  if (!listed.ok && listed.error.code === "state_absent") return undefined;
+  let found = await keptAmong({ home, joined, reader }, listed);
+  if (found.kept.length === 0 && listed.ok) {
+    // Every name listed was gone when read. Names that never read, such as links to nothing, keep nothing, but an
+    // enrol that writes its state before it clears the old ones, or a state written back under a name already read,
+    // leaves a session the first reads did not see: the home is taken as empty only when a second listing, read
+    // again, finds none kept either, or the folder itself is gone.
+    const again = await reader.list(home, joined.workspace);
+    if (!again.ok && again.error.code === "state_absent") return undefined;
+    found = await keptAmong({ home, joined, reader }, again);
+    if (found.kept.length === 0) return undefined;
+  }
+  const { kept, joinedSessions, names } = found;
+  const one = kept.length === 1;
+  const sessions = one ? "the session kept here" : "the sessions kept here";
+  return {
+    line: `This home joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}, and keeps ${kept.join(", ")} for that workspace. One home keeps where one session joined, so joining another server or workspace here would send the commands of ${sessions} to the new one: join or enrol for it from a home of its own, by setting ${ENV.home} to a new folder for the new session, or stop using ${sessions} and remove ${one ? "its state" : "their states"} first.`,
+    // Unset, a command counts every name listed, read or not, so the hint counts them too.
+    kept: Math.max(names, kept.length),
+    joinedSessions,
+  };
+}
+
+/**
+ * The states a listing of the workspace's folder names that read as kept: each
+ * position with the server its state names, or that its state cannot be read,
+ * and a folder that cannot be listed as such. A state gone between the listing
+ * and its read, as another command's clean-up leaves it, is not kept; `names`
+ * counts every name listed, read or not.
+ */
+async function keptAmong(
+  at: { readonly home: string; readonly joined: Joined; readonly reader: KeptReader },
+  listed: Awaited<ReturnType<KeptReader["list"]>>,
+): Promise<{ readonly kept: readonly string[]; readonly joinedSessions: number; readonly names: number }> {
+  const { home, joined, reader } = at;
+  if (!listed.ok) return { kept: ["a state folder that cannot be listed"], joinedSessions: 0, names: 0 };
+  const kept: string[] = [];
+  let joinedSessions = 0;
+  for (const position of listed.value) {
+    const read = await reader.read(home, { workspace: joined.workspace, position });
+    if (!read.ok && read.error.code === "state_absent") continue;
+    if (!read.ok) kept.push(`position ${position}, whose state cannot be read`);
+    else {
+      kept.push(`position ${position} at ${visibleLine(read.value.server)}`);
+      if (read.value.server === joined.server) joinedSessions += 1;
+    }
+  }
+  return { kept, joinedSessions, names: listed.value.length };
 }
 
 /**
@@ -143,7 +247,7 @@ export function stateMessage(error: StateError, server: Server): string {
     case "state_absent":
       return `No session has reported in here in workspace ${server.workspace}: run politburo join with an invite, or politburo enrol with a code, first.`;
     case "state_ambiguous":
-      return `Several positions have reported in here in workspace ${server.workspace} (${error.positions.join(", ")}), and none is named, so the CLI cannot tell which is this session's. Tell the person who started this session.`;
+      return `Several positions have reported in here in workspace ${server.workspace} (${error.positions.join(", ")}), and none is named, so the CLI cannot tell which is this session's. Name this session's own with --position on each command; if it is not clear which is this session's, tell the person who started it.`;
     case "state_position_invalid":
       return "The position named is not a position id.";
     case "state_unreadable":

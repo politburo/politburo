@@ -926,7 +926,10 @@ describe("status", () => {
     expect(noServer.stderr).toContain("No server");
     expect([several.exit, several.stdout]).toEqual([EXIT.usage, ""]);
     expect(several.stderr).toContain("the CLI cannot tell which is this session's");
+    // Sessions that share one environment cannot each set a variable (#163), but each can name its position on a
+    // command, which is what the line says to do (#290).
     expect(several.stderr).not.toContain("POLITBURO_POSITION");
+    expect(several.stderr).toContain("Name this session's own with --position on each command");
     expect(named.exit).toBe(EXIT.ok);
     expect(named.stdout).toContain(`position ${worker.position} (payments/worker)`);
     expect(fromEnvironment.stdout).toContain(`position ${lead.position} (payments/lead)`);

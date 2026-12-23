@@ -18,7 +18,7 @@ import {
 } from "../hook/standing-instructions.ts";
 import { type Invite, parseInvite } from "../invite/invite.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
-import { openSession } from "../mail/session.ts";
+import { joinedHomeKept, openSession } from "../mail/session.ts";
 import { printAnswer } from "../output/output.ts";
 import { readBinding } from "../state/kept-binding.ts";
 import { readCharters } from "../state/kept-charter.ts";
@@ -298,7 +298,6 @@ async function joinedElsewhere(io: PrintingIo, server: Server): Promise<string |
   const joined = await readJoined(home);
   if (!joined.ok) return undefined;
   if (joined.value.server === server.base && joined.value.workspace === server.workspace) return undefined;
-  const kept = await findState({ home, workspace: joined.value.workspace, position: undefined });
-  if (!kept.ok && kept.error.code === "state_absent") return undefined;
-  return `A session that joined workspace ${joined.value.workspace} at ${joined.value.server} is kept here, and one home keeps where one session joined: joining another server or workspace here would send that session's commands to this one. Join from a session with a state folder of its own, or stop using that session and remove its state first.`;
+  // The same words as the advice a session command gives such a home, so the two never disagree (#240).
+  return (await joinedHomeKept({ home, joined: joined.value }))?.line;
 }

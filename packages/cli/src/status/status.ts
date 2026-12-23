@@ -50,13 +50,14 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
   const { server, home, joined } = opened.value;
   const { base, workspace } = server;
   const named = values.position ?? io.env[ENV.position];
-  const found = await findState({ home, workspace, position: named === undefined || named === "" ? undefined : named });
+  const position = named === undefined || named === "" ? undefined : named;
+  const found = await findState({ home, workspace, position });
 
   if (!found.ok) {
     switch (found.error.code) {
       case "state_absent": {
         // A home that joined elsewhere is told what the session commands tell it, not to join here (#226).
-        const elsewhere = json ? undefined : await joinedElsewhere({ home, server, joined });
+        const elsewhere = json ? undefined : await joinedElsewhere({ home, server, joined, position });
         io.stdout(
           json
             ? `${visibleJson({ kept: false, server: base, workspace })}\n`
