@@ -7,6 +7,7 @@ import type { Host } from "../host/host.ts";
 import { storedPositionId } from "../message-party/message-party.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
+import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { Topology } from "../topology/topology.ts";
@@ -25,7 +26,7 @@ export type FetchCharter = Command & { readonly position: PositionId; readonly g
  * The session is not the one bound to its position: a later session was
  * bound since its token was issued. A session that meets this was replaced.
  */
-export type CharterRefusal = { readonly code: "charter_session_not_current" };
+export type CharterRefusal = { readonly code: "charter_session_not_current" } | SessionPositionRetired;
 
 /**
  * The refusal as it is stored: the error, with the session it was judged
@@ -35,7 +36,7 @@ export type CharterRefusal = { readonly code: "charter_session_not_current" };
 type StoredCharterRefusal = CharterRefusal & { readonly position: PositionId; readonly generation: number };
 
 const charterRefusal: z.ZodType<StoredCharterRefusal> = z.strictObject({
-  code: z.literal("charter_session_not_current"),
+  code: z.enum(["charter_session_not_current", "session_position_retired"]),
   position: storedPositionId,
   generation: z.int().min(1),
 });
@@ -44,12 +45,14 @@ const charterRefusal: z.ZodType<StoredCharterRefusal> = z.strictObject({
 export type HandedOverCharter = { readonly version: number; readonly charters: readonly Charter[] };
 
 // Thin: declare the position's one stream, load it and ask it to decide; a
-// refusal keeps the session it was judged for. The other refusals a position
-// gives, `position_unknown` and `position_retired`, cannot meet a session
-// whose token checked, which names a position bound or draining (the session
-// token's check refuses a retired one first), so they are bugs here. A
-// draining position is answered by the rule a bound one is: its own session
-// is handed its charter, and an earlier one is refused as not current.
+// refusal keeps the session it was judged for. A session whose token checked
+// names a position bound or draining, so `position_unknown` is a bug here;
+// `position_retired` is not, since a drain can end between the token's check
+// and this command, by the session's own hand-over in a call beside it or by
+// an owner's end, and the session meets the stop its token would now meet
+// (#258): a session replaced before then as not current, the last one as
+// retired. A draining position is answered by the rule a bound one is: its own
+// session is handed its charter, and an earlier one is refused as not current.
 const handOverCharterHandler: Handler<FetchCharter, StoredCharterRefusal> = {
   name: "HandOverCharter",
   error: charterRefusal,
@@ -60,6 +63,13 @@ const handOverCharterHandler: Handler<FetchCharter, StoredCharterRefusal> = {
     if (decided.ok) return decided;
     if (decided.error.code === "charter_session_not_current") {
       return err({ code: decided.error.code, position: command.position, generation: command.generation });
+    }
+    if (decided.error.code === "position_retired") {
+      // A session a later binding replaced before the drain ended is told so, as a fresh call's token check would
+      // tell it; only the position's last session is told its position retired.
+      const code =
+        model.standing(command.generation) === "replaced" ? "charter_session_not_current" : "session_position_retired";
+      return err({ code, position: command.position, generation: command.generation });
     }
     throw new Error(`A session's charter was refused as ${decided.error.code} for position ${command.position}`);
   },
@@ -91,8 +101,13 @@ export async function fetchCharter(
   return host.storage.transaction(async (tx) => {
     const { model: position } = await load(tx, Position, command.position);
     // A draining session still takes its charter at its own version, as handing over goes on (issue #257), and the
-    // draining state keeps the team, role and topology a bound one does.
-    if (position.state.status !== "bound" && position.state.status !== "draining") {
+    // draining state keeps the team, role and topology a bound one does. So does a retired one: a drain can end
+    // between the handover and this read, or before a retry that replays it, and the charter handed over stands.
+    if (
+      position.state.status !== "bound" &&
+      position.state.status !== "draining" &&
+      position.state.status !== "retired"
+    ) {
       throw new Error(`Position ${command.position} is ${position.state.status} after a charter was handed over`);
     }
     const { model: topology } = await load(tx, Topology, position.state.topology);

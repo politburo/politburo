@@ -1,0 +1,324 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { drainingWorker, type ReportedSession } from "../../test-support/http/draining-session.ts";
+import { type HttpWorld, httpWorld } from "../../test-support/http/http-world.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
+import { positionId } from "../position-id/position-id.ts";
+import { topologyName } from "../topology-document/topology-names.ts";
+
+// Given a worker whose position drains after an apply retired its key, and a
+// lead that holds its position, when the worker declares its hand-over or an
+// owner ends the drain, then the position retires at the version whose apply
+// began the drain, and the worker's tokens stop by that state at their next
+// call, as `session_position_retired` (#258).
+
+let world: HttpWorld;
+let lead: ReportedSession;
+let worker: ReportedSession;
+beforeEach(async () => {
+  world = httpWorld();
+  world.host.identity.signIn("ada-credential", "ada");
+  world.host.identity.signIn("bea-credential", "bea");
+  ({ lead, worker } = await drainingWorker(world));
+});
+afterEach(() => world.dispose());
+
+const ADA = { person: "ada-credential" } as const;
+const BEA = { person: "bea-credential" } as const;
+const RETIRED = { status: 409, body: { error: { code: "session_position_retired", stop: true } } };
+
+const asSession = (session: ReportedSession) => ({ authorization: `Bearer ${session.token}` });
+const asListener = (session: ReportedSession) => ({ authorization: `Bearer ${session.mailboxToken}` });
+
+// The operations without the boundary, for what the token's check or the
+// command id's scope stops before the operation at the boundary: a drain that
+// ends between the token's check and the command, a binding between them, and
+// a command id that comes again from another person.
+function handOverDirect(session: { readonly position: string; readonly generation: number }, id: string) {
+  return world.core((core, host, context) =>
+    core.handOver(host, {
+      command: { commandId: command(id), position: made(positionId(session.position)), generation: session.generation },
+      context,
+    }),
+  );
+}
+
+function endDrainDirect(position: string, person: string, id: string) {
+  return world.core((core, host, context) =>
+    core.endDrain(host, {
+      command: {
+        commandId: command(id),
+        topology: made(topologyName("build")),
+        position: made(positionId(position)),
+        endedBy: { kind: "person", id: person },
+      },
+      context,
+    }),
+  );
+}
+
+async function statusOf(position: string): Promise<string> {
+  return world.core((core, host) =>
+    host.storage.transaction(async (tx) => {
+      const id = positionId(position);
+      if (!id.ok) throw new Error("A position id that does not parse");
+      return (await core.load(tx, core.Position, id.value)).model.state.status;
+    }),
+  );
+}
+
+describe("a draining session's hand-over", () => {
+  it("retires its position at the version whose apply began the drain", async () => {
+    expect(await world.post("hand_over", { commandId: "hand-over" }, asSession(worker))).toMatchObject({
+      status: 200,
+      body: { result: { retiredIn: 2 } },
+    });
+    expect(await statusOf(worker.position)).toBe("retired");
+  });
+
+  it("stops both its tokens by that state at their next call", async () => {
+    await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
+
+    expect(await world.post("heartbeat", {}, asSession(worker))).toMatchObject(RETIRED);
+    expect(await world.post("fetch_charter", { commandId: "charter" }, asSession(worker))).toMatchObject(RETIRED);
+    expect(await world.post("receive", { topology: "build", after: 0 }, asListener(worker))).toMatchObject(RETIRED);
+  });
+
+  it("run again after its answer was lost, meets the stop, which its client reads as done", async () => {
+    await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
+
+    expect(await world.post("hand_over", { commandId: "hand-over" }, asSession(worker))).toMatchObject(RETIRED);
+    expect(await statusOf(worker.position)).toBe("retired");
+  });
+
+  it("is refused to a session that holds its position, which has nothing to hand over", async () => {
+    expect(await world.post("hand_over", { commandId: "hand-over" }, asSession(lead))).toMatchObject({
+      status: 409,
+      body: { error: { code: "position_not_draining" } },
+    });
+    expect(await statusOf(lead.position)).toBe("bound");
+  });
+
+  it("whose drain an owner ended after its token was checked, is told it is retired", async () => {
+    await world.post("end_drain", { commandId: "end", topology: "build", position: worker.position }, ADA);
+
+    expect(await handOverDirect({ position: worker.position, generation: 1 }, "hand-over")).toEqual({
+      ok: false,
+      error: { code: "session_position_retired" },
+    });
+  });
+
+  it("by a session that a binding made since its token was checked is not the one draining, is refused", async () => {
+    expect(await handOverDirect({ position: worker.position, generation: 2 }, "hand-over")).toEqual({
+      ok: false,
+      error: { code: "hand_over_session_not_current" },
+    });
+    expect(await statusOf(worker.position)).toBe("draining");
+  });
+
+  it("is refused to a person, who holds no position", async () => {
+    expect(await world.post("hand_over", { commandId: "hand-over" }, ADA)).toMatchObject({
+      status: 403,
+      body: { error: { code: "caller_not_allowed" } },
+    });
+  });
+
+  it("leaves a report-in run again served while the position drains, and refuses it with the stop once handed over", async () => {
+    expect(await world.post("report_in", worker.reportIn)).toMatchObject({ status: 200 });
+    await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
+
+    expect(await world.post("report_in", worker.reportIn)).toMatchObject(RETIRED);
+  });
+
+  it("leaves the session that holds its position served as before", async () => {
+    await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
+
+    expect(await world.post("heartbeat", {}, asSession(lead))).toMatchObject({ status: 200 });
+  });
+});
+
+describe("a session replaced before its position's drain ended", () => {
+  it("is told by its report-in run again that it was replaced, as its token is", async () => {
+    const replacedWorld = httpWorld();
+    replacedWorld.host.identity.signIn("ada-credential", "ada");
+    try {
+      const { worker: last, replaced } = await drainingWorker(replacedWorld, { workerSessions: 2 });
+      if (replaced === undefined) throw new Error("No first session was reported in");
+      await replacedWorld.post("hand_over", { commandId: "hand-over" }, asSession(last));
+
+      expect([
+        await replacedWorld.post("heartbeat", {}, asSession(replaced)),
+        await replacedWorld.post("report_in", replaced.reportIn),
+        await replacedWorld.post("report_in", last.reportIn),
+      ]).toMatchObject([
+        { status: 401, body: { error: { code: "session_replaced", stop: true } } },
+        { status: 401, body: { error: { code: "session_replaced", stop: true } } },
+        RETIRED,
+      ]);
+    } finally {
+      replacedWorld.dispose();
+    }
+  });
+  it("whose call was checked before the drain ended, is told it was replaced by the charter, the list, receive and the hand-over", async () => {
+    // The calls a token's check let through before the drain ended, made without the boundary: the first session,
+    // generation 1, was replaced by the second, whose hand-over then retired the position. Only the last session is
+    // told its position retired.
+    const replacedWorld = httpWorld();
+    replacedWorld.host.identity.signIn("ada-credential", "ada");
+    try {
+      const { worker: last } = await drainingWorker(replacedWorld, { workerSessions: 2 });
+      await replacedWorld.post("hand_over", { commandId: "hand-over" }, asSession(last));
+      const calls = (generation: number) => {
+        const session = { kind: "position", position: made(positionId(last.position)), generation } as const;
+        const topology = made(topologyName("build"));
+        return replacedWorld.core(async (core, host, context) => [
+          await core.fetchCharter(host, {
+            command: { commandId: command(`charter-${generation}`), position: session.position, generation },
+            context,
+          }),
+          await core.listPositions(host, { request: { topology, caller: session, after: 0 }, context }),
+          await core.receiveMail(host, { request: { topology, caller: session, after: 0 }, context }),
+          await core.receiveMail(host, {
+            request: { topology, caller: { ...session, kind: "mailbox_token" }, after: 0 },
+            context,
+          }),
+          await core.handOver(host, {
+            command: { commandId: command(`hand-over-${generation}`), position: session.position, generation },
+            context,
+          }),
+        ]);
+      };
+
+      expect(await calls(1)).toEqual([
+        { ok: false, error: { code: "charter_session_not_current" } },
+        { ok: false, error: { code: "session_replaced" } },
+        { ok: false, error: { code: "mailbox_session_not_current" } },
+        { ok: false, error: { code: "mailbox_session_not_current" } },
+        { ok: false, error: { code: "hand_over_session_not_current" } },
+      ]);
+      expect(await calls(2)).toEqual([
+        { ok: false, error: { code: "session_position_retired" } },
+        { ok: false, error: { code: "session_position_retired" } },
+        { ok: false, error: { code: "session_position_retired" } },
+        { ok: false, error: { code: "session_position_retired" } },
+        { ok: false, error: { code: "session_position_retired" } },
+      ]);
+    } finally {
+      replacedWorld.dispose();
+    }
+  });
+});
+
+describe("an owner's end of a drain", () => {
+  const ending = (position: string, commandId = "end") => ({ commandId, topology: "build", position });
+
+  it("refuses the session's report-in run again with the stop", async () => {
+    await world.post("end_drain", ending(worker.position), ADA);
+
+    expect(await world.post("report_in", worker.reportIn)).toMatchObject(RETIRED);
+  });
+
+  it("retires the position, whatever its session has done, and stops its tokens", async () => {
+    expect(await world.post("end_drain", ending(worker.position), ADA)).toMatchObject({
+      status: 200,
+      body: { result: { position: worker.position, retiredIn: 2 } },
+    });
+    expect(await statusOf(worker.position)).toBe("retired");
+    expect(await world.post("heartbeat", {}, asSession(worker))).toMatchObject(RETIRED);
+    expect(await world.post("hand_over", { commandId: "hand-over" }, asSession(worker))).toMatchObject(RETIRED);
+  });
+
+  it("is refused to a person who is not an owner, before anything of the position is told", async () => {
+    expect([
+      await world.post("end_drain", ending(worker.position), BEA),
+      await world.post("end_drain", ending("no-such-position", "end-unknown"), BEA),
+    ]).toMatchObject([
+      { status: 403, body: { error: { code: "drain_end_not_owner" } } },
+      { status: 403, body: { error: { code: "drain_end_not_owner" } } },
+    ]);
+    expect(await statusOf(worker.position)).toBe("draining");
+  });
+
+  it("is refused to a session, the draining one as draining and any other as not a person", async () => {
+    expect([
+      await world.post("end_drain", ending(worker.position), asSession(worker)),
+      await world.post("end_drain", ending(worker.position), asSession(lead)),
+    ]).toMatchObject([
+      { status: 409, body: { error: { code: "position_draining" } } },
+      { status: 403, body: { error: { code: "caller_not_allowed" } } },
+    ]);
+    expect(await statusOf(worker.position)).toBe("draining");
+  });
+
+  it("is refused for a position never created, or of another topology, alike", async () => {
+    expect([
+      await world.post("end_drain", ending("no-such-position"), ADA),
+      await world.post("end_drain", { commandId: "other", topology: "other", position: worker.position }, ADA),
+    ]).toMatchObject([
+      { status: 404, body: { error: { code: "position_unknown" } } },
+      // ada owns no topology named other, which is judged first.
+      { status: 403, body: { error: { code: "drain_end_not_owner" } } },
+    ]);
+  });
+
+  it("is refused for a position of another topology that the person also owns, as unknown", async () => {
+    await world.post(
+      "apply_topology",
+      {
+        commandId: "apply-other",
+        topology: "other",
+        baseVersion: 0,
+        document: { topology: "other", teams: { ops: { lead: { role: "lead" } } } },
+      },
+      ADA,
+    );
+
+    expect(
+      await world.post("end_drain", { commandId: "end", topology: "other", position: worker.position }, ADA),
+    ).toMatchObject({ status: 404, body: { error: { code: "position_unknown" } } });
+    expect(await statusOf(worker.position)).toBe("draining");
+  });
+
+  it("under a command id handled for another person, throws, whether the first was refused or not", async () => {
+    await endDrainDirect(worker.position, "bea", "end-refused");
+    await endDrainDirect(worker.position, "ada", "end-done");
+
+    await expect(endDrainDirect(worker.position, "ada", "end-refused")).rejects.toThrow();
+    await expect(endDrainDirect(worker.position, "bea", "end-done")).rejects.toThrow();
+  });
+
+  it("is refused for a position that holds its key, and for one whose drain has ended", async () => {
+    await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
+
+    expect([
+      await world.post("end_drain", ending(lead.position, "end-lead"), ADA),
+      await world.post("end_drain", ending(worker.position, "end-worker"), ADA),
+    ]).toMatchObject([
+      { status: 409, body: { error: { code: "position_not_draining" } } },
+      { status: 409, body: { error: { code: "position_retired" } } },
+    ]);
+  });
+
+  it("run again under the same command id, gives the first answer", async () => {
+    const first = await world.post("end_drain", ending(worker.position), ADA);
+
+    expect(await world.post("end_drain", ending(worker.position), ADA)).toEqual(first);
+  });
+
+  it("under one command id for another topology, is a command of its own, judged again", async () => {
+    await world.post("end_drain", { commandId: "end", topology: "other", position: worker.position }, ADA);
+
+    expect(await world.post("end_drain", ending(worker.position), ADA)).toMatchObject({
+      status: 200,
+      body: { result: { position: worker.position, retiredIn: 2 } },
+    });
+  });
+
+  it("under one command id for another position, is a command of its own", async () => {
+    await world.post("end_drain", ending(worker.position), ADA);
+
+    expect(await world.post("end_drain", ending(lead.position), ADA)).toMatchObject({
+      status: 409,
+      body: { error: { code: "position_not_draining" } },
+    });
+  });
+});

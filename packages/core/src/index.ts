@@ -47,6 +47,16 @@ export {
 } from "./delivery/delivery.ts";
 export { type DeliveryId, deliveryId } from "./delivery-id/delivery-id.ts";
 export {
+  type DrainEnded,
+  type EndDrainAs,
+  type EndDrainRefusal,
+  endDrain,
+  type HandedOver,
+  type HandOver,
+  type HandOverRefusal,
+  handOver,
+} from "./drain-end/drain-end.ts";
+export {
   ENROLMENT_CODE_LIFETIME_DEFAULT,
   ENROLMENT_CODE_LIFETIME_MAX,
   ENROLMENT_CODE_LIFETIME_MIN,
@@ -133,7 +143,11 @@ export {
   applyTopologyRequest,
   bindRoleRequest,
   type CharterAnswer,
+  type DrainEndedAnswer,
+  drainEndedAnswer,
   ENROLMENT_CODE_TEXT_MAX,
+  type EndDrainRequest,
+  endDrainRequest,
   type FetchCharterRequest,
   type FetchedAnswer,
   type FetchedCharterAnswer,
@@ -142,8 +156,12 @@ export {
   fetchedAnswer,
   fetchedCharterAnswer,
   fetchRequest,
+  type HandedOverAnswer,
+  type HandOverRequest,
   type HeartbeatAnswer,
   type HeartbeatRequest,
+  handedOverAnswer,
+  handOverRequest,
   heartbeatAnswer,
   heartbeatRequest,
   type IssuedEnrolmentCodeAnswer,

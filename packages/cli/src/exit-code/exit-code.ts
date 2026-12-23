@@ -5,10 +5,10 @@
  * - 0: done.
  * - 1: the server refused the call (an `error.code` that does not tell the session to stop); for `status`, which makes no call, no session is kept for the server and workspace.
  * - 2: the command was used wrongly: an unknown command or option, a missing setting, a secret given as an argument, or state that cannot be read.
- * - 3: this session must stop, because a later session holds its position or an apply retired it (`error.stop`); for `status`, a stop is kept for the session (22 Dec 2026, #233).
+ * - 3: this session must stop, because a later session holds its position or it is retired, by an apply or the end of its drain (`error.stop`); for `status`, a stop is kept for the session (22 Dec 2026, #233).
  * - 4: a fault on the server or a network failure: the call may not have been made. Running the command again is safe, except `send`, which may then send the message twice, and `apply --fresh`, since each such run is a new command: if the first was applied, the next is refused as a version conflict, and applying the same file at the version it shows applies it again.
  *
- * The session kit's hooks speak Claude Code's exit codes instead: `hook session-start`, `hook tool-use` and `hook prompt-submit` end with 0 whatever goes wrong, and `hook tool-use` ends with 2 only to tell the agent something, that its session must stop, because it was replaced or an apply retired its position, or that its listener has stopped, since Claude Code then shows its standard error to the agent; `hook prompt-submit` never ends with 2, which would refuse the person's prompt.
+ * The session kit's hooks speak Claude Code's exit codes instead: `hook session-start`, `hook tool-use` and `hook prompt-submit` end with 0 whatever goes wrong, and `hook tool-use` ends with 2 only to tell the agent something, that its session must stop, because it was replaced or its position is retired, by an apply or the end of its drain, or that its listener has stopped, since Claude Code then shows its standard error to the agent; `hook prompt-submit` never ends with 2, which would refuse the person's prompt.
  */
 export const EXIT = {
   ok: 0,

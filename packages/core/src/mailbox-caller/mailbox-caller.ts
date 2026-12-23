@@ -85,7 +85,9 @@ export function callerStream(caller: MailboxCaller, topology: TopologyName): Str
  * Whether `caller` may ask for its mail in `topology`: a position of that
  * topology whose current binding is the generation the caller proved, or a
  * person who holds a role in it. A retired position of that topology is
- * `session_position_retired`, judged before the generation. Who the caller is was settled before: by a
+ * `session_position_retired` for its last session, and for every session of
+ * one an apply retired, and `mailbox_session_not_current` for a session a
+ * later binding replaced before its drain ended. Who the caller is was settled before: by a
  * session token, or by the host's identity.
  *
  * Throws when the reading is not of the caller's kind: the caller names the
@@ -102,9 +104,13 @@ export function judgeCaller(judged: {
       if (reading.kind !== "position") throw new Error("A position caller was judged without its position");
       const { state } = reading.position;
       if (state.status === "absent" || state.topology !== topology) return err({ code: "mailbox_unknown" });
-      // A retired position has no session, so its own code tells the caller why, where the generation's check would
-      // tell it a later session holds the position.
-      if (state.status === "retired") return err({ code: "session_position_retired" });
+      // A retired position holds no session: the last one of a drain that ended, by its hand-over or an owner's end,
+      // is told its position retired, where the generation's check would tell it a later session holds it, and one a
+      // later binding replaced before the drain ended is told it is not current, as before the drain ended (#258).
+      if (state.status === "retired") {
+        const replaced = reading.position.standing(caller.generation) === "replaced";
+        return err({ code: replaced ? "mailbox_session_not_current" : "session_position_retired" });
+      }
       // A draining session passes here on purpose, so it still receives, is handed over and acks its mail: those are
       // calls its narrowed token allows, and the caller rule has refused every other before this runs (issue #257).
       if (!reading.position.admits(caller.generation)) return err({ code: "mailbox_session_not_current" });

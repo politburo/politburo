@@ -228,7 +228,7 @@ describe("the rows a call writes", () => {
     // time kept ahead instead would let the forward-only rule, not the
     // granularity, keep them from writing.
     expect(measured).toEqual({
-      "apply a topology": 16,
+      "apply a topology": 18,
       "issue an enrolment code": 4,
       "report in": 9,
       "a call to an opened workspace that no route takes": 0,

@@ -114,8 +114,8 @@ export function standingInstructions(cli: string, position?: string): string {
 /**
  * What a session told to stop is told, by `hook session-start` and `status`
  * alike (22 Dec 2026, #233): the stop first, then what to do, which differs
- * for a session replaced and one whose position an apply retired (23 Dec
- * 2026, #246). `code` is the server's, kept beside the state, and is shown
+ * for a session replaced and one whose position is retired, by an apply (23
+ * Dec 2026, #246) or the end of its drain (#258). `code` is the server's, kept beside the state, and is shown
  * with its control characters escaped.
  */
 export function replacedLines(code: string, position: string): readonly [string, string] {
@@ -132,12 +132,13 @@ export function replacedLines(code: string, position: string): readonly [string,
   ];
 }
 
-// The one stop that no later session caused: an apply took the position away, and no code or invite reaches it again.
+// The one stop that no later session caused: an apply took the position away, or its drain ended by hand-over or an
+// owner's command, and no code or invite reaches it again.
 export const POSITION_RETIRED = "session_position_retired";
 
 /** Why a session was told to stop, from the stop's code, kept beside the state. */
 export function stopReason(code: string, position: string): string {
   return code === POSITION_RETIRED
-    ? `an apply retired position ${position}, which no session holds again`
+    ? `position ${position} is retired, by an apply or the end of its drain, and no session holds it again`
     : `a later session holds position ${position}`;
 }

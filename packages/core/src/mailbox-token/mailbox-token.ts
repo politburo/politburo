@@ -5,6 +5,7 @@ import {
   authenticateSessionToken,
   type CheckedSession,
   holdOf,
+  type SessionPositionRetired,
   type SessionReplaced,
   type SessionToken,
   type SessionTokenError,
@@ -42,7 +43,7 @@ export type MailboxToken = {
  */
 export type MailboxTokenInvalid = { readonly code: "mailbox_token_invalid" };
 
-export type MailboxTokenError = MailboxTokenInvalid | SessionReplaced;
+export type MailboxTokenError = MailboxTokenInvalid | SessionReplaced | SessionPositionRetired;
 
 /** What issuing or checking a mailbox token needs of the host: its storage, and the secrets that hold the credential key. */
 export type MailboxTokenHost = Pick<Host, "storage" | "secrets">;
@@ -85,7 +86,8 @@ export async function signMailboxToken(
  * Issues a new mailbox token to the session a presented session token speaks
  * for, as its listener re-arms: valid from `now` for an hour. The session
  * token is checked as {@link authenticateSessionToken} checks it, so a
- * replaced session is `session_replaced` and every other wrong token
+ * replaced session is `session_replaced`, the last session of a position
+ * whose drain ended `session_position_retired`, and every other wrong token
  * `session_token_invalid`. Nothing is stored.
  *
  * Throws when the host holds no usable credential key.
@@ -121,7 +123,8 @@ export async function mailboxTokenFor(
  * instant, and its generation is the one bound now. A token past its last
  * valid instant is refused whatever its generation. One whose code is right,
  * still valid, but whose generation a later binding replaced is
- * `session_replaced`. Anything else is `mailbox_token_invalid`.
+ * `session_replaced`, and the last session of a position whose drain ended
+ * is `session_position_retired`. Anything else is `mailbox_token_invalid`.
  *
  * The caller it makes is one only receive accepts. A draining session's
  * listener is accepted too: receive is a call the drain allows, and the token
@@ -176,8 +179,9 @@ export async function checkListenerToken(
       return ok({ caller: { kind: "mailbox_token", position, generation }, hold });
     case "replaced":
       return err({ code: "session_replaced" });
-    // As the session token's check: part 2 of #258 decides what a session whose drain ended is told.
+    // As the session token's check: the last session of a drain that ended stops by state.
     case "retired":
+      return err({ code: "session_position_retired" });
     case "unbound":
       return err({ code: "mailbox_token_invalid" });
     default:

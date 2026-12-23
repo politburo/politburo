@@ -978,8 +978,7 @@ describe("hook tool-use", () => {
     });
   });
 
-  // No route answers session_position_retired to a session yet, since only a position with no session is retired,
-  // so the stop is kept here as a session command keeps one it was told.
+  // The stop is kept here as a session command keeps one it was told; a drain's end gives a session that code too.
   it("tells a session whose position an apply retired that no later session holds it, and that no code takes it again", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
@@ -1002,13 +1001,13 @@ describe("hook tool-use", () => {
     expect(told).toEqual({
       exit: HOOK_TELLS_AGENT,
       stdout: "",
-      stderr: `politburo: this session must stop (session_position_retired): an apply retired position ${position}, which no session holds again. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener.\n`,
+      stderr: `politburo: this session must stop (session_position_retired): position ${position} is retired, by an apply or the end of its drain, and no session holds it again. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener.\n`,
       calls: 0,
       started: [],
     });
     expect(started).toEqual({
       exit: EXIT.ok,
-      stdout: `Politburo: this session must stop (session_position_retired): an apply retired position ${position}, which no session holds again.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. No session can take it again: ask an owner of the topology which position to staff instead.\n`,
+      stdout: `Politburo: this session must stop (session_position_retired): position ${position} is retired, by an apply or the end of its drain, and no session holds it again.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. No session can take it again: ask an owner of the topology which position to staff instead.\n`,
       stderr: "",
       calls: 0,
       started: [],
@@ -3510,9 +3509,9 @@ describe("a home that keeps several positions, none named", () => {
   const retiredLine = (position: string, ...held: readonly string[]): string =>
     lostLine(position, ...held).replace(
       "it was replaced there, or the position is now bound to another session",
-      "an apply retired it, and no session holds it again",
+      "it is retired, by an apply or the end of its drain, and no session holds it again",
     );
-  /** No route answers session_position_retired to a session yet, so a kept stop is given that code here. */
+  /** A kept stop given the code an apply's retirement or a drain's end tells a session. */
   const retireKept = (home: string, position: string): void => {
     const stopFile = join(home, "sessions", "acme", `${position}.stop.json`);
     writeFileSync(

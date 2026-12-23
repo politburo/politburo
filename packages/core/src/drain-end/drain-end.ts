@@ -1,0 +1,215 @@
+import { z } from "zod";
+import type { StoredEvent } from "../event/event.ts";
+import type { CallContext } from "../handler/call-context.ts";
+import { type Command, type Handler, handle } from "../handler/handler.ts";
+import type { Host } from "../host/host.ts";
+import { storedPositionId } from "../message-party/message-party.ts";
+import { parseEvent } from "../model/model.ts";
+import { Position, type PositionEvent } from "../position/position.ts";
+import type { SessionPositionRetired } from "../position/session-token.ts";
+import type { PositionId } from "../position-id/position-id.ts";
+import { err, ok, type Result } from "../result/result.ts";
+import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import type { TopologyName } from "../topology-document/topology-names.ts";
+
+// A drain ends in one of two ways (23 Dec 2026, #258): the draining session
+// declares that it has handed over, or an owner of the position's topology
+// ends it, whatever the session has done. Either way the position retires,
+// and its last session's tokens stop by that state at their next call. Each
+// is a command through `handle` on the position's one stream; the owner's
+// reads the topology's role bindings too, to judge the owner.
+
+/** The draining session `generation` of `position` declares its hand-over. Its token was checked before. */
+export type HandOver = Command & { readonly position: PositionId; readonly generation: number };
+
+/**
+ * Why a hand-over is refused. A session that holds its position and is not
+ * draining has nothing to hand over: `position_not_draining`. The last
+ * session of a position whose drain has ended since its token was checked is
+ * told it is retired, the stop its token's next check gives, and one a later
+ * binding replaced before then is `hand_over_session_not_current`, since it
+ * made no hand-over; a session that runs its hand-over again after the
+ * answer to the first was lost meets that stop at the token's check, and its
+ * client reads it as done (23 Dec 2026, #258). A session that is not the one
+ * draining while the position drains, which only a binding between the
+ * token's check and the command can make, is `hand_over_session_not_current`
+ * too.
+ */
+export type HandOverRefusal =
+  | { readonly code: "position_not_draining" }
+  | { readonly code: "hand_over_session_not_current" }
+  | SessionPositionRetired;
+
+/** What a hand-over records: the topology version the position retires in, the one whose apply began the drain. */
+export type HandedOver = { readonly retiredIn: number };
+
+/** An owner, `endedBy`, ends the drain of `position`, of the topology `topology` names. */
+export type EndDrainAs = Command & {
+  readonly topology: TopologyName;
+  readonly position: PositionId;
+  readonly endedBy: { readonly kind: "person"; readonly id: string };
+};
+
+/**
+ * Why an owner's end of a drain is refused: the caller is not an owner of the
+ * topology named; the position was never created or is of another topology,
+ * which is told alike, so a person who is not an owner learns nothing of it
+ * (owners are judged first); it holds its key or has no session, so it is not
+ * draining; or it is retired, its drain ended already or an apply retired it.
+ */
+export type EndDrainRefusal =
+  | { readonly code: "drain_end_not_owner" }
+  | { readonly code: "position_unknown" }
+  | { readonly code: "position_not_draining" }
+  | { readonly code: "position_retired" };
+
+/** What an owner's end of a drain records: the position, and the topology version it retires in. */
+export type DrainEnded = { readonly position: PositionId; readonly retiredIn: number };
+
+// A refusal is stored with what it was judged for, which a retry is checked
+// against, as the events are. None of it is secret.
+type StoredHandOverRefusal = HandOverRefusal & { readonly position: PositionId; readonly generation: number };
+type StoredEndDrainRefusal = EndDrainRefusal & { readonly position: PositionId; readonly endedBy: string };
+
+const handOverRefusal: z.ZodType<StoredHandOverRefusal> = z.strictObject({
+  code: z.enum(["position_not_draining", "hand_over_session_not_current", "session_position_retired"]),
+  position: storedPositionId,
+  generation: z.int().min(1),
+});
+
+const endDrainRefusal: z.ZodType<StoredEndDrainRefusal> = z.strictObject({
+  code: z.enum(["drain_end_not_owner", "position_unknown", "position_not_draining", "position_retired"]),
+  position: storedPositionId,
+  endedBy: z.string(),
+});
+
+// Thin: the position decides. A retired position is the stop the session's
+// token would have given, had the drain ended before its check: not current
+// for a session replaced before then, retired for the last one; a position
+// never created cannot meet a session whose token checked, so it is a bug.
+const handOverHandler: Handler<HandOver, StoredHandOverRefusal> = {
+  name: "HandOver",
+  error: handOverRefusal,
+  streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
+  async decide(models, command, context) {
+    const { model } = await models.load(Position, command.position);
+    const decided = model.declareHandOver(command, context);
+    if (decided.ok) return decided;
+    const judged = { position: command.position, generation: command.generation };
+    switch (decided.error.code) {
+      case "position_not_draining":
+      case "hand_over_session_not_current":
+        return err({ code: decided.error.code, ...judged });
+      // A session a later binding replaced before the drain ended made no hand-over, so it is told it is not current;
+      // the stop that a client reads as its own hand-over done is for the position's last session alone.
+      case "position_retired":
+        if (model.standing(command.generation) === "replaced")
+          return err({ code: "hand_over_session_not_current", ...judged });
+        return err({ code: "session_position_retired", ...judged });
+      default:
+        throw new Error(`A hand-over was refused as ${decided.error.code} for position ${command.position}`);
+    }
+  },
+};
+
+// The owner is judged first, from the bindings of the topology the command
+// names, then that the position is of that topology, and then the position
+// decides. Read keyed by the command's topology, since streams are declared
+// before anything is loaded.
+const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
+  name: "EndDrain",
+  error: endDrainRefusal,
+  streams: (command) => ({
+    reads: [RoleBindings.stream(command.topology), Position.stream(command.position)],
+    writes: [Position.stream(command.position)],
+  }),
+  async decide(models, command, context) {
+    const judged = { position: command.position, endedBy: command.endedBy.id };
+    const { model: bindings } = await models.load(RoleBindings, command.topology);
+    if (!bindings.holds(command.endedBy.id, "owner")) return err({ code: "drain_end_not_owner", ...judged });
+    const { model: position } = await models.load(Position, command.position);
+    if (position.state.status === "absent" || position.state.topology !== command.topology) {
+      return err({ code: "position_unknown", ...judged });
+    }
+    const decided = position.endDrain(command, context);
+    if (decided.ok) return decided;
+    switch (decided.error.code) {
+      case "position_not_draining":
+      case "position_retired":
+        return err({ code: decided.error.code, ...judged });
+      default:
+        throw new Error(`An end of a drain was refused as ${decided.error.code} for position ${command.position}`);
+    }
+  },
+};
+
+/**
+ * Record the calling session's hand-over, which retires its position. A retry
+ * with the same command id replays it, or its refusal; the boundary scopes the
+ * id to the session, so a retry from another session, which throws, is a bug.
+ */
+export async function handOver(
+  host: Pick<Host, "storage">,
+  call: { readonly command: HandOver; readonly context: CallContext },
+): Promise<Result<HandedOver, HandOverRefusal>> {
+  const { command, context } = call;
+  const handled = await handle(host.storage, { handler: handOverHandler, command, context });
+  if (!handled.ok) {
+    const { position, generation, ...error } = handled.error;
+    if (position !== command.position || generation !== command.generation) throw handledForAnother(command);
+    return err(error);
+  }
+  const [declared, retired, ...rest] = handled.value.map((stored) => parsedPositionEvent(stored));
+  if (
+    declared?.type !== "PositionHandOverDeclared" ||
+    retired?.type !== "PositionRetired" ||
+    rest.length > 0 ||
+    declared.stream.id !== command.position ||
+    declared.payload.generation !== command.generation
+  ) {
+    throw handledForAnother(command);
+  }
+  return ok({ retiredIn: retired.payload.topologyVersion });
+}
+
+/**
+ * End a drain by an owner's command, which retires the position. A retry with
+ * the same command id replays it, or its refusal; one by another person, or
+ * for another position, throws, since a command id is not secret and is no
+ * proof of being an owner. The boundary scopes the id to the person and the
+ * position, so at the boundary such a retry is a bug.
+ */
+export async function endDrain(
+  host: Pick<Host, "storage">,
+  call: { readonly command: EndDrainAs; readonly context: CallContext },
+): Promise<Result<DrainEnded, EndDrainRefusal>> {
+  const { command, context } = call;
+  const handled = await handle(host.storage, { handler: endDrainHandler, command, context });
+  if (!handled.ok) {
+    const { position, endedBy, ...error } = handled.error;
+    if (position !== command.position || endedBy !== command.endedBy.id) throw handledForAnother(command);
+    return err(error);
+  }
+  const [retired, ...rest] = handled.value.map((stored) => parsedPositionEvent(stored));
+  if (
+    retired?.type !== "PositionRetired" ||
+    rest.length > 0 ||
+    retired.stream.id !== command.position ||
+    retired.assertedBy.kind !== "person" ||
+    retired.assertedBy.id !== command.endedBy.id
+  ) {
+    throw handledForAnother(command);
+  }
+  return ok({ position: command.position, retiredIn: retired.payload.topologyVersion });
+}
+
+function parsedPositionEvent(stored: StoredEvent): StoredEvent & PositionEvent {
+  if (stored.stream.kind !== Position.streamKind) {
+    throw new Error(`A drain's end stored an event in a ${stored.stream.kind} stream`);
+  }
+  return parseEvent(Position, stored);
+}
+
+function handledForAnother(command: HandOver | EndDrainAs): Error {
+  return new Error(`Command id ${command.commandId} was handled for another caller or position than this one`);
+}

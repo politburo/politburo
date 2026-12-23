@@ -202,7 +202,8 @@ type Found =
  * The positions of a home a session held and has lost, and the ones it still
  * holds, which the lines that tell it to stop as the lost name, so it carries
  * on as those (22 Dec 2026, #210). Of the lost, `retired` names those whose
- * kept stop says an apply retired them, which are told so (23 Dec 2026, #246).
+ * kept stop says they are retired, by an apply (23 Dec 2026, #246) or the end
+ * of their drain (#258), which are told so.
  */
 type Lost = {
   readonly positions: readonly SessionState[];
@@ -378,7 +379,7 @@ async function chooseAmong(given: {
   // stop kept there is lost to each that was told it (22 Dec 2026, #210). Each is told to stop, and the
   // session acts as the one that remains.
   const lost: SessionState[] = [];
-  // A lost position whose kept stop says an apply retired it is told so, not that it was replaced.
+  // A lost position whose kept stop says it was retired, by an apply or its drain's end, is told so, not that it was replaced.
   const retired: string[] = [];
   for (const { state, bound } of states) {
     const stop = await readStop(home, state);
@@ -734,7 +735,7 @@ function lostLines(lost: Lost): string {
   return lost.positions
     .map(({ position }) => {
       const why = lost.retired.includes(position)
-        ? "an apply retired it, and no session holds it again"
+        ? "it is retired, by an apply or the end of its drain, and no session holds it again"
         : "it was replaced there, or the position is now bound to another session";
       const head = `politburo: position ${position} in this home is no longer this session's: ${why}.`;
       return carryOn === undefined

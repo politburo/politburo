@@ -43,8 +43,9 @@ export type RefusalStatus = 400 | 401 | 403 | 404 | 405 | 409 | 413 | 415 | 422;
 
 /**
  * How one refusal is answered: its status, and whether it tells a session
- * to stop, because a later session holds its position or an apply retired
- * it. A client tests `error.stop`, which is present and true only then.
+ * to stop, because a later session holds its position or its position is
+ * retired, by an apply or the end of its drain.
+ * A client tests `error.stop`, which is present and true only then.
  */
 export type RefusalAnswer = { readonly status: RefusalStatus; readonly stop?: true };
 
@@ -81,6 +82,9 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   enrolment_code_not_owner: { status: 403 },
   position_unknown: { status: 404 },
   position_retired: { status: 409 },
+  position_not_draining: { status: 409 },
+  hand_over_session_not_current: { status: 401, stop: true },
+  drain_end_not_owner: { status: 403 },
   enrolment_code_lifetime_out_of_range: { status: 422 },
   enrolment_code_invalid: { status: 401 },
   enrolment_code_used: { status: 409 },

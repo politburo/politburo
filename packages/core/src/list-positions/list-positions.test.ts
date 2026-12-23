@@ -1261,6 +1261,91 @@ describe("a draining session", () => {
     });
   });
 
+  describe("once its drain ended", () => {
+    const AFTER = { topology: "build", teams: { payments: { lead: { role: "lead" }, scribe: { role: "worker" } } } };
+
+    /** worker-1 drained at version 2 and its drain ended by an owner, its session's lead reported in. */
+    async function drainEnded(): Promise<{ readonly ids: (key: string) => string; readonly lead: string }> {
+      const ids = await appliedIds(SCRIBED);
+      const lead = await reportIn(ids("payments/lead"), "lead");
+      await reportIn(ids("payments/worker-1"), "worker");
+      await drainedAt2(ids, { before: SCRIBED, after: AFTER, drained: ["payments/worker-1"] });
+      const ended = await world.post(
+        "end_drain",
+        { commandId: "end", topology: "build", position: ids("payments/worker-1") },
+        { ...ADA, now: REPORTED_AT + 1_500 },
+      );
+      expect(ended.status).toBe(200);
+      return { ids, lead };
+    }
+
+    it("is shown to an owner with the version it retired in and no session, and a released client is told no version", async () => {
+      const { ids } = await drainEnded();
+
+      const reads = await listed(REPORTED_AT + 2_000);
+      const released = listedPositionsAnswer.parse(resultOf(await list({ ...ADA, now: REPORTED_AT + 2_000 })));
+
+      const ended = reads.positions.find((each) => each.key === "payments/worker-1");
+      expect(ended).toMatchObject({ id: ids("payments/worker-1"), retiredIn: 2, present: false });
+      expect(ended !== undefined && (Object.hasOwn(ended, "generation") || Object.hasOwn(ended, "drainingSince"))).toBe(
+        false,
+      );
+      expect(reads.positions.filter((each) => Object.hasOwn(each, "retiredIn"))).toHaveLength(1);
+      // The released client is given the row as a position with no session, which it is.
+      expect(released.positions.map((each) => each.key)).toEqual(reads.positions.map((each) => each.key));
+      expect(released.positions.some((each) => Object.hasOwn(each, "retiredIn"))).toBe(false);
+    });
+
+    it("is passed over in a session's list, as the send to it is refused", async () => {
+      const { ids, lead } = await drainEnded();
+
+      const { listed, sent } = await listedAndSent(lead, ids("payments/lead"));
+
+      expect(listed["payments/worker-1"]).toBe("not given");
+      expect(sent["payments/worker-1"]).toBe("refused");
+      expect(listed["payments/scribe"]).toBe("direct");
+    });
+
+    it("is passed over in a draining session's list, though it was the session's supervisor at its last version", async () => {
+      const ids = await appliedIds(SCRIBED);
+      await reportIn(ids("payments/lead"), "lead");
+      const worker = await reportIn(ids("payments/worker-1"), "worker");
+      await drainedAt2(ids, {
+        before: SCRIBED,
+        after: { topology: "build", teams: { payments: { scribe: { role: "worker" } } } },
+        drained: ["payments/lead", "payments/worker-1"],
+      });
+      const before = await drainerLists(worker);
+      const ended = await world.post(
+        "end_drain",
+        { commandId: "end-lead", topology: "build", position: ids("payments/lead") },
+        { ...ADA, now: REPORTED_AT + 1_500 },
+      );
+      expect(ended.status).toBe(200);
+
+      // While both drain, the worker never directed its lead, so the lead is not given. Once the lead's drain
+      // ended its row holds no drain, and would read as a supervisor the worker may inform at its last version.
+      expect(before.positions).toEqual([]);
+      expect((await drainerLists(worker)).positions).toEqual([]);
+    });
+
+    it("is no longer shown to an owner once an apply gives its key to a new position", async () => {
+      const { ids } = await drainEnded();
+      const applied = await world.post(
+        "apply_topology",
+        { commandId: "apply-3", topology: "build", baseVersion: 2, document: SCRIBED },
+        { ...ADA, now: REPORTED_AT + 1_800 },
+      );
+      expect(applied.status).toBe(200);
+
+      const workers = (await listed(REPORTED_AT + 2_000)).positions.filter((each) => each.key === "payments/worker-1");
+
+      expect(workers).toHaveLength(1);
+      expect(workers[0]?.id).not.toBe(ids("payments/worker-1"));
+      expect(workers[0] !== undefined && Object.hasOwn(workers[0], "retiredIn")).toBe(false);
+    });
+  });
+
   describe("in the plan of an apply", () => {
     // The plan reads the drains from the list the owners read, so this compares it with that list's own answer.
     it("is named with when its drain was recorded, as the owner's list shows it, and a released client is told neither", async () => {

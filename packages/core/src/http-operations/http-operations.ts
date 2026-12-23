@@ -9,6 +9,14 @@ import {
   type ReceiptAckError,
 } from "../delivery/delivery.ts";
 import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
+import {
+  type DrainEnded,
+  type EndDrainRefusal,
+  endDrain,
+  type HandedOver,
+  type HandOverRefusal,
+  handOver,
+} from "../drain-end/drain-end.ts";
 import type { EnrolmentCodeError, IssuedEnrolmentCode } from "../enrolment-code/enrolment-code.ts";
 import { issueEnrolmentCode } from "../enrolment-code/enrolment-code-handlers.ts";
 import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
@@ -1124,6 +1132,8 @@ export type ListedPositionAnswer = {
   readonly generation?: number;
   /** When it began to drain, in milliseconds since the epoch; absent while it does not. */
   readonly drainingSince?: number;
+  /** For a position whose drain ended, the version it retired in; absent for one not retired, and for a session. */
+  readonly retiredIn?: number;
   /**
    * The time kept of its current binding's session's last contact, in milliseconds since the epoch; absent when it
    * has made none. A contact moves it only by a minute or more, unless it is a receive that moves the ask kept,
@@ -1175,6 +1185,7 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
       role: z.string(),
       generation: z.int().exactOptional(),
       drainingSince: z.int().exactOptional(),
+      retiredIn: z.int().exactOptional(),
       lastHeardAt: z.int().exactOptional(),
       present: z.boolean(),
       addressing: z.enum(ADDRESSINGS).exactOptional(),
@@ -1205,21 +1216,95 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
       request: { topology: input.topology, caller, after: input.after },
       context,
     });
-    // `mail` and `drainingSince` came after the released CLI 0.4.1, which
-    // reads this answer with a strict schema and would refuse either key:
-    // they go only to a client whose request says it reads the charter
-    // header, as every CLI from #205 does, and which passes over a key it
-    // does not know.
+    // `mail`, `drainingSince` and `retiredIn` came after the released CLI
+    // 0.4.1, which reads this answer with a strict schema and would refuse
+    // any of them: they go only to a client whose request says it reads the
+    // charter header, as every CLI from #205 does, and which passes over a
+    // key it does not know. The released CLI is shown a retired row as a
+    // position with no session, which it is; leaving the row out instead
+    // would make a page's `next` a row it was not given.
     return !list.ok || readsCharter ? list : ok({ ...list.value, positions: list.value.positions.map(asReleased) });
   },
   answer: (list: PositionList): ListedPositionsAnswer => list,
 });
 
-/** A listed position with only the keys the released CLI 0.4.1 reads: without its mail and when it began to drain. */
+/** A listed position with only the keys the released CLI 0.4.1 reads: without its mail, its drain or its retirement. */
 function asReleased(position: PositionList["positions"][number]): PositionList["positions"][number] {
-  const { mail: _mail, drainingSince: _drainingSince, ...rest } = position;
+  const { mail: _mail, drainingSince: _drainingSince, retiredIn: _retiredIn, ...rest } = position;
   return rest;
 }
+
+// --- hand_over and end_drain --------------------------------------------------
+
+/**
+ * The calling session, whose position drains, declares that it has handed
+ * over, which retires the position (23 Dec 2026, #258). Its tokens then stop
+ * by that state, as `session_position_retired`, at their next call: a
+ * session that runs the command again after its answer was lost meets that
+ * stop, which its client reads as done.
+ */
+export type HandOverRequest = { readonly commandId: CommandId };
+
+export const handOverRequest: z.ZodType<HandOverRequest> = z.strictObject({ commandId: givenCommandId });
+
+/** What a hand-over answers: the topology version the position retired in, the one whose apply began the drain. */
+export type HandedOverAnswer = { readonly retiredIn: number };
+
+export const handedOverAnswer: z.ZodType<HandedOverAnswer> = answerObject({ retiredIn: z.int() });
+
+const handOverRoute: Route<CallerRefusal | HandOverRefusal> = route({
+  caller: SESSION,
+  input: handOverRequest,
+  run: async (host, { operation, caller, input, context }) => {
+    // Scoped to the session with its generation, which a stored hand-over is checked against on a retry.
+    const stored = await storedCommandId({ operation, owner: sessionOwnerOf(caller), given: input.commandId });
+    const command = { commandId: stored, position: caller.position, generation: caller.generation };
+    return handOver(host, { command, context });
+  },
+  answer: (handed: HandedOver) => ({ retiredIn: handed.retiredIn }),
+});
+
+/**
+ * An owner of the topology ends the drain of one of its positions, whatever
+ * its session has done, which retires the position (23 Dec 2026, #258).
+ */
+export type EndDrainRequest = {
+  readonly commandId: CommandId;
+  readonly topology: TopologyName;
+  readonly position: PositionId;
+};
+
+export const endDrainRequest: z.ZodType<EndDrainRequest> = z.strictObject({
+  commandId: givenCommandId,
+  topology: idOf(topologyName),
+  position: idOf(positionId),
+});
+
+/** The position whose drain the command ended, read from its stored event, and the version it retired in. */
+export type DrainEndedAnswer = { readonly position: string; readonly retiredIn: number };
+
+export const drainEndedAnswer: z.ZodType<DrainEndedAnswer> = answerObject({
+  position: z.string(),
+  retiredIn: z.int(),
+});
+
+const endDrainRoute: Route<CallerRefusal | EndDrainRefusal> = route({
+  caller: PERSON,
+  input: endDrainRequest,
+  run: async (host, { operation, caller, input, context }) => {
+    const { commandId: given, ...named } = input;
+    // The person and the position: `endDrain` throws when a stored outcome is for another. The topology too, since
+    // the owner is judged against it, so an id reused for another topology is judged again, not replayed.
+    const stored = await storedCommandId({
+      operation,
+      owner: ownerOf(caller),
+      given,
+      about: [named.topology, named.position],
+    });
+    return endDrain(host, { command: { commandId: stored, ...named, endedBy: caller }, context });
+  },
+  answer: (ended: DrainEnded) => ({ position: ended.position, retiredIn: ended.retiredIn }),
+});
 
 // --- the table --------------------------------------------------------------
 
@@ -1245,6 +1330,8 @@ export type Operations = {
   readonly heartbeat: Route<CallerRefusal>;
   readonly fetch_charter: Route<CallerRefusal | CharterRefusal>;
   readonly list_positions: Route<CallerRefusal | PositionListError>;
+  readonly hand_over: Route<CallerRefusal | HandOverRefusal>;
+  readonly end_drain: Route<CallerRefusal | EndDrainRefusal>;
 };
 
 export type OperationName = keyof Operations;
@@ -1266,6 +1353,8 @@ export const OPERATIONS: Operations = {
   heartbeat: heartbeatRoute,
   fetch_charter: fetchCharterRoute,
   list_positions: listPositionsRoute,
+  hand_over: handOverRoute,
+  end_drain: endDrainRoute,
 };
 
 /**
@@ -1274,8 +1363,9 @@ export const OPERATIONS: Operations = {
  * receive, read and ack its own mail, under its session token or its
  * listener's, and renew the listener's token, since receiving is all that
  * token is good for; send its heartbeat; fetch its charter, at the version
- * it keeps; list the positions it may inform; and send, which the send itself
- * judges, an inform to a supervisor alone. Every other route a session's token
+ * it keeps; list the positions it may inform; send, which the send itself
+ * judges, an inform to a supervisor alone; and declare its hand-over, which
+ * ends the drain. Every other route a session's token
  * can reach is refused as `position_draining` by its caller rule, before the
  * operation runs, a person's routes included, whose rule refuses any other
  * session as `caller_not_allowed`. Report-in reads no token. A new route must
@@ -1298,6 +1388,8 @@ export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: Drainin
   heartbeat: "allowed",
   fetch_charter: "allowed",
   list_positions: "allowed",
+  hand_over: "allowed",
+  end_drain: "refused",
 };
 
 /** Every refusal any operation in the table can give, the route's own included. */

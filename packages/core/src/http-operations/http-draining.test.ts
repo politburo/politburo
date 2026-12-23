@@ -52,6 +52,8 @@ const EXPECTED: { readonly [Name in OperationName]: DrainingSessionCall } = {
   heartbeat: "allowed",
   fetch_charter: "allowed",
   list_positions: "allowed",
+  hand_over: "allowed",
+  end_drain: "refused",
 };
 
 const ROUTES: readonly OperationName[] = Object.keys(OPERATIONS).filter(isRoute);
@@ -166,6 +168,8 @@ describe("a draining session told to hand over (#257)", () => {
         },
         worker.token,
       ],
+      // Last, since it ends the drain, and every call after it would be refused as retired.
+      ["hand_over", { commandId: "hand-over" }, worker.token],
     ];
     expect(calls.map(([name]) => name).sort()).toEqual([...ALLOWED].sort());
 
@@ -349,8 +353,8 @@ describe("an owner applying the worker's key back while its position drains (#25
   }
 
   it("is stored under its command id, so the same id gets the stored refusal back however often it is sent", async () => {
-    // Nothing ends a drain yet, so a refusal judged afresh would read the
-    // same: the outcome's row shows the first post stored it and the second
+    // No drain ends here, so a refusal judged afresh would read the same:
+    // the outcome's row shows the first post stored it and the second
     // stored nothing more.
     const stored = await applyOutcomes();
     const body = { commandId: "back", topology: "build", baseVersion: 2, document: BOTH };
