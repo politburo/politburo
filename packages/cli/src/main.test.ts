@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { constants, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { type FileHandle, open } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -567,6 +567,12 @@ function start(given: {
     );
   });
   if (child === undefined) throw new Error("execFile started nothing");
+  const started = child;
+  // A test that fails before it ends the process leaves it to teardown; its own pid is safe, since it is not reaped
+  // until Node sees it end.
+  closers.push(async () => {
+    if (started.exitCode === null && started.signalCode === null) started.kill("SIGKILL");
+  });
   if (stdin !== undefined) child.stdin?.end(stdin);
   child.on("exit", (code, signal) => ended(signal ?? code));
   return { child, closed, ended: endedPromise };
@@ -585,11 +591,14 @@ async function startedBy(parent: ChildProcess): Promise<number> {
     }
     const [pid] = listed.split("\n").filter((line) => line !== "");
     if (pid !== undefined) {
+      const began = startTime(pid);
       closers.push(async () => {
+        // Once the process is gone another can take its pid: kill only the process that began when this one did.
+        if (began === "" || startTime(pid) !== began) return;
         try {
           process.kill(Number(pid), "SIGKILL");
         } catch {
-          // Gone already, as it should be.
+          // Gone between the look and the kill.
         }
       });
       return Number(pid);
@@ -597,6 +606,48 @@ async function startedBy(parent: ChildProcess): Promise<number> {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error("The process started nothing");
+}
+
+/**
+ * When the process of this pid began, or "" when no process holds the pid: in clock ticks since boot from
+ * `/proc/<pid>/stat` where Linux gives one, and to the second from `ps` elsewhere, as on macOS.
+ */
+function startTime(pid: string): string {
+  if (existsSync("/proc/self/stat")) {
+    try {
+      // The fields after the name, which ends at the last closing bracket, start at the third; the start is the 22nd.
+      const stat = readFileSync(`/proc/${pid}/stat`, "latin1");
+      return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+    } catch (error) {
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return "";
+      throw error;
+    }
+  }
+  try {
+    return execFileSync("ps", ["-o", "lstart=", "-p", pid], { encoding: "utf8" }).trim();
+  } catch (error) {
+    // ps ends with 1 when no process holds the pid; any other failure is the test's to report.
+    if (typeof error === "object" && error !== null && "status" in error && error.status === 1) return "";
+    throw error;
+  }
+}
+
+/**
+ * A FIFO made at `path`, and its end opened for writing, which teardown closes however the test ended. An open for
+ * writing waits for a reader, so teardown opens the reading end without waiting, which lets an open no reader met end.
+ */
+function fifoForWriting(path: string): Promise<FileHandle> {
+  execFileSync("mkfifo", [path]);
+  const writing = open(path, "w");
+  closers.push(async () => {
+    const reading = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      await (await writing).close();
+    } finally {
+      await reading.close();
+    }
+  });
+  return writing;
 }
 
 /** A server that holds a receive for 20 seconds, and a promise of the first hold, with a session enrolled at it. */
@@ -769,9 +820,8 @@ describe("the CLI started again for a proxy", () => {
 
       // It waits for its body on standard input, so the process that started it can go first.
       const input = join(folder, "input");
-      execFileSync("mkfifo", [input]);
       // Opening its end for writing lets the shell open its own, and start the CLI.
-      const writing = open(input, "w");
+      const writing = fifoForWriting(input);
       const outer = start({
         args: [MAIN, "send", "--to-owners", "--kind", "inform"],
         env: { ...env, ...RESTART },
@@ -802,9 +852,8 @@ describe("the CLI started again for a proxy", () => {
 
       // It waits for the owner token on standard input, so the process that started it can go first.
       const input = join(folder, "input");
-      execFileSync("mkfifo", [input]);
       // Opening its end for writing lets the shell open its own, and start the CLI.
-      const writing = open(input, "w");
+      const writing = fifoForWriting(input);
       const outer = start({ args: [MAIN, "apply", file], env: { ...env, ...RESTART }, fifo: input });
       await startedBy(outer.child);
       if (parent === "gone") {
