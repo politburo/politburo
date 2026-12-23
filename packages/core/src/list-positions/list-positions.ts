@@ -8,6 +8,7 @@ import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { SessionCaller, SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
+import { POSITION_LIST_PAGE_MAX, type PositionListEntry, readPositionList } from "../position-list/position-list.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
@@ -15,7 +16,6 @@ import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
-import { POSITION_LIST_PAGE_MAX, type PositionListEntry, readPositionList } from "./position-list.ts";
 
 // Listing a topology's positions, for an owner or for a session of the
 // topology: the position list, joined at read time with when each was last
