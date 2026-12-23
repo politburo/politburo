@@ -111,6 +111,10 @@ export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
       case "ProcessingAcked":
         await updateState(tx, { delivery: event.stream.id, to: "processing_acked" });
         return;
+      // Nothing writes a return yet. How a mailbox shows one comes with the
+      // return itself, in the next part of issue #259.
+      case "DeliveryReturned":
+        return;
       default:
         return unreachable(event);
     }

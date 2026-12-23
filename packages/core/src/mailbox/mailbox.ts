@@ -472,6 +472,7 @@ function recordsAck(stored: StoredEvent, ack: AckSubject): boolean {
   switch (event.type) {
     case "DeliveryCreated":
     case "DeliveryHandedOver":
+    case "DeliveryReturned":
       throw new Error(`An ack stored ${event.type}`);
     case "ReceiptAcked":
       break;

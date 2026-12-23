@@ -1,0 +1,31 @@
+{
+  "type": "DeliveryReturned",
+  "v": 1,
+  "stream": {
+    "kind": "delivery",
+    "id": "id-2"
+  },
+  "streamVersion": 4,
+  "sequence": 11,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797380000000,
+  "recordedAt": 1797380000000,
+  "commandId": "hand-over",
+  "payload": {
+    "sender": {
+      "kind": "position",
+      "position": "position-1",
+      "generation": 1
+    },
+    "recipient": {
+      "kind": "position",
+      "position": "position-2"
+    },
+    "message": "id-1",
+    "kind": "direct",
+    "reason": "hand_over",
+    "receiptAcked": true
+  }
+}
