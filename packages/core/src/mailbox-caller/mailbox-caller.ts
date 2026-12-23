@@ -103,8 +103,12 @@ export function judgeCaller(judged: {
       const { state } = reading.position;
       if (state.status === "absent" || state.topology !== topology) return err({ code: "mailbox_unknown" });
       // A retired position holds no session: the last one of a drain that ended, by its hand-over or an owner's end,
-      // is told its position retired, where the generation's check would tell it a later session holds it (#258).
-      if (state.status === "retired") return err({ code: "session_position_retired" });
+      // is told its position retired, where the generation's check would tell it a later session holds it, and one a
+      // later binding replaced before the drain ended is told it is not current, as before the drain ended (#258).
+      if (state.status === "retired") {
+        const replaced = reading.position.standing(caller.generation) === "replaced";
+        return err({ code: replaced ? "mailbox_session_not_current" : "session_position_retired" });
+      }
       // A draining session passes here on purpose, so it still receives, is handed over and acks its mail: those are
       // calls its narrowed token allows, and the caller rule has refused every other before this runs (issue #257).
       if (!reading.position.admits(caller.generation)) return err({ code: "mailbox_session_not_current" });

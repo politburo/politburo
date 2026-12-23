@@ -347,8 +347,13 @@ async function chooserFor(
       if (state.status === "absent") return err({ code: "position_list_session_unknown" });
       // Before the topology, so a session whose position was retired or replaced is told to stop whatever topology
       // it names. A retired position holds no session, and the last one of a drain that ended is told so by its own
-      // code, where the generation's check would say a later session holds it (#258).
-      if (state.status === "retired") return err({ code: "session_position_retired" });
+      // code, where the generation's check would say a later session holds it; one a later binding replaced before
+      // the drain ended is told it was replaced, as its token's check would tell it (#258).
+      if (state.status === "retired") {
+        return err({
+          code: position.standing(caller.generation) === "replaced" ? "session_replaced" : "session_position_retired",
+        });
+      }
       // A draining position admits the session its drain narrowed, which is then given its supervisors alone.
       if (!position.admits(caller.generation)) return err({ code: "session_replaced" });
       if (state.topology !== topology) return err({ code: "position_list_session_unknown" });

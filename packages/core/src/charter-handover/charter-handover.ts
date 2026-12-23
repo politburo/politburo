@@ -50,7 +50,8 @@ export type HandedOverCharter = { readonly version: number; readonly charters: r
 // `position_retired` is not, since a drain can end between the token's check
 // and this command, by the session's own hand-over in a call beside it or by
 // an owner's end, and the session meets the stop its token would now meet
-// (#258). A draining position is answered by the rule a bound one is: its own
+// (#258): a session replaced before then as not current, the last one as
+// retired. A draining position is answered by the rule a bound one is: its own
 // session is handed its charter, and an earlier one is refused as not current.
 const handOverCharterHandler: Handler<FetchCharter, StoredCharterRefusal> = {
   name: "HandOverCharter",
@@ -64,7 +65,11 @@ const handOverCharterHandler: Handler<FetchCharter, StoredCharterRefusal> = {
       return err({ code: decided.error.code, position: command.position, generation: command.generation });
     }
     if (decided.error.code === "position_retired") {
-      return err({ code: "session_position_retired", position: command.position, generation: command.generation });
+      // A session a later binding replaced before the drain ended is told so, as a fresh call's token check would
+      // tell it; only the position's last session is told its position retired.
+      const code =
+        model.standing(command.generation) === "replaced" ? "charter_session_not_current" : "session_position_retired";
+      return err({ code, position: command.position, generation: command.generation });
     }
     throw new Error(`A session's charter was refused as ${decided.error.code} for position ${command.position}`);
   },

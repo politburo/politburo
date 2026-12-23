@@ -158,6 +158,48 @@ describe("a session replaced before its position's drain ended", () => {
       replacedWorld.dispose();
     }
   });
+  it("whose call was checked before the drain ended, is told it was replaced by the charter, the list and receive", async () => {
+    // The calls a token's check let through before the drain ended, made without the boundary: the first session,
+    // generation 1, was replaced by the second, whose hand-over then retired the position. Only the last session is
+    // told its position retired.
+    const replacedWorld = httpWorld();
+    replacedWorld.host.identity.signIn("ada-credential", "ada");
+    try {
+      const { worker: last } = await drainingWorker(replacedWorld, { workerSessions: 2 });
+      await replacedWorld.post("hand_over", { commandId: "hand-over" }, asSession(last));
+      const calls = (generation: number) => {
+        const session = { kind: "position", position: made(positionId(last.position)), generation } as const;
+        const topology = made(topologyName("build"));
+        return replacedWorld.core(async (core, host, context) => [
+          await core.fetchCharter(host, {
+            command: { commandId: command(`charter-${generation}`), position: session.position, generation },
+            context,
+          }),
+          await core.listPositions(host, { request: { topology, caller: session, after: 0 }, context }),
+          await core.receiveMail(host, { request: { topology, caller: session, after: 0 }, context }),
+          await core.receiveMail(host, {
+            request: { topology, caller: { ...session, kind: "mailbox_token" }, after: 0 },
+            context,
+          }),
+        ]);
+      };
+
+      expect(await calls(1)).toEqual([
+        { ok: false, error: { code: "charter_session_not_current" } },
+        { ok: false, error: { code: "session_replaced" } },
+        { ok: false, error: { code: "mailbox_session_not_current" } },
+        { ok: false, error: { code: "mailbox_session_not_current" } },
+      ]);
+      expect(await calls(2)).toEqual([
+        { ok: false, error: { code: "session_position_retired" } },
+        { ok: false, error: { code: "session_position_retired" } },
+        { ok: false, error: { code: "session_position_retired" } },
+        { ok: false, error: { code: "session_position_retired" } },
+      ]);
+    } finally {
+      replacedWorld.dispose();
+    }
+  });
 });
 
 describe("an owner's end of a drain", () => {
