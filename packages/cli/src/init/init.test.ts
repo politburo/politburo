@@ -1799,6 +1799,21 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
     expect(settings()).toEqual({ hooks: kitHooks("0.9.1") });
   });
 
+  it("says only that --hooks-only writes no rules where the pin is not exact, naming no init to run without it", async () => {
+    const unpinned = await cli(["init", "--write", "--hooks-only"]);
+    expect(unpinned.exit).toBe(EXIT.ok);
+    expect(unpinned.stdout).toMatch(/ With --hooks-only it writes no allow rules\.\n$/u);
+    expect(unpinned.stdout).not.toContain("run init again");
+    expect(settings()).not.toHaveProperty("permissions");
+
+    rmSync(join(repository, ".claude"), { recursive: true });
+    pin({ devDependencies: { "@politburo/cli": `^${PINNED}` } });
+    const ranged = await cli(["init", "--write", "--hooks-only", "--cli-version", PINNED]);
+    expect(ranged.exit).toBe(EXIT.ok);
+    expect(ranged.stdout).toMatch(/ With --hooks-only it writes no allow rules\.\n$/u);
+    expect(ranged.stdout).not.toContain("run init again");
+  });
+
   it("names --hooks-only in the command for a folder below the top, and in the refusal of a person's own hooks", async () => {
     pin({ devDependencies: { "@politburo/cli": PINNED } });
     const below = join(repository, "service");
@@ -1817,7 +1832,7 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
     );
   });
 
-  it("says the rules an earlier init wrote are still there where it writes none, with --hooks-only or a pin below 0.9.0", async () => {
+  it("says the rules an earlier init wrote are still there where it writes none, with --hooks-only, a pin below 0.9.0 or no exact pin", async () => {
     pin({ devDependencies: { "@politburo/cli": PINNED } });
     await cli(["init", "--write"]);
     rmSync(settingsFile());

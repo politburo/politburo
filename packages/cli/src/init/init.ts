@@ -1012,9 +1012,10 @@ function allowSentence(given: {
     held === 0
       ? ""
       : ` ${held === 1 ? "One allow rule" : `${held} allow rules`} for a session's commands, which an earlier init wrote, ${held === 1 ? "is" : "are"} still in its permissions.allow, since init takes no rule away: remove ${held === 1 ? "it" : "them"} by hand if a session is no longer to run its commands unjudged.`;
+  // Asked for whatever the pin, so no command init names drops the option.
+  if (hooksOnly) return ` With --hooks-only it writes no allow rules.${remaining}`;
   const since = releaseText(INSTALLED_FORM_SINCE);
   if (pin.kind === "exact") {
-    if (hooksOnly) return ` With --hooks-only it writes no allow rules.${remaining}`;
     return `\npolitburo: ${PACKAGE_FILE} pins ${CLI_PACKAGE} at ${pin.version}, whose kit prints a session's commands in a form the allow rules do not match, so init writes no allow rules: to have them, raise the pin to "${CLI_PACKAGE}": "${since}" or later, install it and run init again.${remaining}`;
   }
   // A version before the installed form would get no rules once pinned, so the floor is named in its place.
