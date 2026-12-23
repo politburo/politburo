@@ -5,11 +5,11 @@ import { visibleJson } from "../visible/visible.ts";
 /**
  * What the server took, told when the answer could not be written, so a
  * person can tell the command went through: a sentence for a person, and the
- * fields a script reads under `--json`. A read took nothing, and names none.
+ * fields a script reads under `--json`, the answer's own where they say what was done. A read took nothing, and names none.
  */
 export type Taken = {
   readonly said: string;
-  readonly fields: Readonly<Record<string, string | number>>;
+  readonly fields: Readonly<Record<string, string | number | boolean>>;
 };
 
 /**

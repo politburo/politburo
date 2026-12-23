@@ -61,7 +61,10 @@ export async function ack(io: PrintingIo, args: readonly string[]): Promise<Exit
     json,
     taken: {
       said: `the ${outcome === undefined ? "receipt" : "processing"} of ${delivery.value} was acked.`,
-      fields: { delivery: delivery.value },
+      fields:
+        outcome === undefined
+          ? { delivery: delivery.value, acked: "receipt" }
+          : { delivery: delivery.value, acked: "processing", outcome },
     },
   });
 }

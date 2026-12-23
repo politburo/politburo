@@ -267,6 +267,7 @@ describe("a closed output (#285)", () => {
 
     const ran = await cli(worker.home, ["hand-over"]);
     const again = await cli(worker.home, ["hand-over", "--json"]);
+    const againPlain = await cli(worker.home, ["hand-over"]);
 
     expect(ran).toEqual({
       exit: EXIT.fault,
@@ -275,7 +276,18 @@ describe("a closed output (#285)", () => {
     });
     expect([again.exit, again.stdout]).toEqual([EXIT.fault, ""]);
     expect(JSON.parse(again.stderr)).toEqual({
-      error: { code: "output_closed", reason: "EPIPE", position: worker.position },
+      error: {
+        code: "output_closed",
+        reason: "EPIPE",
+        position: worker.position,
+        retired: true,
+        handedOver: "earlier",
+      },
+    });
+    expect(againPlain).toEqual({
+      exit: EXIT.fault,
+      stdout: "",
+      stderr: `politburo: position ${worker.position} is retired. Stop working as it: send and ack nothing more as it, and do not arm its listener. Its answer could not be written to standard output (EPIPE).\n`,
     });
     expect(stopKept(worker)).toMatchObject({ code: "session_position_retired" });
   });
@@ -290,7 +302,7 @@ describe("a closed output (#285)", () => {
     expect(ran).toEqual({
       exit: EXIT.fault,
       stdout: "",
-      stderr: `politburo: the drain of position ${worker.position} was ended; it is retired at topology version 2. Its answer could not be written to standard output (EPIPE).\n`,
+      stderr: `politburo: the drain of position ${worker.position} was ended; it is retired at topology version 2. Running end-drain again is refused, since the position is retired. Its answer could not be written to standard output (EPIPE).\n`,
     });
     // Run again, it is refused as retired, which a closed output does not change.
     expect(json.exit).toBe(EXIT.refused);

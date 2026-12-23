@@ -81,15 +81,15 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
     else output = `${claimLine(claim, { cli: io.cli, position: state.position })}\n`;
   }
   output += json ? `${visibleJson(withoutTokens(answer))}\n` : describe(io.cli, answer, state, file);
-  // `join --again` would find no server where enrol was given its own by
-  // --url and --workspace, since enrol keeps no record of where it reported
-  // in; the code is kept with its command id, so enrol run again with it
-  // gives this session back, which holds however the server was named.
+  // Not `join --again`, which prints no binding claim, and finds no server
+  // where enrol was given its own by --url and --workspace, since enrol keeps
+  // no record of where it reported in. The code's command id is kept, so enrol
+  // run again with it gives this session back with a new claim.
   const printed = await printAnswer(io, {
     text: output,
     json,
     taken: {
-      said: `the session reported in as position ${state.position}, and its state was kept: run ${io.cli} enrol again with the same code to print what it says, which gives this session back.`,
+      said: `the session reported in as position ${state.position}, and its state was kept: run ${io.cli} enrol again with the same code to print what it says, which gives this session back with a new binding claim.`,
       fields: { position: state.position },
     },
   });

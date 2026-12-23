@@ -130,7 +130,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
     text: output,
     json: false,
     taken: {
-      said: `the session reported in as position ${state.position}, and its state was kept: run ${io.cli} join --again --position ${state.position} to print what it says.`,
+      said: `the session reported in as position ${state.position}, and its state was kept: run ${io.cli} join again with the same invite to print what it says, which gives this session back with a new binding claim.`,
       fields: { position: state.position },
     },
   });

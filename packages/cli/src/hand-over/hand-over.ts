@@ -55,7 +55,7 @@ export async function handOver(io: PrintingIo, args: readonly string[]): Promise
       json,
       taken: {
         said: `position ${state.position} is retired. Stop working as it: send and ack nothing more as it, and do not arm its listener.`,
-        fields: { position: state.position },
+        fields: { position: state.position, retired: true, handedOver: "earlier" },
       },
     });
   }
@@ -70,7 +70,7 @@ export async function handOver(io: PrintingIo, args: readonly string[]): Promise
     json,
     taken: {
       said: `position ${state.position} was handed over and is retired at topology version ${retiredIn}. Stop working as it: send and ack nothing more as it, and do not arm its listener.`,
-      fields: { position: state.position, retiredIn },
+      fields: { position: state.position, retired: true, handedOver: "now", retiredIn },
     },
   });
 }

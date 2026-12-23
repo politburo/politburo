@@ -189,7 +189,7 @@ describe("enrol", () => {
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.fault,
       "",
-      `politburo: the session reported in as position ${lead}, and its state was kept: run politburo enrol again with the same code to print what it says, which gives this session back. Its answer could not be written to standard output (EPIPE).\n`,
+      `politburo: the session reported in as position ${lead}, and its state was kept: run politburo enrol again with the same code to print what it says, which gives this session back with a new binding claim. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect(stateOf("acme", lead)).toMatchObject({ position: lead, generation: 1 });
     expect(claimAfterPlain).toBe(false);
@@ -201,6 +201,25 @@ describe("enrol", () => {
     // On standard error, which the tool-use hook may still read.
     expect(existsSync(claimFile)).toBe(true);
     // The second run, with the same code, gave the same session back.
+    expect(stateOf("acme", lead)).toMatchObject({ position: lead, generation: 1 });
+  });
+
+  it("given its server by --url and --workspace alone, a closed output's advice to enrol again with the same code works, and prints a new claim (#285)", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const code = await issue("payments/lead");
+    const env = { POLITBURO_URL: "", POLITBURO_WORKSPACE: "", POLITBURO_ENROLMENT_CODE: code };
+    const flags = ["--url", server.url, "--workspace", "acme"];
+
+    const lost = await cli(["enrol", ...flags], { env, outputClosed: true });
+    const again = await cli(["enrol", ...flags], { env });
+
+    expect([lost.exit, lost.stderr]).toEqual([
+      EXIT.fault,
+      `politburo: the session reported in as position ${lead}, and its state was kept: run politburo enrol again with the same code to print what it says, which gives this session back with a new binding claim. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32},/m);
     expect(stateOf("acme", lead)).toMatchObject({ position: lead, generation: 1 });
   });
 

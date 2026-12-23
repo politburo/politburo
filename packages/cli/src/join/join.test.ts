@@ -299,28 +299,31 @@ describe("join", () => {
     expect(ran.stdout).toContain("Role charter: lead in payments");
   });
 
-  it("ends with the fault code when its output is closed, keeps the session, takes away the claim its lost line carried, and says to print it again with --again (#285)", async () => {
+  it("ends with the fault code when its output is closed, keeps the session, takes away the claim its lost line carried, and says to join again with the same invite, which prints a new claim (#285)", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");
     const text = await invite("payments/lead");
 
     const ran = await cli(["join", text], { outputClosed: true });
+    const claims = readdirSync(join(home, "sessions", "acme")).filter((name) => name.endsWith(".binding-claim.json"));
     const again = await cli(["join", "--again", "--position", lead], { outputClosed: true });
+    const joinedAgain = await cli(["join", text]);
 
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.fault,
       "",
-      `politburo: the session reported in as position ${lead}, and its state was kept: run ${CLI} join --again --position ${lead} to print what it says. Its answer could not be written to standard output (EPIPE).\n`,
+      `politburo: the session reported in as position ${lead}, and its state was kept: run ${CLI} join again with the same invite to print what it says, which gives this session back with a new binding claim. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect(stateOf(lead)).toMatchObject({ generation: 1 });
-    expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.endsWith(".binding-claim.json"))).toEqual(
-      [],
-    );
+    expect(claims).toEqual([]);
     expect([again.exit, again.stdout, again.stderr]).toEqual([
       EXIT.fault,
       "",
       "politburo: the answer could not be written to standard output (EPIPE). Run the command again to print it.\n",
     ]);
+    expect([joinedAgain.exit, joinedAgain.stderr]).toEqual([EXIT.ok, ""]);
+    expect(joinedAgain.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32},/m);
+    expect(stateOf(lead)).toMatchObject({ generation: 1 });
   });
 
   it("reads the invite from standard input with -, with the newline a paste or a pipe brings", async () => {

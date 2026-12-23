@@ -1173,10 +1173,14 @@ describe("a closed output (#285)", () => {
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
     await sent(lead, ["--to", worker.position, "--body", "One."]);
-    const [delivery = ""] = await inboxOf(worker);
+    await sent(lead, ["--to", worker.position, "--body", "Two."]);
+    const [delivery = "", other = ""] = await inboxOf(worker);
 
+    // Each ending once, the plain and the JSON of each kind, since a delivery takes each kind of ack once.
     const receipt = await worker.as(["ack", delivery], { outputClosed: true });
+    const receiptJson = await worker.as(["ack", other, "--json"], { outputClosed: true });
     const processing = await worker.as(["ack", delivery, "--finished", "--json"], { outputClosed: true });
+    const processingPlain = await worker.as(["ack", other, "--finished"], { outputClosed: true });
 
     expect([receipt.exit, receipt.stdout, receipt.stderr]).toEqual([
       EXIT.fault,
@@ -1184,8 +1188,18 @@ describe("a closed output (#285)", () => {
       `politburo: the receipt of ${delivery} was acked. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect([processing.exit, processing.stdout]).toEqual([EXIT.fault, ""]);
-    expect(JSON.parse(processing.stderr)).toEqual({ error: { code: "output_closed", reason: "EPIPE", delivery } });
-    expect(callsTo("ack_processing")).toHaveLength(1);
+    expect(JSON.parse(receiptJson.stderr)).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", delivery: other, acked: "receipt" },
+    });
+    expect(JSON.parse(processing.stderr)).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", delivery, acked: "processing", outcome: "finished" },
+    });
+    expect([processingPlain.exit, processingPlain.stdout, processingPlain.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the processing of ${other} was acked. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect(callsTo("ack_processing")).toHaveLength(2);
   });
 
   it("ends a read with the fault code, and says reading again reads it again", async () => {
