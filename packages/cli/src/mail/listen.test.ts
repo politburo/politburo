@@ -2199,7 +2199,7 @@ describe("listen", () => {
       });
     });
 
-    it("shortens its own longer promise when its starter ends while it listens, so a zombie is told as soon as one with no file (#264)", async () => {
+    it("shortens its own longer promise when its starter ends while it listens, so a zombie is told as soon as one that had kept no promise (#264)", async () => {
       const { worker } = await team();
       const interrupt = new AbortController();
       let promisedAtReceive: unknown;
