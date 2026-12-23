@@ -93,7 +93,13 @@ describe("the stored PositionHandOverDeclared v1", () => {
     expect(fixture.payload).toEqual({ generation: 1 });
     expect(fixture.assertedBy).toEqual({ kind: "position", id: stream.id });
     const { state } = (await world.loadPosition(made(positionId(stream.id)))).model;
-    // The declaration alone changes nothing: the retirement that follows it in its command ends the drain.
-    expect(state).toEqual({ status: "draining", ...created.payload, session: bound.payload, drainAppliedIn: 2 });
+    // The declaration only marks the drain declared: the retirement that follows it in its command ends it.
+    expect(state).toEqual({
+      status: "draining",
+      ...created.payload,
+      session: bound.payload,
+      drainAppliedIn: 2,
+      handOverDeclared: true,
+    });
   });
 });

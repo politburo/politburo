@@ -328,6 +328,7 @@ export {
   type PositionHandOverDeclaredPayload,
   type PositionRetired,
   type PositionRetiredPayload,
+  type PositionRetirement,
   type PositionState,
   type PositionVersionApplied,
   type PositionVersionAppliedPayload,

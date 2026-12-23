@@ -257,12 +257,15 @@ export type BoundSession = SessionBoundPayload & { readonly charterHandedOver?: 
  * key, and one with no session bound has no generation. A bound position
  * holds one session, the latest bound; the state has room for no other. A
  * retired position keeps what it was, its topology version the last it held,
- * and the version whose apply removed its key; it has no session. One whose
- * drain ended keeps its last session's generation as well, so that session
- * can be told its position is retired; one retired with no session never had
- * one to tell. A draining position keeps all a bound one holds, its
+ * and the version whose apply removed its key; it has no session. It is
+ * retired in one of two ways, which `retiredBy` names: by an `apply`, which
+ * retires only a position with no session, or at a `drain_end`, which keeps
+ * the last session's generation as well, so that session can be told its
+ * position is retired. A draining position keeps all a bound one holds, its
  * session included, at the version it last held, with the version whose
- * apply began the drain beside it.
+ * apply began the drain beside it, and, once its session has declared its
+ * hand-over, that it has: the retirement follows in the same command, so a
+ * position is seen declared only while a stream is folded.
  */
 export type PositionState =
   | { readonly status: "absent" }
@@ -271,11 +274,14 @@ export type PositionState =
   | ({ readonly status: "draining" } & PositionCreatedPayload & {
         readonly session: BoundSession;
         readonly drainAppliedIn: number;
+        readonly handOverDeclared?: true;
       })
-  | ({ readonly status: "retired" } & PositionCreatedPayload & {
-        readonly retiredIn: number;
-        readonly lastGeneration?: number;
-      });
+  | ({ readonly status: "retired" } & PositionCreatedPayload & PositionRetirement);
+
+/** How a retired position was retired: see {@link PositionState}. */
+export type PositionRetirement =
+  | { readonly retiredBy: "apply"; readonly retiredIn: number }
+  | { readonly retiredBy: "drain_end"; readonly retiredIn: number; readonly lastGeneration: number };
 
 export type PositionError =
   /** The position's stream is already open. Only a policy creates positions, so this is a bug where it is seen. */
@@ -321,9 +327,10 @@ export type PositionError =
    */
   | { readonly code: "position_retired" }
   /**
-   * A session is bound to the position, which only a position with none is
-   * retired from: a bound position's session and mail are drained first.
-   * Only a re-apply's policy retires, after the drain, so this is a bug where
+   * A session is bound to the position, which an apply retires only once it
+   * has none: a bound position drains instead, and its drain ends by its
+   * session's hand-over or an owner's command, never by an apply. Only a
+   * re-apply's policy retires a position in an apply, so this is a bug where
    * it is seen.
    */
   | { readonly code: "position_session_bound" }
@@ -406,7 +413,7 @@ export type EndDrain = Command & {
 type Decision = Result<readonly PositionEvent[], PositionError>;
 
 /** Where one session of a position stands: see {@link Position.standing}. */
-export type SessionStanding = "current" | "replaced" | "unbound";
+export type SessionStanding = "current" | "replaced" | "retired" | "unbound";
 
 export class Position {
   static readonly streamKind: string = "position";
@@ -730,7 +737,13 @@ export class Position {
         },
         "DeclareHandOver",
       ),
-      endOfDrain(command, draining.value.drainAppliedIn, { kind: "control_plane" }, context, "DeclareHandOver"),
+      endOfDrain({
+        command,
+        drainAppliedIn: draining.value.drainAppliedIn,
+        assertedBy: { kind: "control_plane" },
+        context,
+        decidedBy: "DeclareHandOver",
+      }),
     ]);
   }
 
@@ -743,7 +756,17 @@ export class Position {
   endDrain(command: EndDrain, context: CallContext): Decision {
     const draining = this.#draining();
     if (!draining.ok) return draining;
-    return ok([endOfDrain(command, draining.value.drainAppliedIn, command.endedBy, context, "EndDrain")]);
+    // Field by field, so a key the command happened to carry cannot reach the event.
+    const endedBy = { kind: "person", id: command.endedBy.id } as const;
+    return ok([
+      endOfDrain({
+        command,
+        drainAppliedIn: draining.value.drainAppliedIn,
+        assertedBy: endedBy,
+        context,
+        decidedBy: "EndDrain",
+      }),
+    ]);
   }
 
   #draining(): Result<Extract<PositionState, { readonly status: "draining" }>, PositionError> {
@@ -794,22 +817,30 @@ export class Position {
   /**
    * Where a session of `generation` stands: `current` while it holds the
    * position, a draining one included, which still holds it until its drain
-   * ends; `replaced` once a later binding does; and `unbound` for a
-   * generation the position never bound, or a position with no session,
-   * a retired one included. What a draining session may do is judged from
-   * the position's status, not from its standing.
+   * ends; `replaced` once a later binding does; `retired` for the last
+   * session of a position whose drain ended, which held it to the end; and
+   * `unbound` for a generation the position never bound, or a position with
+   * no session, one retired with none included. A session a later binding
+   * replaced stays `replaced` after its position retires. What a draining
+   * session may do is judged from the position's status, not from its
+   * standing.
    */
   standing(generation: number): SessionStanding {
     switch (this.state.status) {
       case "absent":
       case "created":
-      case "retired":
         return "unbound";
+      case "retired": {
+        if (this.state.retiredBy === "apply") return "unbound";
+        const last = this.state.lastGeneration;
+        if (generation === last) return "retired";
+        return earlier(generation, last) ? "replaced" : "unbound";
+      }
       case "bound":
       case "draining": {
         const current = this.state.session.generation;
         if (generation === current) return "current";
-        return Number.isSafeInteger(generation) && generation >= 1 && generation < current ? "replaced" : "unbound";
+        return earlier(generation, current) ? "replaced" : "unbound";
       }
       default:
         return unreachable(this.state);
@@ -894,6 +925,7 @@ export class Position {
             key,
             team,
             role,
+            retiredBy: "drain_end",
             retiredIn: drainAppliedIn,
             lastGeneration: session.generation,
           });
@@ -908,11 +940,19 @@ export class Position {
           );
         }
         const { topology, topologyVersion, key, team, role } = this.state;
-        return new Position({ status: "retired", topology, topologyVersion, key, team, role, retiredIn });
+        return new Position({
+          status: "retired",
+          topology,
+          topologyVersion,
+          key,
+          team,
+          role,
+          retiredBy: "apply",
+          retiredIn,
+        });
       }
       case "PositionDrainApplied": {
-        // Only a bound position drains. A second drain throws too, as does a
-        // retirement after one, until step 8b defines how a drain ends.
+        // Only a bound position drains, so a second drain throws too.
         if (this.state.status !== "bound") {
           throw new Error(`PositionDrainApplied cannot follow a position that is ${this.state.status}, ${at}`);
         }
@@ -930,17 +970,20 @@ export class Position {
         return new Position({ ...this.state, status: "draining", drainAppliedIn: topologyVersion });
       }
       case "PositionHandOverDeclared": {
-        // Only the draining session declares a hand-over, and the retirement
-        // that ends the drain follows it; the declaration alone changes nothing.
+        // Only the draining session declares a hand-over, once, and the
+        // retirement that ends the drain follows it in the same command.
         if (this.state.status !== "draining") {
           throw new Error(`PositionHandOverDeclared cannot follow a position that is ${this.state.status}, ${at}`);
+        }
+        if (this.state.handOverDeclared === true) {
+          throw new Error(`PositionHandOverDeclared cannot follow a hand-over already declared, ${at}`);
         }
         if (event.payload.generation !== this.state.session.generation) {
           throw new Error(
             `PositionHandOverDeclared gives generation ${event.payload.generation} to a session of generation ${this.state.session.generation}, ${at}`,
           );
         }
-        return this;
+        return new Position({ ...this.state, handOverDeclared: true });
       }
       default:
         return unreachable(event);
@@ -954,13 +997,19 @@ function nextGeneration(state: Exclude<PositionState, { readonly status: "absent
 }
 
 /** The retirement that ends a drain, at the version whose apply began it, asserted by whoever ended it. */
-function endOfDrain(
-  command: Command & { readonly position: PositionId },
-  drainAppliedIn: number,
-  assertedBy: PositionRetired["assertedBy"],
-  context: CallContext,
-  decidedBy: string,
-): PositionRetired {
+function endOfDrain({
+  command,
+  drainAppliedIn,
+  assertedBy,
+  context,
+  decidedBy,
+}: {
+  readonly command: Command & { readonly position: PositionId };
+  readonly drainAppliedIn: number;
+  readonly assertedBy: PositionRetired["assertedBy"];
+  readonly context: CallContext;
+  readonly decidedBy: string;
+}): PositionRetired {
   const payload: PositionRetiredPayload = { topologyVersion: drainAppliedIn };
   return readBack(
     {
@@ -984,4 +1033,9 @@ function readBack<E extends PositionEvent>(event: E, decidedBy: string): E {
     throw new Error(`${decidedBy} decided an event its own schema refuses:\n${z.prettifyError(read.error)}`);
   }
   return event;
+}
+
+/** Whether `generation` names a session bound before the one of `later`. */
+function earlier(generation: number, later: number): boolean {
+  return Number.isSafeInteger(generation) && generation >= 1 && generation < later;
 }
