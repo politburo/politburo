@@ -131,8 +131,8 @@ export type TopologyPlanError =
  * document, as an apply judges it.
  *
  * The changes are the diff an apply decides from (see `topologyDiff`), in
- * its order, so an apply that is refused names the first of them that is not
- * a key added. Each is marked taken or refused by the same function the
+ * its order, so an apply that is refused names the first of them refused: a
+ * key added is refused only while the position it had before drains. Each is marked taken or refused by the same function the
  * apply and its operation's look refuse by, from the holdings read by the
  * function the look reads by, so an apply on the plan's base by an owner,
  * with the plan's hash, goes through exactly when every change is marked

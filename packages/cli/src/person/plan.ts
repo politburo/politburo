@@ -116,7 +116,7 @@ function standingLines(directives: readonly ListedDirective[] | undefined): read
 function holds(change: ListedChange, positions: TopologyPlanAnswer["consequences"]["positions"]): string {
   // A key added is refused only while the position it had before drains, which the plan lists nowhere else.
   if (change.change === "position_added" && change.mark === "refused") {
-    return ", the position it had before is still draining: once its drain ends, apply with --fresh";
+    return ", the position it had before is still draining: once its drain ends, the key is taken";
   }
   if (change.change !== "position_removed" || change.mark !== "refused") return "";
   const holding = positions.find(({ key }) => key === change.key);

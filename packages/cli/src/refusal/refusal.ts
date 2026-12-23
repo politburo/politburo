@@ -236,6 +236,30 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
 };
 
 /**
+ * A code that one route means otherwise than every other route does, so its
+ * command says it in words of its own: `position_draining` from report-in or
+ * a role invite names a position the new session was never bound to, and
+ * from issuing a code a position no code can take, not the caller's own
+ * position or a send's recipient. Typed over the route's own codes, so the
+ * key is one the route can answer.
+ */
+type OwnSentences<Name extends OperationName, Code extends string> = Readonly<
+  Record<Extract<RefusalOf<Name>["code"], Code>, string>
+>;
+
+/** What `enrol` and `join` say of a code or an invite whose position drains. */
+export const REPORT_IN_SENTENCES: OwnSentences<"report_in", "position_draining"> = {
+  position_draining:
+    "The position this code or invite names is draining, since an apply no longer holds it: its session is handing over, and no other session can take it. Once the drain ends the position is retired, so a code for it never reports in: ask an owner of the topology which position to take now.",
+};
+
+/** What `issue-code` says of a position that drains. */
+export const ISSUE_CODE_SENTENCES: OwnSentences<"issue_enrolment_code", "position_draining"> = {
+  position_draining:
+    "That position is draining, since an apply no longer holds it: its session is handing over, and no other session can take it, so no code is issued for it. Once the drain ends it is retired: issue a code for a position the topology holds now, which positions --as-person lists.",
+};
+
+/**
  * The sentence for a code, said to the caller given, or `undefined` for a
  * code neither table has. A person's own table is read first, then the one
  * both share.

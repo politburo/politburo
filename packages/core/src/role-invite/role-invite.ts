@@ -143,8 +143,9 @@ export type RedeemRoleInviteError =
   | { readonly code: "role_invite_outdated" }
   /**
    * No position of the invite is free, none was retired, and an apply removed
-   * one while a session was bound to it: until its drain ends, no other
-   * session takes it.
+   * one while a session was bound to it: its session is handing over and
+   * no other session takes it. Once the drain ends that position is retired,
+   * and the invite is `role_invite_outdated`.
    */
   | { readonly code: "position_draining" }
   /** Each of the invite's positions is bound now, by a session of this invite or any other. */

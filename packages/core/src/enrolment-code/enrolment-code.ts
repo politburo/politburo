@@ -90,7 +90,7 @@ export type EnrolmentCodeError =
   | { readonly code: "position_unknown" }
   /** The position named is a position of the topology the command names that an apply retired: no session works as it again. */
   | { readonly code: "position_retired" }
-  /** The position named is a position of the topology the command names that an apply removed while a session was bound to it: until its drain ends no other session takes it. */
+  /** The position named is a position of the topology the command names that an apply removed while a session was bound to it: its session is handing over and no other session takes it, and once its drain ends it is retired, so none ever does. */
   | { readonly code: "position_draining" }
   /** The lifetime asked for is outside {@link ENROLMENT_CODE_LIFETIME_MIN} to {@link ENROLMENT_CODE_LIFETIME_MAX}. */
   | { readonly code: "enrolment_code_lifetime_out_of_range" };
@@ -133,7 +133,7 @@ export type RedeemError =
   | { readonly code: "enrolment_code_used" }
   /** An apply retired the code's position after the code was issued: no session works as it again. */
   | { readonly code: "enrolment_code_position_retired" }
-  /** An apply removed the code's position while a session was bound to it: until its drain ends no other session takes it. */
+  /** An apply removed the code's position while a session was bound to it: its session is handing over and no other session takes it, and once its drain ends it is retired, so none ever does. */
   | { readonly code: "position_draining" }
   /** The call's time is at or past the code's expiry. */
   | { readonly code: "enrolment_code_expired" };
@@ -345,7 +345,7 @@ export class EnrolmentCode {
       case "retired":
         return err({ code: "enrolment_code_position_retired", enrolmentCode: command.code });
       // Refused here for the same reason, and before the expiry as a retired position is: a new code would not
-      // help until the drain ends.
+      // help, since the drain ends in retirement, when this code is refused as its position's retired.
       case "draining":
         return err({ code: "position_draining", enrolmentCode: command.code });
       default:

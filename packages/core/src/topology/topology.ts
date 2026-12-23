@@ -227,8 +227,8 @@ export type TopologyError =
  * What keeps a removed key's position from being retired: `session`, a
  * session was bound to it, which nothing yet unbinds, or `mail`, no session
  * ever was and it holds deliveries with no processing ack. A position with
- * both is held by its session. Draining either comes later (step 8 of 13).
- * The topology's decision refuses only a session's hold, judged from the
+ * both is held by its session, and so is one that drains (#257). The
+ * topology's decision refuses only a session's hold, judged from the
  * position's own stream; mail is the operation's look before the command,
  * until step 8c returns what a retired position holds (ruled on #247, 23 Dec
  * 2026).
@@ -405,7 +405,8 @@ export type ApplyJudgement = {
 /**
  * What the operation's look before the command judges an apply with: as
  * {@link ApplyJudgement}, but what holds each key removed is given, read
- * with its mail, and no id is made.
+ * with its mail, and so is whether each key added back drains, and no id is
+ * made.
  */
 export type ApplyLook = {
   readonly bindings: RoleBindings;
@@ -602,8 +603,8 @@ export class Topology {
   /**
    * Every check an apply makes before it decides its event, in order: the
    * owner, the base, the document, its name, the plan's hash, the ids the
-   * command names as removed, each change of the diff, held as `holdsOf`
-   * says for the keys removed, then mail the read before the command left
+   * command names as removed and added back, each change of the diff, held
+   * as `holdsOf` says for the keys removed and the keys added back, then mail the read before the command left
    * unjudged. The normalised document when all pass.
    */
   #judge(
@@ -781,11 +782,13 @@ export function topologyDiff(before: NormalisedTopology, after: NormalisedTopolo
  * The refusal a re-apply gives a change, or undefined when it takes it: a
  * kept key's role changed is refused, for now, and so is a key removed whose
  * position something holds (ruled on #247, 22 Dec 2026), naming what; a key
- * removed that nothing holds is taken, and its position retired. `holds`
- * says what holds the position of each key removed. The one rule an apply
+ * removed that nothing holds is taken, and its position retired. A key added
+ * back whose earlier position drains is refused as held by `drain` (#257).
+ * `holds` says what holds the position of each key removed, and `drain` for
+ * each key added back that drains. The one rule an apply
  * and its operation's look refuse by, which a plan reads to mark each change,
- * so the three cannot disagree. The decision gives it only a session's hold;
- * the look and the plan give mail's too.
+ * so the three cannot disagree. The decision gives it a session's hold and a
+ * drain; the look and the plan give mail's too.
  */
 export function reapplyRefusal(change: TopologyChange, holds: RemovalHolds): RefusedChange | undefined {
   switch (change.change) {
