@@ -65,7 +65,7 @@ These keep the core able to run off Cloudflare. Each is meant to be enforced by 
 
 An event name claims only what the control plane itself did or witnessed.
 
-- **Own decisions:** Applied, Created, Issued, Redeemed, Offered, Released, Bound, Unbound, Revoked, Retired.
+- **Own decisions:** Applied, Created, Issued, Redeemed, Offered, Released, Bound, Unbound, Revoked, Retired, Returned.
 - **Outbound requests:** Requested, then Accepted or Rejected.
 - **Reports from others:** Reported, Acked, Declared.
 - **Handovers:** Stored, HandedOver.

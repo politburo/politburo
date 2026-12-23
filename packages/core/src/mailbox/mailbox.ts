@@ -41,13 +41,14 @@ import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // Mail coming out again, and its recipient's acks. Receiving reads the
-// caller's mailbox from the inbox and hands over each delivery it returns,
-// each by a command of its own; fetching hands over one delivery and returns
-// its message with the body. Both return at once: waiting for mail is the
+// caller's mailbox from the inbox and hands over each delivery it lists,
+// each by a command of its own; fetching hands over one delivery and answers
+// with its message and the body. Both answer at once: waiting for mail is the
 // host's, which asks again when the notice for the mailbox comes. Neither is
 // replayed from a stored outcome: every call takes new command ids from its
-// context, so returning a message twice hands it over twice. An ack is a
-// command the caller names, so a retry returns what the first call did.
+// context, so giving out a message twice hands it over twice. A return is
+// something else: it goes to the sender's mailbox. An ack is a command the
+// caller names, so a retry returns what the first call did.
 
 /** What receiving, fetching and acking need of the host: its storage alone. */
 export type MailboxHost = Pick<Host, "storage">;
@@ -296,7 +297,7 @@ export async function ackProcessing(
 
 /**
  * Receives the mail in the caller's mailbox after the cursor, and hands over
- * each delivery returned, then returns a notice of each. Returns at once,
+ * each delivery the page holds, then returns a notice of each. Returns at once,
  * with no notices when there is no mail: waiting is the host's.
  *
  * The caller is judged and the inbox read in one transaction; then each
@@ -341,7 +342,7 @@ export async function receiveMail(
       }
       // The caller lost its standing since the read: a later session holds the
       // position, or the person holds no role now. What was handed over is
-      // returned, as its handovers record.
+      // given, as its handovers record.
       if (notices.length === 0) return err(handed.error);
       break;
     }
@@ -472,6 +473,7 @@ function recordsAck(stored: StoredEvent, ack: AckSubject): boolean {
   switch (event.type) {
     case "DeliveryCreated":
     case "DeliveryHandedOver":
+    case "DeliveryReturned":
       throw new Error(`An ack stored ${event.type}`);
     case "ReceiptAcked":
       break;

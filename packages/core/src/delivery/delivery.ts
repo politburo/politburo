@@ -19,9 +19,11 @@ import {
   type MessageSender,
   storedMessageRecipient,
   storedMessageSender,
+  storedPositionId,
 } from "../message-party/message-party.ts";
 import { storedMessageReference } from "../message-reference/message-reference.ts";
 import type { EventBody } from "../model/model.ts";
+import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -30,7 +32,8 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // delivery's id. The send that stores the message opens it, through a policy,
 // and the event repeats what the recipient's mailbox shows of the message, so
 // the inbox reads delivery streams alone and the delivery never reads the
-// message's stream. Handing over and the acks are recorded here as they come.
+// message's stream. Handing over and the acks are recorded here as they come,
+// and so is a return, which ends a delivery whose position drained.
 
 export type DeliveryCreatedPayload = {
   readonly message: MessageId;
@@ -53,8 +56,8 @@ export type DeliveryCreatedPayload = {
 export type DeliveryCreated = NewEvent<"DeliveryCreated", 1, DeliveryCreatedPayload>;
 
 /**
- * How a message was returned to its recipient: by a receive, which returns
- * notices, by a fetch, which returns the body, or by report-in, which returns
+ * How a message was given to its recipient: by a receive, which gives
+ * notices, by a fetch, which gives the body, or by report-in, which gives
  * the waiting mail to a session as it starts. Report-in's handover arrives
  * with the mailbox token; the value is part of version 1 so that it needs no
  * new version.
@@ -68,10 +71,10 @@ export type DeliveryHandedOverPayload = {
 };
 
 /**
- * Asserted by the control plane: it returned the message, by the route
- * named, to a caller it judged to be the recipient. It claims only that
- * something asked, not that anyone read it. Each return is one event, so a
- * message returned twice is handed over twice.
+ * Asserted by the control plane: it gave the message, by the route named, to
+ * a caller it judged to be the recipient. It claims only that something
+ * asked, not that anyone read it. Each giving is one event, so a message
+ * given twice is handed over twice.
  */
 export type DeliveryHandedOver = NewEvent<"DeliveryHandedOver", 1, DeliveryHandedOverPayload>;
 
@@ -105,13 +108,51 @@ export type ProcessingAckedPayload = {
  * message of its own.
  */
 export type ProcessingAcked = NewEvent<"ProcessingAcked", 1, ProcessingAckedPayload>;
-export type DeliveryEvent = DeliveryCreated | DeliveryHandedOver | ReceiptAcked | ProcessingAcked;
+
+/**
+ * How the drain of the delivery's position ended: the draining session
+ * declared its hand-over, an owner ended the drain by their command, or the
+ * apply that removed the position's key found no session to wait for. It is
+ * read from the position, whoever finished the returns, and names nothing of
+ * the recipient's work.
+ */
+export type ReturnReason = "hand_over" | "owner_ended" | "no_session";
+
+export type DeliveryReturnedPayload = {
+  /** Whose mailbox the return goes to, as the delivery's creation recorded the sender, generation included. */
+  readonly sender: MessageSender;
+  /** The position whose drain ended. Only a position drains, so only a position's delivery is returned. */
+  readonly recipient: { readonly kind: "position"; readonly position: PositionId };
+  readonly message: MessageId;
+  readonly kind: MessageKind;
+  readonly reason: ReturnReason;
+};
+
+/**
+ * Asserted by the control plane, whatever ended the drain: returning is its
+ * own decision about its own records. It took the delivery out of its
+ * recipient's open mail and put a return in its sender's mailbox. Only
+ * uncollected mail is returned: a delivery no session of the position acked
+ * receipt of. It claims only that nobody said they had the message: not that
+ * the sender saw the return, and not that no session fetched the message
+ * without saying so. A return ends the delivery: no event follows it.
+ */
+export type DeliveryReturned = NewEvent<"DeliveryReturned", 1, DeliveryReturnedPayload>;
+export type DeliveryEvent = DeliveryCreated | DeliveryHandedOver | ReceiptAcked | ProcessingAcked | DeliveryReturned;
 
 // Each outcome keyed by itself, so the compiler refuses an outcome missing or misspelled.
 export const PROCESSING_OUTCOMES: { readonly [Outcome in ProcessingOutcome]: Outcome } = {
   finished: "finished",
   declined: "declined",
   blocked: "blocked",
+};
+
+// Each reason keyed by itself, so the compiler refuses a reason missing or misspelled.
+/** Every reason a return can give, which the compiler holds to `ReturnReason`. */
+export const RETURN_REASONS: { readonly [Reason in ReturnReason]: Reason } = {
+  hand_over: "hand_over",
+  owner_ended: "owner_ended",
+  no_session: "no_session",
 };
 
 // Each route keyed by itself, so the compiler refuses a route missing or misspelled.
@@ -121,17 +162,19 @@ const HANDOVER_ROUTES: { readonly [Route in HandoverRoute]: Route } = {
   report_in: "report_in",
 };
 
+const storedMessageId: z.ZodType<MessageId, string> = z.string().transform((input, context) => {
+  const made = messageId(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
+
 const deliveryEvents = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("DeliveryCreated"),
     v: z.literal(1),
     payload: z.strictObject({
-      message: z.string().transform((input, context) => {
-        const made = messageId(input);
-        if (made.ok) return made.value;
-        context.issues.push({ code: "custom", input, message: made.error.code });
-        return z.NEVER;
-      }),
+      message: storedMessageId,
       recipient: storedMessageRecipient,
       sender: storedMessageSender,
       kind: storedMessageKind,
@@ -161,6 +204,17 @@ const deliveryEvents = z.discriminatedUnion("type", [
       generation: z.int().min(1).exactOptional(),
     }),
   }),
+  z.strictObject({
+    type: z.literal("DeliveryReturned"),
+    v: z.literal(1),
+    payload: z.strictObject({
+      sender: storedMessageSender,
+      recipient: z.strictObject({ kind: z.literal("position"), position: storedPositionId }),
+      message: storedMessageId,
+      kind: storedMessageKind,
+      reason: z.enum(RETURN_REASONS),
+    }),
+  }),
 ]);
 
 /**
@@ -169,14 +223,19 @@ const deliveryEvents = z.discriminatedUnion("type", [
  * an outcome. A delivery is handed over from its first handover on, receipt
  * acked from its first receipt and processing acked from its processing
  * ack, which ends it; a handover after an ack leaves it as it is. The
- * receipt is the latest: a later session's replaces an earlier one's.
+ * receipt is the latest: a later session's replaces an earlier one's. A
+ * return ends a delivery no session acked receipt of.
  */
 export type DeliveryState =
   | { readonly status: "absent" }
   | ({ readonly status: "created" } & DeliveryCreatedPayload)
   | ({ readonly status: "handed_over" } & DeliveryCreatedPayload)
   | ({ readonly status: "receipt_acked"; readonly receipt: ReceiptAckedPayload } & DeliveryCreatedPayload)
-  | ({ readonly status: "processing_acked"; readonly outcome: ProcessingOutcome } & DeliveryCreatedPayload);
+  | ({ readonly status: "processing_acked"; readonly outcome: ProcessingOutcome } & DeliveryCreatedPayload)
+  | ({
+      readonly status: "returned";
+      readonly reason: ReturnReason;
+    } & DeliveryCreatedPayload);
 
 /** The delivery's stream is already open. Only a policy creates deliveries, with new ids, so this is a bug where it is seen. */
 export type DeliveryError = { readonly code: "delivery_already_created" };
@@ -271,6 +330,7 @@ export class Delivery {
       case "handed_over":
       case "receipt_acked":
       case "processing_acked":
+      case "returned":
         return err({ code: "delivery_already_created" });
       default:
         return unreachable(this.state);
@@ -306,7 +366,7 @@ export class Delivery {
   }
 
   /**
-   * Record that the message is returned to `caller`, when the caller may ask
+   * Record that the message is given to `caller`, when the caller may ask
    * for mail in the topology named and the delivery is in their mailbox. The
    * caller is judged first, from `reading`, the stream `callerStream`
    * names: a position whose session is not the current one is refused before
@@ -397,13 +457,17 @@ export class Delivery {
   #recipients(
     command: { readonly topology: TopologyName; readonly caller: MailboxCaller },
     reading: CallerReading,
-  ): Result<CreatedState, HandOverError> {
+  ): Result<Exclude<CreatedState, { readonly status: "returned" }>, HandOverError> {
     const judged = judgeCaller({ caller: command.caller, topology: command.topology, reading });
     if (!judged.ok) return judged;
     const { state } = this;
     if (state.status === "absent" || !isRecipient(command.caller, state.recipient)) {
       return err({ code: "delivery_unknown" });
     }
+    // Nothing decides a return yet: the return itself, and the refusal a
+    // recipient's call then gets, come with the next part of issue #259.
+    if (state.status === "returned")
+      throw new Error(`Delivery ${state.message} was returned, which nothing decides yet`);
     return ok(state);
   }
 
@@ -442,6 +506,7 @@ export class Delivery {
         return new Delivery({ status: "created", ...event.payload });
       case "DeliveryHandedOver": {
         const state = this.#created(event);
+        if (state.status === "returned") throw cannotFollow(event, state);
         // A later handover, and one after a receipt, leave the delivery as it is.
         return state.status === "created" ? new Delivery({ status: "handed_over", ...createdOf(state) }) : this;
       }
@@ -451,6 +516,7 @@ export class Delivery {
         switch (state.status) {
           case "created":
           case "processing_acked":
+          case "returned":
             throw cannotFollow(event, state);
           case "handed_over":
             break;
@@ -473,6 +539,34 @@ export class Delivery {
           throw new Error(`ProcessingAcked from another session than the receipt's, ${where(event)}`);
         }
         return new Delivery({ status: "processing_acked", ...createdOf(state), outcome: event.payload.outcome });
+      }
+      case "DeliveryReturned": {
+        const state = this.#created(event);
+        switch (state.status) {
+          case "created":
+          case "handed_over":
+            break;
+          // Mail a session said it had is collected: only uncollected mail goes back.
+          case "receipt_acked":
+          case "processing_acked":
+          case "returned":
+            throw cannotFollow(event, state);
+          default:
+            return unreachable(state);
+        }
+        const { payload } = event;
+        if (state.recipient.kind !== "position") {
+          throw new Error(`DeliveryReturned of a delivery in a person's mailbox, ${where(event)}`);
+        }
+        if (
+          !senderAsRecorded(payload.sender, state.sender) ||
+          payload.recipient.position !== state.recipient.position ||
+          payload.message !== state.message ||
+          payload.kind !== state.kind
+        ) {
+          throw new Error(`DeliveryReturned names another message than the delivery's creation, ${where(event)}`);
+        }
+        return new Delivery({ status: "returned", ...createdOf(state), reason: payload.reason });
       }
       default:
         return unreachable(event);
@@ -530,8 +624,26 @@ function createdOf(state: CreatedState): DeliveryCreatedPayload {
       const { status: _status, outcome: _outcome, ...created } = state;
       return created;
     }
+    case "returned": {
+      const { status: _status, reason: _reason, ...created } = state;
+      return created;
+    }
     default:
       return unreachable(state);
+  }
+}
+
+/** Whether a return names its delivery's sender exactly as the creation recorded it, generation included. */
+function senderAsRecorded(named: MessageSender, recorded: MessageSender): boolean {
+  switch (named.kind) {
+    case "position":
+      return (
+        recorded.kind === "position" && named.position === recorded.position && named.generation === recorded.generation
+      );
+    case "person":
+      return recorded.kind === "person" && named.person === recorded.person;
+    default:
+      return unreachable(named);
   }
 }
 

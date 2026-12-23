@@ -22,6 +22,8 @@ import {
   type HandOverDelivery,
   type HandoverRoute,
   type ProcessingOutcome,
+  RETURN_REASONS,
+  type ReturnReason,
 } from "./delivery.ts";
 
 // Given a delivery's events, when CreateDelivery, HandOverDelivery or an ack,
@@ -177,7 +179,7 @@ describe("handing a delivery over", () => {
     expect(Object.hasOwn(decided.value[0].payload, "generation")).toBe(false);
   });
 
-  it("hands over again a delivery already handed over: each return is its own event", () => {
+  it("hands over again a delivery already handed over: each handover is its own event", () => {
     const first = deliveryOf(createdEvent(TO_WORKER)).handOver(handOver(), WORKER_READING, CONTEXT);
     if (!first.ok || first.value[0] === undefined) throw new Error("Expected a handover");
 
@@ -860,6 +862,194 @@ describe("the delivery's fold over its whole life", () => {
 
         expect(events.slice(1)).toEqual(life.events);
       }),
+    );
+  });
+});
+
+/** The control plane's return of the worker's delivery, as the drain's end would record it, with what it says changed by `changes`. */
+function returned(
+  reason: ReturnReason,
+  changes: Partial<Extract<DeliveryEvent, { readonly type: "DeliveryReturned" }>["payload"]> = {},
+): DeliveryEvent {
+  const { sender, message, kind } = createdEvent(TO_WORKER).payload;
+  return {
+    type: "DeliveryReturned",
+    v: 1,
+    stream: { kind: "delivery", id: DELIVERY },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(9_000)),
+    commandId: command(`return-${reason}`),
+    payload: { sender, recipient: TO_WORKER, message, kind, reason, ...changes },
+  };
+}
+
+const REASONS: readonly ReturnReason[] = Object.values(RETURN_REASONS);
+
+describe("a stored DeliveryReturned", () => {
+  const stored = (payload: unknown) => Delivery.events.safeParse({ type: "DeliveryReturned", v: 1, payload });
+  const event = returned("hand_over");
+  if (event.type !== "DeliveryReturned") throw new Error("Expected a return");
+  const { payload } = event;
+  const { reason: _reason, ...withoutReason } = payload;
+
+  it("reads back as written", () => {
+    expect(stored(payload).success).toBe(true);
+  });
+
+  it.each([
+    ["a person as its recipient", { ...payload, recipient: { kind: "person", person: "ada" } }],
+    ["a reason it does not know", { ...payload, reason: "drain_ended" }],
+    ["a key it does not know", { ...payload, receiptAcked: false }],
+    ["no reason", withoutReason],
+  ])("is refused with %s", (_case, refused) => {
+    expect(stored(refused).success).toBe(false);
+  });
+});
+
+describe("the delivery's fold over returns", () => {
+  it.each(REASONS)("is returned, with the reason %s, from created or handed over", (reason) => {
+    const creation = createdEvent(TO_WORKER);
+
+    expect(deliveryOf(creation, returned(reason)).state).toEqual({
+      status: "returned",
+      ...creation.payload,
+      reason,
+    });
+    expect(deliveryOf(creation, handedOverIn(1), handedOverIn(2), returned(reason)).state).toEqual({
+      status: "returned",
+      ...creation.payload,
+      reason,
+    });
+  });
+
+  it.each([
+    ["absent", []],
+    ["receipt_acked", ACKED_BY_WORKER],
+    ["processing_acked", [...ACKED_BY_WORKER, workerProcessed(2)]],
+    ["returned", [createdEvent(TO_WORKER), returned("no_session")]],
+  ])("throws on a return of a delivery %s", (status, before: readonly DeliveryEvent[]) => {
+    expect(() => deliveryOf(...before, returned("owner_ended"))).toThrow(
+      `DeliveryReturned cannot follow a delivery that is ${status}, in delivery/delivery-1 at stream version ${before.length + 1}`,
+    );
+  });
+
+  it("throws on a return of a delivery an earlier session acked receipt of: mail any session said it had is collected", () => {
+    const earlier = [createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1), handedOverIn(2)];
+
+    expect(() => deliveryOf(...earlier, returned("hand_over"))).toThrow(
+      "DeliveryReturned cannot follow a delivery that is receipt_acked, in delivery/delivery-1 at stream version 5",
+    );
+  });
+
+  it("throws on a return of a delivery in a person's mailbox", () => {
+    expect(() => deliveryOf(createdEvent(), returned("owner_ended"))).toThrow(
+      "DeliveryReturned of a delivery in a person's mailbox, in delivery/delivery-1 at stream version 2",
+    );
+  });
+
+  it.each([
+    ["sender", { sender: { kind: "position", position: WORKER, generation: 3 } }],
+    ["sender's generation", { sender: { kind: "position", position: LEAD, generation: 4 } }],
+    ["sender's kind", { sender: { kind: "person", person: "ada" } }],
+    ["recipient", { recipient: { kind: "position", position: LEAD } }],
+    ["message", { message: made(messageId("message-2")) }],
+    ["kind", { kind: "direct" }],
+  ] as const)("throws on a return that names another %s than the delivery's creation", (_field, changes) => {
+    expect(() => deliveryOf(createdEvent(TO_WORKER), returned("hand_over", changes))).toThrow(
+      "DeliveryReturned names another message than the delivery's creation, in delivery/delivery-1 at stream version 2",
+    );
+  });
+
+  it.each([
+    ["DeliveryHandedOver", handedOverIn(2)],
+    ["ReceiptAcked", workerReceipt(2)],
+    ["ProcessingAcked", workerProcessed(2)],
+    ["DeliveryCreated", createdEvent(TO_WORKER)],
+  ])("throws on %s after a return: a return ends the delivery", (type, after) => {
+    expect(() => deliveryOf(createdEvent(TO_WORKER), handedOverIn(2), returned("hand_over"), after)).toThrow(
+      `${type} cannot follow a delivery that is returned, in delivery/delivery-1 at stream version 4`,
+    );
+  });
+
+  it("returns any life of a position's delivery no session acked receipt of, and refuses every other", () => {
+    fc.assert(
+      fc.property(STEPS, fc.constantFrom(...REASONS), (steps, reason) => {
+        const life = lifeOf("position", steps);
+        const { status } = life.state;
+        if (status === "created" || status === "handed_over") {
+          const { status: _status, ...created } = life.state;
+          expect(deliveryOf(life.created, ...life.events, returned(reason)).state).toEqual({
+            ...created,
+            status: "returned",
+            reason,
+          });
+        } else {
+          expect(() => deliveryOf(life.created, ...life.events, returned(reason))).toThrow(
+            `DeliveryReturned cannot follow a delivery that is ${status}`,
+          );
+        }
+      }),
+    );
+  });
+});
+
+describe("deciding on a returned delivery", () => {
+  const RETURNED = [createdEvent(TO_WORKER), handedOverIn(2), returned("hand_over")];
+
+  it("refuses to create it again as delivery_already_created", () => {
+    expect(deliveryOf(...RETURNED).create(CREATE, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_already_created" },
+    });
+  });
+
+  // Nothing decides a return yet, so a recipient's call on a returned
+  // delivery is a bug until the return and its refusal come.
+  it("throws on a handover, a receipt or a processing ack by its recipient", () => {
+    const delivery = deliveryOf(...RETURNED);
+
+    expect(() => delivery.handOver(handOver(), WORKER_READING, CONTEXT)).toThrow(
+      "was returned, which nothing decides yet",
+    );
+    expect(() => delivery.ackReceipt(ackReceipt(), WORKER_READING, CONTEXT)).toThrow("was returned");
+    expect(() => delivery.ackProcessing(ackProcessing(), WORKER_READING, CONTEXT)).toThrow("was returned");
+  });
+
+  it("still refuses another caller as delivery_unknown, before it looks at the return", () => {
+    const delivery = deliveryOf(...RETURNED);
+
+    expect(delivery.handOver(handOver({ caller: ADA }), ADA_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_unknown" },
+    });
+  });
+});
+
+describe("a return of a delivery a person sent", () => {
+  const FROM_ADA = {
+    ...CREATE,
+    recipient: TO_WORKER,
+    sender: { kind: "person", person: "ada" },
+  } as const;
+
+  function sentByAda(): DeliveryEvent {
+    const decided = Delivery.fromEvents([]).create(FROM_ADA, CONTEXT);
+    if (!decided.ok || decided.value[0] === undefined) throw new Error("Expected a delivery");
+    return decided.value[0];
+  }
+
+  it("names the person as the creation recorded them", () => {
+    const { state } = deliveryOf(sentByAda(), returned("owner_ended", { sender: { kind: "person", person: "ada" } }));
+
+    expect(state).toMatchObject({ status: "returned", sender: { kind: "person", person: "ada" } });
+  });
+
+  it.each([
+    ["another person", { kind: "person", person: "bea" }],
+    ["a position", { kind: "position", position: LEAD, generation: 3 }],
+  ] as const)("throws on a return that names %s", (_who, sender) => {
+    expect(() => deliveryOf(sentByAda(), returned("owner_ended", { sender }))).toThrow(
+      "DeliveryReturned names another message than the delivery's creation",
     );
   });
 });
