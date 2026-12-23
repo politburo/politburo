@@ -25,30 +25,44 @@ describe("a process's state, read from /proc/<pid>/stat", () => {
 // once it ends (#287): the hooks must read it as gone, not running.
 describe.skipIf(!existsSync("/proc/self/stat"))("whether a process runs, on a machine with /proc", () => {
   it("reads a zombie as not running, and a live process as running", async () => {
-    // The shell starts a short sleep and becomes a long one, which never waits for it, so it stays a zombie.
-    const parent = spawn("/bin/sh", ["-c", "sleep 0.2 & echo $!; exec sleep 10"], {
-      stdio: ["ignore", "pipe", "ignore"],
+    // The shell starts a child that ends on a byte from fd 3, and becomes a sleep, which never waits for the child it
+    // inherits. The byte is written only once the shell is the sleep, so the shell can never reap the child, however
+    // slowly it runs.
+    const parent = spawn("/bin/sh", ["-c", "head -c1 <&3 >/dev/null & echo $!; exec sleep 10"], {
+      stdio: ["ignore", "pipe", "ignore", "pipe"],
     });
     try {
-      const child = await new Promise<number>((resolve, reject) => {
-        parent.stdout.once("data", (data: Buffer) => resolve(Number(data.toString().trim())));
-        parent.once("error", reject);
-      });
-      const until = Date.now() + 10_000;
-      while (Date.now() < until && stateIn(readFileSync(`/proc/${child}/stat`, "latin1")) !== "Z") {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-      expect(stateIn(readFileSync(`/proc/${child}/stat`, "latin1"))).toBe("Z");
-
-      expect(thisMachine().running(child)).toBe("not_running");
       const { pid } = parent;
       if (pid === undefined) throw new Error("spawn gave no pid");
+      // With a fourth stream the types no longer know standard output is a pipe.
+      const output = parent.stdout;
+      if (output === null) throw new Error("spawn gave no standard output");
+      const child = await new Promise<number>((resolve, reject) => {
+        output.once("data", (data: Buffer) => resolve(Number(data.toString().trim())));
+        parent.once("error", reject);
+      });
+      await until(() => readFileSync(`/proc/${pid}/comm`, "latin1").trim() === "sleep");
+      const release = parent.stdio[3];
+      if (release === null || release === undefined || !("end" in release)) throw new Error("spawn gave no fd 3");
+      release.end("x");
+      await until(() => stateIn(readFileSync(`/proc/${child}/stat`, "latin1")) === "Z");
+
+      expect(thisMachine().running(child)).toBe("not_running");
       expect(thisMachine().running(pid)).toBe("running");
     } finally {
       parent.kill("SIGKILL");
     }
-  });
+  }, 10_000);
 });
+
+/** Waits until `ready` holds, for at most five seconds, within the test's own timeout of ten. */
+async function until(ready: () => boolean): Promise<void> {
+  const end = Date.now() + 5_000;
+  while (!ready()) {
+    if (Date.now() > end) throw new Error("Waited five seconds");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
 
 describe("a process whose first thread reads Z", () => {
   it("has ended when its task folder holds that one thread or none, and runs while others are there", () => {
