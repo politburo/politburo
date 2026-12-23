@@ -852,22 +852,9 @@ describe("replaying a topology's stream", () => {
       if (reviewer === undefined || lead === undefined || firstWorker === undefined || secondWorker === undefined) {
         throw new Error("The document has fewer than four positions");
       }
-      const shrunk = normalised({
-        topology: "build",
-        teams: { payments: { workers: { role: "worker", count: 1 }, lead: { role: "lead" } } },
-      });
       await olderId.given(
         applied(),
-        applied(
-          {
-            version: 2,
-            document: shrunk,
-            grants: grantSet(shrunk),
-            positions: [lead, firstWorker],
-            retired: [reviewer, secondWorker],
-          },
-          command("shrunk"),
-        ),
+        shrunkAgain([reviewer, secondWorker]),
         applied(
           {
             version: 3,
