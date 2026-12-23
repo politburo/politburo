@@ -481,13 +481,16 @@ describe("rebuilding the position list", () => {
         // Step 13's column and index too, which a workspace before step 12 lacks as well.
         await tx.exec("DROP INDEX position_list_by_key", []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN retired_in", []);
+        // Step 14's table too, the inbox's returns.
+        await tx.exec("DROP TABLE inbox_returns", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),
     );
 
     expect(await everyTopology()).toEqual(before);
-    expect(await world.query("SELECT step FROM schema_migrations WHERE step >= 12")).toEqual([
+    // The two steps this list's columns came in, so a later step's row does not change the answer.
+    expect(await world.query("SELECT step FROM schema_migrations WHERE step IN (12, 13)")).toEqual([
       { step: 12 },
       { step: 13 },
     ]);

@@ -224,7 +224,7 @@ describe("hand-over", () => {
     for (const each of [ran, again]) {
       expect(each).toEqual({
         exit: EXIT.ok,
-        stdout: `Position ${worker.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over; stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
+        stdout: `Position ${worker.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over. If the hand-over or the owner's end of the drain was cut off before it returned the uncollected mail, that mail waits until an owner runs \`end-drain\` for the position: tell your person so. Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
         stderr: "",
       });
     }
@@ -239,7 +239,12 @@ describe("hand-over", () => {
     const ran = await cli(worker.home, ["hand-over", "--json"]);
 
     expect(ran.exit).toBe(EXIT.ok);
-    expect(JSON.parse(ran.stdout)).toEqual({ position: worker.position, retired: true, handedOver: "earlier" });
+    expect(JSON.parse(ran.stdout)).toEqual({
+      position: worker.position,
+      retired: true,
+      handedOver: "earlier",
+      uncollected: "unknown",
+    });
   });
 
   it("is refused for a position that holds its key, with the sentence for it, and keeps no stop", async () => {
@@ -285,12 +290,13 @@ describe("a closed output (#285)", () => {
         position: worker.position,
         retired: true,
         handedOver: "earlier",
+        uncollected: "unknown",
       },
     });
     expect(againPlain).toEqual({
       exit: EXIT.fault,
       stdout: "",
-      stderr: `politburo: position ${worker.position} is retired. Stop working as it: send and ack nothing more as it, and do not arm its listener. Its answer could not be written to standard output (EPIPE).\n`,
+      stderr: `politburo: position ${worker.position} is retired. If the hand-over or the owner's end of the drain was cut off before it returned the uncollected mail, that mail waits until an owner runs \`end-drain\` for the position: tell your person so. Stop working as it: send and ack nothing more as it, and do not arm its listener. Its answer could not be written to standard output (EPIPE).\n`,
     });
     expect(stopKept(worker)).toMatchObject({ code: "session_position_retired" });
   });
@@ -305,7 +311,7 @@ describe("a closed output (#285)", () => {
     expect(ran).toEqual({
       exit: EXIT.fault,
       stdout: "",
-      stderr: `politburo: the drain of position ${worker.position} was ended; it is retired at topology version 2. Running end-drain again is refused, since the position is retired. Its answer could not be written to standard output (EPIPE).\n`,
+      stderr: `politburo: the drain of position ${worker.position} was ended; it is retired at topology version 2. Running end-drain again is refused, since the position is retired, and still returns any of its mail a cut-off end left. Its answer could not be written to standard output (EPIPE).\n`,
     });
     // Run again, it is refused as retired, which a closed output does not change.
     expect(json.exit).toBe(EXIT.refused);

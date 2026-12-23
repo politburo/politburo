@@ -455,7 +455,7 @@ describe("one bound session at a time", () => {
         // The version whose apply began the position's drain, once one has.
         let drainAppliedIn: number | undefined;
         // Whether the position's drain has ended.
-        let drainEnded = false;
+        let drainEnded: "hand_over" | "owner" | undefined;
         const endDrain = (
           position: Position,
           each: { readonly by: "hand-over" | "owner"; readonly offset: number },
@@ -482,7 +482,7 @@ describe("one bound session at a time", () => {
         steps.forEach((each, index) => {
           const position = Position.fromEvents(stored(events));
           const context = at(6_000 + index);
-          if (retiredIn !== undefined || drainEnded) {
+          if (retiredIn !== undefined || drainEnded !== undefined) {
             const later = (retiredIn ?? version) + 1;
             const decided =
               each.kind === "bind"
@@ -526,7 +526,7 @@ describe("one bound session at a time", () => {
                 { topologyVersion: drainAppliedIn },
               ],
             ]);
-            drainEnded = true;
+            drainEnded = each.by === "hand-over" ? "hand_over" : "owner";
             events = [...events, ...decided.value];
             return;
           }
@@ -608,7 +608,9 @@ describe("one bound session at a time", () => {
         expect(
           events.flatMap((event) => (event.type === "CharterHandedOver" ? [event.payload.charterVersion] : [])),
         ).toEqual(versionsHandedOver);
-        expect(position.lastCharterVersion()).toBe(drainEnded ? undefined : (handedOver ?? versionsBound.at(-1)));
+        expect(position.lastCharterVersion()).toBe(
+          drainEnded !== undefined ? undefined : (handedOver ?? versionsBound.at(-1)),
+        );
         expect(position.state.status !== "absent" && position.state.topologyVersion).toBe(version);
         const last = codes.at(-1);
         if (retiredIn !== undefined) {
@@ -618,13 +620,14 @@ describe("one bound session at a time", () => {
             retiredBy: "apply",
             retiredIn,
           });
-        } else if (drainEnded) {
+        } else if (drainEnded !== undefined) {
           expect(position.state).toEqual({
             status: "retired",
             ...created("position-1", { topologyVersion: version }).payload,
             retiredBy: "drain_end",
             retiredIn: drainAppliedIn,
             lastGeneration: codes.length,
+            drainEndedBy: drainEnded,
           });
           expect(position.standing(codes.length)).toBe("retired");
         } else if (last === undefined) {
@@ -645,7 +648,7 @@ describe("one bound session at a time", () => {
         const admitted = Array.from({ length: codes.length + 2 }, (_unused, generation) => generation).filter(
           (generation) => position.admits(generation),
         );
-        expect(admitted).toEqual(last === undefined || drainEnded ? [] : [codes.length]);
+        expect(admitted).toEqual(last === undefined || drainEnded !== undefined ? [] : [codes.length]);
       }),
     );
   });
@@ -1962,6 +1965,7 @@ describe("a position whose drain ended", () => {
         retiredBy: "drain_end",
         retiredIn: 3,
         lastGeneration: 2,
+        drainEndedBy: by === "hand-over" ? "hand_over" : "owner",
       });
       expect(Object.hasOwn(ended(by).state, "session")).toBe(false);
       expect(ended(by).lastCharterVersion()).toBeUndefined();

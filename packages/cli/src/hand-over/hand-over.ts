@@ -16,10 +16,10 @@ export const HAND_OVER_OPTIONS: Options = OPTIONS;
 
 // `politburo hand-over`: a session whose position drains declares that it
 // has handed over, which ends the drain and retires the position (23 Dec
-// 2026, #258). Mail not yet acked does not hold it back, and today nothing is
-// done with that mail. Once #259's returns land, only uncollected mail, which
-// no session acked receipt of, goes back to its senders; a receipt keeps mail
-// where it is. A session reports what it can before it runs this.
+// 2026, #258). Mail not yet acked does not hold it back: the server then
+// returns the uncollected mail, which no session acked receipt of, to its
+// senders (#259); a receipt keeps mail where it is. A session reports what it
+// can before it runs this.
 //
 // Each run sends a new command id, and that costs nothing: once the
 // hand-over is stored, the session's token stops by the position's state, so
@@ -32,6 +32,13 @@ export const HAND_OVER_OPTIONS: Options = OPTIONS;
 // Either way the stop is kept beside the session's state, as any command
 // keeps one, so the hooks tell the session to stop rather than to arm its
 // listener again.
+
+// What a session meets here cannot tell whether that end returned the mail it left: a hand-over cut off
+// before its returns leaves the rest to an owner's `end-drain`. The sentence stands alone, so the text and
+// the line for an answer that could not be written both carry it; the JSON carries the fact instead, as the
+// CLI's other answers do, with `uncollected: "unknown"`, never a count or a flag a script would read as mail left.
+const UNCOLLECTED =
+  "If the hand-over or the owner's end of the drain was cut off before it returned the uncollected mail, that mail waits until an owner runs `end-drain` for the position: tell your person so.";
 
 export async function handOver(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
@@ -49,14 +56,15 @@ export async function handOver(io: PrintingIo, args: readonly string[]): Promise
   );
   if (result.kind === "stop") await keepStopTold(io, { home, session: state, code: result.code, json });
   if (result.kind === "stop" && result.code === POSITION_RETIRED) {
+    const answer = { position: state.position, retired: true, handedOver: "earlier", uncollected: "unknown" };
     return printAnswer(io, {
       text: json
-        ? `${JSON.stringify({ position: state.position, retired: true, handedOver: "earlier" })}\n`
-        : `Position ${state.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over; stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
+        ? `${JSON.stringify(answer)}\n`
+        : `Position ${state.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
       json,
       taken: {
-        said: `position ${state.position} is retired. Stop working as it: send and ack nothing more as it, and do not arm its listener.`,
-        fields: { position: state.position, retired: true, handedOver: "earlier" },
+        said: `position ${state.position} is retired. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.`,
+        fields: answer,
       },
     });
   }

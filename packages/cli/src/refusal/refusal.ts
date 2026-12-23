@@ -150,7 +150,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   position_unknown:
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
   position_retired:
-    "An apply or the end of its drain has retired that position, so no session works as it again: run positions --as-person to find the positions the topology holds now.",
+    "An apply or the end of its drain has retired that position, so no session works as it again: run positions --as-person to find the positions the topology holds now. An end-drain refused this way still returns any of its mail a cut-off end left.",
   enrolment_code_lifetime_out_of_range:
     "The server refused the code's lifetime, which this CLI does not choose: report it as a bug.",
   role_binding_not_owner:

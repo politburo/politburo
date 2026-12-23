@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { returnUncollected } from "../delivery-return/delivery-return.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
@@ -17,7 +18,14 @@ import type { TopologyName } from "../topology-document/topology-names.ts";
 // ends it, whatever the session has done. Either way the position retires,
 // and its last session's tokens stop by that state at their next call. Each
 // is a command through `handle` on the position's one stream; the owner's
-// reads the topology's role bindings too, to judge the owner.
+// reads the topology's role bindings too, to judge the owner. Once the
+// position has retired, its uncollected mail goes back to its senders, each
+// return a command of its own after the drain's end (#259); an end refused as
+// already done finishes the returns too, since that is what a retry after a
+// lost answer, or a run cut off partway, meets. A session's retry over HTTP
+// never meets it: its token is refused by the position's state before the
+// operation, so a hand-over cut off partway is finished only by an owner's
+// end of the drain, whose refusal as `position_retired` runs the returns.
 
 /** The draining session `generation` of `position` declares its hand-over. Its token was checked before. */
 export type HandOver = Command & { readonly position: PositionId; readonly generation: number };
@@ -144,9 +152,10 @@ const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
 };
 
 /**
- * Record the calling session's hand-over, which retires its position. A retry
- * with the same command id replays it, or its refusal; the boundary scopes the
- * id to the session, so a retry from another session, which throws, is a bug.
+ * Record the calling session's hand-over, which retires its position, then
+ * return its uncollected mail. A retry with the same command id replays it,
+ * or its refusal; the boundary scopes the id to the session, so a retry from
+ * another session, which throws, is a bug.
  */
 export async function handOver(
   host: Pick<Host, "storage">,
@@ -157,6 +166,7 @@ export async function handOver(
   if (!handled.ok) {
     const { position, generation, ...error } = handled.error;
     if (position !== command.position || generation !== command.generation) throw handledForAnother(command);
+    if (error.code === "session_position_retired") await returnUncollected(host, { position, context });
     return err(error);
   }
   const [declared, retired, ...rest] = handled.value.map((stored) => parsedPositionEvent(stored));
@@ -169,11 +179,13 @@ export async function handOver(
   ) {
     throw handledForAnother(command);
   }
+  await returnUncollected(host, { position: command.position, context });
   return ok({ retiredIn: retired.payload.topologyVersion });
 }
 
 /**
- * End a drain by an owner's command, which retires the position. A retry with
+ * End a drain by an owner's command, which retires the position, then return
+ * its uncollected mail. A retry with
  * the same command id replays it, or its refusal; one by another person, or
  * for another position, throws, since a command id is not secret and is no
  * proof of being an owner. The boundary scopes the id to the person and the
@@ -188,6 +200,8 @@ export async function endDrain(
   if (!handled.ok) {
     const { position, endedBy, ...error } = handled.error;
     if (position !== command.position || endedBy !== command.endedBy.id) throw handledForAnother(command);
+    // Only a position whose drain ended has mail to return: one an apply retired returns nothing.
+    if (error.code === "position_retired") await returnUncollected(host, { position, context });
     return err(error);
   }
   const [retired, ...rest] = handled.value.map((stored) => parsedPositionEvent(stored));
@@ -200,6 +214,7 @@ export async function endDrain(
   ) {
     throw handledForAnother(command);
   }
+  await returnUncollected(host, { position: command.position, context });
   return ok({ position: command.position, retiredIn: retired.payload.topologyVersion });
 }
 

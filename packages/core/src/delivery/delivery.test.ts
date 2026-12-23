@@ -22,6 +22,7 @@ import {
   type HandOverDelivery,
   type HandoverRoute,
   RETURN_REASONS,
+  type ReturnDelivery,
   type ReturnReason,
 } from "./delivery.ts";
 
@@ -974,13 +975,14 @@ describe("deciding on a returned delivery", () => {
     });
   });
 
-  // Nothing decides a return yet, so a recipient's call on a returned
-  // delivery is a bug until the return and its refusal come.
-  it("throws on a handover, a receipt or a processing ack by its recipient", () => {
+  // Only a retired position's mail is returned, and a retired position's
+  // session is refused before the delivery is looked at, so a recipient
+  // that reaches a returned delivery is a bug.
+  it("throws on a handover, a receipt or a processing ack by a recipient that was let call", () => {
     const delivery = deliveryOf(...RETURNED);
 
     expect(() => delivery.handOver(handOver(), WORKER_READING, CONTEXT)).toThrow(
-      "was returned, which nothing decides yet",
+      "was returned, but its recipient was let call",
     );
     expect(() => delivery.ackReceipt(ackReceipt(), WORKER_READING, CONTEXT)).toThrow("was returned");
     expect(() => delivery.ackProcessing(ackProcessing(), WORKER_READING, CONTEXT)).toThrow("was returned");
@@ -993,6 +995,93 @@ describe("deciding on a returned delivery", () => {
       ok: false,
       error: { code: "delivery_unknown" },
     });
+  });
+});
+
+function returnTo(overrides: Partial<ReturnDelivery> = {}): ReturnDelivery {
+  return { commandId: command("return-1"), delivery: DELIVERY, position: WORKER, reason: "hand_over", ...overrides };
+}
+
+describe("returning a delivery", () => {
+  it.each(REASONS)("returns one no session collected, created or handed over, with the reason %s", (reason) => {
+    for (const before of [[createdEvent(TO_WORKER)], [createdEvent(TO_WORKER), handedOverIn(1), handedOverIn(2)]]) {
+      const decided = deliveryOf(...before).returnToSender(returnTo({ reason }), CONTEXT);
+      const { sender, message, kind } = createdEvent(TO_WORKER).payload;
+
+      expect(decided).toEqual({
+        ok: true,
+        value: [
+          {
+            type: "DeliveryReturned",
+            v: 1,
+            stream: { kind: "delivery", id: DELIVERY },
+            assertedBy: { kind: "control_plane" },
+            occurredAt: CONTEXT.now,
+            commandId: command("return-1"),
+            payload: { sender, recipient: TO_WORKER, message, kind, reason },
+          },
+        ],
+      });
+      if (!decided.ok) throw new Error("Expected a return");
+      expect(deliveryOf(...before, ...decided.value).state).toMatchObject({ status: "returned", reason });
+    }
+  });
+
+  it("returns a delivery a person sent to the person, as its creation recorded them", () => {
+    const decided = Delivery.fromEvents([]).create(
+      { ...CREATE, recipient: TO_WORKER, sender: { kind: "person", person: "ada" } },
+      CONTEXT,
+    );
+    if (!decided.ok) throw new Error("Expected a delivery");
+    const returning = deliveryOf(...decided.value).returnToSender(returnTo(), CONTEXT);
+
+    expect(returning.ok && returning.value[0]?.payload).toMatchObject({ sender: { kind: "person", person: "ada" } });
+  });
+
+  it("refuses a delivery returned already as delivery_already_returned", () => {
+    expect(deliveryOf(createdEvent(TO_WORKER), returned("owner_ended")).returnToSender(returnTo(), CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_already_returned" },
+    });
+  });
+
+  it.each([
+    ["never created", [], "was never created"],
+    ["a session acked receipt of", ACKED_BY_WORKER, "a session acked receipt of it"],
+    ["a session acked processing of", [...ACKED_BY_WORKER, workerProcessed(2)], "a session acked receipt of it"],
+    [
+      "an earlier session acked receipt of",
+      [createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1), handedOverIn(2)],
+      "a session acked receipt of it",
+    ],
+    ["in a person's mailbox", [createdEvent()], "from another mailbox than position position-2's"],
+    [
+      "in another position's mailbox",
+      [createdEvent({ kind: "position", position: LEAD })],
+      "from another mailbox than position position-2's",
+    ],
+  ])("throws on a delivery %s: the operation names only uncollected mail of the position", (_case, before, message) => {
+    expect(() => deliveryOf(...before).returnToSender(returnTo(), CONTEXT)).toThrow(message);
+  });
+
+  it("decides a return for any life of a position's delivery exactly when its fold accepts one", () => {
+    fc.assert(
+      fc.property(STEPS, fc.constantFrom(...REASONS), (steps, reason) => {
+        const life = lifeOf("position", steps);
+        const delivery = deliveryOf(life.created, ...life.events);
+        const { status } = life.state;
+        if (status === "created" || status === "handed_over") {
+          const decided = delivery.returnToSender(returnTo({ reason }), CONTEXT);
+          if (!decided.ok) throw new Error("Expected a return");
+          expect(deliveryOf(life.created, ...life.events, ...decided.value).state).toMatchObject({
+            status: "returned",
+            reason,
+          });
+        } else {
+          expect(() => delivery.returnToSender(returnTo({ reason }), CONTEXT)).toThrow("a session acked receipt of it");
+        }
+      }),
+    );
   });
 });
 

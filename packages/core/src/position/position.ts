@@ -261,8 +261,9 @@ export type BoundSession = SessionBoundPayload & { readonly charterHandedOver?: 
  * retired in one of two ways, which `retiredBy` names: by an `apply`, which
  * retires only a position with no session, or at a `drain_end`, which keeps
  * the last session's generation as well, so that session can be told its
- * position is retired. A draining position keeps all a bound one holds, its
- * session included, at the version it last held, with the version whose
+ * position is retired, and how the drain ended, `drainEndedBy`, which a
+ * return of its uncollected mail gives as its reason. A draining position
+ * keeps all a bound one holds, its session included, at the version it last held, with the version whose
  * apply began the drain beside it, and, once its session has declared its
  * hand-over, that it has: the retirement follows in the same command, so a
  * position is seen declared only while a stream is folded.
@@ -281,7 +282,16 @@ export type PositionState =
 /** How a retired position was retired: see {@link PositionState}. */
 export type PositionRetirement =
   | { readonly retiredBy: "apply"; readonly retiredIn: number }
-  | { readonly retiredBy: "drain_end"; readonly retiredIn: number; readonly lastGeneration: number };
+  | {
+      readonly retiredBy: "drain_end";
+      readonly retiredIn: number;
+      readonly lastGeneration: number;
+      /** The draining session declared its hand-over, or an owner ended the drain by their command. */
+      readonly drainEndedBy: DrainEndedBy;
+    };
+
+/** How a drain ended: see {@link PositionRetirement}. */
+export type DrainEndedBy = "hand_over" | "owner";
 
 export type PositionError =
   /** The position's stream is already open. Only a policy creates positions, so this is a bug where it is seen. */
@@ -806,6 +816,16 @@ export class Position {
   }
 
   /**
+   * How this position's drain ended, once it has: absent while it has not
+   * retired, and for a position an apply retired, which had no session and
+   * so no drain. What the return of its uncollected mail is read from.
+   */
+  drainEnd(): DrainEndedBy | undefined {
+    const { state } = this;
+    return state.status === "retired" && state.retiredBy === "drain_end" ? state.drainEndedBy : undefined;
+  }
+
+  /**
    * Whether a session token of `generation` speaks for this position: only
    * while a session is bound, and only for the generation of the latest
    * binding, so one session holds the position at a time.
@@ -917,7 +937,7 @@ export class Position {
               `PositionRetired gives version ${event.payload.topologyVersion} to a drain begun in version ${this.state.drainAppliedIn}, ${at}`,
             );
           }
-          const { topology, topologyVersion, key, team, role, session, drainAppliedIn } = this.state;
+          const { topology, topologyVersion, key, team, role, session, drainAppliedIn, handOverDeclared } = this.state;
           return new Position({
             status: "retired",
             topology,
@@ -928,6 +948,7 @@ export class Position {
             retiredBy: "drain_end",
             retiredIn: drainAppliedIn,
             lastGeneration: session.generation,
+            drainEndedBy: handOverDeclared === true ? "hand_over" : "owner",
           });
         }
         if (this.state.status !== "created") {
