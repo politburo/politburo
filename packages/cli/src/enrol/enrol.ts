@@ -144,9 +144,10 @@ export function claimLine(claim: string, given: { readonly cli: string; readonly
  * position kept there, and the stop kept beside the state for one a later
  * report-in finds told retired, so the other files beside the state go first,
  * then the stop, then the state. A run cut short leaves what the next run
- * takes away: by the id at any point, and by the stop unless it ends between
- * taking the stop and taking the state, which leaves a state no later run
- * finds that way. A file that cannot be taken away is said,
+ * takes away: by the id at any point, for a next run with the same code or
+ * invite, since the id is kept for each credential, and by the stop, for any
+ * next run, unless it ends between taking the stop and taking the state, which
+ * leaves a state no later run finds that way. A file that cannot be taken away is said,
  * as a stop not removed is, and the answer is false, so the next run tries
  * again.
  */
@@ -190,7 +191,8 @@ async function dropRetired(
 /**
  * The positions of this server's states in the workspace told their position
  * retired, found by the stop kept beside each: every report-in that succeeds
- * clears them, and they stand in for the position a report-in id kept by a CLI
+ * clears those no session holds, passing over one a session is bound to or the
+ * hooks told, and they stand in for the position a report-in id kept by a CLI
  * before #258, which kept none beside it, may have held.
  */
 async function toldRetired(home: string, server: Server): Promise<readonly string[]> {
