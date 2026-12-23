@@ -37,7 +37,11 @@ let root: string;
 let intercept: ((path: string) => Interception | undefined) | undefined;
 let ids = 0;
 
+// Whether standard output takes nothing written with `print`, its reader gone or its disk full.
+let outputClosed = false;
+
 beforeEach(async () => {
+  outputClosed = false;
   intercept = undefined;
   server = await loopbackServer({ intercept: (seen) => intercept?.(seen.path), now: () => NOW });
   server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
@@ -69,6 +73,7 @@ async function cli(home: string, argv: readonly string[], env: Readonly<Record<s
       stdout += text;
     },
     print: (text) => {
+      if (outputClosed) return Promise.resolve({ unwritten: "EPIPE" });
       stdout += text;
       return Promise.resolve("written");
     },
@@ -250,6 +255,45 @@ describe("hand-over", () => {
 
     expect(ran.exit).toBe(EXIT.usage);
     expect(server.seen).toEqual([]);
+  });
+});
+
+describe("a closed output (#285)", () => {
+  // Node ends a process whose output went away with 1, a refusal's code; a
+  // session that took it so would not know to stop.
+  it("ends a hand-over with the fault code, and still says the position is retired and to stop", async () => {
+    const { worker } = await enrolled();
+    outputClosed = true;
+
+    const ran = await cli(worker.home, ["hand-over"]);
+    const again = await cli(worker.home, ["hand-over", "--json"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.fault,
+      stdout: "",
+      stderr: `politburo: position ${worker.position} was handed over and is retired at topology version 2. Stop working as it: send and ack nothing more as it, and do not arm its listener. Its answer could not be written to standard output (EPIPE).\n`,
+    });
+    expect([again.exit, again.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(again.stderr)).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", position: worker.position },
+    });
+    expect(stopKept(worker)).toMatchObject({ code: "session_position_retired" });
+  });
+
+  it("ends an end-drain with the fault code, and names the position retired", async () => {
+    const { worker } = await enrolled();
+    outputClosed = true;
+
+    const ran = await asAda(["end-drain", "--position", worker.position]);
+    const json = await asAda(["end-drain", "--position", worker.position, "--json"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.fault,
+      stdout: "",
+      stderr: `politburo: the drain of position ${worker.position} was ended; it is retired at topology version 2. Its answer could not be written to standard output (EPIPE).\n`,
+    });
+    // Run again, it is refused as retired, which a closed output does not change.
+    expect(json.exit).toBe(EXIT.refused);
   });
 });
 

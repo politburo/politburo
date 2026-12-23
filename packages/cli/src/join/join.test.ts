@@ -177,6 +177,8 @@ async function cli(
     readonly stdin?: string | Uint8Array;
     readonly now?: number;
     readonly started?: (readonly string[])[];
+    /** Standard output takes nothing written with `print`, its reader gone or its disk full. */
+    readonly outputClosed?: true;
   } = {},
 ): Promise<Ran> {
   let stdout = "";
@@ -201,6 +203,7 @@ async function cli(
       written.push(text);
     },
     print: (text) => {
+      if (given.outputClosed === true) return Promise.resolve({ unwritten: "EPIPE" });
       io.stdout(text);
       return Promise.resolve("written");
     },
@@ -294,6 +297,27 @@ describe("join", () => {
       `${headOf(lead, "joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${againOf(lead)}`,
     );
     expect(ran.stdout).toContain("Role charter: lead in payments");
+  });
+
+  it("ends with the fault code when its output is closed, keeps the session, and says to print it again with --again (#285)", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const text = await invite("payments/lead");
+
+    const ran = await cli(["join", text], { outputClosed: true });
+    const again = await cli(["join", "--again", "--position", lead], { outputClosed: true });
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the session reported in as position ${lead}, and its state was kept: run ${CLI} join --again --position ${lead} to print what it says. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect(stateOf(lead)).toMatchObject({ generation: 1 });
+    expect([again.exit, again.stdout, again.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: the answer could not be written to standard output (EPIPE). Nothing was changed: run the command again to read it.\n",
+    ]);
   });
 
   it("reads the invite from standard input with -, with the newline a paste or a pipe brings", async () => {

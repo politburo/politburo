@@ -13,7 +13,7 @@ import { CALL_TIMEOUT_DEFAULT, type CallResult, call } from "../client/client.ts
 import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
-import { type Io, type Printed, STARTER_GONE } from "../io/io.ts";
+import { type Printed, type PrintingIo, STARTER_GONE } from "../io/io.ts";
 import {
   charterChangedLine,
   charterNotKeptLine,
@@ -84,7 +84,7 @@ export function backoff(failures: number): number {
   return Math.min(BACKOFF_FIRST * 2 ** (failures - 1), BACKOFF_MAX);
 }
 
-export async function listen(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function listen(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
@@ -129,7 +129,7 @@ const AGAIN: Turn = { kind: "again" };
 // The loop's state: the session's state as last kept, with its newest mailbox
 // token and the cursor of the last notice printed, and the failures in a row.
 class Listener {
-  readonly #io: Io;
+  readonly #io: PrintingIo;
   readonly #session: Session;
   readonly #wait: number;
   readonly #json: boolean;
@@ -161,7 +161,7 @@ class Listener {
   #receiveOwed = false;
 
   constructor(
-    io: Io,
+    io: PrintingIo,
     given: {
       readonly session: Session;
       readonly wait: number;

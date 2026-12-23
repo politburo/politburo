@@ -9,8 +9,9 @@ import { ENV, type Server, serverFrom, stateHome } from "../configuration/config
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { POSITION_RETIRED, sessionCommand } from "../hook/standing-instructions.ts";
-import { type Io, utf8Text } from "../io/io.ts";
+import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { noticeLine } from "../notice/notice.ts";
+import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
 import { keepBindingClaim } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
@@ -52,7 +53,7 @@ const sessionAnswer: z.ZodType<SessionAnswer, unknown> = reportedInAnswer.transf
   }),
 );
 
-export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function enrol(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   // `--json` is read from the arguments as given, so even a usage error is written as JSON when asked.
   const json = options.ok ? options.value.json === true : args.includes("--json");
@@ -74,12 +75,20 @@ export async function enrol(io: Io, args: readonly string[]): Promise<ExitCode> 
   const { answer, state, file, claim } = redeemed;
   // In the command's output, so the tool-use hook after the agent's own call finds it: with --json, as
   // JSON on standard error beside any warning, since standard output holds the answer alone.
+  let output = "";
   if (claim !== undefined) {
     if (json) io.stderr(`${JSON.stringify({ bindingClaim: claim })}\n`);
-    else io.stdout(`${claimLine(claim, { cli: io.cli, position: state.position })}\n`);
+    else output = `${claimLine(claim, { cli: io.cli, position: state.position })}\n`;
   }
-  io.stdout(json ? `${visibleJson(withoutTokens(answer))}\n` : describe(io.cli, answer, state, file));
-  return EXIT.ok;
+  output += json ? `${visibleJson(withoutTokens(answer))}\n` : describe(io.cli, answer, state, file);
+  return printAnswer(io, {
+    text: output,
+    json,
+    taken: {
+      said: `the session reported in as position ${state.position}, and its state was kept: run ${io.cli} join --again --position ${state.position} to print what it says.`,
+      fields: { position: state.position },
+    },
+  });
 }
 
 /** How a report-in ended: the session enrolled and kept, or the exit code a failure already told. */
@@ -123,7 +132,7 @@ export function claimLine(claim: string, given: { readonly cli: string; readonly
  * next run to try again.
  */
 async function dropRetired(
-  io: Io,
+  io: PrintingIo,
   given: {
     readonly home: string;
     readonly server: Server;
@@ -181,7 +190,7 @@ async function toldRetired(home: string, server: Server): Promise<readonly strin
  * is not cleared here once it retires.
  */
 async function keepingReportIn(
-  io: Io,
+  io: PrintingIo,
   given: {
     readonly home: string;
     readonly json: boolean;
@@ -210,7 +219,7 @@ async function keepingReportIn(
 
 /** Changes the report-in's id kept, or says it could not and ends: the id left would replay what it was changed for. */
 async function changingReportIn(
-  io: Io,
+  io: PrintingIo,
   given: {
     readonly home: string;
     readonly json: boolean;
@@ -241,7 +250,7 @@ async function changingReportIn(
 // made no call after it only this way. The clean-up does not read the stop:
 // the server's answer kept with the id is what marks the position.
 async function tellRetired(
-  io: Io,
+  io: PrintingIo,
   given: { readonly home: string; readonly server: Server; readonly position: string; readonly json: boolean },
 ): Promise<void> {
   const { home, server, position, json } = given;
@@ -266,7 +275,7 @@ function ended(exit: ExitCode): Redeemed {
  * refuses and replaced when it gives back a session whose position retired.
  */
 export async function redeem(
-  io: Io,
+  io: PrintingIo,
   given: {
     readonly server: Server;
     readonly code: Secret<string>;

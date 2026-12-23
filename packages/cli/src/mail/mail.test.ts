@@ -75,6 +75,8 @@ type Given = {
   readonly stdin?: string | Uint8Array;
   readonly stdinIsTerminal?: boolean;
   readonly stdoutIsTerminal?: boolean;
+  /** Standard output takes nothing written with `print`, its reader gone or its disk full. */
+  readonly outputClosed?: true;
 };
 
 /** Runs the CLI in-process with the state folder, arguments, environment and standard input given. */
@@ -109,6 +111,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
       return Promise.resolve();
     },
     print: (text) => {
+      if (given.outputClosed === true) return Promise.resolve({ unwritten: "EPIPE" });
       io.stdout(text);
       return Promise.resolve("written");
     },
@@ -1135,6 +1138,100 @@ describe("a session's commands", () => {
     expect(read.stderr).toBe(
       "politburo: the server failed: the server answered 500 fault. Running the command again is safe.\n",
     );
+  });
+});
+
+describe("a closed output (#285)", () => {
+  // Node ends a process whose output went away with 1, a refusal's code, so
+  // a script would run a send again that the server had taken.
+  it("ends a send with the fault code, names the message sent and says not to send it again", async () => {
+    const { world, enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+
+    const plain = await lead.as(["send", "--to", worker.position, "--body", "One."], { outputClosed: true });
+    const json = await lead.as(["send", "--to", worker.position, "--body", "Two.", "--json"], { outputClosed: true });
+
+    const sentIds = (await world.log())
+      .filter((event) => event.type === "MessageStored")
+      .map((event) => event.stream.id);
+    const [one = "", two = ""] = [...new Set(sentIds)];
+    expect([plain.exit, plain.stdout, plain.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the message ${one} was sent. Do not send it again: running send again sends a second message. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect([json.exit, json.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "output_closed", reason: "EPIPE", message: two } });
+    expect(await inboxOf(worker)).toHaveLength(2);
+    printedIds.add(one);
+    printedIds.add(two);
+  });
+
+  it("ends an ack with the fault code, and names what was acked", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+
+    const receipt = await worker.as(["ack", delivery], { outputClosed: true });
+    const processing = await worker.as(["ack", delivery, "--finished", "--json"], { outputClosed: true });
+
+    expect([receipt.exit, receipt.stdout, receipt.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the receipt of ${delivery} was acked. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect([processing.exit, processing.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(processing.stderr)).toEqual({ error: { code: "output_closed", reason: "EPIPE", delivery } });
+    expect(callsTo("ack_processing")).toHaveLength(1);
+  });
+
+  it("ends a read with the fault code, and says reading again reads it again", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+
+    const plain = await worker.as(["read", delivery], { outputClosed: true });
+    const json = await worker.as(["read", delivery, "--json"], { outputClosed: true });
+
+    expect([plain.exit, plain.stdout, plain.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: the answer could not be written to standard output (EPIPE). Nothing was changed: run the command again to read it.\n",
+    ]);
+    expect([json.exit, json.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "output_closed", reason: "EPIPE" } });
+  });
+
+  it("ends an inbox with the fault code and keeps no cursor past notices no one saw, even with --advance", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const before = stateIn(worker.file).cursor;
+
+    const ran = await worker.as(["inbox", "--advance"], { outputClosed: true });
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: the answer could not be written to standard output (EPIPE). Nothing was changed: run the command again to read it.\n",
+    ]);
+    expect(stateIn(worker.file).cursor).toBe(before);
+    expect(await inboxOf(worker)).toHaveLength(1);
+  });
+
+  it("ends an empty inbox as before, since it printed nothing", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+
+    const ran = await worker.as(["inbox"], { outputClosed: true });
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, ""]);
   });
 });
 

@@ -3,7 +3,7 @@ import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { call } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
 import { keepStopTold } from "../state/kept-heartbeat.ts";
 
@@ -21,7 +21,7 @@ export const HEARTBEAT_OPTIONS: Options = OPTIONS;
 // session's state, since the tool-use hook starts the heartbeat detached and
 // tells the agent from what is kept, at the next tool call.
 
-export async function heartbeat(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function heartbeat(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });

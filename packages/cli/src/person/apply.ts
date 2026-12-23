@@ -14,9 +14,10 @@ import type { Document } from "yaml";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
-import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
-import { type Io, utf8Text } from "../io/io.ts";
+import { type PrintingIo, utf8Text } from "../io/io.ts";
+import { printAnswer } from "../output/output.ts";
 import { errorCode } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { openOwner } from "./owner.ts";
@@ -54,7 +55,7 @@ export const TOPOLOGY_FILE_MAX_BYTES: number = REQUEST_BODY_MAX_BYTES;
  */
 export const YAML_ALIAS_APPEARANCES_MAX = 100;
 
-export async function apply(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function apply(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptionsAndOne({ args, options: OPTIONS, what: "the topology file's path" });
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
@@ -92,8 +93,18 @@ export async function apply(io: Io, args: readonly string[]): Promise<ExitCode> 
       caller: "person",
       rerun: values.fresh === true ? "fresh_apply" : "safe",
     });
-  io.stdout(json ? `${visibleJson(result.value)}\n` : describe(result.value));
-  return EXIT.ok;
+  const applied = result.value;
+  return printAnswer(io, {
+    text: json ? `${visibleJson(applied)}\n` : describe(applied),
+    json,
+    taken: {
+      said:
+        values.fresh === true
+          ? `topology ${visibleLine(applied.topology)} was applied at version ${applied.version}. Do not run apply --fresh again: a run again is a new command, refused as a version conflict now that this version is applied.`
+          : `topology ${visibleLine(applied.topology)} was applied at version ${applied.version}. Running apply again with the same file gives this answer back and applies nothing more.`,
+      fields: { topology: applied.topology, version: applied.version },
+    },
+  });
 }
 
 /**

@@ -3,9 +3,10 @@ import { ok, positionId, type Result, type SendRequest, sentAnswer } from "@poli
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
-import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import { type Io, utf8Text } from "../io/io.ts";
+import { type PrintingIo, utf8Text } from "../io/io.ts";
+import { printAnswer } from "../output/output.ts";
 import { errorCode } from "../state/state.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./mailbox.ts";
 
@@ -30,7 +31,7 @@ const OPTIONS = {
 /** The options the command parses, which its help is made from. */
 export const SEND_OPTIONS: Options = OPTIONS;
 
-export async function send(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function send(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
@@ -86,8 +87,16 @@ export async function send(io: Io, args: readonly string[]): Promise<ExitCode> {
   if (result.kind !== "ok") {
     return failMailCall(io, mailbox.value, { json, failure: result, rerun: "may_repeat" });
   }
-  io.stdout(json ? `${JSON.stringify(result.value)}\n` : `${result.value.message}\n`);
-  return EXIT.ok;
+  // Each run is a new command id, so a run again is a second message: the line says not to.
+  const message = result.value.message;
+  return printAnswer(io, {
+    text: json ? `${JSON.stringify(result.value)}\n` : `${message}\n`,
+    json,
+    taken: {
+      said: `the message ${message} was sent. Do not send it again: running send again sends a second message.`,
+      fields: { message },
+    },
+  });
 }
 
 function addressee(values: {
@@ -107,7 +116,7 @@ function addressee(values: {
 
 /** The body from `--body`, `--body-file` or standard input, whichever was given, as UTF-8 text exactly. */
 async function bodyFrom(
-  io: Io,
+  io: PrintingIo,
   values: { readonly body?: string | undefined; readonly "body-file"?: string | undefined },
 ): Promise<Result<string, UsageError>> {
   if (values.body !== undefined) return ok(values.body);

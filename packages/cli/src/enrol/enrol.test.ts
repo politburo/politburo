@@ -102,6 +102,8 @@ async function cli(
     readonly env?: Readonly<Record<string, string>>;
     readonly stdin?: string;
     readonly stdinIsTerminal?: boolean;
+    /** Standard output takes nothing written with `print`, its reader gone or its disk full. */
+    readonly outputClosed?: true;
   } = {},
 ): Promise<Ran> {
   let stdout = "";
@@ -132,6 +134,7 @@ async function cli(
       return Promise.resolve();
     },
     print: (text) => {
+      if (given.outputClosed === true) return Promise.resolve({ unwritten: "EPIPE" });
       io.stdout(text);
       return Promise.resolve("written");
     },
@@ -172,6 +175,30 @@ const enrolWith = (code: string, ...argv: string[]) =>
   cli(["enrol", ...argv], { env: { POLITBURO_ENROLMENT_CODE: code } });
 
 describe("enrol", () => {
+  it("ends with the fault code when its output is closed, keeps the state, and says to print it again with join --again (#285)", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const code = await issue("payments/lead");
+
+    const ran = await cli(["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code }, outputClosed: true });
+    const json = await cli(["enrol", "--json"], { env: { POLITBURO_ENROLMENT_CODE: code }, outputClosed: true });
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the session reported in as position ${lead}, and its state was kept: run politburo join --again --position ${lead} to print what it says. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect(stateOf("acme", lead)).toMatchObject({ position: lead, generation: 1 });
+    expect([json.exit, json.stdout]).toEqual([EXIT.fault, ""]);
+    const lines = json.stderr.trimEnd().split("\n");
+    expect(JSON.parse(lines.at(-1) ?? "")).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", position: lead },
+    });
+    const again = await cli(["join", "--again", "--position", lead]);
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`position ${lead}`);
+  });
+
   it("reports in with the code from the environment, keeps the state and prints the position, the charter and the mail", async () => {
     const { positionOf, issue } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");

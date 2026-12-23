@@ -2,7 +2,7 @@ import { unreachable } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
 import { clearCharterDue, type KeptCharters } from "../state/kept-charter.ts";
@@ -23,7 +23,7 @@ export const FETCH_CHARTER_OPTIONS: Options = OPTIONS;
 // run does not give back: the server hands the charter over again, at the
 // version its position is then at.
 
-export async function fetchCharter(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function fetchCharter(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });

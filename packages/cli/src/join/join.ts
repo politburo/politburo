@@ -17,8 +17,9 @@ import {
   standingInstructions,
 } from "../hook/standing-instructions.ts";
 import { type Invite, parseInvite } from "../invite/invite.ts";
-import { type Io, utf8Text } from "../io/io.ts";
+import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { openSession } from "../mail/session.ts";
+import { printAnswer } from "../output/output.ts";
 import { dropBindingClaim, readBinding } from "../state/kept-binding.ts";
 import { readCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, readStop } from "../state/kept-heartbeat.ts";
@@ -49,7 +50,7 @@ export const JOIN_OPTIONS: Options = OPTIONS;
 const GIVE_ONE =
   "Give the invite: politburo join <invite>, or politburo join - to read it from standard input. With --again, give none, and --position to name the position whose session to print.";
 
-export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function join(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const parsed = parseJoin(args);
   if (parsed.kind === "usage") return failUsage(io, { json: false, message: parsed.message });
   if (parsed.kind === "again") return printAgain(io, parsed.position);
@@ -98,10 +99,10 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
     }
     return EXIT.fault;
   }
-  if (redeemed.claim !== undefined) {
-    io.stdout(`${claimLine(redeemed.claim, { cli: io.cli, position: state.position })}\n`);
-  }
-  if (redeemed.earlier) io.stdout(`${EARLIER}\n`);
+  // One print, so a closed output is told once, with what the server took.
+  let output =
+    redeemed.claim === undefined ? "" : `${claimLine(redeemed.claim, { cli: io.cli, position: state.position })}\n`;
+  if (redeemed.earlier) output += `${EARLIER}\n`;
   // Said once, as join writes into a home that already held this session (its
   // server and position) and still holds it alone; a home of several
   // positions, or a session that names its own, is not shared this way
@@ -121,17 +122,22 @@ export async function join(io: Io, args: readonly string[]): Promise<ExitCode> {
         ? sharedHomeLine(state.position)
         : claimedHomeLine(io.cli, state.position)
       : undefined;
-  if (homeLine !== undefined) io.stdout(`Politburo: ${homeLine}\n`);
-  if (redeemed.earlier || homeLine !== undefined) io.stdout("\n");
-  io.stdout(
-    await joinedText(io.cli, {
-      server: invite.value.server,
-      home,
-      state,
-      opening: { kind: "joined", mail: answer.mail },
-    }),
-  );
-  return EXIT.ok;
+  if (homeLine !== undefined) output += `Politburo: ${homeLine}\n`;
+  if (redeemed.earlier || homeLine !== undefined) output += "\n";
+  output += await joinedText(io.cli, {
+    server: invite.value.server,
+    home,
+    state,
+    opening: { kind: "joined", mail: answer.mail },
+  });
+  return printAnswer(io, {
+    text: output,
+    json: false,
+    taken: {
+      said: `the session reported in as position ${state.position}, and its state was kept: run ${io.cli} join --again --position ${state.position} to print what it says.`,
+      fields: { position: state.position },
+    },
+  });
 }
 
 // The home keeps one command id per invite, so a second session joining by
@@ -142,7 +148,7 @@ const EARLIER = [
   "That is what running join again is for. But if another session joined by this invite from this home, both are now one session.",
 ].join("\n");
 
-function named(io: Io): boolean {
+function named(io: PrintingIo): boolean {
   const position = io.env[ENV.position];
   return position !== undefined && position !== "";
 }
@@ -179,7 +185,7 @@ function parseJoin(args: readonly string[]): Parsed {
  * code where the invite did not say, and the invite would pass over what a
  * person set on purpose. The invite's values are not repeated.
  */
-function disagreement(io: Io, invite: Invite): string | undefined {
+function disagreement(io: PrintingIo, invite: Invite): string | undefined {
   const set = (name: string): string | undefined => {
     const value = io.env[name];
     return value === undefined || value === "" ? undefined : value;
@@ -203,12 +209,14 @@ function differs(name: string, what: string): string {
 }
 
 /** `join --again`: what join printed, from the state kept, for after a compaction or a restart. */
-async function printAgain(io: Io, position: string | undefined): Promise<ExitCode> {
+async function printAgain(io: PrintingIo, position: string | undefined): Promise<ExitCode> {
   const session = await openSession(io, { position });
   if (!session.ok) return failUsage(io, { json: false, message: session.error.message });
   const { server, home, state } = session.value;
-  io.stdout(await joinedText(io.cli, { server, home, state, opening: { kind: "again" } }));
-  return EXIT.ok;
+  return printAnswer(io, {
+    text: await joinedText(io.cli, { server, home, state, opening: { kind: "again" } }),
+    json: false,
+  });
 }
 
 /**
@@ -286,7 +294,7 @@ type Opening = { readonly kind: "joined"; readonly mail: SessionAnswer["mail"] }
 // its own state, so it is refused before the code is spent, while the first
 // session's state is kept. Several sessions joined to one workspace are
 // already told apart: each command join prints names its position.
-async function joinedElsewhere(io: Io, server: Server): Promise<string | undefined> {
+async function joinedElsewhere(io: PrintingIo, server: Server): Promise<string | undefined> {
   const home = stateHome({ env: io.env, home: io.home });
   const joined = await readJoined(home);
   if (!joined.ok) return undefined;

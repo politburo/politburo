@@ -4,7 +4,8 @@ import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
+import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { keepCursor } from "../state/state.ts";
 import { callerOf, failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
@@ -33,7 +34,7 @@ export const INBOX_RECEIVES_MAX = 10;
 
 type Notice = ReceivedAnswer["notices"][number];
 
-export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function inbox(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
@@ -70,11 +71,14 @@ export async function inbox(io: Io, args: readonly string[]): Promise<ExitCode> 
     }
   }
 
-  io.stdout(
-    json
+  // Not printed, the notices are not seen, so no cursor is kept past them.
+  const printed = await printAnswer(io, {
+    text: json
       ? `${JSON.stringify({ notices, next, more })}\n`
       : notices.map((notice) => `${notice.delivery} ${notice.message} ${notice.cursor}\n`).join(""),
-  );
+    json,
+  });
+  if (printed !== EXIT.ok) return printed;
   if (mailbox.value.caller === "person") {
     // A person keeps no state, so the cursor to read on from is told, whether more may wait or not.
     if (!json) {

@@ -1380,6 +1380,25 @@ describe("positions --as-person", () => {
   });
 });
 
+describe("positions, with a closed output (#285)", () => {
+  it("ends with the fault code for a session and a person, and says running it again reads it again", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const said =
+      "politburo: the answer could not be written to standard output (ENOSPC). Nothing was changed: run the command again to read it.\n";
+
+    const session = await lead.as(["positions"], { outputClosed: true });
+    const person = await cli(join(root, "ada"), ["positions", "--as-person", "--json"], {
+      env: { POLITBURO_OWNER_TOKEN: ADA_TOKEN },
+      outputClosed: true,
+    });
+
+    expect([session.exit, session.stdout, session.stderr]).toEqual([EXIT.fault, "", said]);
+    expect([person.exit, person.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(person.stderr)).toEqual({ error: { code: "output_closed", reason: "ENOSPC" } });
+  });
+});
+
 describe("positions, as a session", () => {
   it("lists the session's own position and each it may direct, saying so, with the session token and its topology", async () => {
     const { enrol, positionOf } = await workspace();

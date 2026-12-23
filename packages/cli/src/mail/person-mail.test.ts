@@ -72,6 +72,8 @@ type Given = {
   readonly env?: Readonly<Record<string, string>>;
   readonly stdin?: string;
   readonly stdinIsTerminal?: boolean;
+  /** Standard output takes nothing written with `print`, its reader gone or its disk full. */
+  readonly outputClosed?: true;
 };
 
 /** The folder a person's commands are given as `POLITBURO_HOME`, which nothing may create. */
@@ -101,6 +103,7 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
       written.push(text);
     },
     print: (text) => {
+      if (given.outputClosed === true) return Promise.resolve({ unwritten: "EPIPE" });
       io.stdout(text);
       return Promise.resolve("written");
     },
@@ -654,6 +657,37 @@ describe("a person's mail commands", () => {
     expect(ran.stderr).toBe(
       "politburo: listen is a session's command, since a person is never notified: list a person's mail with inbox --as-person.\n",
     );
+  });
+});
+
+describe("a person's mail commands, with a closed output (#285)", () => {
+  it("ends a send with the fault code, names the message sent and says not to send it again", async () => {
+    const { world, worker } = await workspace();
+
+    const ran = await asAda(["send", "--to", worker, "--body", "One."], { outputClosed: true });
+
+    const [stored] = (await world.log()).filter((event) => event.type === "MessageStored");
+    const message = stored?.stream.id ?? "";
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the message ${message} was sent. Do not send it again: running send again sends a second message. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    printedIds.add(message);
+  });
+
+  it("ends an inbox with the fault code, telling no cursor for notices no one saw", async () => {
+    const { enrol } = await workspace();
+    const session = await enrol();
+    await mailForAda(session, "One.");
+
+    const ran = await asAda(["inbox"], { outputClosed: true });
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: the answer could not be written to standard output (EPIPE). Nothing was changed: run the command again to read it.\n",
+    ]);
   });
 });
 

@@ -1,9 +1,10 @@
 import { drainEndedAnswer, positionId } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
-import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
+import { printAnswer } from "../output/output.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { openOwner, topologyFrom } from "./owner.ts";
 
@@ -28,7 +29,7 @@ const OPTIONS = {
 /** The options the command parses, which its help is made from. */
 export const END_DRAIN_OPTIONS: Options = OPTIONS;
 
-export async function endDrain(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function endDrain(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
@@ -59,10 +60,14 @@ export async function endDrain(io: Io, args: readonly string[]): Promise<ExitCod
   if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
   const ended = result.value;
   // The position is the server's text, so it is shown with its control characters escaped.
-  io.stdout(
-    json
+  return printAnswer(io, {
+    text: json
       ? `${visibleJson(ended)}\n`
       : `Ended the drain of position ${visibleLine(ended.position)}, which is retired at topology version ${ended.retiredIn}.\n`,
-  );
-  return EXIT.ok;
+    json,
+    taken: {
+      said: `the drain of position ${visibleLine(ended.position)} was ended; it is retired at topology version ${ended.retiredIn}.`,
+      fields: { position: ended.position, retiredIn: ended.retiredIn },
+    },
+  });
 }

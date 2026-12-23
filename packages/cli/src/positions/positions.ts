@@ -9,8 +9,9 @@ import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox } from "../mail/mailbox.ts";
+import { printAnswer } from "../output/output.ts";
 import { when } from "../person/issue-code.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 
@@ -35,7 +36,7 @@ export const POSITIONS_PAGES_MAX = 10;
 
 type Position = ListedPositionsAnswer["positions"][number];
 
-export async function positions(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function positions(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
@@ -68,11 +69,13 @@ export async function positions(io: Io, args: readonly string[]): Promise<ExitCo
   }
 
   const now = io.now();
-  io.stdout(
-    json
+  const printed = await printAnswer(io, {
+    text: json
       ? `${visibleJson({ positions: listed, next, more })}\n`
       : listed.map((position) => `${lineOf(position, now)}\n`).join(""),
-  );
+    json,
+  });
+  if (printed !== EXIT.ok) return printed;
   if (more && !json) {
     io.stderr(
       `politburo: more positions may follow: positions stops after ${POSITIONS_PAGES_MAX} pages of the server's.\n`,

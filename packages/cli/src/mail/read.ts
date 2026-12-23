@@ -1,9 +1,10 @@
 import { deliveryId, type FetchedAnswer, fetchedAnswer, unreachable } from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
-import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
+import { printAnswer } from "../output/output.ts";
 import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
@@ -16,7 +17,7 @@ export const READ_OPTIONS: Options = OPTIONS;
 // session's mailbox, or with `--as-person` the person's, and prints a short header, then the body as the sender
 // sent it. Fetching hands the delivery over; it acks nothing.
 
-export async function read(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function read(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptionsAndOne({ args, options: OPTIONS, what: "a delivery id" });
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
@@ -39,10 +40,12 @@ export async function read(io: Io, args: readonly string[]): Promise<ExitCode> {
     io.sleep,
   );
   if (result.kind !== "ok") return failMailCall(io, mailbox.value, { json, failure: result });
-  io.stdout(
-    json ? `${visibleJson(result.value)}\n` : describe(result.value, io.stdoutIsTerminal ? "terminal" : "pipe_or_file"),
-  );
-  return EXIT.ok;
+  return printAnswer(io, {
+    text: json
+      ? `${visibleJson(result.value)}\n`
+      : describe(result.value, io.stdoutIsTerminal ? "terminal" : "pipe_or_file"),
+    json,
+  });
 }
 
 // The header, a blank line, then the body exactly as stored, with nothing

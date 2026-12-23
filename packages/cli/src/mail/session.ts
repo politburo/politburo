@@ -1,7 +1,7 @@
 import { ok, type Result, unreachable } from "@politburo/core";
 import type { Credential } from "../client/client.ts";
 import { ENV, type Server, serverFrom, stateHome, type UsageError, usage } from "../configuration/configuration.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { type Joined, readJoined } from "../state/kept-join.ts";
 import { findState, type SessionState, type StateError } from "../state/state.ts";
@@ -38,7 +38,7 @@ export type Session = {
  * never goes to a server that did not issue it.
  */
 export async function openSession(
-  io: Io,
+  io: PrintingIo,
   given: {
     readonly url?: string | undefined;
     readonly workspace?: string | undefined;
@@ -109,7 +109,7 @@ export async function joinedElsewhere(given: {
  * and returned whenever it reads, for a command to say where this home joined.
  */
 export async function sessionServer(
-  io: Io,
+  io: PrintingIo,
   given: { readonly url?: string | undefined; readonly workspace?: string | undefined },
 ): Promise<Result<{ readonly server: Server; readonly home: string; readonly joined?: Joined }, UsageError>> {
   const home = stateHome({ env: io.env, home: io.home });

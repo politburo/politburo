@@ -1,0 +1,41 @@
+import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import type { PrintingIo } from "../io/io.ts";
+
+/**
+ * What the server took, told when the answer could not be written, so a
+ * person can tell the command went through: a sentence for a person, and the
+ * fields a script reads under `--json`. A read took nothing, and names none.
+ */
+export type Taken = {
+  readonly said: string;
+  readonly fields: Readonly<Record<string, string | number>>;
+};
+
+/**
+ * Prints a command's answer through `print`, and gives the code the command
+ * ends with. When the text did not leave the process, its reader gone or its
+ * disk full, it says so on standard error, with what the server took, and
+ * ends with 4, as #239 ends a closed output: without it Node ends the
+ * process with 1, which says the server refused, and a script reading that
+ * would run a send or an apply again (#285). An empty answer prints nothing,
+ * as a plain write of it did, so a closed output loses nothing there.
+ */
+export async function printAnswer(
+  io: PrintingIo,
+  answer: { readonly text: string; readonly json: boolean; readonly taken?: Taken },
+): Promise<ExitCode> {
+  if (answer.text === "") return EXIT.ok;
+  const written = await io.print(answer.text);
+  if (written === "written") return EXIT.ok;
+  const reason = written.unwritten;
+  if (answer.json) {
+    io.stderr(`${JSON.stringify({ error: { code: "output_closed", reason, ...answer.taken?.fields } })}\n`);
+  } else {
+    io.stderr(
+      answer.taken === undefined
+        ? `politburo: the answer could not be written to standard output (${reason}). Nothing was changed: run the command again to read it.\n`
+        : `politburo: ${answer.taken.said} Its answer could not be written to standard output (${reason}).\n`,
+    );
+  }
+  return EXIT.fault;
+}
