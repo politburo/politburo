@@ -70,7 +70,9 @@ export async function sessionHoldingOlder(
   },
 ): Promise<{ readonly generation: number } | undefined> {
   const { model: position } = await load(tx, Position, asked.position);
-  if (position.state.status !== "bound") return undefined;
+  // A draining session still takes charters at its own version, as `handOverCharter` and `lastCharterVersion` treat
+  // it, so it is told as a bound one is (issue #257).
+  if (position.state.status !== "bound" && position.state.status !== "draining") return undefined;
   const last = position.lastCharterVersion();
   if (last === undefined) return undefined;
   const { model: topology } = await load(tx, Topology, position.state.topology);

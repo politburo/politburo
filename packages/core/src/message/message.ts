@@ -401,6 +401,13 @@ function positionParty(position: Position, topology: TopologyName): PositionStan
       // Another topology's position is unknown whatever its state, so a sender learns nothing of it.
       if (state.topology !== topology) return { kind: "unknown" };
       return { kind: "retired" };
+    // Nothing writes a drain yet: step 8a's later pull requests define who may send to or from one. Another
+    // topology's draining position is unknown first, as a retired one is, so a fault tells no sender of it.
+    case "draining":
+      if (state.topology !== topology) return { kind: "unknown" };
+      throw new Error(
+        `A send met a position of topology ${state.topology} draining, which step 8a does not answer yet`,
+      );
     default:
       return unreachable(state);
   }

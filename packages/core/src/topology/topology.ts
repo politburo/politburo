@@ -51,9 +51,11 @@ export type TopologyAppliedPayload = {
   readonly kept: readonly PositionKey[];
   /**
    * The keys of the version before that this apply took away, each with the
-   * id that version gave it, in its order of keys. A key retired is in no
-   * list above, since the document no longer holds it, so its id is kept
-   * here. Empty when the apply removes no key.
+   * id that version gave it, in its order of keys: the keys that left the
+   * topology by this apply. The position's own stream says whether each is
+   * retired or draining. A key retired is in no list above, since the
+   * document no longer holds it, so its id is kept here. Empty when the apply
+   * removes no key.
    */
   readonly retired: readonly PositionIdEntry[];
   readonly appliedBy: Applier;
@@ -752,7 +754,8 @@ function removedFrom(
  * A session's hold on each key removed, from its position loaded from its own
  * stream: held while a session is bound, which, since nothing unbinds yet, is
  * whether one ever was. A position of a key the version applied holds that is
- * not there, or retired already, is a bug elsewhere, and throws.
+ * not there, or retired or draining already, which an earlier apply removed,
+ * is a bug elsewhere, and throws.
  */
 function sessionHolds(
   removed: readonly { readonly key: PositionKey; readonly id: PositionId }[],
@@ -770,6 +773,7 @@ function sessionHolds(
         break;
       case undefined:
       case "absent":
+      case "draining":
       case "retired":
         throw new Error(`ApplyTopology removes ${key}, whose position ${id} is ${status ?? "not loaded"}`);
       default:

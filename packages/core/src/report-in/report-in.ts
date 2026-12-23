@@ -269,8 +269,9 @@ async function sessionFor(
   const { position, generation, charterVersion } = binding;
   const { state, topology, version } = await host.storage.transaction(async (tx) => {
     const { model } = await load(tx, Position, position);
-    // This binding, or a later one: either way the position was created and is bound.
-    if (model.state.status !== "bound") {
+    // This binding, or a later one: either way the position was created and is bound, or bound and draining, which
+    // keeps all a bound one holds, as a report-in retried after a drain finds it (issue #257).
+    if (model.state.status !== "bound" && model.state.status !== "draining") {
       throw new Error(`Position ${position} is ${model.state.status} after a session was bound to it`);
     }
     // While this binding is the position's, a retry gives the charter last

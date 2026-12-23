@@ -17,12 +17,16 @@ import {
 } from "../../test-support/message/message-world.ts";
 import { command, firstOwnerBound, made } from "../../test-support/topology/topology-world.ts";
 import type { NewEvent, StoredEvent } from "../event/event.ts";
+import { grantSet } from "../grant-set/grant-set.ts";
 import type { MailboxCaller } from "../mailbox-caller/mailbox-caller.ts";
 import type { SendMessage } from "../message/message.ts";
 import type { Result } from "../result/result.ts";
 import type { RoleUnbound } from "../role-bindings/role-bindings.ts";
 import type { Storage } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
+import type { TopologyApplied } from "../topology/topology.ts";
+import { normaliseTopology } from "../topology-document/topology-document.ts";
+import { parsePositionKey } from "../topology-document/topology-names.ts";
 import type { FetchMessage, ReceivedMail, ReceiveError, ReceiveMail } from "./mailbox.ts";
 
 // Given a topology, its positions, their sessions and its owner, and mail
@@ -310,6 +314,96 @@ describe("who may receive", () => {
       ),
     ).toEqual({ ok: false, error: { code: "session_position_retired" } });
     expect(await handovers()).toEqual([]);
+  });
+
+  it("lets the session of a draining position receive, fetch and ack its mail through to processing, until step 8a narrows its token", async () => {
+    // Nothing writes a drain yet, so the apply that drains the worker is recorded after the mail, as a re-apply
+    // would record it: version 2 holds the lead alone, kept and carried to version 2, and retires the worker's
+    // key, as every apply that takes a key away does, while the worker, whose first session is bound, drains.
+    const document = normaliseTopology({ topology: "build", teams: { payments: { lead: { role: "lead" } } } });
+    if (!document.ok) throw new Error("The given topology does not normalise");
+    const lead = made(parsePositionKey("payments/lead"));
+    const worker = made(parsePositionKey("payments/worker"));
+    const at = made(instant(5_500));
+    const control = { kind: "control_plane" } as const;
+    await world.record(
+      [
+        {
+          type: "TopologyApplied",
+          v: 3,
+          stream: { kind: "topology", id: "build" },
+          assertedBy: control,
+          occurredAt: at,
+          commandId: command("reapply"),
+          payload: {
+            version: 2,
+            document: document.value,
+            grants: grantSet(document.value),
+            positions: [{ key: lead, id: LEAD }],
+            added: [],
+            kept: [lead],
+            retired: [{ key: worker, id: WORKER }],
+            appliedBy: { kind: "person", id: "ada" },
+          },
+        } satisfies TopologyApplied,
+        {
+          type: "PositionVersionApplied",
+          v: 1,
+          stream: { kind: "position", id: LEAD },
+          assertedBy: control,
+          occurredAt: at,
+          commandId: command("reapply"),
+          payload: { topologyVersion: 2 },
+        },
+        {
+          type: "PositionDrainApplied",
+          v: 1,
+          stream: { kind: "position", id: WORKER },
+          assertedBy: control,
+          occurredAt: at,
+          commandId: command("reapply"),
+          payload: { topologyVersion: 2, generation: 1 },
+        },
+      ],
+      at,
+    );
+    // A log no apply could write would fail the first mailbox operation that loads the topology, for the wrong reason.
+    expect((await world.loadTopology(BUILD)).model.state).toMatchObject({ version: 2 });
+
+    const mail = received(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive")));
+    const receipt = await world.ackReceipt(
+      { commandId: command("receipt"), delivery: delivery("id-2"), topology: BUILD, caller: THE_WORKER },
+      sendingAt(7_000, "unused"),
+    );
+    const fetched = await world.fetch(fetching(THE_WORKER, "id-2"), sendingAt(8_000, "fetch"));
+    const processing = await world.ackProcessing(
+      {
+        commandId: command("processing"),
+        delivery: delivery("id-2"),
+        topology: BUILD,
+        caller: THE_WORKER,
+        outcome: "finished",
+      },
+      sendingAt(9_000, "unused"),
+    );
+
+    expect(deliveries(mail)).toEqual(["id-2"]);
+    expect(receipt).toEqual({ ok: true, value: undefined });
+    expect(fetched).toMatchObject({ ok: true, value: { kind: "direct", body: BODY } });
+    expect(processing).toEqual({ ok: true, value: undefined });
+    expect((await world.log()).slice(-3)).toMatchObject([
+      { type: "ReceiptAcked", stream: { kind: "delivery", id: "id-2" }, payload: { generation: 1 } },
+      {
+        type: "DeliveryHandedOver",
+        stream: { kind: "delivery", id: "id-2" },
+        payload: { route: "fetch", generation: 1 },
+      },
+      {
+        type: "ProcessingAcked",
+        stream: { kind: "delivery", id: "id-2" },
+        payload: { outcome: "finished", generation: 1 },
+      },
+    ]);
   });
 
   it("refuses a person who holds no role in the topology as mailbox_unknown", async () => {

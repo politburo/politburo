@@ -1,0 +1,20 @@
+{
+  "type": "PositionDrainApplied",
+  "v": 1,
+  "stream": {
+    "kind": "position",
+    "id": "position-1"
+  },
+  "streamVersion": 3,
+  "sequence": 5,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797379320000,
+  "recordedAt": 1797379320000,
+  "commandId": "reapply",
+  "payload": {
+    "topologyVersion": 2,
+    "generation": 1
+  }
+}

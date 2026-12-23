@@ -87,7 +87,9 @@ export async function fetchCharter(
   const version = handedOverVersion(command, handled.value);
   return host.storage.transaction(async (tx) => {
     const { model: position } = await load(tx, Position, command.position);
-    if (position.state.status !== "bound") {
+    // A draining session still takes its charter at its own version, as handing over goes on (issue #257), and the
+    // draining state keeps the team, role and topology a bound one does.
+    if (position.state.status !== "bound" && position.state.status !== "draining") {
       throw new Error(`Position ${command.position} is ${position.state.status} after a charter was handed over`);
     }
     const { model: topology } = await load(tx, Topology, position.state.topology);

@@ -175,13 +175,17 @@ export function addressingOf(
  * Throws when `after` is not an integer of zero or more that a number holds
  * exactly: the boundary parses it first. Throws when a session's topology
  * was never applied, or is at another version than its position. A position
- * moves to a later version only by a `PositionVersionApplied` in the apply's
- * own transaction, which a re-apply records for every position it keeps, so
- * neither can be: a kept position left behind is the bug this throws on. A
- * retired position stays at its old version, and is answered before the
- * topology's version is read. A removed position with a session will drain
- * at its old version (step 8 of package 13), which that step must let a
- * session's list answer.
+ * exists only through an apply of its topology, which records the topology in
+ * the same transaction, so a session whose topology was never applied is always
+ * a bug. A position moves to a later version only by a `PositionVersionApplied`
+ * in the apply's own transaction, which a re-apply records for every position
+ * it keeps, so a kept position left behind is one way to meet the version's
+ * throw, and a bug.
+ * The other is a draining position: the apply that drained it moved the
+ * topology past the version the position keeps, and its session passes the
+ * caller check, so its list throws until step 8a decides what that list gives
+ * (issue #257). A retired position also stays at its old version, but is
+ * answered before the topology's version is read.
  */
 export function listPositions(
   host: Pick<Host, "storage">,
@@ -271,6 +275,9 @@ async function chooserFor(
       // it names. A retired position has no session, so its own code says why, where the generation's check would
       // say a later session holds it.
       if (state.status === "retired") return err({ code: "session_position_retired" });
+      // A draining session passes this check, but the list then throws at the version comparison below: the apply
+      // that drained the position moved the topology past the version the position keeps. That holds until step 8a
+      // decides what a draining session's list gives (issue #257).
       if (!position.admits(caller.generation)) return err({ code: "session_replaced" });
       if (state.topology !== topology) return err({ code: "position_list_session_unknown" });
       const { model: applied } = await load(tx, Topology, topology);

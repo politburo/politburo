@@ -9,7 +9,12 @@ import { command, made, noNewIds } from "../../test-support/topology/topology-wo
 import { buildCharter } from "../charter/charter.ts";
 import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import { grantSet } from "../grant-set/grant-set.ts";
-import type { PositionCreated, PositionVersionApplied, SessionBound } from "../position/position.ts";
+import type {
+  PositionCreated,
+  PositionDrainApplied,
+  PositionVersionApplied,
+  SessionBound,
+} from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { instant } from "../time/time.ts";
 import type { TopologyApplied } from "../topology/topology.ts";
@@ -129,6 +134,19 @@ function movedTo(position: string, topologyVersion: number): PositionVersionAppl
   };
 }
 
+/** The drain of session `generation`'s position by an apply of `topologyVersion`, which no longer holds its key. */
+function drained(position: string, topologyVersion: number, generation: number): PositionDrainApplied {
+  return {
+    type: "PositionDrainApplied",
+    v: 1,
+    stream: { kind: "position", id: position },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(500 * topologyVersion)),
+    commandId: command(`apply-${topologyVersion}`),
+    payload: { topologyVersion, generation },
+  };
+}
+
 function told(position: string, generation = 1): Promise<boolean> {
   return world.charterChanged({ position: made(positionId(position)), generation });
 }
@@ -196,6 +214,20 @@ describe("a session told its charter changed", () => {
     await world.given(appliedAt(3, LEAD_ONLY, WITH_WORKER), movedTo(LEAD, 3));
 
     expect(await told(LEAD)).toBe(false);
+  });
+
+  it("is still told while its position drains, judged at the version the position last held", async () => {
+    // The fold reads only the drain's version number, so no third version needs to apply for the position to drain.
+    await world.given(
+      firstApplied(LEAD_ONLY),
+      positionCreated(LEAD),
+      bound(LEAD, 1, 1),
+      appliedAt(2, WITH_WORKER, LEAD_ONLY),
+      movedTo(LEAD, 2),
+      drained(LEAD, 3, 1),
+    );
+
+    expect(await told(LEAD)).toBe(true);
   });
 
   it("is not told again once it has fetched the new charter", async () => {

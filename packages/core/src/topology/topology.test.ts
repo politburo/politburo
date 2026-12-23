@@ -848,66 +848,101 @@ describe("a re-apply that removes keys no session was bound to and that hold no 
   });
 });
 
-describe("a key removed whose position is retired already", () => {
-  it("throws and rolls the apply back, since the apply retires only a position it may", async () => {
-    // A position retired already, as a bug elsewhere could leave it while the
-    // version applied still holds its key: the look before the command, which
-    // reads each removed key's position, throws first, as the decision and
-    // the policy's retirement would. The positions the apply keeps are created.
-    const kept = [
-      ["earlier-2", "payments/lead", "lead"],
-      ["earlier-3", "payments/workers-1", "worker"],
-    ].map(([id = "", key = "", role = ""]) => ({
-      type: "PositionCreated" as const,
-      v: 1 as const,
-      stream: { kind: "position", id },
-      assertedBy: { kind: "control_plane" as const },
-      occurredAt: made(instant(500)),
-      commandId: command("earlier"),
+describe("a key removed whose position is retired or draining already", () => {
+  const bindingAndDrain = [
+    {
+      type: "SessionBound",
+      v: 3,
+      stream: { kind: "position", id: "earlier-1" },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(550)),
+      commandId: command("report"),
       payload: {
-        topology: BUILD,
-        topologyVersion: 1,
-        key: made(parsePositionKey(key)),
-        team: made(parseTeamPath("payments")),
-        role: made(roleName(role)),
+        generation: 1,
+        boundBy: { kind: "enrolment_code", id: made(enrolmentCodeId("code-1")) },
+        charterVersion: 1,
       },
-    }));
-    await world.given(
-      applied(),
-      ...kept,
-      {
-        type: "PositionCreated",
-        v: 1,
-        stream: { kind: "position", id: "earlier-1" },
-        assertedBy: { kind: "control_plane" },
+    },
+    {
+      type: "PositionDrainApplied",
+      v: 1,
+      stream: { kind: "position", id: "earlier-1" },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(600)),
+      commandId: command("elsewhere"),
+      payload: { topologyVersion: 2, generation: 1 },
+    },
+  ] as const;
+  const retirement = [
+    {
+      type: "PositionRetired",
+      v: 1,
+      stream: { kind: "position", id: "earlier-1" },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(600)),
+      commandId: command("elsewhere"),
+      payload: { topologyVersion: 2 },
+    },
+  ] as const;
+
+  it.each([
+    ["retired", retirement],
+    ["draining", bindingAndDrain],
+  ] as const)(
+    "throws and rolls the apply back for one %s, since the apply retires only a position it may",
+    async (status, ended) => {
+      // A position retired or draining already, as a bug elsewhere could leave
+      // it while the version applied still holds its key: the look before the
+      // command, which reads each removed key's position, throws first, as the
+      // decision and the policy's retirement would. The positions the apply
+      // keeps are created.
+      const kept = [
+        ["earlier-2", "payments/lead", "lead"],
+        ["earlier-3", "payments/workers-1", "worker"],
+      ].map(([id = "", key = "", role = ""]) => ({
+        type: "PositionCreated" as const,
+        v: 1 as const,
+        stream: { kind: "position", id },
+        assertedBy: { kind: "control_plane" as const },
         occurredAt: made(instant(500)),
         commandId: command("earlier"),
         payload: {
           topology: BUILD,
           topologyVersion: 1,
-          key: made(parsePositionKey("payments/api/reviewer")),
-          team: made(parseTeamPath("payments/api")),
-          role: made(roleName("worker")),
+          key: made(parsePositionKey(key)),
+          team: made(parseTeamPath("payments")),
+          role: made(roleName(role)),
         },
-      },
-      {
-        type: "PositionRetired",
-        v: 1,
-        stream: { kind: "position", id: "earlier-1" },
-        assertedBy: { kind: "control_plane" },
-        occurredAt: made(instant(600)),
-        commandId: command("elsewhere"),
-        payload: { topologyVersion: 2 },
-      },
-      firstOwnerBound("ada"),
-    );
-    const before = await world.log();
+      }));
+      await world.given(
+        applied(),
+        ...kept,
+        {
+          type: "PositionCreated",
+          v: 1,
+          stream: { kind: "position", id: "earlier-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: made(instant(500)),
+          commandId: command("earlier"),
+          payload: {
+            topology: BUILD,
+            topologyVersion: 1,
+            key: made(parsePositionKey("payments/api/reviewer")),
+            team: made(parseTeamPath("payments/api")),
+            role: made(roleName("worker")),
+          },
+        },
+        ...ended,
+        firstOwnerBound("ada"),
+      );
+      const before = await world.log();
 
-    await expect(
-      world.when(apply({ commandId: command("again"), baseVersion: 1, document: SHRUNK }), noNewIds(6_000)),
-    ).rejects.toThrow("The version applied holds payments/api/reviewer, whose position is retired");
-    expect(await world.log()).toEqual(before);
-  });
+      await expect(
+        world.when(apply({ commandId: command("again"), baseVersion: 1, document: SHRUNK }), noNewIds(6_000)),
+      ).rejects.toThrow(`The version applied holds payments/api/reviewer, whose position is ${status}`);
+      expect(await world.log()).toEqual(before);
+    },
+  );
 });
 
 describe("the ids a re-apply gives the keys it adds", () => {
@@ -1765,7 +1800,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
     ).toThrow("ApplyTopology removes payments/api/reviewer, whose position position-1 is not loaded");
   });
 
-  it("throws when a key removed is judged with its position absent or retired already", () => {
+  it("throws when a key removed is judged with its position absent, retired or draining already", () => {
     const created = positionOf("position-1", "payments/api/reviewer", false);
     const [createdEvent] = made(
       created.retire(
@@ -1778,9 +1813,26 @@ describe("re-applies that drop and bring back keys, as a property", () => {
       ...positionEvents("position-1", "payments/api/reviewer", false),
       { ...createdEvent, streamVersion: 2, sequence: 2, recordedAt: made(instant(600)) },
     ]);
+    // A drain, as an earlier apply that removed the key would have recorded it while a session was bound.
+    const draining = Position.fromEvents([
+      ...positionEvents("position-1", "payments/api/reviewer", true),
+      {
+        type: "PositionDrainApplied",
+        v: 1,
+        stream: { kind: "position", id: "position-1" },
+        streamVersion: 3,
+        sequence: 3,
+        assertedBy: { kind: "control_plane" },
+        occurredAt: made(instant(700)),
+        recordedAt: made(instant(700)),
+        commandId: command("elsewhere"),
+        payload: { topologyVersion: 2, generation: 1 },
+      },
+    ]);
     for (const [position, status] of [
       [Position.fromEvents([]), "absent"],
       [retired, "retired"],
+      [draining, "draining"],
     ] as const) {
       const removing = new Map([
         [made(positionId("position-1")), position],

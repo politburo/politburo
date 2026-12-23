@@ -46,7 +46,9 @@ function boundOf(position: Position, key: PositionKey): boolean {
       return true;
     case "created":
       return false;
+    // A draining position's key left the topology by an earlier apply, so no version since holds it.
     case "absent":
+    case "draining":
     case "retired":
       throw new Error(`The version applied holds ${key}, whose position is ${status}`);
     default:
