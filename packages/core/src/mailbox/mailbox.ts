@@ -296,7 +296,7 @@ export async function ackProcessing(
 
 /**
  * Receives the mail in the caller's mailbox after the cursor, and hands over
- * each delivery returned, then returns a notice of each. Returns at once,
+ * each delivery the page holds, then returns a notice of each. Returns at once,
  * with no notices when there is no mail: waiting is the host's.
  *
  * The caller is judged and the inbox read in one transaction; then each
@@ -341,7 +341,7 @@ export async function receiveMail(
       }
       // The caller lost its standing since the read: a later session holds the
       // position, or the person holds no role now. What was handed over is
-      // returned, as its handovers record.
+      // given, as its handovers record.
       if (notices.length === 0) return err(handed.error);
       break;
     }

@@ -31,6 +31,8 @@ export {
   type DeliveryEvent,
   type DeliveryHandedOver,
   type DeliveryHandedOverPayload,
+  type DeliveryReturned,
+  type DeliveryReturnedPayload,
   type DeliveryState,
   type HandOverDelivery,
   type HandOverError,
@@ -44,6 +46,7 @@ export {
   type ReceiptAckError,
   type ReceiptAcked,
   type ReceiptAckedPayload,
+  type ReturnReason,
 } from "./delivery/delivery.ts";
 export { type DeliveryId, deliveryId } from "./delivery-id/delivery-id.ts";
 export {

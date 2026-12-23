@@ -16,6 +16,7 @@ import {
 } from "../../test-support/message/message-world.ts";
 import { command, firstOwnerBound, GIVEN_AT, made } from "../../test-support/topology/topology-world.ts";
 import type { DeliveryEvent } from "../delivery/delivery.ts";
+import { deliveryId } from "../delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { SendMessage } from "../message/message.ts";
 import type { MessageRecipient } from "../message-party/message-party.ts";
@@ -422,6 +423,40 @@ function processedEvents(id: string): readonly DeliveryEvent[] {
     },
   ];
 }
+
+describe("a returned delivery", () => {
+  // Nothing writes a return yet, so the inbox leaves the row as the
+  // delivery's handover left it; the part of issue #259 that returns mail
+  // gives a return a row of its own, and moves the projector's version.
+  it("keeps the row its handover left when the inbox is rebuilt from a log that holds the return", async () => {
+    const [id] = await sent(send({ commandId: command("a") }), "a");
+    if (id === undefined) throw new Error("The send made no delivery");
+    await workedOn(id, "fetched");
+    const before = await world.inbox(WORKERS);
+    expect(before.entries.map((entry) => entry.state)).toEqual(["handed_over"]);
+    const { state } = (await world.loadDelivery(made(deliveryId(id)))).model;
+    if (state.status !== "handed_over" || state.recipient.kind !== "position") {
+      throw new Error(`Expected a position's delivery handed over, got one that is ${state.status}`);
+    }
+    const { sender, message, kind } = state;
+    const recipient = { kind: "position", position: state.recipient.position } as const;
+    const event: DeliveryEvent = {
+      type: "DeliveryReturned",
+      v: 1,
+      stream: { kind: "delivery", id },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(9_000)),
+      commandId: command("return"),
+      payload: { sender, recipient, message, kind, reason: "hand_over" },
+    };
+
+    await world.given(event);
+    await world.inTransaction((core, tx) =>
+      core.rebuildProjector(tx, { projector: core.inboxProjector, at: made(instant(9_500)) }),
+    );
+    expect(await world.inbox(WORKERS)).toEqual(before);
+  });
+});
 
 describe("a position's unread mail", () => {
   it("is counted from the oldest delivery unread, not the newest, and an acked receipt passes to the next", async () => {

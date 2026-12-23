@@ -5,8 +5,8 @@
     "kind": "delivery",
     "id": "id-2"
   },
-  "streamVersion": 4,
-  "sequence": 11,
+  "streamVersion": 3,
+  "sequence": 10,
   "assertedBy": {
     "kind": "control_plane"
   },
@@ -25,7 +25,6 @@
     },
     "message": "id-1",
     "kind": "direct",
-    "reason": "hand_over",
-    "receiptAcked": true
+    "reason": "hand_over"
   }
 }

@@ -126,21 +126,16 @@ export type DeliveryReturnedPayload = {
   readonly message: MessageId;
   readonly kind: MessageKind;
   readonly reason: ReturnReason;
-  /**
-   * Whether a session of the position had acked receipt when the delivery
-   * was returned. That may be an earlier session than the one that handed
-   * over. It claims nothing about the work.
-   */
-  readonly receiptAcked: boolean;
 };
 
 /**
  * Asserted by the control plane, whatever ended the drain: returning is its
  * own decision about its own records. It took the delivery out of its
- * recipient's open mail and put a return in its sender's mailbox. It claims
- * only that: not that the sender saw the return, and not that the recipient
- * did not read the message or act on part of it. A return means the work was
- * not finished, and ends the delivery: no event follows it.
+ * recipient's open mail and put a return in its sender's mailbox. Only
+ * uncollected mail is returned: a delivery no session of the position acked
+ * receipt of. It claims only that nobody said they had the message: not that
+ * the sender saw the return, and not that no session fetched the message
+ * without saying so. A return ends the delivery: no event follows it.
  */
 export type DeliveryReturned = NewEvent<"DeliveryReturned", 1, DeliveryReturnedPayload>;
 export type DeliveryEvent = DeliveryCreated | DeliveryHandedOver | ReceiptAcked | ProcessingAcked | DeliveryReturned;
@@ -153,7 +148,8 @@ export const PROCESSING_OUTCOMES: { readonly [Outcome in ProcessingOutcome]: Out
 };
 
 // Each reason keyed by itself, so the compiler refuses a reason missing or misspelled.
-const RETURN_REASONS: { readonly [Reason in ReturnReason]: Reason } = {
+/** Every reason a return can give, which the compiler holds to `ReturnReason`. */
+export const RETURN_REASONS: { readonly [Reason in ReturnReason]: Reason } = {
   hand_over: "hand_over",
   owner_ended: "owner_ended",
   no_session: "no_session",
@@ -217,7 +213,6 @@ const deliveryEvents = z.discriminatedUnion("type", [
       message: storedMessageId,
       kind: storedMessageKind,
       reason: z.enum(RETURN_REASONS),
-      receiptAcked: z.boolean(),
     }),
   }),
 ]);
@@ -229,7 +224,7 @@ const deliveryEvents = z.discriminatedUnion("type", [
  * acked from its first receipt and processing acked from its processing
  * ack, which ends it; a handover after an ack leaves it as it is. The
  * receipt is the latest: a later session's replaces an earlier one's. A
- * return ends a delivery its processing ack has not.
+ * return ends a delivery no session acked receipt of.
  */
 export type DeliveryState =
   | { readonly status: "absent" }
@@ -240,7 +235,6 @@ export type DeliveryState =
   | ({
       readonly status: "returned";
       readonly reason: ReturnReason;
-      readonly receiptAcked: boolean;
     } & DeliveryCreatedPayload);
 
 /** The delivery's stream is already open. Only a policy creates deliveries, with new ids, so this is a bug where it is seen. */
@@ -372,7 +366,7 @@ export class Delivery {
   }
 
   /**
-   * Record that the message is returned to `caller`, when the caller may ask
+   * Record that the message is given to `caller`, when the caller may ask
    * for mail in the topology named and the delivery is in their mailbox. The
    * caller is judged first, from `reading`, the stream `callerStream`
    * names: a position whose session is not the current one is refused before
@@ -548,15 +542,12 @@ export class Delivery {
       }
       case "DeliveryReturned": {
         const state = this.#created(event);
-        let receiptAcked: boolean;
         switch (state.status) {
           case "created":
           case "handed_over":
-            receiptAcked = false;
             break;
+          // Mail a session said it had is collected: only uncollected mail goes back.
           case "receipt_acked":
-            receiptAcked = true;
-            break;
           case "processing_acked":
           case "returned":
             throw cannotFollow(event, state);
@@ -575,12 +566,7 @@ export class Delivery {
         ) {
           throw new Error(`DeliveryReturned names another message than the delivery's creation, ${where(event)}`);
         }
-        if (payload.receiptAcked !== receiptAcked) {
-          throw new Error(
-            `DeliveryReturned says receiptAcked ${payload.receiptAcked} of a delivery that is ${state.status}, ${where(event)}`,
-          );
-        }
-        return new Delivery({ status: "returned", ...createdOf(state), reason: payload.reason, receiptAcked });
+        return new Delivery({ status: "returned", ...createdOf(state), reason: payload.reason });
       }
       default:
         return unreachable(event);
@@ -639,7 +625,7 @@ function createdOf(state: CreatedState): DeliveryCreatedPayload {
       return created;
     }
     case "returned": {
-      const { status: _status, reason: _reason, receiptAcked: _receiptAcked, ...created } = state;
+      const { status: _status, reason: _reason, ...created } = state;
       return created;
     }
     default:
