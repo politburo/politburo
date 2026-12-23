@@ -345,9 +345,10 @@ export function sessionOwnerOf(caller: PersonCaller | SessionCaller): CommandOwn
  *
  * An ack is about its delivery: a stored ack is checked against it on a
  * retry, and the operation throws when it differs, so it scopes the id and
- * a reuse for another delivery is a new command. A processing ack's outcome
- * scopes it too, though the core no longer records or compares it (#296),
- * so the ids of acks stored before stay where they were.
+ * a reuse for another delivery is a new command. A processing ack passes a
+ * fixed part where its outcome once went, so an ack retried with another
+ * outcome is the same ack, and the ids of acks stored before #296 under
+ * `finished` stay where they were.
  *
  * 64 hex digits, which the id syntax admits. Throws when a part holds a colon.
  */

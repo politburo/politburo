@@ -222,10 +222,9 @@ type ReceiptAckRefusal = ReceiptAckError & { readonly caller: MailboxCaller; rea
 /**
  * A processing ack's refusal as it is stored: the error, with what it was
  * judged for. One stored before ProcessingAcked version 2 also holds the
- * outcome the ack named, which is read and passed over. Over HTTP a retry
- * with another outcome never reaches it, since the route keeps the outcome in
- * the stored command id; a direct caller of `ackProcessing` names no
- * outcome, and gets the stored refusal back under the same id.
+ * outcome the ack named, which is read and passed over. An ack names no
+ * outcome now, over HTTP or directly, so a retry under the same id gets the
+ * stored refusal back whatever outcome the first one named.
  */
 type ProcessingAckRefusal = ProcessingAckError & {
   readonly caller: MailboxCaller;

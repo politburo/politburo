@@ -943,17 +943,26 @@ export const ackReceiptRequest: z.ZodType<AckReceiptRequest> = z.strictObject({
 });
 
 /**
- * Ack that the recipient is done with one delivery's message. The outcome is
- * read and kept only in the stored command id's scope (#296).
+ * Ack that the recipient is done with one delivery's message. A CLI from
+ * before #296 names an outcome, which is accepted and passed over: nothing
+ * reads it, and an ack retried with another outcome is the same ack.
  */
-export type AckProcessingRequest = AckReceiptRequest & { readonly outcome: ProcessingOutcome };
+export type AckProcessingRequest = AckReceiptRequest & { readonly outcome?: ProcessingOutcome };
 
 export const ackProcessingRequest: z.ZodType<AckProcessingRequest> = z.strictObject({
   commandId: givenCommandId,
   topology: idOf(topologyName),
   delivery: idOf(deliveryId),
-  outcome: z.enum(PROCESSING_OUTCOMES),
+  outcome: z.enum(PROCESSING_OUTCOMES).exactOptional(),
 });
+
+/**
+ * The part of a processing ack's stored command id that once named its
+ * outcome. It is fixed now, so the outcome given makes no difference, and it
+ * is the outcome an ack named most often before #296, so the ids of those
+ * acks stay where they were stored.
+ */
+const PROCESSING_ACK_SCOPE = "finished";
 
 /** What an ack answers: nothing but that it was recorded. */
 export type AckedAnswer = Readonly<Record<string, never>>;
@@ -976,11 +985,10 @@ const ackProcessingRoute: Route<CallerRefusal | ProcessingAckError> = route({
   caller: PERSON_OR_SESSION,
   input: ackProcessingRequest,
   run: async (host, { operation, caller, input, context }) => {
-    const { commandId: given, outcome, ...named } = input;
-    // As a receipt, and the outcome too: the event no longer records it
-    // (ProcessingAcked version 2), but an ack stored before is kept under a
-    // command id that names it, so a retry of one finds it here.
-    const about = [named.delivery, outcome];
+    const { commandId: given, outcome: _outcome, ...named } = input;
+    // As a receipt, with a fixed part where the outcome once went, so the
+    // ids already stored keep their shape (#296).
+    const about = [named.delivery, PROCESSING_ACK_SCOPE];
     const stored = await storedCommandId({ operation, owner: sessionOwnerOf(caller), given, about });
     return ackProcessing(host, { command: { commandId: stored, ...named, caller: mailboxCallerOf(caller) }, context });
   },
