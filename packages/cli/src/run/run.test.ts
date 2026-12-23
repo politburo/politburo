@@ -4,6 +4,7 @@ import { CHARTER_OPTIONS } from "../charter/charter.ts";
 import { ENROL_OPTIONS } from "../enrol/enrol.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import { FETCH_CHARTER_OPTIONS } from "../fetch-charter/fetch-charter.ts";
+import { HAND_OVER_OPTIONS } from "../hand-over/hand-over.ts";
 import { HEARTBEAT_OPTIONS } from "../heartbeat/heartbeat.ts";
 import { HOOK_OPTIONS } from "../hook/hook.ts";
 import { INIT_OPTIONS } from "../init/init.ts";
@@ -16,6 +17,7 @@ import { LISTEN_OPTIONS } from "../mail/listen.ts";
 import { READ_OPTIONS } from "../mail/read.ts";
 import { SEND_OPTIONS } from "../mail/send.ts";
 import { APPLY_OPTIONS } from "../person/apply.ts";
+import { END_DRAIN_OPTIONS } from "../person/end-drain.ts";
 import { ISSUE_CODE_OPTIONS } from "../person/issue-code.ts";
 import { PLAN_OPTIONS } from "../person/plan.ts";
 import { ROLE_OPTIONS } from "../person/role.ts";
@@ -81,6 +83,7 @@ const COMMANDS = [
   "charter",
   "fetch-charter",
   "positions",
+  "hand-over",
   "status",
   "hook",
   "init",
@@ -89,6 +92,7 @@ const COMMANDS = [
   "issue-code",
   "bind-role",
   "unbind-role",
+  "end-drain",
   "version",
   "help",
 ] as const;
@@ -130,6 +134,7 @@ describe("help", () => {
     charter: CHARTER_OPTIONS,
     "fetch-charter": FETCH_CHARTER_OPTIONS,
     positions: POSITIONS_OPTIONS,
+    "hand-over": HAND_OVER_OPTIONS,
     status: STATUS_OPTIONS,
     hook: HOOK_OPTIONS,
     init: INIT_OPTIONS,
@@ -138,6 +143,7 @@ describe("help", () => {
     "issue-code": ISSUE_CODE_OPTIONS,
     "bind-role": ROLE_OPTIONS,
     "unbind-role": ROLE_OPTIONS,
+    "end-drain": END_DRAIN_OPTIONS,
     version: {},
     help: {},
   };

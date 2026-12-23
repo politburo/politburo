@@ -541,7 +541,7 @@ async function otherSessionLine(found: {
   if (await wasTold(home, state, input.session)) {
     return {
       kind: "stop",
-      line: `politburo: position ${state.position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`,
+      line: `politburo: position ${state.position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener. To take it back while the topology still holds it, ask an owner of the topology for a fresh invite and join with it; once it is retired, ask them which position to staff instead.\n`,
     };
   }
   const rejoin =

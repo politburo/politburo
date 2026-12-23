@@ -83,25 +83,37 @@ export async function positions(io: Io, args: readonly string[]): Promise<ExitCo
 
 // One position: key, team, role and id, each with its control characters
 // shown, since they are text from the server; then its binding, whether it
-// drains and since when, presence
+// drains and since when or retired in which version, presence
 // and when it was last heard from; then, for a session, how it may address
-// it, or for an owner whether its mail is read.
+// it, or for an owner whether its mail is read and, for a drain with no
+// session present, that an owner may end it.
 function lineOf(position: Position, now: number): string {
   const named = [position.key, `team ${position.team}`, `role ${position.role}`, `id ${position.id}`].map(visibleLine);
   const bound = position.generation === undefined ? "unbound" : `generation ${position.generation}`;
-  // A draining position no apply holds: its session may still hand its work over to a supervisor.
+  // A draining position no apply holds: its session may still hand its work over to a supervisor. A retired
+  // one's drain has ended, and nothing more can be done as it; only an owner is told of it.
   const draining =
-    position.drainingSince === undefined
-      ? []
-      : [`draining for ${age(now - position.drainingSince)}, since ${when(position.drainingSince)}`];
+    position.retiredIn !== undefined
+      ? [`retired at topology version ${position.retiredIn}`]
+      : position.drainingSince === undefined
+        ? []
+        : [`draining for ${age(now - position.drainingSince)}, since ${when(position.drainingSince)}`];
   const present = position.present ? "present" : "not present";
+  // An owner is told how to end a drain whose session is not there to hand over: it is waited for until one is.
+  const endable =
+    position.mail !== undefined &&
+    position.retiredIn === undefined &&
+    position.drainingSince !== undefined &&
+    !position.present
+      ? ["no session present to hand over: an owner may end its drain with `end-drain`"]
+      : [];
   const heard =
     position.lastHeardAt === undefined
       ? "never heard from"
       : `last heard ${age(now - position.lastHeardAt)} ago at ${when(position.lastHeardAt)}`;
   const addressed = position.addressing === undefined ? [] : [addressingText(position.addressing)];
   const mail = position.mail === undefined ? [] : mailText(position.mail, now);
-  return [...named, bound, ...draining, present, heard, ...addressed, ...mail].join("  ");
+  return [...named, bound, ...draining, present, heard, ...addressed, ...mail, ...endable].join("  ");
 }
 
 /**

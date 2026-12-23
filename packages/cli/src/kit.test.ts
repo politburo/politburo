@@ -799,7 +799,7 @@ describe("fetch-charter", () => {
     expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
     // A later session holds the position: reporting in again with this session's credential would bring it back.
     expect(ran.stderr).toBe(
-      `politburo: the charter was fetched, but a later session's charter is kept and this session's state can no longer be read (state_absent), so a later session holds position ${lead.position} and the charter was not kept: stop working as position ${lead.position}: send and ack nothing more as it, and do not arm its listener. To take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
+      `politburo: the charter was fetched, but a later session's charter is kept and this session's state can no longer be read (state_absent), so a later session holds position ${lead.position} and the charter was not kept: stop working as position ${lead.position}: send and ack nothing more as it, and do not arm its listener. To take it again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.\n`,
     );
     expect(ran.stderr).not.toContain("again with the");
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
@@ -950,7 +950,7 @@ describe("status", () => {
     expect(ran.stdout).toBe(
       [
         `Politburo: this session was replaced (session_replaced): a later session holds position ${first.position}.`,
-        `Stop working as position ${first.position}: send and ack nothing more as it, and do not arm its listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.`,
+        `Stop working as position ${first.position}: send and ack nothing more as it, and do not arm its listener. To take the position again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.`,
         `Enrolled as position ${first.position} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.`,
         "",
       ].join("\n"),
@@ -1180,6 +1180,51 @@ describe("positions --as-person", () => {
       [
         `a/ending  team a  role b  id ending  generation 1  draining for 5m, since ${new Date(now - 5 * MINUTE).toISOString()}  ${rest}`,
         `a/staying  team a  role b  id staying  generation 1  ${rest}`,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("says a retired position is retired and in which version, and names end-drain for a drain no session is present to hand over (#258)", async () => {
+    const position = (id: string, given: object) => ({
+      id,
+      key: `a/${id}`,
+      team: "a",
+      role: "b",
+      ...given,
+      mail: { unread: 0, listening: false, unattended: false },
+    });
+    const since = now - 5 * MINUTE;
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                positions: [
+                  position("gone", { drainingSince: since, retiredIn: 3, present: false }),
+                  position("absent", { generation: 1, drainingSince: since, present: false }),
+                  position("here", { generation: 1, drainingSince: since, lastHeardAt: now - 60_000, present: true }),
+                ],
+                next: 3,
+                more: false,
+              },
+            }),
+          }
+        : undefined,
+    );
+
+    const ran = await asAda(["positions", "--as-person"]);
+
+    const draining = `draining for 5m, since ${new Date(since).toISOString()}`;
+    const mail = "no unread mail  never asked for mail  not listening";
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(
+      [
+        `a/gone  team a  role b  id gone  unbound  retired at topology version 3  not present  never heard from  ${mail}`,
+        `a/absent  team a  role b  id absent  generation 1  ${draining}  not present  never heard from  ${mail}  no session present to hand over: an owner may end its drain with \`end-drain\``,
+        `a/here  team a  role b  id here  generation 1  ${draining}  present  last heard 60s ago at ${new Date(now - 60_000).toISOString()}  ${mail}`,
         "",
       ].join("\n"),
     );

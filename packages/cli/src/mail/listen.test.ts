@@ -402,7 +402,7 @@ describe("listen", () => {
         .map((line) => line.includes("answered at once with no mail")),
     ).toEqual([true, true]);
     expect(heard.stdout).toBe(
-      "draining: an apply no longer holds this position, so hand over: inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then stop\n" +
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
         "delivery-1 message-1 1\n",
     );
     expect(callsTo("receive").map((each) => each.headers[DRAIN_HEADER])).toEqual([
@@ -482,7 +482,7 @@ describe("listen", () => {
     // The fetch fails once, so the charter's line comes from the fetch asked again, which ends the run.
     expect(heard.exit).toBe(EXIT.ok);
     expect(heard.stdout).toBe(
-      "draining: an apply no longer holds this position, so hand over: inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then stop\n" +
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
         "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
     );
     expect(callsTo("receive")).toHaveLength(1);
@@ -528,11 +528,135 @@ describe("listen", () => {
 
     expect(heard.exit).toBe(EXIT.fault);
     expect(heard.stdout).toBe(
-      "draining: an apply no longer holds this position, so hand over: inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then stop\n" +
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
         "charter changed: the charter at topology version 1 was fetched but not kept, and mail waits until it is; fetch and read it with the fetch-charter command\n",
     );
     // The first run's receive, which told the charter; the second fetched it before any.
     expect(callsTo("receive")).toHaveLength(1);
+  });
+
+  /** Answers the session's next fetch of its charter with the server's own answer and the header a draining position's calls carry, running `during` first. */
+  async function fetchTellsDrain(worker: { readonly file: string }, during: () => void = () => {}): Promise<void> {
+    const handedOver = await server
+      .world("acme")
+      .post(
+        "fetch_charter",
+        { commandId: nextId("fetch") },
+        { authorization: `Bearer ${stateIn(worker.file).sessionToken}` },
+      );
+    expect(handedOver.status).toBe(200);
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/fetch_charter")) return undefined;
+      during();
+      return {
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify(handedOver.body),
+        headers: { [DRAIN_HEADER]: DRAIN_TOLD },
+      };
+    });
+  }
+
+  it("says a drain the charter's fetch told, before the charter it kept (#258)", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+    await fetchTellsDrain(worker);
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toBe(
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
+        "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+  });
+
+  it("says a drain the charter's fetch told when the session's state no longer reads (#258)", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+    await fetchTellsDrain(worker, () => rmSync(worker.file));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(
+      heard.stdout.startsWith(
+        "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n",
+      ),
+    ).toBe(true);
+    expect(heard.stdout.split("\n").filter((line) => line !== "")).toHaveLength(2);
+  });
+
+  it("ends when standard output closes on a drain the charter's fetch told, printing no charter's line (#258)", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+    await fetchTellsDrain(worker);
+
+    const heard = await worker.as(["listen", "--once"], { printsBeforeClosing: 0 });
+
+    expect([heard.exit, heard.stdout]).toEqual([EXIT.fault, ""]);
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("says once that standard output closed on a drain the charter's fetch told (#258)", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+    await fetchTellsDrain(worker);
+
+    const heard = await worker.as(["listen", "--once", "--json"], { printsBeforeClosing: 0 });
+
+    expect([heard.exit, heard.stdout, heard.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      '{"error":{"code":"output_closed","reason":"EPIPE"}}\n',
+    ]);
+  });
+
+  /** A later charter of this session, written beside its state while the server hands the fetched one over. */
+  function laterCharter(worker: { readonly home: string; readonly position: string }): {
+    readonly file: string;
+    readonly text: string;
+  } {
+    const file = join(worker.home, "sessions", "acme", `${worker.position}.charter.json`);
+    const text = JSON.stringify({
+      ...JSON.parse(readFileSync(file, "utf8")),
+      charters: [{ topology: "build", version: 2, text: "The later charter." }],
+    });
+    return { file, text };
+  }
+
+  it("says a drain the charter's fetch told before a later charter already kept that stands (#258)", async () => {
+    const { worker } = await team();
+    const later = laterCharter(worker);
+    interceptions.push(toldOnce());
+    await fetchTellsDrain(worker, () => writeFileSync(later.file, later.text));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toBe(
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
+        "charter changed: the charter at topology version 2 is kept; read it with the charter command\n",
+    );
+    expect(readFileSync(later.file, "utf8")).toBe(later.text);
+  });
+
+  it("says a drain the charter's fetch told before a later charter that stands when the state no longer reads (#258)", async () => {
+    const { worker } = await team();
+    const later = laterCharter(worker);
+    interceptions.push(toldOnce());
+    await fetchTellsDrain(worker, () => {
+      writeFileSync(later.file, later.text);
+      unlinkSync(worker.file);
+    });
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(heard.stdout).toBe(
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
+        `charter changed: a later charter, at topology version 2, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; ${REPORT_IN_AGAIN}, then read the charter with the charter command\n`,
+    );
   });
 
   it("prints a line for a notice as mail arrives, with a held receive and the mailbox token", async () => {
@@ -1229,6 +1353,52 @@ describe("listen", () => {
       ]);
       expect(callsTo("issue_mailbox_token")).toHaveLength(1);
       expect(callsTo("receive")).toHaveLength(2);
+    });
+
+    it("says a drain its renewal told before the new token, which cannot be kept, ends the run (#258)", async () => {
+      const { worker } = await team();
+      clock = stateIn(worker.file).mailboxToken.validUntil;
+      interceptions.push((seen) => {
+        if (!seen.path.endsWith("/issue_mailbox_token")) return undefined;
+        // The state goes while the server answers, so the new token has nowhere to be kept.
+        rmSync(worker.file);
+        return {
+          kind: "answer",
+          status: 200,
+          body: JSON.stringify({ result: { text: "a-token-never-kept", validUntil: clock + HOUR } }),
+          headers: { [DRAIN_HEADER]: DRAIN_TOLD },
+        };
+      });
+
+      const heard = await worker.as(["listen"]);
+
+      expect(heard.exit).not.toBe(EXIT.ok);
+      expect(heard.stdout).toBe(
+        "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n",
+      );
+      expect(callsTo("receive")).toEqual([]);
+    });
+
+    it("ends when standard output closes on a drain its renewal told, keeping no token and receiving nothing (#258)", async () => {
+      const { worker } = await team();
+      clock = stateIn(worker.file).mailboxToken.validUntil;
+      const before = stateIn(worker.file).mailboxToken;
+      interceptions.push((seen) =>
+        seen.path.endsWith("/issue_mailbox_token")
+          ? {
+              kind: "answer",
+              status: 200,
+              body: JSON.stringify({ result: { text: "a-token-never-kept", validUntil: clock + HOUR } }),
+              headers: { [DRAIN_HEADER]: DRAIN_TOLD },
+            }
+          : undefined,
+      );
+
+      const heard = await worker.as(["listen"], { printsBeforeClosing: 0 });
+
+      expect([heard.exit, heard.stdout]).toEqual([EXIT.fault, ""]);
+      expect(stateIn(worker.file).mailboxToken).toEqual(before);
+      expect(callsTo("receive")).toEqual([]);
     });
 
     it("cannot be renewed once a later session holds the position, which ends listen with the stop code", async () => {

@@ -135,6 +135,11 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
   readonly wait?: (value: O) => MailWait | undefined;
   /** Whether the value tells the calling session its charter changed. */
   readonly charterChanged?: (value: O) => boolean;
+  /**
+   * That the route's value ends the calling session's drain, so its answer
+   * never tells it to hand over, which it has just done (23 Dec 2026, #258).
+   */
+  readonly endsDrain?: true;
 }): Route<R | E> {
   return {
     caller: definition.caller.name,
@@ -152,9 +157,11 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       const wait = definition.wait?.(done.value);
       const result = definition.answer(done.value);
       const told = definition.charterChanged?.(done.value) === true ? { charterChanged: true as const } : {};
-      // Only a client that says it reads the header is told, by it alone.
+      // Only a client that says it reads the header is told, by it alone, and never by the answer that ends the drain.
       const drain =
-        caller.value.draining === true && request.headers.get(DRAIN_HEADER) === DRAIN_READS
+        caller.value.draining === true &&
+        definition.endsDrain !== true &&
+        request.headers.get(DRAIN_HEADER) === DRAIN_READS
           ? { drainTold: true as const }
           : {};
       return ok(wait === undefined ? { result, ...told, ...drain } : { result, wait, ...told, ...drain });

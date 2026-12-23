@@ -4,6 +4,7 @@ import { ENROL_OPTIONS, enrol } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { FETCH_CHARTER_OPTIONS, fetchCharter } from "../fetch-charter/fetch-charter.ts";
+import { HAND_OVER_OPTIONS, handOver } from "../hand-over/hand-over.ts";
 import { HEARTBEAT_OPTIONS, heartbeat } from "../heartbeat/heartbeat.ts";
 import { HOOK_OPTIONS, hook } from "../hook/hook.ts";
 import { INIT_OPTIONS, init } from "../init/init.ts";
@@ -15,6 +16,7 @@ import { LISTEN_OPTIONS, LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN, 
 import { READ_OPTIONS, read } from "../mail/read.ts";
 import { SEND_OPTIONS, send } from "../mail/send.ts";
 import { APPLY_OPTIONS, apply } from "../person/apply.ts";
+import { END_DRAIN_OPTIONS, endDrain } from "../person/end-drain.ts";
 import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
 import { PLAN_OPTIONS, plan } from "../person/plan.ts";
 import { bindRole, ROLE_OPTIONS, unbindRole } from "../person/role.ts";
@@ -128,6 +130,16 @@ const SESSION_SECTIONS: readonly Section[] = [
             last heard from (which may be up to a minute behind), and
             may direct, may message (send to it with the kind inform)
             or this session.
+`,
+  },
+  {
+    commands: ["hand-over"],
+    text: `  hand-over Declare that the session has handed over its draining
+            position, which ends the drain and retires it; then stop
+            working as it. Mail it has not acked does not hold it
+            back, so finish or report what you can first. Run again
+            after a lost answer, it says the position is already
+            retired and ends with 0.
 `,
   },
   {
@@ -281,6 +293,15 @@ const PERSON_SECTIONS: readonly Section[] = [
 `,
   },
   {
+    commands: ["end-drain"],
+    text: `  end-drain End the drain of a position, whatever its session has done,
+            which retires it: for a session that will not hand over.
+            Mail it has not acked does not hold it back.
+              --position <id>      The draining position.
+              --topology <name>    Default: POLITBURO_TOPOLOGY.
+`,
+  },
+  {
     commands: ["positions"],
     text: `  positions --as-person
             List every position of a topology, one line each, as a
@@ -289,7 +310,10 @@ const PERSON_SECTIONS: readonly Section[] = [
             session now bound has not acked receipt of, when its
             listener last asked (up to five minutes behind), whether it
             listens, and "mail waiting, no listener" when mail has
-            waited past the window with no listener asking.
+            waited past the window with no listener asking. A
+            position whose drain ended is listed as retired until an
+            apply adds its key again, and one draining with no session
+            present names end-drain.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },
@@ -440,6 +464,8 @@ const SERVER_COMMANDS: ReadonlySet<string> = new Set([
   "heartbeat",
   "positions",
   "fetch-charter",
+  "hand-over",
+  "end-drain",
 ]);
 
 /** Whether the command calls the server, and so needs the network as the environment names it. */
@@ -476,6 +502,8 @@ const COMMANDS: { readonly [command: string]: Command } = {
   "fetch-charter": { run: fetchCharter, options: FETCH_CHARTER_OPTIONS },
   status: { run: status, options: STATUS_OPTIONS },
   positions: { run: positions, options: POSITIONS_OPTIONS },
+  "hand-over": { run: handOver, options: HAND_OVER_OPTIONS },
+  "end-drain": { run: endDrain, options: END_DRAIN_OPTIONS },
   hook: { run: hook, options: HOOK_OPTIONS },
   init: { run: init, options: INIT_OPTIONS },
 };

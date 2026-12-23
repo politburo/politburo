@@ -396,7 +396,7 @@ describe("apply", () => {
     const drain = sentence.slice(sentence.indexOf("heldBy drain"));
     expect(drain).toContain("the refusal lasts until the drain ends");
     expect(drain).toContain("the same file goes through, applied with --fresh");
-    expect(drain).toContain("no way to end a drain yet");
+    expect(drain).toContain("its session runs politburo hand-over or an owner runs politburo end-drain");
     expect(drain.slice(0, drain.indexOf(". Shown as a removal"))).not.toContain("not built yet");
   });
 

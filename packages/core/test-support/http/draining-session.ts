@@ -68,18 +68,29 @@ export async function drainingWorker(
   const lead = await reportIn(world, idOf("payments/lead"));
   const first = await reportIn(world, idOf("payments/worker"));
   const worker = options.workerSessions === 2 ? await reportIn(world, first.position, "again") : first;
+  await giveDrain(world, { lead: lead.position, worker: worker.position, generation: options.workerSessions });
+  return options.workerSessions === 2 ? { lead, worker, replaced: first } : { lead, worker };
+}
+
+/**
+ * Gives version 2 of `build`, as a re-apply that keeps `payments/lead` and
+ * retires `payments/worker` would record it, with the worker's position
+ * draining at the generation given, recorded at `at`, the world's own time by
+ * default. For a test that reported its sessions in another way, such as the
+ * CLI's `enrol` over the loopback server; the topology must hold those two
+ * keys at version 1, and nothing else, but for the positions `kept` names,
+ * each a key of `payments` that version 2 keeps with the role it gives, such
+ * as a second worker that a role invite can still take.
+ */
+export async function giveDrain(world: HttpWorld, ids: DrainIds, at: number = DRAINED_AT): Promise<void> {
   await world.core((core, host) =>
     host.storage.transaction(async (tx) => {
-      for (const event of drainEvents({
-        lead: lead.position,
-        worker: worker.position,
-        generation: options.workerSessions,
-      })) {
+      for (const event of drainEvents(ids, at)) {
         const version = (await core.readStream(tx, event.stream)).length;
         const appended = await core.appendEvents(tx, {
           stream: event.stream,
           expectedVersion: version,
-          recordedAt: made(instant(DRAINED_AT)),
+          recordedAt: made(instant(at)),
           events: [event],
         });
         if (!appended.ok) throw new Error(`Given events did not append: ${appended.error.code}`);
@@ -93,7 +104,6 @@ export async function drainingWorker(
   if (loaded.model.state.status !== "applied" || loaded.model.state.version !== 2) {
     throw new Error("The given topology does not load at version 2");
   }
-  return options.workerSessions === 2 ? { lead, worker, replaced: first } : { lead, worker };
 }
 
 async function reportIn(world: HttpWorld, position: string, prefix = "first"): Promise<ReportedSession> {
@@ -111,15 +121,32 @@ async function reportIn(world: HttpWorld, position: string, prefix = "first"): P
   return { position, token: reported.token, mailboxToken: reported.mailboxToken.text, reportIn };
 }
 
-function drainEvents(ids: {
+/** The positions a drain is given for: see `giveDrain`. */
+export type DrainIds = {
   readonly lead: string;
   readonly worker: string;
   readonly generation: number;
-}): readonly NewEvent[] {
-  const document = normaliseTopology({ topology: "build", teams: { payments: { lead: { role: "lead" } } } });
+  readonly kept?: readonly { readonly name: string; readonly role: string; readonly id: string }[];
+};
+
+function drainEvents(ids: DrainIds, when: number): readonly NewEvent[] {
+  const others = ids.kept ?? [];
+  const document = normaliseTopology({
+    topology: "build",
+    teams: {
+      payments: {
+        lead: { role: "lead" },
+        ...Object.fromEntries(others.map((other) => [other.name, { role: other.role }])),
+      },
+    },
+  });
   if (!document.ok) throw new Error("The given topology does not normalise");
   const lead = made(parsePositionKey("payments/lead"));
-  const at = made(instant(DRAINED_AT));
+  const keptOthers = others.map((other) => ({
+    key: made(parsePositionKey(`payments/${other.name}`)),
+    id: made(positionId(other.id)),
+  }));
+  const at = made(instant(when));
   const control = { kind: "control_plane" } as const;
   const applied: TopologyApplied = {
     type: "TopologyApplied",
@@ -132,9 +159,9 @@ function drainEvents(ids: {
       version: 2,
       document: document.value,
       grants: grantSet(document.value),
-      positions: [{ key: lead, id: made(positionId(ids.lead)) }],
+      positions: [{ key: lead, id: made(positionId(ids.lead)) }, ...keptOthers],
       added: [],
-      kept: [lead],
+      kept: [lead, ...keptOthers.map((other) => other.key)],
       retired: [{ key: made(parsePositionKey("payments/worker")), id: made(positionId(ids.worker)) }],
       appliedBy: { kind: "person", id: "ada" },
     },
@@ -150,6 +177,17 @@ function drainEvents(ids: {
       commandId: command("reapply"),
       payload: { topologyVersion: 2 },
     },
+    ...others.map(
+      (other): NewEvent => ({
+        type: "PositionVersionApplied",
+        v: 1,
+        stream: { kind: "position", id: other.id },
+        assertedBy: control,
+        occurredAt: at,
+        commandId: command("reapply"),
+        payload: { topologyVersion: 2 },
+      }),
+    ),
     {
       type: "PositionDrainApplied",
       v: 1,

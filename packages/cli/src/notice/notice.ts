@@ -21,7 +21,7 @@ export function noticeLine(notice: Notice): string {
  * delivery id's shape, so no reader takes it for a notice.
  */
 export const DRAINING_LINE =
-  "draining: an apply no longer holds this position, so hand over: inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then stop";
+  "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop";
 
 /**
  * The line the listener prints when the server told the session its role

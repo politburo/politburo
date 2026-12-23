@@ -283,6 +283,12 @@ class Listener {
       signal: this.#io.interrupt,
     });
     if (result.kind !== "ok") return this.#failed(result, { timing: this.#timing(started), counter: "receive" });
+    // A drain the renewal's answer told is said before the token is kept, since a token that cannot be kept ends
+    // the run before any receive could tell it.
+    if (result.drainTold === true) {
+      const closed = await this.#drain();
+      if (closed !== undefined) return closed;
+    }
     const mailboxToken = { text: new Secret(result.value.text), validUntil: result.value.validUntil };
     const kept = await keepMailboxToken({ home, state: this.#session.state, mailboxToken });
     if (kept.kind !== "kept") return this.#notKept(kept, "the new mailbox token");
@@ -363,6 +369,16 @@ class Listener {
     });
   }
 
+  // Says the position drains, once a run, from whichever answer tells it first.
+  async #drain(): Promise<Turn | undefined> {
+    if (this.#drainPrinted) return undefined;
+    const line = this.#json ? visibleJson({ draining: true }) : DRAINING_LINE;
+    const printed = await this.#io.print(`${line}\n`);
+    if (printed !== "written") return this.#unwritten(printed.unwritten);
+    this.#drainPrinted = true;
+    return undefined;
+  }
+
   // The server told the session its charter changed, or an earlier run left
   // it due: fetch and keep the new one, as fetch-charter does, and print a
   // line that says so. A charter that was handed over is told even when it
@@ -374,16 +390,6 @@ class Listener {
   // to be asked for again before the next receive, or after it once the
   // backoff has reached its cap. It is no longer due only once its line is
   // written.
-  // Says the position drains, once a run, from whichever answer tells it first.
-  async #drain(): Promise<Turn | undefined> {
-    if (this.#drainPrinted) return undefined;
-    const line = this.#json ? visibleJson({ draining: true }) : DRAINING_LINE;
-    const printed = await this.#io.print(`${line}\n`);
-    if (printed !== "written") return this.#unwritten(printed.unwritten);
-    this.#drainPrinted = true;
-    return undefined;
-  }
-
   async #charterChanged(): Promise<Turn> {
     const { home } = this.#session;
     const started = this.#io.now();
@@ -398,7 +404,8 @@ class Listener {
         return this.#failed(obtained.failure, { timing: this.#timing(started), counter: "charter" });
       case "obtained": {
         // A drain the fetch's answer told is said before the charter's line, which may end the run: a charter
-        // already due that cannot be kept ends every run here, before any receive could tell it.
+        // already due that cannot be kept ends every run here, before any receive could tell it. An output that
+        // closed on the drain's line ends the run there, or the charter's line meets it and says it closed again.
         if (obtained.drainTold === true) {
           const closed = await this.#drain();
           if (closed !== undefined) return closed;
