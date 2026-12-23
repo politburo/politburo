@@ -7,7 +7,9 @@ import {
   type PostOptions,
   resultOf,
 } from "../../test-support/http/http-world.ts";
-import { made } from "../../test-support/topology/topology-world.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
+import type { NewEvent } from "../event/event.ts";
+import { grantSet } from "../grant-set/grant-set.ts";
 import {
   type AppliedTopologyAnswer,
   appliedTopologyAnswer,
@@ -18,6 +20,12 @@ import {
   reportedInAnswer,
   sentAnswer,
 } from "../http-operations/http-operations.ts";
+import type { JsonObject } from "../json/json.ts";
+import { positionId } from "../position-id/position-id.ts";
+import { instant } from "../time/time.ts";
+import type { PositionIdEntry, TopologyApplied } from "../topology/topology.ts";
+import { normaliseTopology } from "../topology-document/topology-document.ts";
+import type { PositionKey } from "../topology-document/topology-names.ts";
 
 // Given a topology ada applied, and so owns, and sessions that reported in
 // and called at given times, when a person lists its positions over HTTP,
@@ -957,5 +965,97 @@ describe("refusals of a session", () => {
       status: 401,
       body: { error: { code: "session_token_invalid" } },
     });
+  });
+});
+
+describe("a draining session", () => {
+  /**
+   * Gives version 2 of `build`, which holds the lead alone, as a re-apply
+   * would record it: the lead kept and carried to version 2, the second worker
+   * retired, and the first worker drained at version 2 for its session bound.
+   * Given as events, since no apply drains a position yet (step 8 of package 13).
+   */
+  async function drainedAt2(ids: (key: string) => string): Promise<void> {
+    const before = normaliseTopology(TEAM);
+    const document = normaliseTopology({ topology: "build", teams: { payments: { lead: { role: "lead" } } } });
+    if (!before.ok || !document.ok) throw new Error("A given topology does not normalise");
+    const entry = (key: PositionKey): PositionIdEntry => ({ key, id: made(positionId(ids(key))) });
+    const keys = before.value.positions.map((each) => each.key);
+    const at = made(instant(REPORTED_AT + 1_000));
+    const control = { kind: "control_plane" } as const;
+    const applied: TopologyApplied = {
+      type: "TopologyApplied",
+      v: 3,
+      stream: { kind: "topology", id: "build" },
+      assertedBy: control,
+      occurredAt: at,
+      commandId: command("apply-2"),
+      payload: {
+        version: 2,
+        document: document.value,
+        grants: grantSet(document.value),
+        positions: document.value.positions.map((each) => entry(each.key)),
+        added: [],
+        kept: document.value.positions.map((each) => each.key),
+        retired: keys.filter((key) => key !== "payments/lead").map(entry),
+        appliedBy: { kind: "person", id: "ada" },
+      },
+    };
+    const onPosition = (key: string, type: string, payload: JsonObject): NewEvent => ({
+      type,
+      v: 1,
+      stream: { kind: "position", id: ids(key) },
+      assertedBy: control,
+      occurredAt: at,
+      commandId: command("apply-2"),
+      payload,
+    });
+    const given = [
+      applied,
+      onPosition("payments/lead", "PositionVersionApplied", { topologyVersion: 2 }),
+      onPosition("payments/worker-1", "PositionDrainApplied", { topologyVersion: 2, generation: 1 }),
+      onPosition("payments/worker-2", "PositionRetired", { topologyVersion: 2 }),
+    ];
+    await world.core((core, host) =>
+      host.storage.transaction(async (tx) => {
+        // One after another: calls on one storage transaction are never made together.
+        for (const event of given) {
+          const appended = await core.appendEvents(tx, {
+            stream: event.stream,
+            expectedVersion: (await core.readStream(tx, event.stream)).length,
+            recordedAt: at,
+            events: [event],
+          });
+          if (!appended.ok) throw new Error(`Given events did not append: ${appended.error.code}`);
+        }
+      }),
+    );
+  }
+
+  it("throws at the version comparison, until step 8a decides what its list gives, rather than answer from a charter its position never held", async () => {
+    const { positions } = await applied();
+    const ids = (key: string): string => {
+      const found = positions.find((each) => each.key === key);
+      if (found === undefined) throw new Error(`No position ${key}`);
+      return found.id;
+    };
+    const worker = ids("payments/worker-1");
+    await reportIn(worker, "worker");
+    await drainedAt2(ids);
+
+    const listedAsDraining = world.core((core, host, context) =>
+      core.listPositions(host, {
+        request: {
+          topology: made(core.topologyName("build")),
+          caller: { kind: "position", position: made(core.positionId(worker)), generation: 1 },
+          after: 0,
+        },
+        context,
+      }),
+    );
+
+    await expect(listedAsDraining).rejects.toThrow(
+      `Topology build is at version 2, but position ${worker} is at version 1`,
+    );
   });
 });

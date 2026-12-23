@@ -312,6 +312,34 @@ describe("who may receive", () => {
     expect(await handovers()).toEqual([]);
   });
 
+  it("lets the session of a draining position receive its mail and ack its receipt, until step 8a narrows its token", async () => {
+    // Nothing writes a drain yet, so the worker's is given after the mail: an apply of version 2 that no longer
+    // holds its key drained it, with its first session bound.
+    await world.given({
+      type: "PositionDrainApplied",
+      v: 1,
+      stream: { kind: "position", id: WORKER },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(5_500)),
+      commandId: command("reapply"),
+      payload: { topologyVersion: 2, generation: 1 },
+    });
+
+    const mail = received(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive")));
+    const acked = await world.ackReceipt(
+      { commandId: command("receipt"), delivery: delivery("id-2"), topology: BUILD, caller: THE_WORKER },
+      sendingAt(7_000, "unused"),
+    );
+
+    expect(deliveries(mail)).toEqual(["id-2"]);
+    expect(acked).toEqual({ ok: true, value: undefined });
+    expect((await world.log()).at(-1)).toMatchObject({
+      type: "ReceiptAcked",
+      stream: { kind: "delivery", id: "id-2" },
+      payload: { generation: 1 },
+    });
+  });
+
   it("refuses a person who holds no role in the topology as mailbox_unknown", async () => {
     expect(await world.receive(receiving({ kind: "person", person: "grace" }), sendingAt(6_000, "receive"))).toEqual({
       ok: false,
