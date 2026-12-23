@@ -35,11 +35,13 @@ import {
   boundHomeLine,
   charterAgain,
   listenerCommand,
+  POSITION_RETIRED,
   replacedLines,
   reportInMailLine,
   sessionCommand,
   sharedHomeLine,
   standingInstructions,
+  stopReason,
 } from "./standing-instructions.ts";
 
 // `politburo hook session-start` and `politburo hook tool-use`: the session
@@ -173,11 +175,16 @@ type Found =
 /**
  * The positions of a home a session held and has lost, and the ones it still
  * holds, which the lines that tell it to stop as the lost name, so it carries
- * on as those (22 Dec 2026, #210).
+ * on as those (22 Dec 2026, #210). Of the lost, `retired` names those whose
+ * kept stop says an apply retired them, which are told so (23 Dec 2026, #246).
  */
-type Lost = { readonly positions: readonly SessionState[]; readonly held: readonly string[] };
+type Lost = {
+  readonly positions: readonly SessionState[];
+  readonly held: readonly string[];
+  readonly retired: readonly string[];
+};
 
-const NONE_LOST: Lost = { positions: [], held: [] };
+const NONE_LOST: Lost = { positions: [], held: [], retired: [] };
 
 type FoundKept = Extract<Found, { readonly kind: "kept" }>;
 
@@ -337,14 +344,18 @@ async function chooseAmong(given: {
   // stop kept there is lost to each that was told it (22 Dec 2026, #210). Each is told to stop, and the
   // session acts as the one that remains.
   const lost: SessionState[] = [];
+  // A lost position whose kept stop says an apply retired it is told so, not that it was replaced.
+  const retired: string[] = [];
   for (const { state, bound } of states) {
+    const stop = await readStop(home, state);
     const isLost =
       bound === session
-        ? (await readStop(home, state)) !== undefined
+        ? stop !== undefined
         : bound === undefined
-          ? (await readStop(home, state)) !== undefined && (await wasTold(home, state, session))
+          ? stop !== undefined && (await wasTold(home, state, session))
           : await wasTold(home, state, session);
     if (isLost) lost.push(state);
+    if (isLost && stop?.code === POSITION_RETIRED) retired.push(state.position);
   }
   const own = states.filter(({ state, bound }) => bound === session && !lost.includes(state));
   // Held: every position this session is bound to and has not lost, the one acted as first when it is not
@@ -359,6 +370,7 @@ async function chooseAmong(given: {
       state,
       lost: {
         positions: lost.filter(({ position }) => position !== state.position),
+        retired,
         held: lost.includes(state) ? others : [state.position, ...others],
       },
       input,
@@ -377,7 +389,7 @@ async function chooseAmong(given: {
       kind: "line",
       line: `This session joined as several positions in this home in workspace ${server.workspace} (${held.join(", ")}), so the hooks cannot tell which it acts as now and act as none: carry on with this session's work, and tell the person who started it.`,
       // Still told the positions it lost, as a session left with one is (22 Dec 2026, #210).
-      lost: { positions: lost, held },
+      lost: { positions: lost, held, retired },
     };
   }
   if (own[0] !== undefined) return kept(own[0].state);
@@ -385,7 +397,7 @@ async function chooseAmong(given: {
   // none, and still tell the positions it lost.
   const open = states.some(({ state, bound }) => bound === undefined && !lost.includes(state));
   if (unreadable || open)
-    return lost.length === 0 ? severalLine : { ...severalLine, lost: { positions: lost, held: [] } };
+    return lost.length === 0 ? severalLine : { ...severalLine, lost: { positions: lost, held: [], retired } };
   // Nothing remains: the first lost position tells its stop, as in a home of one, and the rest as lost.
   if (lost[0] !== undefined) return kept(lost[0]);
   const rejoin =
@@ -669,7 +681,7 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
  * what the session may carry on as (22 Dec 2026, #210).
  */
 function stoppedAs(lost: Lost, position: string): Lost {
-  return { positions: lost.positions, held: lost.held.filter((each) => each !== position) };
+  return { positions: lost.positions, held: lost.held.filter((each) => each !== position), retired: lost.retired };
 }
 
 /**
@@ -687,7 +699,10 @@ function lostLines(lost: Lost): string {
         : `Carry on as the positions this session still holds (${lost.held.join(", ")}).`;
   return lost.positions
     .map(({ position }) => {
-      const head = `politburo: position ${position} in this home is no longer this session's: it was replaced there, or the position is now bound to another session.`;
+      const why = lost.retired.includes(position)
+        ? "an apply retired it, and no session holds it again"
+        : "it was replaced there, or the position is now bound to another session";
+      const head = `politburo: position ${position} in this home is no longer this session's: ${why}.`;
       return carryOn === undefined
         ? `${head} Stop working as that position: send and ack nothing more as it, and end its listener.\n`
         : `${head} Stop working as ${position} alone: send and ack nothing more as it, and end its listener. ${carryOn}\n`;
@@ -749,7 +764,7 @@ async function keepPresent(io: Io, found: { readonly home: string; readonly stat
     // call. No more heartbeats are sent, which would only be told to stop again.
     io.stderr(
       // The position is named, since the lines for a session's other positions can follow it (#250).
-      `politburo: this session was replaced (${visibleLine(stop.code)}): a later session holds position ${state.position}. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener.\n`,
+      `politburo: this session ${stop.code === POSITION_RETIRED ? "must stop" : "was replaced"} (${visibleLine(stop.code)}): ${stopReason(stop.code, state.position)}. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener.\n`,
     );
     return HOOK_TELLS_AGENT;
   }

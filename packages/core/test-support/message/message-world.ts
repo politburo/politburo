@@ -27,7 +27,7 @@ import type { SentMessage } from "../../src/message/message-handlers.ts";
 import { type MessageId, messageId } from "../../src/message-id/message-id.ts";
 import type { MessageRecipient } from "../../src/message-party/message-party.ts";
 import type { Loaded } from "../../src/model/model.ts";
-import type { PositionCreated, SessionBound } from "../../src/position/position.ts";
+import type { PositionCreated, PositionRetired, SessionBound } from "../../src/position/position.ts";
 import type { SessionCaller, SessionTokenError } from "../../src/position/session-token.ts";
 import { type PositionId, positionId } from "../../src/position-id/position-id.ts";
 import type { Projector } from "../../src/projection/projection.ts";
@@ -254,6 +254,8 @@ export const LEAD: PositionId = made(positionId("position-1"));
 export const WORKER: PositionId = made(positionId("position-2"));
 /** The one position of `prod`, another topology: `position-9`. */
 export const ELSEWHERE: PositionId = made(positionId("position-9"));
+/** A worker of `build` that no session holds, for an apply to retire. */
+export const SPARE: PositionId = made(positionId("position-7"));
 export const BUILD: TopologyName = made(topologyName("build"));
 export const PROD: TopologyName = made(topologyName("prod"));
 
@@ -310,6 +312,19 @@ export function created(position: string, role: "lead" | "worker", topology = "b
       team: made(parseTeamPath("payments")),
       role: made(roleName(role)),
     },
+  };
+}
+
+/** The PositionRetired a re-apply to `topologyVersion` would have recorded for a position never bound. */
+export function retired(position: string, topologyVersion = 2): PositionRetired {
+  return {
+    type: "PositionRetired",
+    v: 1,
+    stream: { kind: "position", id: position },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(800 + topologyVersion)),
+    commandId: command(`retire-${position}-${topologyVersion}`),
+    payload: { topologyVersion },
   };
 }
 

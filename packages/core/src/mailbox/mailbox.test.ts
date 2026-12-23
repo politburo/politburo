@@ -9,6 +9,8 @@ import {
   type MessageWorld,
   messageWorld,
   PROD,
+  retired,
+  SPARE,
   sendingAt,
   teamApplied,
   WORKER,
@@ -286,6 +288,27 @@ describe("who may receive", () => {
       ok: false,
       error: { code: "mailbox_unknown" },
     });
+    expect(await handovers()).toEqual([]);
+  });
+
+  it("tells a session of a position an apply retired to stop, with session_position_retired, before its generation is judged", async () => {
+    await world.given(created(SPARE, "worker"), retired(SPARE));
+
+    expect(
+      await world.receive(receiving({ kind: "position", position: SPARE, generation: 1 }), sendingAt(6_000, "receive")),
+    ).toEqual({ ok: false, error: { code: "session_position_retired" } });
+  });
+
+  // A fetch judges its caller in the handover alone, whose stored refusal must read the code back.
+  it("tells a session of a position an apply retired that fetches a delivery to stop, and hands nothing over", async () => {
+    await world.given(created(SPARE, "worker"), retired(SPARE));
+
+    expect(
+      await world.fetch(
+        fetching({ kind: "position", position: SPARE, generation: 1 }, "id-2"),
+        sendingAt(6_000, "fetch"),
+      ),
+    ).toEqual({ ok: false, error: { code: "session_position_retired" } });
     expect(await handovers()).toEqual([]);
   });
 

@@ -370,6 +370,63 @@ describe("issuing with no credential key", () => {
   });
 });
 
+// reportIn always names the code's own position, so these call redeem directly with a wrong one: without its
+// checks, retirement could be judged on one position while the code binds another.
+describe("deciding a redeem", () => {
+  const at = <E extends object>(event: E, sequence: number) => ({
+    ...event,
+    streamVersion: 1,
+    sequence,
+    recordedAt: made(instant(500)),
+  });
+  const ONE = made(positionId("position-1"));
+  const TWO = made(positionId("position-2"));
+  const POSITION_ONE = Position.fromEvents([at(positionCreated("position-1"), 1)]);
+  const POSITION_TWO = Position.fromEvents([at(positionCreated("position-2"), 1)]);
+  const ISSUED = EnrolmentCode.fromEvents([at(issued("code-1"), 2)]);
+  const NEVER = EnrolmentCode.fromEvents([]);
+  const redeem = (position?: typeof ONE) => ({
+    commandId: command("redeem"),
+    code: made(enrolmentCodeId("code-1")),
+    ...(position === undefined ? {} : { position }),
+  });
+
+  it("redeems an issued code read with its own position", () => {
+    expect(ISSUED.redeem(redeem(ONE), { position: POSITION_ONE }, issuingAt(5_000)).ok).toBe(true);
+  });
+
+  it("throws when the command names another position than the code was issued for", () => {
+    expect(() => ISSUED.redeem(redeem(TWO), { position: POSITION_TWO }, issuingAt(5_000))).toThrow(
+      /ReportIn names another position than code code-1 was issued for/,
+    );
+  });
+
+  it("throws when an issued code is read with no position", () => {
+    expect(() => ISSUED.redeem(redeem(ONE), { position: undefined }, issuingAt(5_000))).toThrow(
+      /ReportIn names another position than code code-1 was issued for/,
+    );
+  });
+
+  it("refuses a code never issued as invalid when nothing names a position", () => {
+    expect(NEVER.redeem(redeem(), { position: undefined }, issuingAt(5_000))).toEqual({
+      ok: false,
+      error: { code: "enrolment_code_invalid", enrolmentCode: "code-1" },
+    });
+  });
+
+  it("throws when the command names a position for a code never issued", () => {
+    expect(() => NEVER.redeem(redeem(ONE), { position: undefined }, issuingAt(5_000))).toThrow(
+      /ReportIn names a position for code code-1, which was never issued/,
+    );
+  });
+
+  it("throws when a code never issued is read with a position", () => {
+    expect(() => NEVER.redeem(redeem(), { position: POSITION_ONE }, issuingAt(5_000))).toThrow(
+      /ReportIn names a position for code code-1, which was never issued/,
+    );
+  });
+});
+
 describe("deciding an issue", () => {
   const POSITION = Position.fromEvents([
     { ...positionCreated("position-1"), streamVersion: 1, sequence: 1, recordedAt: made(instant(500)) },
@@ -420,17 +477,14 @@ describe("deciding an issue", () => {
       { ...firstOwnerBound("ada"), streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
     ]);
 
-    // No apply retires a position before #247, so this pins the throw #246
-    // replaces; another topology's case below holds after it.
-    it("throws for one of the topology named, since no read answers a retired position yet", () => {
-      const decide = () =>
+    it("refuses one of the topology named as position_retired, with the issuer", () => {
+      expect(
         EnrolmentCode.fromEvents([]).issue(
           { ...issue(), code: CODE },
           { position: RETIRED, bindings: OWNED },
           issuingAt(5_000),
-        );
-
-      expect(decide).toThrow(/An enrolment code was asked for retired position position-1/);
+        ),
+      ).toEqual({ ok: false, error: { code: "position_retired", issuer: "ada" } });
     });
 
     it("refuses one of another topology as unknown, as it does whatever the position's state", () => {

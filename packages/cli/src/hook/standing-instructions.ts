@@ -111,15 +111,32 @@ export function standingInstructions(cli: string, position?: string): string {
 }
 
 /**
- * What a session told it was replaced is told, by `hook session-start` and
- * `status` alike (22 Dec 2026, #233): the stop first, then what to do. `code`
- * is the server's, kept beside the state, and is shown with its control
- * characters escaped.
+ * What a session told to stop is told, by `hook session-start` and `status`
+ * alike (22 Dec 2026, #233): the stop first, then what to do, which differs
+ * for a session replaced and one whose position an apply retired (23 Dec
+ * 2026, #246). `code` is the server's, kept beside the state, and is shown
+ * with its control characters escaped.
  */
 export function replacedLines(code: string, position: string): readonly [string, string] {
   // The position is named, since lines for the session's other positions can come before these (#250).
+  if (code === POSITION_RETIRED) {
+    return [
+      `Politburo: this session must stop (${visibleLine(code)}): ${stopReason(code, position)}.`,
+      `Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. No session can take it again: ask an owner of the topology which position to staff instead.`,
+    ];
+  }
   return [
-    `Politburo: this session was replaced (${visibleLine(code)}): a later session holds position ${position}.`,
+    `Politburo: this session was replaced (${visibleLine(code)}): ${stopReason(code, position)}.`,
     `Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.`,
   ];
+}
+
+// The one stop that no later session caused: an apply took the position away, and no code or invite reaches it again.
+export const POSITION_RETIRED = "session_position_retired";
+
+/** Why a session was told to stop, from the stop's code, kept beside the state. */
+export function stopReason(code: string, position: string): string {
+  return code === POSITION_RETIRED
+    ? `an apply retired position ${position}, which no session holds again`
+    : `a later session holds position ${position}`;
 }

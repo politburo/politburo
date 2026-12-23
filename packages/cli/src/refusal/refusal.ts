@@ -77,10 +77,14 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "The server does not take this kind of caller on this route: check that it runs the version of Politburo this CLI was made for, or report it as a bug.",
   session_token_invalid: `The server did not take the session token: check POLITBURO_URL and the workspace are the ones the session reported in at, or ${REPORT_IN_AGAIN}.`,
   session_replaced: "A later session has reported in for this position, so this one must stop working as it.",
+  session_position_retired:
+    "An apply has retired this session's position, which the topology no longer holds, so this session must stop working as it.",
   mailbox_token_invalid: "The mailbox token has expired or does not check: get a new one with the session token.",
   enrolment_code_invalid:
     "The code or invite is not one this workspace issued: check the server, the workspace and the invite, which must be copied whole.",
   enrolment_code_used: "A code is used once: ask an owner of the topology for a new one.",
+  enrolment_code_position_retired:
+    "An apply has retired the code's position since the code was issued, so no session can report in as it: ask an owner of the topology which position to take now.",
   enrolment_code_expired: "The code has expired: ask an owner of the topology for a new one.",
   message_sender_unknown: `The server does not know this session's position in its topology: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
   message_sender_not_current:
@@ -91,6 +95,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "An earlier session of this position used the same command id, and the message was not sent: run the command again, which sends it under a new id.",
   message_recipient_unknown:
     "No position or person with that name is in this topology: check the position id, or that the topology has an owner.",
+  message_recipient_retired:
+    "An apply has retired that position, so nothing is delivered to it again: run positions to find whom to send to now.",
   send_not_authorised:
     "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `charter` prints again. A message to the owners is always an inform. To another position, a directive needs a `may direct` mark in `positions`, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `positions` does not list.",
   message_body_empty: "The body is empty: give the message's text, at least one character.",
@@ -131,6 +137,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "Only an owner of the topology may issue its codes: check --topology or POLITBURO_TOPOLOGY, or ask an owner to bind you with bind-role.",
   position_unknown:
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
+  position_retired:
+    "An apply has retired that position, so no session works as it again: run positions --as-person to find the positions the topology holds now.",
   enrolment_code_lifetime_out_of_range:
     "The server refused the code's lifetime, which this CLI does not choose: report it as a bug.",
   role_binding_not_owner:
@@ -189,6 +197,7 @@ const SESSION_ONLY = "Only a session's call is answered so, not a person's: repo
 export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   session_token_invalid: SESSION_ONLY,
   session_replaced: SESSION_ONLY,
+  session_position_retired: SESSION_ONLY,
   mailbox_token_invalid: SESSION_ONLY,
   send_not_authorised:
     "No role you hold in this topology may send that kind of message to that recipient: an owner directs and messages its positions, and no person sends to people.",
@@ -197,6 +206,8 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   message_sender_earlier_session: SESSION_ONLY,
   message_recipient_unknown:
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
+  message_recipient_retired:
+    "An apply has retired that position, so nothing is delivered to it again: run positions --as-person to find the positions the topology holds now.",
   message_body_empty: REFUSAL_SENTENCES.message_body_empty,
   message_body_too_large: REFUSAL_SENTENCES.message_body_too_large,
   message_body_invalid: REFUSAL_SENTENCES.message_body_invalid,

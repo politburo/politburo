@@ -53,7 +53,8 @@ export type PositionListRead = { readonly topology: TopologyName; readonly after
 /**
  * Keeps the `position_list` table: one row per position, keyed by the log
  * sequence number of its `PositionCreated`, with what the position's
- * creation named and the generation of its latest binding.
+ * creation named and the generation of its latest binding, until the
+ * position is retired, when its row goes.
  */
 export const positionListProjector: Projector<EventBody<PositionEvent>> = {
   name: "position_list",
@@ -82,9 +83,10 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         // The list holds no charter: a handover leaves the position's binding as it was.
         return;
       case "PositionRetired":
-        // No apply retires a position until the re-apply's policy does (#247), and the reads that answer one as retired
-        // (#246) come before it, so a retired position here is a bug.
-        throw new Error(`The position list was given a retirement of position ${event.stream.id}`);
+        // A retired position is in no one's list, so its row goes. Before this case the projector threw on a
+        // retirement, so no workspace's list was built from a log that holds one, and the version stays.
+        await tx.exec("DELETE FROM position_list WHERE position_id = ?", [event.stream.id]);
+        return;
       default:
         return unreachable(event);
     }

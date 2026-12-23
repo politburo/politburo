@@ -12,7 +12,13 @@ import {
 } from "../../test-support/message/message-world.ts";
 import { command, GIVEN_AT, made } from "../../test-support/topology/topology-world.ts";
 import type { NewEvent, StoredEvent } from "../event/event.ts";
-import type { CharterHandedOver, PositionCreated, PositionVersionApplied, SessionBound } from "../position/position.ts";
+import type {
+  CharterHandedOver,
+  PositionCreated,
+  PositionRetired,
+  PositionVersionApplied,
+  SessionBound,
+} from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { SqlValue } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
@@ -95,6 +101,19 @@ function handedOver(id: string, generation: number, charterVersion: number): Cha
     occurredAt: made(instant(900 + charterVersion)),
     commandId: command(`charter-${generation}-${charterVersion}`),
     payload: { generation, charterVersion },
+  };
+}
+
+/** The PositionRetired an apply at `topologyVersion` would have recorded for `id`. */
+function retired(id: string, topologyVersion: number): PositionRetired {
+  return {
+    type: "PositionRetired",
+    v: 1,
+    stream: { kind: "position", id },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(800 + topologyVersion)),
+    commandId: command(`retire-${topologyVersion}`),
+    payload: { topologyVersion },
   };
 }
 
@@ -224,7 +243,8 @@ describe("a page of a topology's list", () => {
  * applies that carry it to a new version and charters handed over, in any
  * mix, all later in the log than every creation; a binding and a handover
  * record the version their position is at, and a handover drawn before any
- * binding is an apply instead, since the fold refuses one.
+ * binding is an apply instead, since the fold refuses one. A position never
+ * bound may be retired last, at the version after its own.
  */
 const positions = fc
   .uniqueArray(
@@ -233,6 +253,7 @@ const positions = fc
       fc.boolean(),
       fc.integer({ min: 1, max: 3 }),
       fc.array(fc.constantFrom("bind" as const, "apply" as const, "handOver" as const), { maxLength: 8 }),
+      fc.boolean(),
     ),
     { minLength: 1, maxLength: 15, selector: ([id]) => id },
   )
@@ -243,10 +264,10 @@ const positions = fc
       const event = positionCreated(id, inProd ? "prod" : "build");
       return { ...event, streamVersion: 1, sequence, recordedAt: event.occurredAt };
     });
-    const later = drawn.flatMap(([id, , , steps]) => {
+    const later = drawn.flatMap(([id, , , steps, retire]) => {
       let generation = 0;
       let version = 1;
-      return steps.map((step, index): StoredEvent => {
+      const events = steps.map((step, index): StoredEvent => {
         sequence += 1;
         const event =
           step === "bind"
@@ -256,6 +277,11 @@ const positions = fc
               : versionApplied(id, ++version);
         return { ...event, streamVersion: index + 2, sequence, recordedAt: event.occurredAt };
       });
+      // Only a position never bound is retired, and nothing follows its retirement.
+      if (!retire || generation > 0) return events;
+      sequence += 1;
+      const event = retired(id, version + 1);
+      return [...events, { ...event, streamVersion: steps.length + 2, sequence, recordedAt: event.occurredAt }];
     });
     return [...creations, ...later];
   });
@@ -285,13 +311,16 @@ const TOPOLOGIES: readonly TopologyName[] = [BUILD, PROD];
 
 /**
  * What each topology should list, read from the events alone: its positions
- * by the sequence number of their creation, each with as many bindings as it
- * has `SessionBound` events, the last generation being their count.
+ * by the sequence number of their creation, but those retired, each with as
+ * many bindings as it has `SessionBound` events, the last generation being
+ * their count.
  */
 function expected(events: readonly StoredEvent[]): readonly PositionListPage[] {
+  const retiredIds = new Set(events.filter((event) => event.type === "PositionRetired").map((each) => each.stream.id));
   return TOPOLOGIES.map((topology) => {
     const entries = events
       .filter((event) => event.type === "PositionCreated" && event.payload.topology === topology)
+      .filter((event) => !retiredIds.has(event.stream.id))
       .sort((a, b) => a.sequence - b.sequence)
       .map((event): PositionListEntry => {
         const generation = events.filter(
@@ -386,23 +415,10 @@ describe("rebuilding the position list", () => {
 });
 
 describe("a retirement given to the position list", () => {
-  // No apply retires a position before #247, so this pins what #246 replaces.
-  it("throws, since no read answers a retired position yet", async () => {
-    await world.given(created(WORKER, "worker"), {
-      type: "PositionRetired",
-      v: 1,
-      stream: { kind: "position", id: WORKER },
-      assertedBy: { kind: "control_plane" },
-      occurredAt: made(instant(900)),
-      commandId: command("reapply"),
-      payload: { topologyVersion: 2 },
-    });
+  it("drops the retired position's row and keeps the others", async () => {
+    await givenProjected(created(LEAD, "lead"), created(WORKER, "worker"), retired(WORKER, 2));
 
-    await expect(
-      world.inTransaction((core, tx) =>
-        core.rebuildProjector(tx, { projector: core.positionListProjector, at: made(instant(9_000)) }),
-      ),
-    ).rejects.toThrow(/The position list was given a retirement of position position-2/);
+    expect(ids(await read(BUILD))).toEqual([LEAD]);
   });
 });
 

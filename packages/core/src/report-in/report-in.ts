@@ -27,6 +27,7 @@ import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-i
 import type { Secret } from "../secret/secret.ts";
 import { Topology } from "../topology/topology.ts";
 import type { PositionKey, RoleName, TeamPath } from "../topology-document/topology-names.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
 
 // A session presents an enrolment code and comes to hold its position. The
 // text is checked against the host's credential key first. The command then
@@ -110,17 +111,25 @@ export type ReportedIn = {
   readonly mail: WaitingMail;
 };
 
-/** Thin: the code decides its redemption, and the policy has the position bind the session. */
+/**
+ * Thin: the code decides its redemption from its position as it stands, and
+ * the policy has the position bind the session. The position is read for
+ * reference, so a code whose position was retired is refused by the code.
+ */
 const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
   name: "ReportIn",
   error: redeemRefusal,
   streams: (command) => ({
-    reads: [EnrolmentCode.stream(command.code)],
+    reads: [
+      EnrolmentCode.stream(command.code),
+      ...(command.position === undefined ? [] : [Position.stream(command.position)]),
+    ],
     writes: [EnrolmentCode.stream(command.code)],
   }),
   async decide(models, command, context) {
     const { model: code } = await models.load(EnrolmentCode, command.code);
-    return code.redeem(command, context);
+    const position = command.position === undefined ? undefined : (await models.load(Position, command.position)).model;
+    return code.redeem(command, { position }, context);
   },
   policies: [bindSession],
 };
@@ -134,7 +143,13 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
  * handled, so nothing is stored for it. A text that passes but names a code
  * never issued, which only a holder of the key could make, gets the same
  * error from the code itself, stored as the command's outcome like any
- * refusal; so do a code used and a code expired.
+ * refusal; so do a code used, a code whose position an apply retired and a
+ * code expired.
+ *
+ * The code's position is read first, in a transaction of its own, so the
+ * command can name its stream before anything is loaded: it is a fact the
+ * issue recorded and never changes, so reading it apart from the command
+ * decides nothing, as a role invite's positions are read.
  *
  * Then the position's outstanding mail is handed over to the session by the
  * route `report_in`, first page only, and returned with whether more waits.
@@ -162,9 +177,15 @@ export async function reportIn(
   const credentialKey = await CredentialKey.fetch(host.secrets);
   const code = await credentialKey.verify({ kind: "enrolment_code", text: command.code, subject: enrolmentCodeId });
   if (!code.ok) return err({ code: "enrolment_code_invalid" });
+  const { model: issued } = await host.storage.transaction((tx) => load(tx, EnrolmentCode, code.value));
+  const issuedPosition = issuedFor(issued);
   const handled = await handle(host.storage, {
     handler: reportInHandler,
-    command: { commandId: command.commandId, code: code.value },
+    command: {
+      commandId: command.commandId,
+      code: code.value,
+      ...(issuedPosition === undefined ? {} : { position: issuedPosition }),
+    },
     context,
   });
   if (!handled.ok) {
@@ -175,6 +196,19 @@ export async function reportIn(
   const { position, generation, charterVersion, ...redeemed } = outcome(handled.value);
   if (redeemed.code !== code.value) throw presentedAnother(command, { stored: redeemed.code, presented: code.value });
   return ok(await sessionFor(host, { credentialKey, binding: { position, generation, charterVersion }, context }));
+}
+
+/** The position a code was issued for, absent for a code never issued. */
+function issuedFor(code: EnrolmentCode): PositionId | undefined {
+  switch (code.state.status) {
+    case "absent":
+      return undefined;
+    case "issued":
+    case "redeemed":
+      return code.state.position;
+    default:
+      return unreachable(code.state);
+  }
 }
 
 /**

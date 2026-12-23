@@ -7,6 +7,8 @@ import {
   LEAD,
   type MessageWorld,
   messageWorld,
+  retired,
+  SPARE,
   sendingAt,
   teamApplied,
   WORKER,
@@ -159,6 +161,19 @@ describe("acking receipt", () => {
     expect(later).toEqual({ ok: true, value: undefined });
     expect((await acks()).map((each) => each.payload)).toEqual([{ generation: 1 }, { generation: 2 }]);
     expect(await stateOf(THE_WORKER)).toEqual(["receipt_acked"]);
+  });
+
+  it("tells a session of a position an apply retired to stop, with session_position_retired, appending nothing", async () => {
+    await fetched(THE_WORKER);
+    await world.given(created(SPARE, "worker"), retired(SPARE));
+
+    expect(
+      await world.ackReceipt(
+        receipt({ caller: { kind: "position", position: SPARE, generation: 1 } }),
+        sendingAt(7_000),
+      ),
+    ).toEqual({ ok: false, error: { code: "session_position_retired" } });
+    expect(await acks()).toEqual([]);
   });
 
   it("refuses an earlier session as mailbox_session_not_current", async () => {

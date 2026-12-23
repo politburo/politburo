@@ -115,11 +115,16 @@ export type FetchedMessage = {
   readonly body: string;
 };
 
-const handOverError: z.ZodType<HandOverError> = z.discriminatedUnion("code", [
-  z.strictObject({ code: z.literal("mailbox_unknown") }),
-  z.strictObject({ code: z.literal("mailbox_session_not_current") }),
-  z.strictObject({ code: z.literal("delivery_unknown") }),
-]);
+// Keyed by itself, as the ack codes are, so a code the caller's judgement gains is a compile error here: a schema
+// written as a union of literals compiled without one, and the handover threw on it as a refusal that does not parse.
+const HAND_OVER_CODES: { readonly [Code in HandOverError["code"]]: Code } = {
+  mailbox_unknown: "mailbox_unknown",
+  mailbox_session_not_current: "mailbox_session_not_current",
+  session_position_retired: "session_position_retired",
+  delivery_unknown: "delivery_unknown",
+};
+
+const handOverError: z.ZodType<HandOverError> = z.strictObject({ code: z.enum(HAND_OVER_CODES) });
 
 /** Thin: the caller's standing and the delivery are read, and the delivery decides. */
 const handOverHandler: Handler<HandOverDelivery, HandOverError> = {
@@ -169,6 +174,7 @@ const storedDeliveryId: z.ZodType<DeliveryId, string> = z.string().transform((in
 const RECEIPT_ACK_CODES: { readonly [Code in ReceiptAckError["code"]]: Code } = {
   mailbox_unknown: "mailbox_unknown",
   mailbox_session_not_current: "mailbox_session_not_current",
+  session_position_retired: "session_position_retired",
   delivery_unknown: "delivery_unknown",
   delivery_not_handed_over: "delivery_not_handed_over",
   delivery_receipt_already_acked: "delivery_receipt_already_acked",
@@ -178,6 +184,7 @@ const RECEIPT_ACK_CODES: { readonly [Code in ReceiptAckError["code"]]: Code } = 
 const PROCESSING_ACK_CODES: { readonly [Code in ProcessingAckError["code"]]: Code } = {
   mailbox_unknown: "mailbox_unknown",
   mailbox_session_not_current: "mailbox_session_not_current",
+  session_position_retired: "session_position_retired",
   delivery_unknown: "delivery_unknown",
   delivery_receipt_not_acked: "delivery_receipt_not_acked",
   delivery_processing_already_acked: "delivery_processing_already_acked",

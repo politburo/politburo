@@ -88,6 +88,8 @@ export type EnrolmentCodeError =
   | { readonly code: "enrolment_code_not_owner" }
   /** The position named was never created, or is not a position of the topology the command names. */
   | { readonly code: "position_unknown" }
+  /** The position named is a position of the topology the command names that an apply retired: no session works as it again. */
+  | { readonly code: "position_retired" }
   /** The lifetime asked for is outside {@link ENROLMENT_CODE_LIFETIME_MIN} to {@link ENROLMENT_CODE_LIFETIME_MAX}. */
   | { readonly code: "enrolment_code_lifetime_out_of_range" };
 
@@ -105,6 +107,7 @@ const refusedIssuer = z.string().refine(isPersonId, "not a person's id");
 export const issueRefusal: z.ZodType<IssueRefusal> = z.discriminatedUnion("code", [
   z.strictObject({ code: z.literal("enrolment_code_not_owner"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("position_unknown"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("position_retired"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("enrolment_code_lifetime_out_of_range"), issuer: refusedIssuer }),
 ]);
 
@@ -115,11 +118,18 @@ export const issueRefusal: z.ZodType<IssueRefusal> = z.discriminatedUnion("code"
  */
 export type EnrolmentCodeInvalid = { readonly code: "enrolment_code_invalid" };
 
-/** Why a presented code cannot be redeemed. A code that is both used and expired is told it was used. */
+/**
+ * Why a presented code cannot be redeemed. A code that is both used and
+ * expired is told it was used, and one whose position was retired and that
+ * has expired is told its position was retired, since a new code would not
+ * help.
+ */
 export type RedeemError =
   | EnrolmentCodeInvalid
   /** The code was redeemed before: it binds one session, once. */
   | { readonly code: "enrolment_code_used" }
+  /** An apply retired the code's position after the code was issued: no session works as it again. */
+  | { readonly code: "enrolment_code_position_retired" }
   /** The call's time is at or past the code's expiry. */
   | { readonly code: "enrolment_code_expired" };
 
@@ -141,14 +151,17 @@ const refusedCode = z.string().transform((input, context) => {
 export const redeemRefusal: z.ZodType<RedeemRefusal> = z.discriminatedUnion("code", [
   z.strictObject({ code: z.literal("enrolment_code_invalid"), enrolmentCode: refusedCode }),
   z.strictObject({ code: z.literal("enrolment_code_used"), enrolmentCode: refusedCode }),
+  z.strictObject({ code: z.literal("enrolment_code_position_retired"), enrolmentCode: refusedCode }),
   z.strictObject({ code: z.literal("enrolment_code_expired"), enrolmentCode: refusedCode }),
 ]);
 
 /**
  * Redeem the code `code`, whose text the caller presented and the credential
- * key verified. Only report-in sends it.
+ * key verified. Only report-in sends it. `position` is the one the code was
+ * issued for, read before the command so its stream can be declared, and
+ * absent for a code never issued: see `reportIn`.
  */
-export type RedeemEnrolmentCode = Command & { readonly code: EnrolmentCodeId };
+export type RedeemEnrolmentCode = Command & { readonly code: EnrolmentCodeId; readonly position?: PositionId };
 
 /** How long a code lasts when the command does not say: one hour. */
 export const ENROLMENT_CODE_LIFETIME_DEFAULT: Duration = minutes(60);
@@ -240,9 +253,7 @@ export class EnrolmentCode {
       case "retired":
         // Another topology's position is unknown whatever its state, so an owner learns nothing of it.
         if (position.state.topology !== command.topology) return err({ code: "position_unknown", issuer });
-        // No apply retires a position until the re-apply's policy does (#247), and the reads that answer one as retired
-        // (#246) come before it, so a retired position here is a bug.
-        throw new Error(`An enrolment code was asked for retired position ${command.position}`);
+        return err({ code: "position_retired", issuer });
       default:
         return unreachable(position.state);
     }
@@ -279,15 +290,27 @@ export class EnrolmentCode {
   }
 
   /**
-   * Redeem this code at the call's time. A code never issued is
-   * `enrolment_code_invalid`, as a text that fails its check is. A code
-   * already redeemed is `enrolment_code_used`, judged before its expiry, so a
-   * used code is never reported as merely expired. A code whose expiry is at
-   * or before the call's time is `enrolment_code_expired`.
+   * Redeem this code at the call's time, with `position`, the code's position
+   * as it stands, loaded from the stream the command names. A code never
+   * issued is `enrolment_code_invalid`, as a text that fails its check is. A
+   * code already redeemed is `enrolment_code_used`, judged before the rest,
+   * so a used code is never reported as merely expired. A code whose position
+   * an apply retired since it was issued is `enrolment_code_position_retired`,
+   * judged before its expiry, since a new code for that position cannot be
+   * had. A code whose expiry is at or before the call's time is
+   * `enrolment_code_expired`.
    */
-  redeem(command: RedeemEnrolmentCode, context: CallContext): Decision<RedeemRefusal> {
+  redeem(
+    command: RedeemEnrolmentCode,
+    reading: { readonly position: Position | undefined },
+    context: CallContext,
+  ): Decision<RedeemRefusal> {
+    const { position } = reading;
     switch (this.state.status) {
       case "absent":
+        if (command.position !== undefined || position !== undefined) {
+          throw new Error(`ReportIn names a position for code ${command.code}, which was never issued`);
+        }
         return err({ code: "enrolment_code_invalid", enrolmentCode: command.code });
       case "redeemed":
         return err({ code: "enrolment_code_used", enrolmentCode: command.code });
@@ -295,6 +318,22 @@ export class EnrolmentCode {
         break;
       default:
         return unreachable(this.state);
+    }
+    if (command.position !== this.state.position || position === undefined) {
+      throw new Error(`ReportIn names another position than code ${command.code} was issued for`);
+    }
+    switch (position.state.status) {
+      case "absent":
+        throw new Error(`Code ${command.code} was issued for position ${this.state.position}, which is absent`);
+      case "created":
+      case "bound":
+        break;
+      // Refused here, not by the binding policy: a policy's refusal rolls the command back as a fault, and every
+      // retry would meet the same fault.
+      case "retired":
+        return err({ code: "enrolment_code_position_retired", enrolmentCode: command.code });
+      default:
+        return unreachable(position.state);
     }
     if (context.now >= this.state.expiresAt)
       return err({ code: "enrolment_code_expired", enrolmentCode: command.code });

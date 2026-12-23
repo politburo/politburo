@@ -250,8 +250,12 @@ export type PositionError =
    * The position is retired: an apply no longer holds its key, and nothing
    * is decided for it again. A key that comes back is a new position. Only a
    * re-apply's policy retires a position, and only a policy binds, carries or
-   * retires one, so this is a bug where it is seen; a route that meets a
-   * retired position answers with its own code (#246). A charter's handover,
+   * retires one. A binding never meets it: an enrolment code issued before the
+   * retirement and redeemed after it is refused by the code itself as
+   * `enrolment_code_position_retired`, and a role invite takes only a position
+   * that is not retired, so a binding policy that meets it is a bug, which
+   * faults the report-in. A route that meets a retired position answers with
+   * its own code. A charter's handover,
    * which a session's own fetch asks for, returns it too: a bug there today,
    * since only a position that never had a session is retired, but once step
    * 8 drains and retires one that had, a retirement can come between the
