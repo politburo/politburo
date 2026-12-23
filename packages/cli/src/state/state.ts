@@ -219,6 +219,24 @@ export async function findState(given: {
     if (!positionId(position).ok) return err({ code: "state_position_invalid" });
     return readStateAt(home, { workspace, position });
   }
+  const listed = await keptPositions(home, workspace);
+  if (!listed.ok) return listed;
+  const positions = listed.value;
+  const [only, ...others] = positions;
+  if (only === undefined) return err({ code: "state_absent", file: workspaceFolder(home, workspace) });
+  if (others.length > 0) return err({ code: "state_ambiguous", positions });
+  return readStateAt(home, { workspace, position: only });
+}
+
+/**
+ * The positions whose state is kept in one workspace's folder, in order of
+ * id: each `<id>.json` there, read or not. A file of another kind kept beside
+ * a state has a dot before `.json`, which no id holds, so it is not listed.
+ */
+export async function keptPositions(
+  home: string,
+  workspace: string,
+): Promise<Result<readonly string[], Extract<StateError, { readonly code: "state_absent" | "state_unreadable" }>>> {
   const folder = workspaceFolder(home, workspace);
   let names: readonly string[];
   try {
@@ -226,15 +244,13 @@ export async function findState(given: {
   } catch (error) {
     return err({ code: isAbsent(error) ? "state_absent" : "state_unreadable", file: folder });
   }
-  const positions = names
-    .filter((name) => name.endsWith(".json"))
-    .map((name) => name.slice(0, -".json".length))
-    .filter((name) => positionId(name).ok)
-    .sort();
-  const [only, ...others] = positions;
-  if (only === undefined) return err({ code: "state_absent", file: folder });
-  if (others.length > 0) return err({ code: "state_ambiguous", positions });
-  return readStateAt(home, { workspace, position: only });
+  return ok(
+    names
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => name.slice(0, -".json".length))
+      .filter((name) => positionId(name).ok)
+      .sort(),
+  );
 }
 
 /**

@@ -1077,7 +1077,7 @@ describe("a session's commands", () => {
 
     expect(unnamed.exit).toBe(EXIT.usage);
     expect(unnamed.stderr).toBe(
-      `politburo: Several positions have reported in here in workspace acme (${[lead, worker].sort().join(", ")}), and none is named, so the CLI cannot tell which is this session's. Tell the person who started this session.\n`,
+      `politburo: Several positions have reported in here in workspace acme (${[lead, worker].sort().join(", ")}), and none is named, so the CLI cannot tell which is this session's. Name this session's own with --position on each command; if it is not clear which is this session's, tell the person who started it.\n`,
     );
     const tokens = server.seen.slice(before).map((seen) => seen.headers.authorization);
     expect(tokens).toEqual([

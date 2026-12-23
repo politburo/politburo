@@ -586,11 +586,24 @@ describe("join again after a hand-over, to a position the topology has again", (
       }).reveal();
 
       const again = await cli(home, ["join", fresh]);
+      const calls = server.seen.length;
+      const heartbeat = await cli(home, ["heartbeat"]);
+      const status = await cli(home, ["status"]);
+      const named = await cli(home, ["heartbeat", "--position", free]);
 
       expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
       expect(again.stdout).toContain(`It is position ${free} `);
       expect(readdirSync(folder)).toContain(`${worker}.json`);
       expect(readdirSync(folder)).toContain(`${worker}.stop.json`);
+      // The retired state stays for the hooks, and a command with no --position cannot tell whether it is the
+      // session that was told to stop or the one that joined, so it refuses and says to name the position, calling
+      // nothing (#290's second case, closed as intended by the owners' ruling, 23 Dec 2026); named, it acts.
+      expect(heartbeat.exit).toBe(EXIT.usage);
+      expect(heartbeat.stderr).toContain(`Several positions have reported in here in workspace acme (`);
+      expect(heartbeat.stderr).toContain("Name this session's own with --position on each command");
+      expect([status.exit, status.stderr]).toEqual([EXIT.usage, heartbeat.stderr]);
+      expect(server.seen.length).toBe(calls + 1);
+      expect([named.exit, named.stderr]).toEqual([EXIT.ok, ""]);
     });
   }
 
@@ -870,6 +883,46 @@ describe("join again after a hand-over, to a position the topology has again", (
     expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.startsWith(worker))).toEqual([]);
     expect(heartbeat.exit).toBe(EXIT.ok);
   });
+  // The stand-in for an earlier CLI's report-in id clears every state told retired, as the id's own position would be
+  // cleared, held or not: such an id kept no position to say which was its own, and a held state it passed over would
+  // stay for good, since the stand-in's mark goes once the clean-up ends (#290).
+  for (const held of ["bound", "told"] as const) {
+    it(`takes away a retired state a session is ${held} to for a home whose report-in id an earlier CLI kept`, async () => {
+      const { home, invite, worker, free } = await joinedAndDraining();
+      const file = join(home, "report-in.json");
+      const written = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(
+        file,
+        JSON.stringify({
+          ...written,
+          commands: written.commands.map(({ position: _, ...entry }: Record<string, unknown>) => entry),
+        }),
+      );
+      expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+      const folder = join(home, "sessions", "acme");
+      const state = z
+        .object({ server: z.string(), workspace: z.string(), position: z.string(), generation: z.int() })
+        .parse(JSON.parse(readFileSync(join(folder, `${worker}.json`), "utf8")));
+      const of = { format: KEPT_BINDING_FORMAT, server: state.server, workspace: state.workspace, position: worker };
+      writeFileSync(
+        held === "bound"
+          ? join(folder, `${worker}.binding-${state.generation}.json`)
+          : join(folder, `${worker}.binding-told.json`),
+        JSON.stringify(
+          held === "bound"
+            ? { ...of, generation: state.generation, session: "session-a" }
+            : { ...of, told: ["session-a"] },
+        ),
+      );
+
+      const again = await cli(home, ["join", invite]);
+
+      expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+      expect(again.stdout).toContain(`It is position ${free} `);
+      expect(readdirSync(folder)).not.toContain(`${worker}.json`);
+      expect(readdirSync(folder)).not.toContain(`${worker}.stop.json`);
+    });
+  }
 });
 
 describe("end-drain", () => {
