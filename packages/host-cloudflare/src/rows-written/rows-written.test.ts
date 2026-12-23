@@ -185,24 +185,35 @@ describe("the rows a call writes", () => {
     await measure("a person's list of positions", () =>
       post(AS_OWNER, "list_positions", { topology: "build", after: 0 }),
     );
-    // The one cost left for an idle listener: the first contact a minute or
-    // more after the time kept writes one row, a receive moving its ask in
-    // the same row once five minutes have passed. Each time kept is set back
-    // by its own granularity before each, as the test does not wait.
-    const aMinuteAgo = (): Promise<void> =>
+    // What an idle listener still costs: a contact a minute or more after the
+    // contact kept writes one row, and so does a receive five minutes or more
+    // after the ask kept, the contact kept moving with it, so a listener
+    // whose receives come every minute writes about four rows each five
+    // minutes. A row is written once whichever moves, as the first two
+    // below set both times back and the third sets back the ask alone. The
+    // test sets a time kept back by its granularity, as it does not wait.
+    const setBack = (times: { readonly contact: boolean }): Promise<void> =>
       runInDurableObject(env.WORKSPACE.getByName(workspace), (instance) =>
         instance.storage.transaction((tx) =>
-          tx.exec("UPDATE last_heard SET heard_at = ?, asked_at = ? WHERE position_id = ?", [
-            Date.now() - CONTACT_GRANULARITY - 1_000,
-            Date.now() - ASK_GRANULARITY - 1_000,
-            worker.position,
-          ]),
+          tx.exec(
+            "UPDATE last_heard SET heard_at = CASE WHEN ? THEN ? ELSE heard_at END, asked_at = ? WHERE position_id = ?",
+            [
+              times.contact ? 1 : 0,
+              Date.now() - CONTACT_GRANULARITY - 1_000,
+              Date.now() - ASK_GRANULARITY - 1_000,
+              worker.position,
+            ],
+          ),
         ),
       );
-    await aMinuteAgo();
+    await setBack({ contact: true });
     await measure("a heartbeat a minute after the time kept", () => post(asWorker, "heartbeat", {}));
-    await aMinuteAgo();
+    await setBack({ contact: true });
     await measure("an empty held receive a minute after the time kept", () =>
+      post(listener, "receive", { topology: "build", after: received.next, wait: 1 }),
+    );
+    await setBack({ contact: false });
+    await measure("an empty held receive five minutes after the ask kept, the contact recent", () =>
       post(listener, "receive", { topology: "build", after: received.next, wait: 1 }),
     );
 
@@ -210,9 +221,9 @@ describe("the rows a call writes", () => {
     // its first contact, so none writes `last_heard` again but the first
     // receive, the session's first ask for mail, which report-in is not: a
     // contact moves its time kept only by a minute or more
-    // (`CONTACT_GRANULARITY`), and an ask by five (`ASK_GRANULARITY`). The
-    // first contact a minute later writes one row, a receive's ask with it,
-    // as the last two show.
+    // (`CONTACT_GRANULARITY`), and an ask by five (`ASK_GRANULARITY`). A
+    // contact a minute later writes one row, and so does an ask five minutes
+    // later, as the last three show.
     // The calls take about a second, well inside that minute. Setting the
     // time kept ahead instead would let the forward-only rule, not the
     // granularity, keep them from writing.
@@ -232,6 +243,7 @@ describe("the rows a call writes", () => {
       "a person's list of positions": 0,
       "a heartbeat a minute after the time kept": 1,
       "an empty held receive a minute after the time kept": 1,
+      "an empty held receive five minutes after the ask kept, the contact recent": 1,
     });
   });
 });

@@ -423,6 +423,21 @@ function processedEvents(id: string): readonly DeliveryEvent[] {
   ];
 }
 
+describe("a position's unread mail", () => {
+  it("is counted from the oldest delivery unread, not the newest, and an acked receipt passes to the next", async () => {
+    const [oldest] = await sent(send({ commandId: command("unread-1") }), "unread-1", 5_000);
+    await sent(send({ commandId: command("unread-2") }), "unread-2", 6_000);
+    await sent(send({ commandId: command("unread-3") }), "unread-3", 7_000);
+    const unread = (): Promise<Unread> =>
+      world.inTransaction((_core, tx) => readUnread(tx, { position: WORKER, generation: 1 }));
+
+    expect(await unread()).toEqual({ kind: "waiting", count: 3, oldestAt: made(instant(5_000)) });
+
+    await workedOn(oldest ?? fail(), "receipt");
+    expect(await unread()).toEqual({ kind: "waiting", count: 2, oldestAt: made(instant(6_000)) });
+  });
+});
+
 describe("a position's mailbox and a person's", () => {
   it("each list only their own deliveries, though the person's id is the position's", async () => {
     await world.given(ownerBound(WORKER));

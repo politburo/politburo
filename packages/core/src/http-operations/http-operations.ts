@@ -1099,8 +1099,9 @@ export type ListedPositionAnswer = {
   readonly generation?: number;
   /**
    * The time kept of its current binding's session's last contact, in milliseconds since the epoch; absent when it
-   * has made none. A contact moves it only by a minute or more, so the session may have been heard from up to a
-   * minute later: read presence from `present`, not from this and the window.
+   * has made none. A contact moves it only by a minute or more, unless it is a receive that moves the ask kept,
+   * which moves it by any amount forward, so the session may have been heard from up to a minute later: read
+   * presence from `present`, not from this and the window.
    */
   readonly lastHeardAt?: number;
   /** Whether the time kept is within 15 minutes and a minute more of the call's time. */

@@ -271,10 +271,9 @@ const PERSON_SECTIONS: readonly Section[] = [
             session's positions does but without how it may address it,
             and with whether its mail is read: how much waits that the
             session now bound has not acked receipt of, when its
-            listener last
-            asked (up to five minutes behind), whether it listens, and
-            "mail waiting, no listener" when mail has waited past the
-            window with no listener asking.
+            listener last asked (up to five minutes behind), whether it
+            listens, and "mail waiting, no listener" when mail has
+            waited past the window with no listener asking.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },
