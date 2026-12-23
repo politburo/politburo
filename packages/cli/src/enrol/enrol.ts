@@ -11,8 +11,8 @@ import { sessionCommand } from "../hook/standing-instructions.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { noticeLine } from "../notice/notice.ts";
 import { keepBindingClaim } from "../state/kept-binding.ts";
-import { CHARTER_FORMAT, writeCharters } from "../state/kept-charter.ts";
-import { isFileSystemError, readStop, stopFile } from "../state/kept-heartbeat.ts";
+import { CHARTER_FORMAT, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
+import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { forgetReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
 import {
   errorCode,
@@ -210,7 +210,21 @@ export async function redeem(
   const kept = await readStateAt(home, state.value);
   // Generations count within one server's workspace: state kept from another
   // server is no later session of this one.
-  if (kept.ok && kept.value.server === state.value.server && kept.value.generation > state.value.generation) {
+  // The charters are compared too: a home whose state is gone or does not read
+  // may still keep a later session's charters, which an old code would write
+  // over with the replaced session's (23 Dec 2026, #251).
+  const keptCharters = await readKeptCharters(home, state.value);
+  const later =
+    (kept.ok && kept.value.server === state.value.server && kept.value.generation > state.value.generation) ||
+    (keptCharters !== undefined &&
+      keptCharters.server === state.value.server &&
+      keptCharters.workspace === state.value.workspace &&
+      keptCharters.position === state.value.position &&
+      keptCharters.generation > state.value.generation);
+  if (later) {
+    // The state may be this replaced session's own, as when a later enrol kept
+    // its charters and then failed to keep its state: the hooks read the stop.
+    await keepStopTold(io, { home, session: state.value, code: "session_replaced", json });
     return ended(failCall(io, { json, failure: { kind: "stop", code: "session_replaced" }, caller: "session" }));
   }
   // The same session given back, as when enrol runs again to keep its charter:

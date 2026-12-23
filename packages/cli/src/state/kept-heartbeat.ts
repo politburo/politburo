@@ -8,8 +8,7 @@ import { errorCode, keepFile, readKeptJson, readStateAt, type SessionState, work
 // What the session kit keeps beside a session's state between hooks: when
 // the tool-use hook last started a heartbeat, so it starts at most one a
 // minute without waiting for any, and a stop a session command was told
-// (`heartbeat`, `listen`, `inbox`, `ack`, `read`, `send`, `positions` or
-// `fetch-charter`), so the next hook tells the agent. Each file names the
+// (each command that calls `keepStopTold`), so the next hook tells the agent. Each file names the
 // session it was kept for, so nothing kept for one session is read for a
 // later one. Neither holds anything secret.
 
@@ -248,9 +247,8 @@ export function isFileSystemError(error: unknown): boolean {
 }
 
 /**
- * The stop kept for this session, if any session command learned one: a
- * heartbeat, `listen`, `inbox`, `ack`, `read`, `send`, `positions` or
- * `fetch-charter`. One kept for another session is none.
+ * The stop kept for this session, if any session command learned one and
+ * kept it through `keepStopTold`. One kept for another session is none.
  */
 export async function readStop(home: string, session: Session): Promise<KeptStop | undefined> {
   const read = await readKeptJson(stopFile(home, session), stopSchema);

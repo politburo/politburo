@@ -1123,6 +1123,26 @@ describe("join with a role invite", () => {
     expect(again.stdout).not.toContain("so any session that shares this home may be acting as it");
   });
 
+  it("changes nothing kept for an older invite where no state is kept but a later session's charters are", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const text = await invite("payments/lead");
+    expect((await cli(["join", text])).exit).toBe(EXIT.ok);
+    expect((await cli(["join", await invite("payments/lead")])).exit).toBe(EXIT.ok);
+    const charters = join(home, "sessions", "acme", `${lead}.charter.json`);
+    const current = readFileSync(charters, "utf8");
+    // The state is gone, as when a person removed it; the later session's charters stay.
+    rmSync(join(home, "sessions", "acme", `${lead}.json`));
+
+    const old = await cli(["join", text]);
+
+    expect([old.exit, old.stdout]).toEqual([EXIT.stop, ""]);
+    expect(old.stderr).toContain("this session must stop (session_replaced)");
+    expect(readFileSync(charters, "utf8")).toBe(current);
+    expect(existsSync(join(home, "sessions", "acme", `${lead}.json`))).toBe(false);
+    expect(existsSync(join(home, "sessions", "acme", `${lead}.stop.json`))).toBe(false);
+  });
+
   it("says nothing of sharing when the home held that position for another server", async () => {
     const { invite } = await workspaceWithTopology(BUILDERS);
     const text = await invite("payments/lead");
