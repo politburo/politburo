@@ -518,10 +518,6 @@ describe("the plan's marks", () => {
           const plan = topologyPlanAnswer.parse(
             resultOf(await own.post("plan_topology", { topology: "build", document: next }, ADA)),
           );
-          // Until #246 answers a retired position, the position list cannot
-          // project a retirement, so an apply that retires a position faults:
-          // the property leaves such a plan out, and #246 takes this away.
-          fc.pre(!plan.changes.some(({ change, mark }) => change === "position_removed" && mark === "taken"));
           const answer = await own.post(
             "apply_topology",
             {

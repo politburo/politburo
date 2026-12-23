@@ -44,7 +44,7 @@ flowchart TB
   M["10 MCP surface<br/>deferred beside 14"]
   As["11 Assignments and claims"]
   W["12 Wake<br/>receipt timeout, routine fire, fire budget"]
-  R["13 Topology re-apply<br/>apply that adds positions and changes grants, plan, charter handover, a session told its charter changed, standing directives built; an apply that retires a position nothing holds built; drain to come"]
+  R["13 Topology re-apply<br/>apply that adds positions and changes grants, plan, charter handover, a session told its charter changed, standing directives built; an apply that retires a position nothing holds, and a retired position answered as retired, built; drain to come"]
   V["14 Web view and sign-in"]
   Dir["15 Directory, descriptors, usage"]
   X["16 Search, timed delivery, briefs, bridges"]

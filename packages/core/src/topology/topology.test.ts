@@ -762,10 +762,7 @@ const SHRUNK = {
   teams: { payments: { workers: { role: "worker", count: 1 }, lead: { role: "lead" } } },
 };
 
-// Skipped until #246 is merged: until a retired position is answered as
-// retired, the position list throws on a PositionRetired, so an apply that
-// retires a position faults in its projection. Unskip them with #246.
-describe.skip("a re-apply that removes keys no session was bound to and that hold no mail (#247; needs #246)", () => {
+describe("a re-apply that removes keys no session was bound to and that hold no mail (#247)", () => {
   it("retires each, in the version before's order, under its id, adding none and keeping the rest", async () => {
     await world.when(apply(), at(5_000));
 

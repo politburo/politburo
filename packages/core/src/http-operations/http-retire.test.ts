@@ -298,9 +298,7 @@ describe("a topology applied between the apply's look and its command", () => {
   });
 });
 
-// Skipped until #246: the position list cannot yet project a PositionRetired,
-// so an apply that retires a position faults. #246 takes the skip away.
-describe.skip("dropping a count over a running workspace, while nothing holds the key removed (needs #246)", () => {
+describe("dropping a count over a running workspace, while nothing holds the key removed", () => {
   it("retires the third builder in the apply's command, at version 2, keeping the other positions' ids", async () => {
     const { ids } = await running();
     const before = await world.log();
@@ -322,6 +320,27 @@ describe.skip("dropping a count over a running workspace, while nothing holds th
     ]);
     expect(command.at(-1)?.payload).toEqual({ topologyVersion: 2 });
     expect((await world.log()).filter((event) => event.stream.kind === "role-bindings")).toEqual(bindingsBefore);
+  });
+
+  it("refuses a send to the retired third builder as retired, from a session and from an owner", async () => {
+    const { ids, lead } = await running();
+    await apply("drop", 1, builders(2));
+    const third = idOf(ids, "politburo/builders-3");
+    const to = { kind: "position", position: third };
+
+    for (const [commandId, from] of [
+      ["lead-to-retired", { authorization: `Bearer ${lead.token}` }],
+      ["owner-to-retired", ADA],
+    ] as const) {
+      const answer = await world.post(
+        "send",
+        { commandId, topology: "build", to, kind: "direct", body: "Ship it." },
+        { now: REAPPLIED_AT + 1_000, ...from },
+      );
+
+      expect(answer.status).toBe(409);
+      expect(answer.body).toEqual({ error: { code: "message_recipient_retired" } });
+    }
   });
 
   it("goes through under the command id mail refused, once that mail's processing is acked", async () => {
