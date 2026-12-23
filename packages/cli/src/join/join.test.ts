@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -272,12 +273,17 @@ const headOf = (position: string, opening: "joined" | "this session joined"): st
 const againOf = (position: string): string =>
   `After a compaction or a restart, run \`${CLI} join --again --position ${position}\` to print all of this again.\n`;
 
-/** What join refuses with, and the advice says, for a home that joined workspace acme at `joined` and keeps `kept` for it (#240). */
-const keptLine = (kept: string, joined: string): string =>
-  `This home joined workspace acme at ${joined}, and keeps ${kept} for that workspace. One home keeps where one session joined, so joining another server or workspace here would send that session's commands to the new one: join or enrol for it from a home of its own, by setting POLITBURO_HOME to a new folder for that session, or stop using the session kept here and remove its state first.`;
+/**
+ * What join refuses with, and the advice says, for a home that joined workspace acme at `joined` and keeps `kept`
+ * for it, `count` things in all (#240).
+ */
+const keptLine = (kept: string, joined: string, count: number): string => {
+  const sessions = count === 1 ? "the session kept here" : "the sessions kept here";
+  return `This home joined workspace acme at ${joined}, and keeps ${kept} for that workspace. One home keeps where one session joined, so joining another server or workspace here would send the commands of ${sessions} to the new one: join or enrol for it from a home of its own, by setting POLITBURO_HOME to a new folder for the new session, or stop using ${sessions} and remove ${count === 1 ? "its state" : "their states"} first.`;
+};
 
 /** {@link keptLine} for one position whose state names `at`, in a home that joined at the loopback server. */
-const keptHere = (position: string, at: string): string => keptLine(`position ${position} at ${at}`, server.url);
+const keptHere = (position: string, at: string): string => keptLine(`position ${position} at ${at}`, server.url, 1);
 
 /** Keeps a stop beside a position's state in acme, as a heartbeat that learned the position retired keeps it. */
 function keepStopFor(position: string): void {
@@ -822,6 +828,7 @@ describe("join", () => {
     const line = keptLine(
       `position ${first} at https://politburo.example.org, position ${second} at https://politburo.example.org`,
       server.url,
+      2,
     );
     expect([ran.exit, ran.stderr]).toEqual([
       EXIT.usage,
@@ -841,12 +848,84 @@ describe("join", () => {
     const ran = await cli(["inbox"], { env: { POLITBURO_WORKSPACE: "other" } });
     const unset = await cli(["inbox"]);
 
-    const line = keptLine(`position ${first} at ${server.url}, position ${second} at ${server.url}`, server.url);
+    const line = keptLine(`position ${first} at ${server.url}, position ${second} at ${server.url}`, server.url, 2);
     expect([ran.exit, ran.stderr]).toEqual([
       EXIT.usage,
       `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names. ${line} Or unset them and name the session's own position with --position to act as one of the sessions kept for where this home joined.\n`,
     ]);
     expect(unset.stderr).toContain("Name this session's own with --position on each command");
+  });
+
+  // The second review on PR #300: unset, a command counts every state in the folder, so a session kept where the home
+  // joined beside a state from another server is found only by naming it.
+  it("tells a home that keeps a session where it joined beside another server's state to name it with --position once it unsets them", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    await cli(["join", await invite("payments/worker")]);
+    const [lead, worker] = [positionOf("payments/lead"), positionOf("payments/worker")];
+    const state = join(home, "sessions", "acme", `${worker}.json`);
+    writeFileSync(
+      state,
+      readFileSync(state, "utf8").replace(JSON.stringify(server.url), JSON.stringify("https://politburo.example.org")),
+    );
+
+    const ran = await cli(["inbox"], { env: { POLITBURO_WORKSPACE: "other" } });
+    const unset = await cli(["inbox"]);
+    const named = await cli(["inbox", "--position", lead]);
+
+    const kept = [`position ${lead} at ${server.url}`, `position ${worker} at https://politburo.example.org`]
+      .sort()
+      .join(", ");
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.usage,
+      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names. ${keptLine(kept, server.url, 2)} Or unset them and name its position with --position to act as the session kept for where this home joined.\n`,
+    ]);
+    expect(unset.stderr).toContain("Name this session's own with --position on each command");
+    expect(named.exit).toBe(EXIT.ok);
+  });
+
+  // The second review on PR #300: with a position mistyped, the state the line lists for the server and workspace
+  // named is another position's, so the opening names the position.
+  it("names the position named in the opening, when a state is kept for the server and workspace named", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+    const state = join(home, "sessions", "acme", `${lead}.json`);
+    writeFileSync(
+      state,
+      readFileSync(state, "utf8").replace(JSON.stringify(server.url), JSON.stringify("https://politburo.example.org")),
+    );
+    const calls = server.seen.length;
+
+    const ran = await cli(["inbox", "--position", "mistyped"], {
+      env: { POLITBURO_URL: "https://politburo.example.org" },
+    });
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.usage,
+      `politburo: No session is kept here for position mistyped of workspace acme at https://politburo.example.org, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names. ${keptHere(lead, "https://politburo.example.org")}\n`,
+    ]);
+    expect(server.seen.length).toBe(calls);
+  });
+
+  // A state gone between the listing and its read, as another command's clean-up may leave it, is not kept; a link
+  // to nothing is listed and then does not read as there.
+  it("names no state that is gone once listed, in the advice and in join's refusal alike", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+    symlinkSync(join(home, "nothing.json"), join(home, "sessions", "acme", "gone.json"));
+    const calls = server.seen.length;
+
+    const ran = await cli(["inbox"], { env: { POLITBURO_WORKSPACE: "other" } });
+    const joined = await cli(["join", await invite("payments/worker", { workspace: "globex" })]);
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.usage,
+      `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names. ${keptHere(lead, server.url)} Or unset them to act as the session kept for where this home joined.\n`,
+    ]);
+    expect([joined.exit, joined.stderr]).toEqual([EXIT.usage, `politburo: ${keptHere(lead, server.url)}\n`]);
+    expect(server.seen.length).toBe(calls);
   });
 
   it("names a state kept that cannot be read, and a folder that cannot be listed, in the advice and in join's refusal alike", async () => {
@@ -867,8 +946,8 @@ describe("join", () => {
     const unlistedJoin = await cli(["join", globex]);
 
     const named = `politburo: No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names. `;
-    const unread = keptLine(`position ${lead}, whose state cannot be read`, server.url);
-    const unlisted = keptLine("a state folder that cannot be listed", server.url);
+    const unread = keptLine(`position ${lead}, whose state cannot be read`, server.url, 1);
+    const unlisted = keptLine("a state folder that cannot be listed", server.url, 1);
     expect([unreadAdvice.exit, unreadAdvice.stderr]).toEqual([EXIT.usage, `${named}${unread}\n`]);
     expect([unreadJoin.exit, unreadJoin.stderr]).toEqual([EXIT.usage, `politburo: ${unread}\n`]);
     expect([unlistedAdvice.exit, unlistedAdvice.stderr]).toEqual([EXIT.usage, `${named}${unlisted}\n`]);

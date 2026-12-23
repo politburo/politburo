@@ -57,7 +57,12 @@ export async function openSession(
   if (!state.ok) {
     // The environment named another server or workspace than the one this home joined, which has no session here.
     if (state.error.code === "state_absent") {
-      const elsewhere = await joinedElsewhere({ home, server, joined });
+      const elsewhere = await joinedElsewhere({
+        home,
+        server,
+        joined,
+        position: named === undefined || named === "" ? undefined : named,
+      });
       if (elsewhere !== undefined) return usage(elsewhere);
     }
     return usage(stateMessage(state.error, server));
@@ -83,27 +88,34 @@ export async function openSession(
  * advice says what that refusal says, from {@link joinedHomeKept}, and adds
  * that unsetting them acts as the session kept where it joined, when one is
  * (23 Dec 2026, #240). Once none is kept, a join here works, and unsetting
- * the variables would find no session (22 Dec 2026, #226).
+ * the variables would find no session (22 Dec 2026, #226). A position named
+ * is named in the opening, since a state kept at the server and workspace
+ * named, which the line goes on to list, is then another position's.
  */
 export async function joinedElsewhere(given: {
   readonly home: string;
   readonly server: Server;
   readonly joined: Joined | undefined;
+  readonly position?: string | undefined;
 }): Promise<string | undefined> {
-  const { home, server, joined } = given;
+  const { home, server, joined, position } = given;
   if (joined === undefined || (joined.server === server.base && joined.workspace === server.workspace))
     return undefined;
-  const named = `No session is kept here for workspace ${server.workspace} at ${server.base}, which ${ENV.url}, ${ENV.workspace} or a flag names`;
+  const of = position === undefined ? "" : `position ${visibleLine(position)} of `;
+  const named = `No session is kept here for ${of}workspace ${server.workspace} at ${server.base}, which ${ENV.url}, ${ENV.workspace} or a flag names`;
   const kept = await joinedHomeKept({ home, joined });
   if (kept === undefined) {
     return `${named}; this home joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}, and no session of it is kept here now. Join with an invite or enrol with a code for the one they name, or unset them and join that workspace again with its invite.`;
   }
+  // Unset, a command finds a session only when one state is kept in all, since it counts every state in the folder.
   const unset =
     kept.joinedSessions === 0
       ? ""
-      : kept.joinedSessions === 1
+      : kept.kept === 1
         ? " Or unset them to act as the session kept for where this home joined."
-        : " Or unset them and name the session's own position with --position to act as one of the sessions kept for where this home joined.";
+        : kept.joinedSessions === 1
+          ? " Or unset them and name its position with --position to act as the session kept for where this home joined."
+          : " Or unset them and name the session's own position with --position to act as one of the sessions kept for where this home joined.";
   return `${named}. ${kept.line}${unset}`;
 }
 
@@ -115,14 +127,15 @@ export async function joinedElsewhere(given: {
  * session was told to stop, a join elsewhere would leave that state where the
  * home's commands still act, and the way on is a home of its own for the new
  * workspace (23 Dec 2026, #240). Each position kept is named, so a home of
- * several is told as one of one is. `joinedSessions` counts those that read
- * as kept for the server where the home joined, which unsetting the variables
- * acts as, by `--position` when there are several.
+ * several is told as one of one is. `kept` counts what is named, and
+ * `joinedSessions` those that read as kept for the server where the home
+ * joined, which unsetting the variables acts as, by `--position` when
+ * anything else is kept beside it.
  */
 export async function joinedHomeKept(given: {
   readonly home: string;
   readonly joined: Joined;
-}): Promise<{ readonly line: string; readonly joinedSessions: number } | undefined> {
+}): Promise<{ readonly line: string; readonly kept: number; readonly joinedSessions: number } | undefined> {
   const { home, joined } = given;
   const listed = await keptPositions(home, joined.workspace);
   if (!listed.ok && listed.error.code === "state_absent") return undefined;
@@ -142,8 +155,11 @@ export async function joinedHomeKept(given: {
     }
   }
   if (kept.length === 0) return undefined;
+  const one = kept.length === 1;
+  const sessions = one ? "the session kept here" : "the sessions kept here";
   return {
-    line: `This home joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}, and keeps ${kept.join(", ")} for that workspace. One home keeps where one session joined, so joining another server or workspace here would send that session's commands to the new one: join or enrol for it from a home of its own, by setting ${ENV.home} to a new folder for that session, or stop using the session kept here and remove its state first.`,
+    line: `This home joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}, and keeps ${kept.join(", ")} for that workspace. One home keeps where one session joined, so joining another server or workspace here would send the commands of ${sessions} to the new one: join or enrol for it from a home of its own, by setting ${ENV.home} to a new folder for the new session, or stop using ${sessions} and remove ${one ? "its state" : "their states"} first.`,
+    kept: kept.length,
     joinedSessions,
   };
 }
