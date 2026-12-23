@@ -150,7 +150,9 @@ export function claimLine(claim: string, given: { readonly cli: string; readonly
  * stop alone, since the id has moved to the new session by the time those are
  * cleared, so it is finished by any next run unless the run ends between taking
  * the stop and taking the state, which leaves a state no later run finds that
- * way. A file that cannot be taken away is said,
+ * way. The stand-in for an earlier CLI's id is the exception: it names each
+ * such state in the kept entry before clearing it, so the id finishes a run cut
+ * short there too. A file that cannot be taken away is said,
  * as a stop not removed is, and the answer is false, so the next run tries
  * again.
  */
