@@ -33,7 +33,8 @@ export const LISTENER_GRACE_MS = 120_000;
  * (23 Dec 2026, #255), and the end of the process that started it again for a
  * proxy, which nobody asked for, promises only that it is listening, so the
  * next hook tells the session at once once its process is no longer listed,
- * and otherwise once that promise runs out (#264).
+ * and otherwise once that promise runs out (#264). It never writes that promise
+ * over another run's of the same session, which the next hook then goes by.
  */
 export const LISTENER_REARM_MS = 600_000;
 
