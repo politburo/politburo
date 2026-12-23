@@ -315,7 +315,6 @@ export function created(position: string, role: "lead" | "worker", topology = "b
   };
 }
 
-/** The SessionBound an earlier report-in would have recorded, binding `position` at `generation`. */
 /** The PositionRetired a re-apply to `topologyVersion` would have recorded for a position never bound. */
 export function retired(position: string, topologyVersion = 2): PositionRetired {
   return {
@@ -329,6 +328,7 @@ export function retired(position: string, topologyVersion = 2): PositionRetired 
   };
 }
 
+/** The SessionBound an earlier report-in would have recorded, binding `position` at `generation`. */
 export function bound(position: string, generation: number): SessionBound {
   return {
     type: "SessionBound",

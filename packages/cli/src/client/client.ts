@@ -24,7 +24,7 @@ export type Credential =
  *
  * - `ok`: the answer's `result`, read by the operation's schema, and `charterChanged` when the server told the calling session its charter changed.
  * - `refused`: an `error` with its code and the refusal's other fields, such as `path` or `current`. A code is always of the core's shape, safe to print as it is; the other fields are the server's text, printed only through `visibleJson`.
- * - `stop`: a refusal with `stop: true`: a later session holds this position, and this session must stop.
+ * - `stop`: a refusal with `stop: true`: a later session holds this position, or an apply retired it, and this session must stop.
  * - `fault`: an answer, with its status, that is not a result or a refusal: the server failed (500 or more), or answered with something the schemas do not read; `reason` says which, never what was sent.
  * - `network`: no answer came: the connection failed or the call timed out.
  */

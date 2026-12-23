@@ -118,8 +118,24 @@ export function standingInstructions(cli: string, position?: string): string {
  */
 export function replacedLines(code: string, position: string): readonly [string, string] {
   // The position is named, since lines for the session's other positions can come before these (#250).
+  if (code === POSITION_RETIRED) {
+    return [
+      `Politburo: this session must stop (${visibleLine(code)}): ${stopReason(code, position)}.`,
+      `Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. No session can take it again: ask an owner of the topology which position to staff instead.`,
+    ];
+  }
   return [
-    `Politburo: this session was replaced (${visibleLine(code)}): a later session holds position ${position}.`,
+    `Politburo: this session was replaced (${visibleLine(code)}): ${stopReason(code, position)}.`,
     `Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.`,
   ];
+}
+
+// The one stop that no later session caused: an apply took the position away, and no code or invite reaches it again.
+const POSITION_RETIRED = "session_position_retired";
+
+/** Why a session was told to stop, from the stop's code, kept beside the state. */
+export function stopReason(code: string, position: string): string {
+  return code === POSITION_RETIRED
+    ? `an apply retired position ${position}, which no session holds again`
+    : `a later session holds position ${position}`;
 }

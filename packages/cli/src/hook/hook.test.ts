@@ -33,7 +33,7 @@ import {
   NOTE_TOLD_WAIT_MS,
   TOLD_CLAIM_HELD,
 } from "../state/kept-binding.ts";
-import { isFileSystemError, withHeartbeatClaim } from "../state/kept-heartbeat.ts";
+import { isFileSystemError, keepStopTold, withHeartbeatClaim } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
 import { HEARTBEAT_INTERVAL, HOOK_KIND_MAX, HOOK_LINE_RESERVE, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
@@ -906,6 +906,43 @@ describe("hook tool-use", () => {
     expect(ran).toEqual({
       exit: EXIT.ok,
       stdout: "politburo: no heartbeat was sent: its process could not be started.\n",
+      stderr: "",
+      calls: 0,
+      started: [],
+    });
+  });
+
+  // No route answers session_position_retired to a session yet, since only a position with no session is retired,
+  // so the stop is kept here as a session command keeps one it was told.
+  it("tells a session whose position an apply retired that no later session holds it, and that no code takes it again", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const quiet: Pick<Io, "stderr"> = {
+      stderr: (text) => {
+        throw new Error(`Nothing should be told: ${text}`);
+      },
+    };
+    await keepStopTold(quiet, {
+      home,
+      session: await sessionIn(home, position),
+      code: "session_position_retired",
+      json: false,
+    });
+
+    const told = await toolUse(home);
+    const started = await sessionStart(home);
+
+    expect(told).toEqual({
+      exit: HOOK_TELLS_AGENT,
+      stdout: "",
+      stderr: `politburo: this session must stop (session_position_retired): an apply retired position ${position}, which no session holds again. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener.\n`,
+      calls: 0,
+      started: [],
+    });
+    expect(started).toEqual({
+      exit: EXIT.ok,
+      stdout: `Politburo: this session must stop (session_position_retired): an apply retired position ${position}, which no session holds again.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. No session can take it again: ask an owner of the topology which position to staff instead.\n`,
       stderr: "",
       calls: 0,
       started: [],

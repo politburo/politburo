@@ -157,12 +157,9 @@ export const redeemRefusal: z.ZodType<RedeemRefusal> = z.discriminatedUnion("cod
 
 /**
  * Redeem the code `code`, whose text the caller presented and the credential
- * key verified. Only report-in sends it.
- */
-/**
- * The command report-in sends. `position` is the one the code was issued
- * for, read before the command so its stream can be declared, and absent for
- * a code never issued: see `reportIn`.
+ * key verified. Only report-in sends it. `position` is the one the code was
+ * issued for, read before the command so its stream can be declared, and
+ * absent for a code never issued: see `reportIn`.
  */
 export type RedeemEnrolmentCode = Command & { readonly code: EnrolmentCodeId; readonly position?: PositionId };
 

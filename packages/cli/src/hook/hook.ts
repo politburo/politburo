@@ -40,6 +40,7 @@ import {
   sessionCommand,
   sharedHomeLine,
   standingInstructions,
+  stopReason,
 } from "./standing-instructions.ts";
 
 // `politburo hook session-start` and `politburo hook tool-use`: the session
@@ -749,7 +750,7 @@ async function keepPresent(io: Io, found: { readonly home: string; readonly stat
     // call. No more heartbeats are sent, which would only be told to stop again.
     io.stderr(
       // The position is named, since the lines for a session's other positions can follow it (#250).
-      `politburo: this session was replaced (${visibleLine(stop.code)}): a later session holds position ${state.position}. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener.\n`,
+      `politburo: this session ${stop.code === "session_position_retired" ? "must stop" : "was replaced"} (${visibleLine(stop.code)}): ${stopReason(stop.code, state.position)}. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener.\n`,
     );
     return HOOK_TELLS_AGENT;
   }
