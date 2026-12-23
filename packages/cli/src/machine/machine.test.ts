@@ -50,6 +50,8 @@ describe.skipIf(!existsSync("/proc/self/stat"))("whether a process runs, on a ma
       expect(thisMachine().running(child)).toBe("not_running");
       expect(thisMachine().running(pid)).toBe("running");
     } finally {
+      // Closing the test's end of fd 3 too ends the child, which a failed wait would leave reading it.
+      parent.stdio[3]?.destroy();
       parent.kill("SIGKILL");
     }
   }, 10_000);
