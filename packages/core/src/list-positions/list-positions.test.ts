@@ -1421,6 +1421,57 @@ describe("a draining session", () => {
       });
       expect(sent).toEqual(listed);
     });
+
+    it("gives a draining session a draining position it directed only at the version that position last held, as the send reaches it", async () => {
+      // Two roles, so directing goes one way: at version 1 a beta directs an alpha, which may only message it, and
+      // from version 2 each directs the other. Version 2 drains alpha-1, last held at 1, and version 3 drains beta-1,
+      // last held at 2; version 4 changes nothing more. alpha-1 did not direct beta-1 at its own last version, and
+      // did at beta-1's, which is where the send judges it. alpha-2 and beta-2, which every version keeps, hold the
+      // roles at each, so a charter of any of them names both.
+      const crossed = (alpha: "message" | "direct", keys: readonly string[]) => ({
+        topology: "build",
+        roles: {
+          alpha: {
+            grants: [
+              ...(alpha === "direct" ? [{ may: "direct", over: "team" }] : []),
+              { may: "message", over: "team" },
+            ],
+          },
+          beta: { grants: [{ may: "direct", over: "team" }] },
+        },
+        teams: {
+          payments: {
+            lead: { role: "lead" },
+            ...Object.fromEntries(keys.map((key) => [key, { role: key.startsWith("alpha") ? "alpha" : "beta" }])),
+          },
+        },
+      });
+      const v1 = crossed("message", ["alpha-1", "alpha-2", "beta-1", "beta-2"]);
+      const v2 = crossed("direct", ["alpha-2", "beta-1", "beta-2"]);
+      const v3 = crossed("direct", ["alpha-2", "beta-2"]);
+      const v4 = crossed("direct", ["alpha-2", "beta-2"]);
+      const ids = await appliedIds(v1);
+      const drainer = await reportIn(ids("payments/alpha-1"), "alpha-1");
+      await reportIn(ids("payments/beta-1"), "beta-1");
+      await reappliedAt(ids, { version: 2, before: v1, after: v2, drained: ["payments/alpha-1"] });
+      await reappliedAt(ids, { version: 3, before: v2, after: v3, drained: ["payments/beta-1"] });
+      await reappliedAt(ids, { version: 4, before: v3, after: v4, drained: [] });
+
+      const { listed, sent } = await listedAndSent(drainer, ids("payments/alpha-1"));
+
+      expect(listed).toEqual({
+        "payments/lead": "message",
+        "payments/alpha-2": "not given",
+        "payments/beta-1": "message",
+        "payments/beta-2": "message",
+      });
+      expect(sent).toEqual({
+        "payments/lead": "message",
+        "payments/alpha-2": "refused",
+        "payments/beta-1": "message",
+        "payments/beta-2": "message",
+      });
+    });
   });
 
   describe("in a draining session's list", () => {
