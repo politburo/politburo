@@ -95,6 +95,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             When the server says the session's charter changed, fetches and
             keeps it and prints a line that begins "charter changed:", or
             with --json {"charter":{"changed":true,"version":N,"kept":K}}.
+            When the server says the position drains, prints a line that
+            begins "draining:", or with --json {"draining":true}, once a run.
             A person is never notified, so --as-person is refused.
 `,
   },

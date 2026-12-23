@@ -261,7 +261,6 @@ export async function heardFrom(
   );
 }
 
-/** The person the host's identity names for a request that carries no bearer token. */
 /** The person the host identified, as a rule resolves one. */
 async function resolvedPerson(
   request: Request,
@@ -271,6 +270,7 @@ async function resolvedPerson(
   return person.ok ? ok({ caller: person.value }) : person;
 }
 
+/** The person the host's identity names for a request that carries no bearer token. */
 async function personOf(request: Request, host: Host): Promise<Result<PersonCaller, CallerUnidentified>> {
   const caller = await host.identity.identify(request);
   switch (caller.kind) {
