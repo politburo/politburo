@@ -158,8 +158,7 @@ const applyTopologyRoute: Route<CallerRefusal | TopologyError> = route({
   caller: PERSON,
   input: applyTopologyRequest,
   run: async (host, { operation, caller, input, context }) =>
-    handle(host.storage, {
-      handler: applyTopology,
+    applyTopology(host.storage, {
       command: {
         commandId: await storedCommandId({ operation, owner: ownerOf(caller), given: input.commandId }),
         topology: input.topology,

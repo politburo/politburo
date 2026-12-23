@@ -268,7 +268,7 @@ describe("the charters of this project's topology", () => {
   });
 });
 
-function applyBuild(overrides: Partial<ApplyTopology> = {}): ApplyTopology {
+function applyBuild(overrides: Partial<Omit<ApplyTopology, "removing">> = {}): Omit<ApplyTopology, "removing"> {
   return {
     commandId: command("apply"),
     topology: made(topologyName("build")),

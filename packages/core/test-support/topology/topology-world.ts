@@ -31,8 +31,11 @@ export interface TopologyWorld {
   given(...events: readonly NewEvent[]): Promise<void>;
   /** Appends events to their streams, recorded at the time given. */
   record(events: readonly NewEvent[], recordedAt: Instant): Promise<void>;
-  /** Handles one `ApplyTopology` through the core's own handler. */
-  when(command: ApplyTopology, context: CallContext): Promise<Result<readonly StoredEvent[], TopologyError>>;
+  /** Applies one `ApplyTopology` through the core's own operation, which names what it removes. */
+  when(
+    command: Omit<ApplyTopology, "removing">,
+    context: CallContext,
+  ): Promise<Result<readonly StoredEvent[], TopologyError>>;
   /** Handles one `BindRole` through the core's own handler. */
   bind(command: BindRole, context: CallContext): Promise<Result<readonly StoredEvent[], RoleBindingsError>>;
   /** Handles one `UnbindRole` through the core's own handler. */
@@ -92,8 +95,7 @@ export function topologyWorld(): TopologyWorld {
   return {
     given: (...events) => record(events, GIVEN_AT),
     record,
-    when: (command, context) =>
-      call((loaded, storage) => loaded.handle(storage, { handler: loaded.applyTopology, command, context })),
+    when: (command, context) => call((loaded, storage) => loaded.applyTopology(storage, { command, context })),
     bind: (command, context) =>
       call((loaded, storage) => loaded.handle(storage, { handler: loaded.bindRole, command, context })),
     unbind: (command, context) =>

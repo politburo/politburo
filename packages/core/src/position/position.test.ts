@@ -70,7 +70,7 @@ const POSITIONS = [
   { id: "position-4", key: "payments/workers-2", team: "payments", role: "worker" },
 ] as const;
 
-function apply(overrides: Partial<ApplyTopology> = {}): ApplyTopology {
+function apply(overrides: Partial<Omit<ApplyTopology, "removing">> = {}): Omit<ApplyTopology, "removing"> {
   return {
     commandId: command("apply"),
     topology: BUILD,

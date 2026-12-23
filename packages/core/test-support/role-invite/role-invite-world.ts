@@ -108,8 +108,7 @@ export function roleInviteWorld(...given: readonly [] | readonly [ReadonlyMap<st
   return {
     apply: (document = TEAM) =>
       call(({ core }, { storage }) =>
-        core.handle(storage, {
-          handler: core.applyTopology,
+        core.applyTopology(storage, {
           command: {
             commandId: command("apply"),
             topology: made(core.topologyName("build")),

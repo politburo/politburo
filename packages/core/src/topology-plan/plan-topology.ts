@@ -14,7 +14,7 @@ import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
 import { type PlanHash, planHash } from "../topology/plan-hash.ts";
-import { reapplyRefusal, Topology, type TopologyChange, topologyDiff } from "../topology/topology.ts";
+import { reapplyRefusal, removalHolds, Topology, type TopologyChange, topologyDiff } from "../topology/topology.ts";
 import {
   type NormalisedPosition,
   normaliseTopology,
@@ -133,14 +133,15 @@ export type TopologyPlanError =
  * The changes are the diff an apply decides from (see `topologyDiff`), in
  * its order, so an apply that is refused names the first of them that is not
  * a key added. Each is marked taken or refused by the same function the
- * apply refuses by, so an apply on the plan's base by an owner, with the
- * plan's hash, goes through exactly when every change is marked taken: the
- * marks judge the changes alone, and an apply judges its caller an owner
- * before them.
+ * apply and its operation's look refuse by, from the holdings read by the
+ * function the look reads by, so an apply on the plan's base by an owner,
+ * with the plan's hash, goes through exactly when every change is marked
+ * taken, while nothing changes between: the marks judge the changes alone,
+ * and an apply judges its caller an owner before them.
  *
  * The consequences are read in the same transaction as the version: whether
- * each position of the version applied has a session bound, from the
- * position list; how much outstanding mail it holds, from its mailbox; and,
+ * a session was ever bound to each position of the version applied, from its
+ * own stream; how much outstanding mail it holds, from its mailbox; and,
  * for each position the document keeps, every directive to it with no
  * processing ack that no grant of the new version covers, judged by the rule
  * its send was authorised by (see `grantStands`). A directive from or to a
@@ -166,7 +167,8 @@ export function planTopology(
     const kept = new Map(document.value.positions.map((position) => [position.key, position]));
     const keyOf = new Map(before.positions.map(({ key, id }) => [id, key]));
     const grants = grantSet(document.value);
-    const holdings = await readHoldings(tx, { topology, positions: before.positions });
+    const holdings = await readHoldings(tx, before.positions);
+    const holds = removalHolds(holdings);
     const positions: PlannedPosition[] = [];
     const standingDirectives: StandingDirective[] = [];
     const olderCharters: OlderCharter[] = [];
@@ -192,7 +194,7 @@ export function planTopology(
       hash: await planHash({ baseVersion: applied.version, applied: before.document, document: document.value }),
       changes: topologyDiff(before.document, document.value).map((change) => ({
         ...change,
-        mark: reapplyRefusal(change, holdings) === undefined ? "taken" : "refused",
+        mark: reapplyRefusal(change, holds) === undefined ? "taken" : "refused",
       })),
       consequences: { positions, olderCharters, standingDirectives },
     });

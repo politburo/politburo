@@ -6,12 +6,17 @@ import {
   type PostOptions,
   resultOf,
 } from "../../test-support/http/http-world.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
+import type { NewEvent } from "../event/event.ts";
+import type { Storage } from "../storage/storage.ts";
+import { instant } from "../time/time.ts";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
   type ReportedInAnswer,
   receivedAnswer,
   reportedInAnswer,
+  type SentAnswer,
   sentAnswer,
 } from "./http-operations.ts";
 
@@ -54,8 +59,8 @@ async function reportIn(position: string, name: string): Promise<ReportedInAnswe
   );
 }
 
-async function direct(from: PostOptions, position: string, commandId: string): Promise<void> {
-  sentAnswer.parse(
+async function direct(from: PostOptions, position: string, commandId: string): Promise<SentAnswer> {
+  return sentAnswer.parse(
     resultOf(
       await world.post(
         "send",
@@ -88,6 +93,66 @@ async function running(): Promise<Running> {
   const second = await reportIn(id("politburo/builders-2"), "builders-2");
   await direct({ authorization: `Bearer ${lead.token}` }, id("politburo/builders-1"), "before");
   return { ids, lead, first, second };
+}
+
+/**
+ * Records that `position`'s session at generation 1 was handed `delivery` and
+ * acked it, up to its receipt or through its processing, as if it had, and
+ * has the inbox rebuilt by the next call: a removed key's mail acked without
+ * a session bound to it, which would hold the key itself.
+ */
+async function acked(position: string, delivery: string, upTo: "receipt" | "processing"): Promise<void> {
+  const at = made(instant(REAPPLIED_AT));
+  const stream = { kind: "delivery", id: delivery } as const;
+  const by = { kind: "position", id: position } as const;
+  const events: NewEvent[] = [
+    {
+      type: "DeliveryHandedOver",
+      v: 1,
+      stream,
+      assertedBy: { kind: "control_plane" },
+      occurredAt: at,
+      commandId: command("handed"),
+      payload: { route: "receive", generation: 1 },
+    },
+    {
+      type: "ReceiptAcked",
+      v: 1,
+      stream,
+      assertedBy: by,
+      occurredAt: at,
+      commandId: command("receipt"),
+      payload: { generation: 1 },
+    },
+    ...(upTo === "processing"
+      ? [
+          {
+            type: "ProcessingAcked",
+            v: 1,
+            stream,
+            assertedBy: by,
+            occurredAt: at,
+            commandId: command("processing"),
+            payload: { outcome: "finished", generation: 1 },
+          },
+        ]
+      : []),
+  ];
+  await world.core(async (core, host) => {
+    await host.storage.transaction(async (tx) => {
+      const appended = await core.appendEvents(tx, { stream, expectedVersion: 1, recordedAt: at, events });
+      if (!appended.ok) throw new Error(`Acks not appended: ${appended.error.code}`);
+      // Appended events reach no projector; the next call's opening rebuilds the inbox.
+      await tx.exec("DELETE FROM projector_versions WHERE projector = 'inbox'", []);
+    });
+  }, REAPPLIED_AT);
+}
+
+/** The one delivery a send made. */
+function only({ deliveries }: SentAnswer): string {
+  const [delivery] = deliveries;
+  if (delivery === undefined || deliveries.length !== 1) throw new Error("A send that made other than one delivery");
+  return delivery;
 }
 
 function idOf(ids: ReadonlyMap<string, string>, key: string): string {
@@ -131,6 +196,106 @@ describe("dropping a count over a running workspace, while the key removed is he
     });
     expect(await world.log()).toEqual(before);
   });
+
+  it("stores nothing for mail's refusal, not even an outcome, so the same command id is a new command", async () => {
+    const { ids } = await running();
+    await direct(ADA, idOf(ids, "politburo/builders-3"), "to-builders-3");
+    const before = await world.everyValue();
+
+    expect((await apply("drop", 1, builders(2))).status).toBe(409);
+
+    expect(await world.everyValue()).toEqual(before);
+    // A refusal stored under "drop" would be replayed here; an apply that
+    // removes nothing goes through under it instead.
+    const grown = appliedTopologyAnswer.parse(resultOf(await apply("drop", 1, builders(4))));
+    expect(grown.version).toBe(2);
+  });
+
+  it("replays a refusal stored before the key came to hold mail, under the same command id", async () => {
+    // The lead's role changed, after the third builder in the order of keys:
+    // the decision refuses the role change, since the third holds nothing yet.
+    const { ids } = await running();
+    const changed = {
+      topology: "build",
+      teams: { politburo: { lead: { role: "worker" }, builders: { role: "worker", count: 2 } } },
+    };
+    const refusal = {
+      error: {
+        code: "topology_reapply_not_supported",
+        detail: { change: "position_role_changed", key: "politburo/lead" },
+      },
+    };
+    expect((await apply("mixed", 1, changed)).body).toEqual(refusal);
+    await direct(ADA, idOf(ids, "politburo/builders-3"), "to-builders-3");
+
+    expect((await apply("mixed", 1, changed)).body).toEqual(refusal);
+    expect((await apply("fresh", 1, changed)).body).toEqual({
+      error: {
+        code: "topology_reapply_not_supported",
+        detail: { change: "position_removed", key: "politburo/builders-3", heldBy: "mail" },
+      },
+    });
+  });
+
+  it("is still refused as mail's while the mail's receipt alone is acked", async () => {
+    const { ids } = await running();
+    const third = idOf(ids, "politburo/builders-3");
+    await acked(third, only(await direct(ADA, third, "to-builders-3")), "receipt");
+
+    const answer = await apply("drop", 1, builders(2));
+
+    expect(answer.body).toEqual({
+      error: {
+        code: "topology_reapply_not_supported",
+        detail: { change: "position_removed", key: "politburo/builders-3", heldBy: "mail" },
+      },
+    });
+  });
+});
+
+describe("a topology applied between the apply's look and its command", () => {
+  it("refuses the command as made against another version, though its base is current by then", async () => {
+    // The look reads version 1, where base 2 is not current and removes
+    // nothing; another apply then makes version 2, with a fourth builder,
+    // which the command's document drops. Judged by the ids the look named,
+    // it would load no position for the key it removes.
+    await running();
+
+    const answer = await world.core(async (core, host) => {
+      let transactions = 0;
+      let ids = 0;
+      const context = {
+        now: made(instant(REAPPLIED_AT)),
+        newId: () => {
+          ids += 1;
+          return `race-${ids}`;
+        },
+      };
+      const applying = (commandId: string, baseVersion: number, document: object) => ({
+        commandId: command(commandId),
+        topology: made(core.topologyName("build")),
+        baseVersion,
+        document,
+        appliedBy: { kind: "person", id: "ada" } as const,
+      });
+      const storage: Storage = {
+        transaction: async (work) => {
+          transactions += 1;
+          if (transactions === 2) {
+            const between = await core.applyTopology(host.storage, {
+              command: applying("between", 1, builders(4)),
+              context,
+            });
+            if (!between.ok) throw new Error(`The apply between refused: ${between.error.code}`);
+          }
+          return host.storage.transaction(work);
+        },
+      };
+      return core.applyTopology(storage, { command: applying("raced", 2, builders(3)), context });
+    }, REAPPLIED_AT);
+
+    expect(answer).toEqual({ ok: false, error: { code: "topology_version_conflict", current: 2 } });
+  });
 });
 
 // Skipped until #246: the position list cannot yet project a PositionRetired,
@@ -157,6 +322,19 @@ describe.skip("dropping a count over a running workspace, while nothing holds th
     ]);
     expect(command.at(-1)?.payload).toEqual({ topologyVersion: 2 });
     expect((await world.log()).filter((event) => event.stream.kind === "role-bindings")).toEqual(bindingsBefore);
+  });
+
+  it("goes through under the command id mail refused, once that mail's processing is acked", async () => {
+    const { ids } = await running();
+    const third = idOf(ids, "politburo/builders-3");
+    const delivery = only(await direct(ADA, third, "to-builders-3"));
+    expect((await apply("drop", 1, builders(2))).status).toBe(409);
+    await acked(third, delivery, "processing");
+
+    const applied = appliedTopologyAnswer.parse(resultOf(await apply("drop", 1, builders(2))));
+
+    expect(applied.version).toBe(2);
+    expect((await world.log()).at(-1)).toMatchObject({ type: "PositionRetired", stream: { id: third } });
   });
 
   it("leaves the kept sessions' tokens accepted and the first builder's mail outstanding", async () => {
