@@ -143,8 +143,10 @@ export function claimLine(claim: string, given: { readonly cli: string; readonly
  * The server's answer, kept with the report-in's id, says it retired for a
  * position kept there, and the stop kept beside the state for one a later
  * report-in finds told retired, so the other files beside the state go first,
- * then the stop, then the state, and a run cut short at any point leaves what
- * the next run takes away by either. A file that cannot be taken away is said,
+ * then the stop, then the state. A run cut short leaves what the next run
+ * takes away: by the id at any point, and by the stop unless it ends between
+ * taking the stop and taking the state, which leaves a state no later run
+ * finds that way. A file that cannot be taken away is said,
  * as a stop not removed is, and the answer is false, so the next run tries
  * again.
  */
@@ -187,9 +189,9 @@ async function dropRetired(
 
 /**
  * The positions of this server's states in the workspace told their position
- * retired: the ones a report-in id kept by a CLI before #258, which kept no
- * position beside it, may have held, so a home that joined with such a CLI
- * is cleared after a hand-over as it was then.
+ * retired, found by the stop kept beside each: every report-in that succeeds
+ * clears them, and they stand in for the position a report-in id kept by a CLI
+ * before #258, which kept none beside it, may have held.
  */
 async function toldRetired(home: string, server: Server): Promise<readonly string[]> {
   const found: string[] = [];
@@ -266,8 +268,10 @@ async function changingReportIn(
 // for as long as its state is kept: for good when a code, used once, is
 // refused under the new id, and until `dropRetired` takes it away when a
 // report-in keeps another. An owner's end of a drain reaches a session that
-// made no call after it only this way. The clean-up does not read the stop:
-// the server's answer kept with the id is what marks the position.
+// made no call after it only this way. The clean-up of the position beside the
+// id reads the server's answer kept with the id, not the stop; the clean-up of
+// other states told retired finds them by this stop alone, so it goes just
+// before the state.
 async function tellRetired(
   io: PrintingIo,
   given: { readonly home: string; readonly server: Server; readonly position: string; readonly json: boolean },
