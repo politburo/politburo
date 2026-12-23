@@ -10,7 +10,7 @@ import { unreachable } from "@politburo/core";
 import { EXIT } from "./exit-code/exit-code.ts";
 import { cliCommand } from "./hook/shell-word.ts";
 import { thisMachine } from "./machine/machine.ts";
-import { type ProxyLaunch, proxyLaunch, USE_ENV_PROXY } from "./proxy/proxy.ts";
+import { type ProxyLaunch, proxyLaunch, RESTARTED, USE_ENV_PROXY } from "./proxy/proxy.ts";
 import { callsServer, endsOnSignal, run } from "./run/run.ts";
 import { errorCode } from "./state/state.ts";
 
@@ -36,15 +36,35 @@ switch (launch.kind) {
     // interrupt or a termination by itself, so it can keep its cursor first;
     // every other command is ended by the signal as usual. Only the first is
     // caught, so a second ends it at once if ending cleanly hangs. A hang-up is
-    // left alone: catching it would undo `nohup`, which ignores it.
+    // left alone, so a terminal that closes ends it, `nohup` or not: Node
+    // undoes the ignore `nohup` sets, and `setsid` or a service is what keeps
+    // one past its terminal. The end of the process that started it again for
+    // a proxy counts as the first interrupt: nothing else would end it.
     const interrupt = new AbortController();
+    // Read once and taken away, so no process this one starts takes itself for one started again.
+    const restarted = process.env[RESTARTED] === "1";
+    delete process.env[RESTARTED];
     if (endsOnSignal(process.argv[2])) {
       const signals = ["SIGINT", "SIGTERM"] as const;
       const first = (): void => {
         for (const signal of signals) process.removeListener(signal, first);
+        process.removeListener("disconnect", first);
         interrupt.abort();
       };
       for (const signal of signals) process.on(signal, first);
+      // Started again by the branch below to use a proxy, it has a channel to
+      // the process that started it, which the operating system closes however
+      // that process ends, on a kill no handler sees too. A listener of the
+      // channel's would keep this process running; unref'd, it only tells.
+      if (restarted) {
+        if (process.connected) {
+          process.on("disconnect", first);
+          process.channel?.unref();
+        } else {
+          // Gone already, while this process was loading, its channel told no listener.
+          first();
+        }
+      }
     }
     // A reader that went away is told to `print`'s caller, which ends with its
     // own exit code; without a listener the stream's error would end the
@@ -121,11 +141,15 @@ switch (launch.kind) {
     // Node honours the proxy only when told at start-up, so the CLI starts once
     // more with the setting, sharing this process's streams, and ends as it does.
     // Node 22 warns that its proxy agent is experimental on every run; the
-    // warning would land among what the CLI writes, so it is turned off.
+    // warning would land among what the CLI writes, so it is turned off. The
+    // channel tells the second process when this one has gone, killed with no
+    // handler run included, so a `listen` does not outlive what started it (#264).
+    // Node closes it in any process the second starts, and leaves it out of
+    // their environment, as the second does the mark that it was started so.
     const quiet = "--disable-warning=UNDICI-EHPA";
     const child = spawn(process.execPath, [quiet, ...process.execArgv, ...process.argv.slice(1)], {
-      stdio: "inherit",
-      env: { ...process.env, [USE_ENV_PROXY]: "1" },
+      stdio: ["inherit", "inherit", "inherit", "ipc"],
+      env: { ...process.env, [USE_ENV_PROXY]: "1", [RESTARTED]: "1" },
     });
     const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
     for (const signal of signals) process.on(signal, () => child.kill(signal));
