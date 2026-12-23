@@ -85,7 +85,7 @@ export type ReceiveMail = {
 /**
  * Whether a receive or a report-in gives the caller's returns or passes over
  * them. Passed over, a receive moves its cursor past them when it can, while
- * a report-in leaves the keys out and moves no cursor past them.
+ * a report-in leaves the keys out, and its `next` comes from deliveries alone.
  */
 export type ReturnsRead = "given" | "passed_over";
 
@@ -484,7 +484,7 @@ async function readReceivePage(
  * is handed over as a receive hands over, by a command of its own with an id
  * from the call context. `next` is the mailbox's last cursor when nothing
  * more is outstanding, so a receive from it returns only mail that came
- * later; otherwise it is the cursor after the last notice, and `more` says
+ * later and, when it reads returns, those after that cursor; otherwise it is the cursor after the last notice, and `more` says
  * the rest waits.
  *
  * A session that loses its standing partway (a later session binds the
