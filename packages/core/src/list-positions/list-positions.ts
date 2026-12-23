@@ -175,6 +175,9 @@ export function addressingOf(
  * Throws when `after` is not an integer of zero or more that a number holds
  * exactly: the boundary parses it first. Throws when a session's topology
  * was never applied, or is at another version than its position. A position
+ * exists only through an apply of its topology, which records the topology in
+ * the same transaction, so a session whose topology was never applied is always
+ * a bug. A position
  * moves to a later version only by a `PositionVersionApplied` in the apply's
  * own transaction, which a re-apply records for every position it keeps, so a
  * kept position left behind is one way to meet the version's throw, and a bug.
