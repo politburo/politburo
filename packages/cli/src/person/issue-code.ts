@@ -16,6 +16,7 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import { shellWord } from "../hook/shell-word.ts";
 import { inviteText } from "../invite/invite.ts";
 import type { Io } from "../io/io.ts";
+import { ISSUE_CODE_SENTENCES } from "../refusal/refusal.ts";
 import { visibleJson } from "../visible/visible.ts";
 import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
 
@@ -207,7 +208,11 @@ async function issueForPosition(
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return { kind: "ended", exit: failCall(io, { json, failure: result, caller: "person" }) };
+  if (result.kind !== "ok")
+    return {
+      kind: "ended",
+      exit: failCall(io, { json, failure: result, caller: "person", sentences: ISSUE_CODE_SENTENCES }),
+    };
   const code = result.value;
   // A command id names one command: reused for another position, the server
   // gives back the first one's code, which must not go to this position's session.

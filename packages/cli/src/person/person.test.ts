@@ -19,7 +19,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
-import { PERSON_SENTENCES, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
+import { ISSUE_CODE_SENTENCES, PERSON_SENTENCES, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { contentCommandId, TOPOLOGY_FILE_MAX_BYTES, YAML_ALIAS_APPEARANCES_MAX } from "./apply.ts";
 import { SOURCE_VERSION } from "./issue-code.ts";
@@ -351,6 +351,53 @@ describe("apply", () => {
       "",
       `politburo: refused: topology_reapply_not_supported {"detail":{"change":"position_removed","key":"payments/worker","heldBy":"session"}}\n${REFUSAL_SENTENCES.topology_reapply_not_supported}\n`,
     ]);
+  });
+
+  it("says what ends the refusal of a key added back while its earlier position drains, in the plan and the apply's sentence (#257)", async () => {
+    await applied();
+    const back = file("back.yaml", `${YAML_TEAM}    reviewer: { role: worker }\n`);
+    // Nothing writes a drain yet over HTTP, so the server's own answers are taken and the drain's mark given.
+    const real = JSON.parse((await cli(["plan", back, "--json"])).stdout);
+    const result = {
+      ...real,
+      changes: real.changes.map((change: { readonly change: string }) =>
+        change.change === "position_added" ? { ...change, mark: "refused" } : change,
+      ),
+    };
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result }) }
+        : seen.path.endsWith("/apply_topology")
+          ? {
+              kind: "answer",
+              status: 409,
+              body: JSON.stringify({
+                error: {
+                  code: "topology_reapply_not_supported",
+                  detail: { change: "position_added", key: "payments/reviewer", heldBy: "drain" },
+                },
+              }),
+            }
+          : undefined,
+    );
+
+    const planned = await cli(["plan", back]);
+    const ran = await cli(["apply", back, "--base-version", "1"]);
+
+    expect(planned.stdout).toContain(
+      "  payments/reviewer added: refused, the position it had before is still draining: once its drain ends, the key is taken\n",
+    );
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.refused,
+      "",
+      `politburo: refused: topology_reapply_not_supported {"detail":{"change":"position_added","key":"payments/reviewer","heldBy":"drain"}}\n${REFUSAL_SENTENCES.topology_reapply_not_supported}\n`,
+    ]);
+    const sentence = REFUSAL_SENTENCES.topology_reapply_not_supported;
+    const drain = sentence.slice(sentence.indexOf("heldBy drain"));
+    expect(drain).toContain("the refusal lasts until the drain ends");
+    expect(drain).toContain("the same file goes through, applied with --fresh");
+    expect(drain).toContain("no way to end a drain yet");
+    expect(drain.slice(0, drain.indexOf(". Shown as a removal"))).not.toContain("not built yet");
   });
 
   it("names mail as what holds a position no session was bound to, in the plan", async () => {
@@ -1039,6 +1086,22 @@ describe("the owner token", () => {
 });
 
 describe("issue-code", () => {
+  it("says of a draining position that no code is issued for it, never that the server is at fault", async () => {
+    const positions = await applied();
+    // Nothing drains a position yet over HTTP (8b), so the server's answer stands in for one.
+    interceptions.push((seen) =>
+      seen.path.endsWith("/issue_enrolment_code")
+        ? { kind: "answer", status: 409, body: JSON.stringify({ error: { code: "position_draining" } }) }
+        : undefined,
+    );
+
+    const ran = await cli(["issue-code", positions["payments/lead"] ?? "", "--topology", "build"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(ran.stderr).toBe(`politburo: refused: position_draining\n${ISSUE_CODE_SENTENCES.position_draining}\n`);
+    expect(ran.stderr).not.toContain("bug");
+  });
+
   it("prints the prompt to paste, its invite holding the code, and the code's expiry on standard error, and the code enrols", async () => {
     const positions = await applied();
     const lead = positions["payments/lead"] ?? "";

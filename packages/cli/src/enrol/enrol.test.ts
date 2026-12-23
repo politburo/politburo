@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
+import { REFUSAL_SENTENCES, REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 
 // `politburo enrol` run in-process against the core over real HTTP on the
@@ -704,6 +705,36 @@ describe("enrol's endings", () => {
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(stateOf("acme", lead)).toMatchObject({ workspace: "acme", position: lead, generation: 2 });
   });
+
+  it("says of a code whose position drains that no session takes it, not that this session's own position drains", async () => {
+    // Nothing drains a position yet over HTTP (8b), so the server's answer stands in for one.
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 409,
+      body: JSON.stringify({ error: { code: "position_draining" } }),
+    }));
+
+    const ran = await enrolWith("nobody.0000");
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toBe(`politburo: refused: position_draining\n${REPORT_IN_SENTENCES.position_draining}\n`);
+    expect(ran.stderr).not.toContain(REFUSAL_SENTENCES.position_draining);
+  });
+
+  it.each(["constructor", "__proto__"])(
+    "reads its own sentences by own key alone, so a code %s prints with no sentence",
+    async (code) => {
+      // A code is lowercase letters, digits and underscores, so these two of
+      // Object's members can come as codes: an index into the table would
+      // reach them and print a function's source or an object.
+      interceptions.push(() => ({ kind: "answer", status: 409, body: JSON.stringify({ error: { code } }) }));
+
+      const ran = await enrolWith("nobody.0000");
+
+      expect(ran.exit).toBe(EXIT.refused);
+      expect(ran.stderr).toBe(`politburo: refused: ${code}\n`);
+    },
+  );
 
   it("writes a refusal as JSON with --json", async () => {
     const ran = await enrolWith("nobody.0000", "--json");

@@ -5,7 +5,13 @@ import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/htt
 import type { DrainingSessionCall } from "../http-caller/http-caller.ts";
 import { lastHeardFrom } from "../last-heard/last-heard.ts";
 import { positionId } from "../position-id/position-id.ts";
-import { DRAINING_SESSION_CALLS, OPERATIONS, type OperationName, sentAnswer } from "./http-operations.ts";
+import {
+  appliedTopologyAnswer,
+  DRAINING_SESSION_CALLS,
+  OPERATIONS,
+  type OperationName,
+  sentAnswer,
+} from "./http-operations.ts";
 
 // Given a worker whose position drains, after an apply that retired its key,
 // and a lead that holds its position, when either session calls a route, then
@@ -184,5 +190,117 @@ describe("a draining session handing over", () => {
         asWorker(),
       ),
     ).toMatchObject({ status: 200 });
+  });
+});
+
+describe("an owner applying the worker's key back while its position drains (#257)", () => {
+  // Version 2 retired the worker's key from the topology and left its
+  // position draining; the document of version 1 brings the key back.
+  const ADA = { person: "ada-credential" } as const;
+  const BOTH = {
+    topology: "build",
+    teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } },
+  };
+  const REFUSED = {
+    code: "topology_reapply_not_supported",
+    detail: { change: "position_added", key: "payments/worker", heldBy: "drain" },
+  };
+
+  it("is refused, naming the drain, and appends nothing", async () => {
+    const before = await world.log();
+    const answer = await world.post(
+      "apply_topology",
+      { commandId: "back", topology: "build", baseVersion: 2, document: BOTH },
+      ADA,
+    );
+    expect(answer.status).toBe(409);
+    expect(answer.body).toEqual({ error: REFUSED });
+    expect(await world.log()).toEqual(before);
+  });
+
+  /** The outcomes stored for applies, as `handle` keeps them, oldest first. */
+  async function applyOutcomes(): Promise<readonly unknown[]> {
+    const rows = await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.query("SELECT outcome FROM command_outcomes WHERE command_name = 'ApplyTopology' ORDER BY rowid", []),
+      ),
+    );
+    return rows.map(({ outcome }) => outcome);
+  }
+
+  it("is stored under its command id, so the same id gets the stored refusal back however often it is sent", async () => {
+    // Nothing ends a drain yet, so a refusal judged afresh would read the
+    // same: the outcome's row shows the first post stored it and the second
+    // stored nothing more.
+    const stored = await applyOutcomes();
+    const body = { commandId: "back", topology: "build", baseVersion: 2, document: BOTH };
+    expect((await world.post("apply_topology", body, ADA)).body).toEqual({ error: REFUSED });
+    const refused = await applyOutcomes();
+    expect(refused.slice(0, stored.length)).toEqual(stored);
+    expect(refused.slice(stored.length)).toEqual([expect.stringContaining('"heldBy":"drain"')]);
+
+    expect((await world.post("apply_topology", body, ADA)).body).toEqual({ error: REFUSED });
+    expect(await applyOutcomes()).toEqual(refused);
+  });
+
+  it("is refused for the drain, and stored, when the same document also removes a key holding mail", async () => {
+    // Version 3 adds a reviewer, which the lead mails and no session takes;
+    // version 4's document brings the worker back and removes the reviewer.
+    // Keys added come first, so the drain is refused before the mail: the
+    // look, which refuses mail alone and stores nothing, must meet the drain
+    // first and leave the decision to store its refusal.
+    const reviewer = { payments: { lead: { role: "lead" }, reviewer: { role: "worker" } } };
+    const added = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          {
+            commandId: "reviewer",
+            topology: "build",
+            baseVersion: 2,
+            document: { topology: "build", teams: reviewer },
+          },
+          ADA,
+        ),
+      ),
+    );
+    const position = added.positions.find(({ key }) => key === "payments/reviewer")?.id;
+    if (position === undefined) throw new Error("The apply made no reviewer");
+    expect(
+      await world.post(
+        "send",
+        {
+          commandId: "to-reviewer",
+          topology: "build",
+          to: { kind: "position", position },
+          kind: "direct",
+          body: "Review this.",
+        },
+        { authorization: `Bearer ${lead.token}` },
+      ),
+    ).toMatchObject({ status: 200 });
+    const stored = await applyOutcomes();
+    const before = await world.log();
+
+    const answer = await world.post(
+      "apply_topology",
+      { commandId: "back-and-away", topology: "build", baseVersion: 3, document: BOTH },
+      ADA,
+    );
+
+    expect(answer.status).toBe(409);
+    expect(answer.body).toEqual({ error: REFUSED });
+    expect(await world.log()).toEqual(before);
+    expect((await applyOutcomes()).slice(stored.length)).toEqual([expect.stringContaining('"heldBy":"drain"')]);
+  });
+
+  it("is marked refused in a plan, by the rule the apply refuses by", async () => {
+    const answer = await world.post("plan_topology", { topology: "build", document: BOTH }, ADA);
+    const planned = z
+      .object({ changes: z.array(z.object({ change: z.string(), key: z.string().optional(), mark: z.string() })) })
+      .parse(resultOf(answer));
+    expect(planned.changes.filter(({ change }) => change === "position_added")).toEqual([
+      { change: "position_added", key: "payments/worker", mark: "refused" },
+    ]);
   });
 });

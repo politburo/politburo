@@ -130,7 +130,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_version_moved:
     "The topology moved while the server was reading it for this one: another apply came, or a refusal the reading met, such as of a caller not yet an owner or a base not yet current, was gone by the time the apply ran, so this apply was not judged as the topology now stands. The answer is stored under this command, so run politburo plan on the file to see what it would change now and, if it lists a change you want, run apply again with --fresh.",
   topology_reapply_not_supported:
-    "Applying a topology again may add positions, remove a position no session was ever bound to and that holds no mail, and change the teams, memberships and roles, but may not yet remove a position a session was bound to or that holds mail, shown as heldBy session or mail, or change a position's role: the change shown as detail is not built yet. Shown as a removal with no heldBy, as a change to the teams, memberships or roles, or with no detail, the refusal was stored before an apply could take that change: apply again with --fresh.",
+    "Applying a topology again may add positions, remove a position no session was ever bound to and that holds no mail, and change the teams, memberships and roles, but may not yet remove a position a session was bound to or that holds mail, shown as heldBy session or mail, or change a position's role: the change shown as detail is not built yet. Shown as a key added with heldBy drain, the topology held that key before and the position it had is still draining, its session handing over: the refusal lasts until the drain ends. This version has no way to end a drain yet, so the key cannot come back until one comes; once the drain ends, the same file goes through, applied with --fresh, since this answer is stored under the file's command. Shown as a removal with no heldBy, as a change to the teams, memberships or roles, or with no detail, the refusal was stored before an apply could take that change: apply again with --fresh.",
   topology_name_mismatch:
     "The topology file names another topology than the one the command sent it for, which this CLI does not send: report it as a bug.",
   topology_plan_stale:
@@ -233,6 +233,30 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   delivery_receipt_not_acked:
     "You have not acked receipt of the delivery: run politburo ack --as-person with the delivery id first, then ack processing.",
   delivery_processing_already_acked: REFUSAL_SENTENCES.delivery_processing_already_acked,
+};
+
+/**
+ * A code that one route means otherwise than every other route does, so its
+ * command says it in words of its own: `position_draining` from report-in or
+ * a role invite names a position the new session was never bound to, and
+ * from issuing a code a position no code can take, not the caller's own
+ * position or a send's recipient. Typed over the route's own codes, so the
+ * key is one the route can answer.
+ */
+type OwnSentences<Name extends OperationName, Code extends string> = Readonly<
+  Record<Extract<RefusalOf<Name>["code"], Code>, string>
+>;
+
+/** What `enrol` and `join` say of a code or an invite whose position drains. */
+export const REPORT_IN_SENTENCES: OwnSentences<"report_in", "position_draining"> = {
+  position_draining:
+    "The position this code or invite names is draining, since an apply no longer holds it: its session is handing over, and no other session can take it. Once the drain ends the position is retired, so a code for it never reports in: ask an owner of the topology which position to take now.",
+};
+
+/** What `issue-code` says of a position that drains. */
+export const ISSUE_CODE_SENTENCES: OwnSentences<"issue_enrolment_code", "position_draining"> = {
+  position_draining:
+    "That position is draining, since an apply no longer holds it: its session is handing over, and no other session can take it, so no code is issued for it. Once the drain ends it is retired: issue a code for a position the topology holds now, which positions --as-person lists.",
 };
 
 /**

@@ -10,6 +10,7 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import { sessionCommand } from "../hook/standing-instructions.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { noticeLine } from "../notice/notice.ts";
+import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
 import { keepBindingClaim } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
@@ -156,7 +157,8 @@ export async function redeem(
   // report-in with this credential from this home; any other ending keeps
   // it, so a re-run, even after a success, gets the same session back.
   if (result.kind === "refused") await forgetReportIn(home, { server, code });
-  if (result.kind !== "ok") return ended(failCall(io, { json, failure: result, caller: "session" }));
+  if (result.kind !== "ok")
+    return ended(failCall(io, { json, failure: result, caller: "session", sentences: REPORT_IN_SENTENCES }));
   const answer = result.value;
 
   // Each membership has its charter, naming the topology; report-in gives one today.

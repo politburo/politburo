@@ -46,7 +46,9 @@ function boundOf(position: Position, key: PositionKey): boolean {
       return true;
     case "created":
       return false;
-    // A draining position's key left the topology by an earlier apply, so no version since holds it.
+    // A position drains only for an apply that no longer holds its key, and a
+    // key added back while its earlier position drains is refused, so no
+    // version since holds a draining one: only given events reach it.
     case "absent":
     case "draining":
     case "retired":
@@ -54,4 +56,36 @@ function boundOf(position: Position, key: PositionKey): boolean {
     default:
       return unreachable(status);
   }
+}
+
+/**
+ * Whether the earlier position of each key added back drains, by key, as the
+ * plan and the operation's look judge it. Only a key's latest earlier
+ * position can (see `Topology.addedBackBy`). One retired, which a drain that
+ * ended leaves too, does not; any other state is a bug elsewhere, and throws.
+ */
+export async function readDrains(
+  tx: StorageTransaction,
+  positions: readonly { readonly key: PositionKey; readonly id: PositionId }[],
+): Promise<ReadonlyMap<PositionKey, boolean>> {
+  const drains = new Map<PositionKey, boolean>();
+  // One after another: calls on one storage transaction are never made together.
+  for (const { key, id } of positions) {
+    const { status } = (await load(tx, Position, id)).model.state;
+    switch (status) {
+      case "draining":
+        drains.set(key, true);
+        break;
+      case "retired":
+        drains.set(key, false);
+        break;
+      case "absent":
+      case "created":
+      case "bound":
+        throw new Error(`A version retired ${key}, whose position is ${status}`);
+      default:
+        unreachable(status);
+    }
+  }
+  return drains;
 }

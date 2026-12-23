@@ -85,6 +85,8 @@ export function failCall(
     readonly caller: Caller;
     /** When the call ended and how long it ran, for a command that says so, as `listen` does. */
     readonly timing?: CallTiming;
+    /** The command's own words for a code its route means otherwise, read before the tables. */
+    readonly sentences?: Readonly<Record<string, string>>;
   },
 ): ExitCode {
   const { json, rerun = "safe", caller } = given;
@@ -102,7 +104,7 @@ export function failCall(
       io.stderr(
         json
           ? `${visibleJson({ ...timed, error: { ...failure.fields, code: failure.code } })}\n`
-          : `${start}refused: ${failure.code}${fields}\n${sentenceLine(failure.code, caller)}`,
+          : `${start}refused: ${failure.code}${fields}\n${sentenceLine(failure.code, caller, given.sentences)}`,
       );
       return EXIT.refused;
     }
@@ -134,7 +136,8 @@ const RERUN: Readonly<Record<Rerun, string>> = {
     "The apply may have been applied: running apply --fresh again is a new command, refused as a version conflict if the first was applied. Such a conflict can mean the first was applied, or that another apply moved the version: run politburo plan, which says 'No change.' when this file is applied already, and apply again only if it lists a change, since applying the same file at the version shown applies it again. After a first apply, plan is refused as topology_plan_not_owner while the topology is still not applied, since it plans only over an applied one: a first apply needs no plan, so run apply --fresh again.",
 };
 
-function sentenceLine(code: string, caller: Caller): string {
-  const sentence = refusalSentence(code, caller);
+function sentenceLine(code: string, caller: Caller, own: Readonly<Record<string, string>> = {}): string {
+  // Own keys only, as the tables are read.
+  const sentence = Object.hasOwn(own, code) ? own[code] : refusalSentence(code, caller);
   return sentence === undefined ? "" : `${sentence}\n`;
 }
