@@ -52,7 +52,7 @@ export async function handOver(io: PrintingIo, args: readonly string[]): Promise
     return printAnswer(io, {
       text: json
         ? `${JSON.stringify({ position: state.position, retired: true, handedOver: "earlier" })}\n`
-        : `Position ${state.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over; stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
+        : `Position ${state.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over. If that end was cut off before its returns, any mail it left uncollected waits until an owner runs \`end-drain\` for the position, which returns it: tell your person so. Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
       json,
       taken: {
         said: `position ${state.position} is retired. Stop working as it: send and ack nothing more as it, and do not arm its listener.`,

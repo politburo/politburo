@@ -24,11 +24,14 @@ const REASONS: { readonly [Ended in DrainEndedBy]: ReturnReason } = {
 
 const returnError: z.ZodType<ReturnError> = z.strictObject({ code: z.literal("delivery_already_returned") });
 
+/** A return as the operation asks for it: the reason is the handler's to read. */
+type ReturnUncollected = Omit<ReturnDelivery, "reason">;
+
 // The reason is read from the position in the command's own transaction, so a
 // return finished by an owner's end after a hand-over gives the hand-over's.
 // A position whose drain has not ended returns nothing: the operation reads
 // that first, and nothing undoes a drain's end, so meeting one here is a bug.
-const returnHandler: Handler<ReturnDelivery, ReturnError> = {
+const returnHandler: Handler<ReturnUncollected, ReturnError> = {
   name: "ReturnDelivery",
   error: returnError,
   streams: (command) => ({
@@ -38,13 +41,13 @@ const returnHandler: Handler<ReturnDelivery, ReturnError> = {
   async decide(models, command, context) {
     const { model: position } = await models.load(Position, command.position);
     const ended = position.drainEnd();
-    if (ended === undefined || REASONS[ended] !== command.reason) {
+    if (ended === undefined) {
       throw new Error(
-        `Delivery ${command.delivery} is returned as ${command.reason}, which position ${command.position}'s drain did not end by`,
+        `Delivery ${command.delivery} is returned, but position ${command.position}'s drain has not ended`,
       );
     }
     const { model: delivery } = await models.load(Delivery, command.delivery);
-    return delivery.returnToSender(command, context);
+    return delivery.returnToSender({ ...command, reason: REASONS[ended] }, context);
   },
 };
 
@@ -67,27 +70,25 @@ export async function returnUncollected(
   call: { readonly position: PositionId; readonly context: CallContext },
 ): Promise<readonly DeliveryId[]> {
   const { position, context } = call;
-  const read = await host.storage.transaction(async (tx) => {
-    const ended = (await load(tx, Position, position)).model.drainEnd();
-    if (ended === undefined) return undefined;
+  const uncollected = await host.storage.transaction(async (tx) => {
+    if ((await load(tx, Position, position)).model.drainEnd() === undefined) return [];
     const mailbox = { kind: "position", position } as const;
-    const uncollected: DeliveryId[] = [];
+    const found: DeliveryId[] = [];
     for (let after = 0; ; ) {
       const page = await readOutstanding(tx, { mailbox, after, limit: INBOX_PAGE_MAX });
       for (const entry of page.entries) {
-        if (entry.state === "created" || entry.state === "handed_over") uncollected.push(entry.delivery);
+        if (entry.state === "created" || entry.state === "handed_over") found.push(entry.delivery);
       }
       if (page.entries.length < INBOX_PAGE_MAX) break;
       after = page.next;
     }
-    return { reason: REASONS[ended], uncollected };
+    return found;
   });
-  if (read === undefined) return [];
   const returned: DeliveryId[] = [];
-  for (const delivery of read.uncollected) {
+  for (const delivery of uncollected) {
     const handled = await handle(host.storage, {
       handler: returnHandler,
-      command: { commandId: newCommandId(context), delivery, position, reason: read.reason },
+      command: { commandId: newCommandId(context), delivery, position },
       context,
     });
     if (handled.ok) returned.push(delivery);

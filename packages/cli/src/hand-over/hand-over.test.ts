@@ -224,7 +224,7 @@ describe("hand-over", () => {
     for (const each of [ran, again]) {
       expect(each).toEqual({
         exit: EXIT.ok,
-        stdout: `Position ${worker.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over; stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
+        stdout: `Position ${worker.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over. If that end was cut off before its returns, any mail it left uncollected waits until an owner runs \`end-drain\` for the position, which returns it: tell your person so. Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
         stderr: "",
       });
     }

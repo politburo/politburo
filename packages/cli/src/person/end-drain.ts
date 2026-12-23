@@ -11,10 +11,9 @@ import { openOwner, topologyFrom } from "./owner.ts";
 // `politburo end-drain`: an owner of a topology ends the drain of
 // one of its positions, whatever its session has done, which retires the
 // position (23 Dec 2026, #258). It is for a session that will not hand over,
-// such as one gone for good. Mail not yet acked does not hold it back, and
-// today nothing is done with that mail. Once #259's returns land, only
-// uncollected mail, which no session acked receipt of, goes back to its
-// senders.
+// such as one gone for good. Mail not yet acked does not hold it back: the
+// server then returns the uncollected mail, which no session acked receipt
+// of, to its senders (#259), and a receipt keeps mail where it is.
 //
 // Each run is one call under a new command id: a run whose answer was lost
 // ended the drain, and running it again is refused as `position_retired`,

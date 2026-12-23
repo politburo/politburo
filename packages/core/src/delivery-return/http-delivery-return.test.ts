@@ -212,6 +212,58 @@ describe("the senders' mailboxes, while nothing shows a return", () => {
   });
 });
 
+describe("a drain's end whose mail another end returned first", () => {
+  // The hand-over's command is the first transaction, the read of the mailbox
+  // the second and the first return the third: an owner's end between the read
+  // and that return, refused as the position is retired, returns the mail
+  // first, with the hand-over's reason, and the hand-over passes over each
+  // delivery it read.
+  it("returns each delivery once, as handed over, and the hand-over still answers", async () => {
+    const mail = await mailToWorker();
+
+    const handedOver = await world.core((core, host, context) => {
+      let count = 0;
+      const storage: Storage = {
+        transaction: async (work) => {
+          count += 1;
+          if (count === 3) {
+            const ended = await core.endDrain(host, {
+              command: {
+                commandId: command("end-between"),
+                topology: made(topologyName("build")),
+                position: made(positionId(worker.position)),
+                endedBy: { kind: "person", id: "ada" },
+              },
+              context,
+            });
+            expect(ended).toMatchObject({ ok: false, error: { code: "position_retired" } });
+          }
+          return host.storage.transaction(work);
+        },
+      };
+      return core.handOver(
+        { ...host, storage },
+        {
+          command: { commandId: command("hand-over"), position: made(positionId(worker.position)), generation: 1 },
+          context,
+        },
+      );
+    });
+
+    expect(handedOver).toMatchObject({ ok: true, value: { retiredIn: 2 } });
+    expect(await returned(mail)).toEqual({
+      untouched: "returned: hand_over",
+      fetched: "returned: hand_over",
+      acked: "receipt_acked",
+      fromOwner: "returned: hand_over",
+    });
+    const returns = (await world.log()).filter((event) => event.type === "DeliveryReturned");
+    expect(returns.map((event) => event.stream.id).sort()).toEqual(
+      [mail.untouched, mail.fetched, mail.fromOwner].sort(),
+    );
+  });
+});
+
 describe("a drain's end over a page of uncollected mail or more", () => {
   // At the bound, the second read of the mailbox finds nothing; one past it, the one delivery left.
   it.each([

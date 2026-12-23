@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Delivery, type DeliveryReturned } from "../../src/delivery/delivery.ts";
 import { deliveryId } from "../../src/delivery-id/delivery-id.ts";
 import type { NewEvent, StoredEvent } from "../../src/event/event.ts";
 import { instant } from "../../src/time/time.ts";
@@ -19,13 +18,17 @@ import {
 import { command, made } from "../topology/topology-world.ts";
 
 // The stored DeliveryReturned v1, written by version 1 and reopened by every
-// later one. Nothing decides a return yet: the return itself comes in the
-// next part of issue #259, and this test then moves to write the event as
-// that decision does. Until then it writes the event from the delivery as the
-// code loads it: the worker's current session receives the message and acks
-// no receipt, so the mail is uncollected, the worker's drain ends by its
-// hand-over, and the return names the delivery's sender, recipient, message
-// and kind as its creation recorded them. The event store assigns the rest.
+// later one. It is written as the return decides it: the worker's current
+// session receives the message and acks no receipt, so the mail is
+// uncollected, the worker's drain ends by its hand-over, and the hand-over
+// returns the delivery, naming its sender, recipient, message and kind as its
+// creation recorded them. The event store assigns the rest.
+//
+// The fixture was written by hand before the return was decided (#259): its
+// scenario had no drain and no hand-over in the log, and its command id was
+// the hand-over's. Written by the decision, the return follows the drain and
+// the hand-over's two events, and its command is one of its own, so the test
+// pins those shifts and compares every other field exactly.
 
 const SENT_AT = 1_797_379_200_000;
 const RECEIVED_AT = 1_797_379_260_000;
@@ -62,29 +65,23 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
   const received = await world.receive({ topology: BUILD, caller, after: 0 }, sendingAt(RECEIVED_AT, "receive"));
   const [notice] = received.ok ? received.value.notices : [];
   if (notice === undefined) throw new Error("Expected the receive to give the message");
-  const { state } = (await world.loadDelivery(notice.delivery)).model;
-  if (state.status !== "handed_over" || state.recipient.kind !== "position") {
-    throw new Error(`Expected the worker's uncollected mail, got a delivery that is ${state.status}`);
-  }
-  const payload = {
-    sender: state.sender,
-    recipient: { kind: "position", position: state.recipient.position },
-    message: state.message,
-    kind: state.kind,
-    reason: "hand_over",
-  } as const;
-  // Read back as a load will read it, as a decision does before it returns its events: this throws if refused.
-  Delivery.events.parse({ type: "DeliveryReturned", v: 1, payload });
-  const event: DeliveryReturned = {
-    type: "DeliveryReturned",
+  const drain: NewEvent = {
+    type: "PositionDrainApplied",
     v: 1,
-    stream: Delivery.stream(notice.delivery),
+    stream: { kind: "position", id: WORKER },
     assertedBy: { kind: "control_plane" },
-    occurredAt: made(instant(RETURNED_AT)),
-    commandId: command("hand-over"),
-    payload,
+    occurredAt: made(instant(RECEIVED_AT)),
+    commandId: command("reapply"),
+    payload: { topologyVersion: 2, generation: 2 },
   };
-  await world.record([event], made(instant(RETURNED_AT)));
+  await world.record([drain], made(instant(RECEIVED_AT)));
+  const handedOff = await world.unopened((core, host) =>
+    core.handOver(host, {
+      command: { commandId: command("hand-over"), position: WORKER, generation: 2 },
+      context: sendingAt(RETURNED_AT, "return"),
+    }),
+  );
+  if (!handedOff.ok) throw new Error(`Expected the hand-over, got ${handedOff.error.code}`);
   const [stored, ...rest] = (await world.log()).filter((each) => each.type === "DeliveryReturned");
   if (stored === undefined || rest.length > 0) throw new Error("Expected one return");
   return stored;
@@ -111,7 +108,9 @@ describe("the stored DeliveryReturned v1", () => {
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
-    expect(eventFixture(written)).toEqual(written);
+    // The drain and the hand-over's declaration and retirement come before it, and the return has a command of its own.
+    expect(written).toMatchObject({ sequence: 13, commandId: "return-1" });
+    expect(eventFixture(written)).toEqual({ ...written, sequence: 10, commandId: "hand-over" });
   });
 
   it("reopens: it appends after its delivery's creation and handover unchanged and loads into the state it records", async () => {
