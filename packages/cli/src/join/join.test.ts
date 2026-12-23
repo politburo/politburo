@@ -951,7 +951,8 @@ describe("join", () => {
   });
 
   // No `Io` step falls between the listing and the reads, so these change the folder through the reader's seam: each
-  // at the first read, once the first listing is made, and the written-back test again at the second listing.
+  // at the first read, once the first listing is made, and the tests of a folder that becomes a file and of a state
+  // written back again at the second listing.
   /** The kept reader, with `atFirstRead` run at the first read, and `atSecondListing` at the listing after it. */
   function staged(atFirstRead: () => void, atSecondListing: () => void = () => undefined): KeptReader {
     let reads = 0;
@@ -994,8 +995,8 @@ describe("join", () => {
     if (!joined.ok) throw new Error("the join kept no record");
     const file = join(home, "sessions", "acme", `${lead}.json`);
     const aside = join(home, "aside.json");
-    // The first read finds the state gone; it is written back at the second listing, as a command that rewrites its
-    // state leaves it.
+    // The first read finds the state gone; it is written back at the second listing, as a clean-up followed by a new
+    // report-in to the same position leaves it.
     const reader = staged(
       () => renameSync(file, aside),
       () => renameSync(aside, file),
