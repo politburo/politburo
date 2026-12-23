@@ -416,15 +416,27 @@ export type ReportedInAnswer = {
   /**
    * `returns` and `moreReturns` are in it only for a request that reads
    * returns, by `politburo-returns: reads`, since a CLI up to 0.4.1 reads it with
-   * a strict schema.
+   * a strict schema, and are in it together or not at all.
    */
   readonly mail: {
-    readonly notices: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
+    readonly notices: readonly MailNoticeAnswer[];
     readonly next: number;
     readonly more: boolean;
-    readonly returns?: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
-    readonly moreReturns?: boolean;
-  };
+  } & (
+    | { readonly returns?: never; readonly moreReturns?: never }
+    | { readonly returns: readonly MailNoticeAnswer[]; readonly moreReturns: boolean }
+  );
+};
+
+/** A delivery or a return in report-in's mail, by its cursor. */
+type MailNoticeAnswer = { readonly delivery: string; readonly message: string; readonly cursor: number };
+
+const mailNoticeAnswer = answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() });
+
+const mailAnswerBase = {
+  notices: z.array(mailNoticeAnswer),
+  next: z.int(),
+  more: z.boolean(),
 };
 
 export const reportedInAnswer: z.ZodType<ReportedInAnswer> = answerObject({
@@ -436,13 +448,15 @@ export const reportedInAnswer: z.ZodType<ReportedInAnswer> = answerObject({
   charters: z.array(charterAnswer),
   token: z.string(),
   mailboxToken: answerObject({ text: z.string(), validUntil: z.int() }),
-  mail: answerObject({
-    notices: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
-    next: z.int(),
-    more: z.boolean(),
-    returns: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })).exactOptional(),
-    moreReturns: z.boolean().exactOptional(),
-  }),
+  // Each member names both keys, so one without the other matches neither.
+  mail: z.union([
+    answerObject({
+      ...mailAnswerBase,
+      returns: z.never().exactOptional(),
+      moreReturns: z.never().exactOptional(),
+    }),
+    answerObject({ ...mailAnswerBase, returns: z.array(mailNoticeAnswer), moreReturns: z.boolean() }),
+  ]),
 });
 
 const reportInRoute: Route<ReportInError> = route({

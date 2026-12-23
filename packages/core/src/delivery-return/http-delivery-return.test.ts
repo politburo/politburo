@@ -368,6 +368,23 @@ describe("the senders' mailboxes after a return", () => {
       expect(deliveries(released.notices)).toEqual([earlier, later]);
     });
 
+    it("are read from an answer only with whether more follow, and that only with them", async () => {
+      await returnsThenLaterMail();
+      const { raw } = await reportInAgain("reads returns", "again");
+      const answer = z.strictObject({ result: z.looseObject({ mail: z.looseObject({}) }) }).parse(raw.body).result;
+      const withMail = (keep: (key: string) => boolean) => ({
+        ...answer,
+        mail: Object.fromEntries(Object.entries(answer.mail).filter(([key]) => keep(key))),
+      });
+
+      expect(reportedInAnswer.safeParse(withMail(() => true)).success).toBe(true);
+      expect(reportedInAnswer.safeParse(withMail((key) => key !== "returns" && key !== "moreReturns")).success).toBe(
+        true,
+      );
+      expect(reportedInAnswer.safeParse(withMail((key) => key !== "moreReturns")).success).toBe(false);
+      expect(reportedInAnswer.safeParse(withMail((key) => key !== "returns")).success).toBe(false);
+    });
+
     it("are listed for the first 100, saying more follow only when a 101st does", async () => {
       const inMailbox = (count: number, from: number) =>
         Array.from({ length: count }, (_, index) => `listed-${from + index}`);
