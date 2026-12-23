@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { unreachable } from "@politburo/core";
 import { EXIT } from "./exit-code/exit-code.ts";
 import { cliCommand } from "./hook/shell-word.ts";
+import { STARTER_GONE } from "./io/io.ts";
 import { thisMachine } from "./machine/machine.ts";
 import { type ProxyLaunch, proxyLaunch, RESTARTED, USE_ENV_PROXY } from "./proxy/proxy.ts";
 import { callsServer, endsOnSignal, run } from "./run/run.ts";
@@ -46,23 +47,25 @@ switch (launch.kind) {
     delete process.env[RESTARTED];
     if (endsOnSignal(process.argv[2])) {
       const signals = ["SIGINT", "SIGTERM"] as const;
-      const first = (): void => {
-        for (const signal of signals) process.removeListener(signal, first);
-        process.removeListener("disconnect", first);
-        interrupt.abort();
+      const first = (reason?: typeof STARTER_GONE): void => {
+        for (const signal of signals) process.removeListener(signal, asked);
+        process.removeListener("disconnect", starterGone);
+        interrupt.abort(reason);
       };
-      for (const signal of signals) process.on(signal, first);
+      const asked = (): void => first();
+      const starterGone = (): void => first(STARTER_GONE);
+      for (const signal of signals) process.on(signal, asked);
       // Started again by the branch below to use a proxy, it has a channel to
       // the process that started it, which the operating system closes however
       // that process ends, on a kill no handler sees too. A listener of the
       // channel's would keep this process running; unref'd, it only tells.
       if (restarted) {
         if (process.connected) {
-          process.on("disconnect", first);
+          process.on("disconnect", starterGone);
           process.channel?.unref();
         } else {
           // Gone already, while this process was loading, its channel told no listener.
-          first();
+          starterGone();
         }
       }
     }

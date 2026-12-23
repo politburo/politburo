@@ -13,7 +13,7 @@ import { CALL_TIMEOUT_DEFAULT, type CallResult, call } from "../client/client.ts
 import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
-import type { Io, Printed } from "../io/io.ts";
+import { type Io, type Printed, STARTER_GONE } from "../io/io.ts";
 import {
   charterChangedLine,
   charterNotKeptLine,
@@ -190,7 +190,10 @@ class Listener {
    * written again, so the tool-use hook can tell the agent when it is gone
    * (23 Dec 2026, #255). An end it reaches leaves a promise of the time the
    * agent takes to arm it again, but for a stop, after which the agent must
-   * not arm it, which takes the file away.
+   * not arm it, which takes the file away, and for the end of the process
+   * that started it again for a proxy, which nobody asked for: its last
+   * promise stays, so the next hook sees its process gone and tells the
+   * session at once (#264).
    */
   async run(): Promise<ExitCode> {
     const exit = await this.#listen();
@@ -201,7 +204,7 @@ class Listener {
         if (!isFileSystemError(error)) throw error;
         this.#promiseNotKept(error);
       }
-    } else {
+    } else if (this.#io.interrupt.reason !== STARTER_GONE) {
       await this.#promise(LISTENER_REARM_MS - LISTENER_GRACE_MS, "ended");
     }
     return exit;

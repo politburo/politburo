@@ -7,6 +7,15 @@ export type Printed = "written" | { readonly unwritten: string };
  * from the process and by a test from its own values, so the commands run
  * in-process in tests with no global touched.
  */
+
+/**
+ * The reason `Io.interrupt` aborts with when the process that started this one
+ * again for a proxy has ended (#264). Nobody asked `listen` to stop, so it
+ * keeps no promise to be armed again, and the hooks tell the session at once
+ * that its listener is gone.
+ */
+export const STARTER_GONE = "starter_gone";
+
 export type Io = {
   /** The arguments after the program's own: the command and its options. */
   readonly argv: readonly string[];
@@ -48,8 +57,10 @@ export type Io = {
   readonly now: () => number;
   /**
    * Aborts when the process is asked to stop (an interrupt or a termination
-   * signal), so `listen` ends cleanly, with its cursor kept, instead of being
-   * killed in the middle of a write.
+   * signal), or, in a process the CLI started again for a proxy, when the
+   * process that started it ends, so `listen` ends cleanly, with its cursor
+   * kept, instead of being killed in the middle of a write. The second aborts
+   * with {@link STARTER_GONE} as its reason.
    */
   readonly interrupt: AbortSignal;
   /**
