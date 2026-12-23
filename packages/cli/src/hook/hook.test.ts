@@ -99,6 +99,9 @@ let atSleep: (() => void) | undefined;
 let sleepAwaits: Promise<unknown> | undefined;
 // Whether a wait moves the clock on by its length, as a real one does; held still, a hook waiting for a claim waits for its holder alone.
 let sleepMovesClock: boolean;
+// How far a wait moves the clock, when not by its own length: a loaded machine, on which each short wait takes far longer.
+// It moves every wait of the hook's run, not only the told list's: a test that keeps a listener moves that wait too.
+let sleepStep: number | undefined;
 // The machine the hooks run on: this one, unless a test names another.
 let machine: Machine;
 
@@ -112,6 +115,7 @@ beforeEach(async () => {
   atSleep = undefined;
   sleepAwaits = undefined;
   sleepMovesClock = true;
+  sleepStep = undefined;
   machine = thisMachine();
   server = await loopbackServer({ now: () => now });
   server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
@@ -178,7 +182,7 @@ async function cli(
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
     sleep: (milliseconds) => {
-      if (sleepMovesClock) now += milliseconds;
+      if (sleepMovesClock) now += sleepStep ?? milliseconds;
       const act = atSleep;
       atSleep = undefined;
       act?.();
@@ -1516,9 +1520,15 @@ describe("binding a session to its position", () => {
    * A hook that wrote without the claim meanwhile loses its id to that write, as
    * one did on a slow machine.
    */
+  // A step a loaded machine's wait takes, under the step that ends the wait as a jump, which a limit is a whole number
+  // of. Each wait is a try at the claim on disk, so the test's clock moving 20 ms at a time to a 15-second limit made
+  // 750 of them, which took most of a second on a fast machine and past Vitest's five seconds on a slow one (#268).
+  const LOADED_STEP_MS = 1_000;
+
   async function toldWhileHeld(
     hook: "session-start" | "tool-use",
     releaseAt: number,
+    step?: number,
   ): Promise<{ readonly told: readonly string[]; readonly held: boolean; readonly ran: Ran; readonly waited: number }> {
     const { enrol } = await workspace();
     const home = join(root, "lead");
@@ -1537,6 +1547,7 @@ describe("binding a session to its position", () => {
       rmSync(`${told}.claim`);
     };
     atSleep = release;
+    sleepStep = step;
     const started = now;
 
     const ran =
@@ -1563,14 +1574,15 @@ describe("binding a session to its position", () => {
     { hook: "tool-use", limit: NOTE_TOLD_TOOL_USE_LIMIT_MS },
   ] as const)("the $hook hook", ({ hook, limit }) => {
     it(`waits for the told list's claim until ${limit} ms have gone by on its clock`, async () => {
-      const atLimit = await toldWhileHeld(hook, now + limit);
+      const atLimit = await toldWhileHeld(hook, now + limit, LOADED_STEP_MS);
 
       expect(atLimit).toMatchObject({ told: ["session-a", "session-holder"], held: false });
       expect(atLimit.ran.stdout + atLimit.ran.stderr).not.toContain("could not be kept");
     });
 
     it(`leaves the told list as it was once ${limit} ms have gone by, and says so`, async () => {
-      const pastLimit = await toldWhileHeld(hook, now + limit + NOTE_TOLD_WAIT_MS);
+      // Released one step past the limit, the first time after it that the hook would see the claim gone.
+      const pastLimit = await toldWhileHeld(hook, now + limit + LOADED_STEP_MS, LOADED_STEP_MS);
 
       // Neither the holder's id nor this session's is written over: the holder's write is the list.
       expect(pastLimit).toMatchObject({ told: ["session-holder"], held: true, waited: limit });
@@ -1579,7 +1591,11 @@ describe("binding a session to its position", () => {
   });
 
   it("tells a session left off the told list at its start what it costs and when it is tried again", async () => {
-    const { ran } = await toldWhileHeld("session-start", now + NOTE_TOLD_SESSION_START_LIMIT_MS + NOTE_TOLD_WAIT_MS);
+    const { ran } = await toldWhileHeld(
+      "session-start",
+      now + NOTE_TOLD_SESSION_START_LIMIT_MS + LOADED_STEP_MS,
+      LOADED_STEP_MS,
+    );
 
     const line = `politburo: that this session was told its position could not be kept (${TOLD_CLAIM_HELD}), so it would not be told to stop if a later join bound the position to another session. Another session's hook held the list of sessions told it; the session's next start tries again.\n`;
     expect(ran.stdout).toContain(line);
@@ -1626,6 +1642,13 @@ describe("binding a session to its position", () => {
     expect(stdout).not.toContain("could not be kept");
   });
 
+  it("moves the clock in the waits above by an ordinary step that reaches each limit exactly", () => {
+    // A step at the jump bound would end each wait at its first try, and one that passed a limit would not pin it.
+    expect(LOADED_STEP_MS).toBeLessThan(NOTE_TOLD_STEP_MAX_MS);
+    expect(NOTE_TOLD_SESSION_START_LIMIT_MS % LOADED_STEP_MS).toBe(0);
+    expect(NOTE_TOLD_TOOL_USE_LIMIT_MS % LOADED_STEP_MS).toBe(0);
+  });
+
   it("waits longer for the told list's claim at a session's start than at a tool call", () => {
     // A claim left by a hook that ended just before is broken within the start's wait, never within the tool call's.
     expect(NOTE_TOLD_SESSION_START_LIMIT_MS).toBeGreaterThan(NOTE_TOLD_CLAIM_STALE_MS);
@@ -1645,6 +1668,7 @@ describe("binding a session to its position", () => {
       atSleep = hold;
     };
     atSleep = hold;
+    sleepStep = LOADED_STEP_MS;
 
     const { stdout } = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
 
@@ -1659,6 +1683,7 @@ describe("binding a session to its position", () => {
     const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
     // Turns stale at the try made once the tool call's wait has reached its limit, the last of the wait.
     writeFileSync(`${told}.claim`, `${now - (NOTE_TOLD_CLAIM_STALE_MS - NOTE_TOLD_TOOL_USE_LIMIT_MS)}\n`);
+    sleepStep = LOADED_STEP_MS;
 
     const own = await toolUseAs(home, bashCall("session-a", stdout));
 
@@ -1775,6 +1800,7 @@ describe("binding a session to its position", () => {
     const told = join(home, "sessions", "acme", `${position}.binding-told.json`);
     // Made at this hook's clock: held for every try, and never stale within the wait.
     writeFileSync(`${told}.claim`, `${now}\n`);
+    sleepStep = LOADED_STEP_MS;
 
     const own = await toolUseAs(home, bashCall("session-a", stdout));
 

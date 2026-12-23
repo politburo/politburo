@@ -162,6 +162,8 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
     });
   });
 
+  // Its own timeout: it spawns the smoke run twelve times, one Node start each, which passed in about two seconds on
+  // a fast machine and ran past Vitest's five with every core busy (#268).
   it("refuses a base URL that is not an https origin or a local http one, a workspace outside the id syntax and a token no header can carry", async () => {
     const owner = { POLITBURO_OWNER_TOKEN: OWNER_TOKEN };
     for (const url of [
@@ -191,5 +193,5 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
         out: "Smoke run not started: POLITBURO_OWNER_TOKEN holds a character a header cannot carry: only visible ASCII, with no spaces or line breaks.\n",
       });
     }
-  });
+  }, 60_000);
 });

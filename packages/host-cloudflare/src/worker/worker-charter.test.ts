@@ -138,6 +138,8 @@ function carriedOn(workspace: string, position: string): Promise<void> {
 }
 
 describe("the Worker", () => {
+  // Its own timeout: the receive, sent without the header that asks to be answered at once, is held for its whole
+  // second of real time, which no clock of the test's own can stand in for inside the object (#268).
   it("passes on the charter header of a heartbeat and a receive once the session's charter changed", async () => {
     const workspace = "charter-changed";
     const { position, token } = await boundLead(workspace);
@@ -159,5 +161,5 @@ describe("the Worker", () => {
       CHARTER_CHANGED,
     ]);
     expect([await resultOf(beat), await resultOf(received)]).toEqual([{}, { notices: [], next: 0 }]);
-  });
+  }, 30_000);
 });

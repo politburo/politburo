@@ -307,6 +307,8 @@ function certificate(): { readonly key: string; readonly cert: string; readonly 
 }
 
 describe("a proxy named in the environment", () => {
+  // Its own timeout: it makes a key with openssl and spawns the CLI, which starts itself again for the proxy, two
+  // Node starts and a key, about a second on a fast machine and past Vitest's five seconds on a loaded one (#268).
   it("carries the call to an HTTPS server, as a cloud session's proxy must", async () => {
     const tls = certificate();
     const server = await serve({ tls: { key: tls.key, cert: tls.cert } });
@@ -325,7 +327,7 @@ describe("a proxy named in the environment", () => {
     expect([enrolled.exit, enrolled.stderr]).toEqual([EXIT.ok, ""]);
     expect(through.tunnels).toEqual([new URL(server.url).host]);
     expect(server.seen.map((seen) => seen.path)).toEqual(["/w/acme/v1/report_in"]);
-  });
+  }, 30_000);
 
   it("is the only way out: with the proxy gone, the call fails rather than going around it", async () => {
     const tls = certificate();
