@@ -490,6 +490,8 @@ describe("a workspace written before the ask was kept", () => {
         await tx.exec("DROP INDEX position_list_by_key", []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN retired_in", []);
         await tx.exec("DELETE FROM projector_versions WHERE projector = 'position_list'", []);
+        // Step 14's table too, the inbox's returns.
+        await tx.exec("DROP TABLE inbox_returns", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 10", []);
       }),
     );

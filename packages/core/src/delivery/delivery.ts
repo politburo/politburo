@@ -306,16 +306,39 @@ export type AckReceipt = Command & {
 /** `caller` says they are done with the delivery's message, in `topology`. */
 export type AckProcessing = AckReceipt;
 
+/**
+ * Return the delivery `delivery`, in the mailbox of `position`, whose drain
+ * ended, giving `reason`, read from how it ended. Issued once the drain has
+ * ended by the operation that returns the position's uncollected mail, never
+ * by a caller.
+ */
+export type ReturnDelivery = Command & {
+  readonly delivery: DeliveryId;
+  readonly position: PositionId;
+  readonly reason: ReturnReason;
+};
+
+/**
+ * The delivery was returned already: a second finish of the same drain's
+ * returns, run while the first was still running, met it between its read
+ * and its command.
+ */
+export type ReturnError = { readonly code: "delivery_already_returned" };
+
 /** Create the delivery `delivery` of a message stored. Issued by the message's policy, never by a caller. */
 export type CreateDelivery = Command & { readonly delivery: DeliveryId } & DeliveryCreatedPayload;
 
-type Decision<E extends DeliveryError | ReceiptAckError | ProcessingAckError> = Result<readonly DeliveryEvent[], E>;
+type Decision<E extends DeliveryError | ReceiptAckError | ProcessingAckError | ReturnError> = Result<
+  readonly DeliveryEvent[],
+  E
+>;
 
-/** The type and payload of an event a recipient's call decides, each type with its own payload. */
+/** The type and payload of an event a decision of this model decides, each type with its own payload. */
 type RecipientEventBody =
   | Pick<DeliveryHandedOver, "type" | "v" | "payload">
   | Pick<ReceiptAcked, "type" | "v" | "payload">
-  | Pick<ProcessingAcked, "type" | "v" | "payload">;
+  | Pick<ProcessingAcked, "type" | "v" | "payload">
+  | Pick<DeliveryReturned, "type" | "v" | "payload">;
 
 /** A delivery's state once it is created. */
 type CreatedState = Exclude<DeliveryState, { readonly status: "absent" }>;
@@ -469,6 +492,53 @@ export class Delivery {
   }
 
   /**
+   * Return the delivery to its sender, when no session of its position acked
+   * receipt of it: created, or handed over by any route. A delivery returned
+   * already is refused, so the returns of one drain can be finished twice
+   * at once. The operation names only what its read of the inbox found
+   * uncollected in the position's mailbox, after the drain ended, and no
+   * session of a retired position is let ack, so a delivery that is absent,
+   * in another mailbox or collected is a bug, which throws.
+   */
+  returnToSender(command: ReturnDelivery, context: CallContext): Decision<ReturnError> {
+    const { state } = this;
+    switch (state.status) {
+      case "absent":
+        throw new Error(`Delivery ${command.delivery} is returned, but was never created`);
+      case "created":
+      case "handed_over":
+        break;
+      case "receipt_acked":
+      case "processing_acked":
+        throw new Error(`Delivery ${command.delivery} is returned, but a session acked receipt of it`);
+      case "returned":
+        return err({ code: "delivery_already_returned" });
+      default:
+        return unreachable(state);
+    }
+    if (state.recipient.kind !== "position" || state.recipient.position !== command.position) {
+      throw new Error(
+        `Delivery ${command.delivery} is returned from another mailbox than position ${command.position}'s`,
+      );
+    }
+    const payload: DeliveryReturnedPayload = {
+      sender: state.sender,
+      recipient: { kind: "position", position: state.recipient.position },
+      message: state.message,
+      kind: state.kind,
+      reason: command.reason,
+    };
+    return ok([
+      this.#decided({
+        body: { type: "DeliveryReturned", v: 1, payload },
+        command,
+        context,
+        by: { kind: "control_plane" },
+      }),
+    ]);
+  }
+
+  /**
    * The caller judged, then the delivery found in their mailbox: what every
    * decision a recipient asks for checks first. A position whose session is
    * not the current one is refused before anything of the delivery is looked
@@ -485,15 +555,16 @@ export class Delivery {
     if (state.status === "absent" || !isRecipient(command.caller, state.recipient)) {
       return err({ code: "delivery_unknown" });
     }
-    // Nothing decides a return yet: the return itself, and the refusal a
-    // recipient's call then gets, come with the next part of issue #259.
+    // Only a retired position's mail is returned, and the caller was judged
+    // first: a session of a retired position is refused, and a person's mail
+    // is never returned.
     if (state.status === "returned")
-      throw new Error(`Delivery ${state.message} was returned, which nothing decides yet`);
+      throw new Error(`Delivery of ${state.message} was returned, but its recipient was let call`);
     return ok(state);
   }
 
   /**
-   * One event of a recipient's decision, read back as a load will read it, so
+   * One event of a decision, read back as a load will read it, so
    * an event the model could not load is never appended: that would make
    * every later load of the stream throw.
    */

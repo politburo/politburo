@@ -75,6 +75,15 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * version 2 with this step, so the open that runs it rebuilds the list with
  * every row's version, and the list's reader refuses a row without one
  * (#257). See `position-list`.
+ *
+ * Step 13 adds the version a position whose drain ended retired in, and an
+ * index by topology and key (#258). See `position-list`.
+ *
+ * Step 14 is the inbox's returns: one row per delivery returned to its
+ * sender once its position's drain ended, keyed by the log sequence number of
+ * its `DeliveryReturned`, in the sender's mailbox, keyed as the inbox keys a
+ * mailbox. The inbox's projector moved to version 4 with this step, which
+ * also moves a returned delivery's own row to `returned` (#259). See `inbox`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -259,6 +268,24 @@ END`,
       // position of its topology and key has a row (#258).
       "ALTER TABLE position_list ADD COLUMN retired_in INTEGER",
       "CREATE INDEX position_list_by_key ON position_list (topology, key)",
+    ],
+  },
+  {
+    step: 14,
+    name: "inbox_returns",
+    statements: [
+      `CREATE TABLE inbox_returns (
+  sequence INTEGER PRIMARY KEY,
+  delivery_id TEXT NOT NULL UNIQUE,
+  mailbox TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  returned_at INTEGER NOT NULL
+)`,
+      "CREATE INDEX inbox_returns_by_mailbox ON inbox_returns (mailbox, sequence)",
     ],
   },
 ];
