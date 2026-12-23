@@ -14,12 +14,13 @@ import {
   teamApplied,
   WORKER,
 } from "../../test-support/message/message-world.ts";
-import { command, firstOwnerBound } from "../../test-support/topology/topology-world.ts";
+import { command, firstOwnerBound, made } from "../../test-support/topology/topology-world.ts";
 import type { AckProcessing, AckReceipt } from "../delivery/delivery.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { InboxState } from "../inbox/inbox.ts";
 import type { MailboxCaller } from "../mailbox-caller/mailbox-caller.ts";
 import type { SendMessage } from "../message/message.ts";
+import { instant } from "../time/time.ts";
 
 // Given a topology, its positions, their sessions and its owner, mail sent to
 // them and handed over, when a mailbox's owner acks, then the result, the
@@ -417,6 +418,31 @@ describe("acking processing", () => {
     await expect(world.ackProcessing(processing({ delivery: delivery("id-9") }), sendingAt(9_000))).rejects.toThrow(
       "Command id processing was handled for another ack, and sent again by position position-2 in generation 1",
     );
+  });
+
+  it("returns ok and appends nothing for a retry of an ack stored as version 1, before #296", async () => {
+    await world.ackReceipt(receipt(), sendingAt(7_000));
+    // What a processing ack before #296 stored: the event at version 1 with its outcome, and the outcome kept
+    // against its command id, the range of the one event it appended.
+    await world.given({
+      type: "ProcessingAcked",
+      v: 1,
+      stream: { kind: "delivery", id: "id-2" },
+      assertedBy: { kind: "position", id: WORKER },
+      occurredAt: made(instant(8_000)),
+      commandId: command("processing"),
+      payload: { outcome: "finished", generation: 1 },
+    });
+    const acked = (await world.log()).at(-1);
+    if (acked?.type !== "ProcessingAcked" || acked.v !== 1) throw new Error("Expected the version 1 ack given");
+    await world.exec(
+      "INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at) VALUES (?, 'AckProcessing', ?, ?)",
+      ["processing", JSON.stringify({ kind: "events", first: acked.sequence, last: acked.sequence }), 8_000],
+    );
+    const log = await world.log();
+
+    expect(await world.ackProcessing(processing(), sendingAt(9_000))).toEqual({ ok: true, value: undefined });
+    expect(await world.log()).toEqual(log);
   });
 
   it.each<[string, Partial<AckProcessing>]>([
