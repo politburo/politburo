@@ -208,7 +208,10 @@ describe("acking receipt", () => {
     await fetched(THE_WORKER);
     await world.ackReceipt(receipt(), sendingAt(7_000));
 
-    await world.receive({ topology: BUILD, caller: THE_WORKER, after: 0 }, sendingAt(8_000, "receive"));
+    await world.receive(
+      { topology: BUILD, caller: THE_WORKER, after: 0, returns: "passed_over" },
+      sendingAt(8_000, "receive"),
+    );
 
     expect((await world.log()).filter((event) => event.type === "DeliveryHandedOver")).toHaveLength(2);
     expect(await stateOf(THE_WORKER)).toEqual(["receipt_acked"]);
@@ -388,7 +391,10 @@ describe("acking processing", () => {
     await world.ackReceipt(receipt(), sendingAt(7_000));
     await world.ackProcessing(processing(), sendingAt(8_000));
 
-    await world.receive({ topology: BUILD, caller: THE_WORKER, after: 0 }, sendingAt(9_000, "receive"));
+    await world.receive(
+      { topology: BUILD, caller: THE_WORKER, after: 0, returns: "passed_over" },
+      sendingAt(9_000, "receive"),
+    );
 
     expect((await world.log()).at(-1)?.type).toBe("DeliveryHandedOver");
     expect(await stateOf(THE_WORKER)).toEqual(["processing_acked"]);

@@ -176,9 +176,12 @@ describe("a session replaced before its position's drain ended", () => {
             context,
           }),
           await core.listPositions(host, { request: { topology, caller: session, after: 0 }, context }),
-          await core.receiveMail(host, { request: { topology, caller: session, after: 0 }, context }),
           await core.receiveMail(host, {
-            request: { topology, caller: { ...session, kind: "mailbox_token" }, after: 0 },
+            request: { topology, caller: session, after: 0, returns: "passed_over" },
+            context,
+          }),
+          await core.receiveMail(host, {
+            request: { topology, caller: { ...session, kind: "mailbox_token" }, after: 0, returns: "passed_over" },
             context,
           }),
           await core.handOver(host, {

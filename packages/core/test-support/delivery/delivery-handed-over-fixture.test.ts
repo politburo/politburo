@@ -52,7 +52,12 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
   );
   if (!sent.ok) throw new Error(`Expected a send, got ${sent.error.code}`);
   const received = await world.receive(
-    { topology: BUILD, caller: { kind: "position", position: WORKER, generation: 2 }, after: 0 },
+    {
+      topology: BUILD,
+      caller: { kind: "position", position: WORKER, generation: 2 },
+      after: 0,
+      returns: "passed_over",
+    },
     sendingAt(RECEIVED_AT, "receive"),
   );
   if (!received.ok) throw new Error(`Expected a receive, got ${received.error.code}`);

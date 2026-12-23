@@ -53,6 +53,7 @@ import {
   fetchMessage,
   type ReceivedMail,
   type ReceiveError,
+  type ReturnsRead,
   receiveMail,
 } from "../mailbox/mailbox.ts";
 import type { MailboxCaller, ReceiveCaller } from "../mailbox-caller/mailbox-caller.ts";
@@ -662,23 +663,31 @@ export const receiveRequest: z.ZodType<ReceiveRequest> = z.strictObject({
   wait: z.int().min(0).max(RECEIVE_WAIT_MAX).exactOptional(),
 });
 
-/** What a receive returns: a notice of each delivery after the cursor, at most 100, and the cursor to receive from next. */
+/**
+ * What a receive returns: a notice of each delivery after the cursor and,
+ * for a request that reads returns, each return, at most 100 together, and
+ * the cursor to receive from next. A request that does not read returns gets
+ * no `returns` key.
+ */
 export type ReceivedAnswer = {
   readonly notices: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
+  readonly returns?: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
   readonly next: number;
 };
 
 export const receivedAnswer: z.ZodType<ReceivedAnswer> = answerObject({
   notices: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+  returns: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })).exactOptional(),
   next: z.int(),
 });
 
 const receiveRoute: Route<ReceiverRefusal | ReceiveError> = route({
   caller: RECEIVER,
   input: receiveRequest,
-  run: async (host, { caller, input, context, readsCharter }) => {
+  run: async (host, { caller, input, context, readsCharter, readsReturns }) => {
+    const returns = readsReturns ? "given" : "passed_over";
     const received = await receiveMail(host, {
-      request: { topology: input.topology, caller: receiverOf(caller), after: input.after },
+      request: { topology: input.topology, caller: receiverOf(caller), after: input.after, returns },
       context,
     });
     if (!received.ok) return received;
@@ -686,13 +695,23 @@ const receiveRoute: Route<ReceiverRefusal | ReceiveError> = route({
     // A session told its charter changed is answered at once, so it hears it
     // before any mail, but only when its client reads the header: one that
     // does not never fetches the charter, and would never be held again.
-    const empty = received.value.notices.length === 0;
+    const empty = received.value.notices.length === 0 && received.value.returns.length === 0;
     const wait =
       empty && !(told && readsCharter) ? waitFor({ caller, asked: input.wait ?? 0, now: context.now }) : undefined;
-    return ok({ received: received.value, told, ...(wait === undefined ? {} : { wait }) });
+    return ok({ received: received.value, returns, told, ...(wait === undefined ? {} : { wait }) });
   },
-  answer: ({ received }: { readonly received: ReceivedMail; readonly told: boolean; readonly wait?: MailWait }) => ({
+  answer: ({
+    received,
+    returns,
+  }: {
+    readonly received: ReceivedMail;
+    readonly returns: ReturnsRead;
+    readonly told: boolean;
+    readonly wait?: MailWait;
+  }) => ({
     notices: received.notices,
+    // Only a request that reads returns is given the key, as #259 has it.
+    ...(returns === "given" ? { returns: received.returns } : {}),
     next: received.next,
   }),
   wait: ({ wait }) => wait,

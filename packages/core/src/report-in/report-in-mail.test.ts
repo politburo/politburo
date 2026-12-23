@@ -125,7 +125,10 @@ describe("the mail a session is given when it reports in afresh", () => {
    */
   async function inFourStates(): Promise<void> {
     for (const id of ["handed", "receipt", "done"]) await sent(id);
-    const received = await world.receive({ topology: BUILD, caller: FIRST_SESSION, after: 0 }, sendingAt(6_000, "rx"));
+    const received = await world.receive(
+      { topology: BUILD, caller: FIRST_SESSION, after: 0, returns: "passed_over" },
+      sendingAt(6_000, "rx"),
+    );
     if (!received.ok || received.value.notices.length !== 3) throw new Error("Expected the first session to receive");
     for (const id of ["receipt-2", "done-2"]) {
       const acked = await world.ackReceipt(
@@ -223,7 +226,10 @@ describe("the mail a session is given when it reports in afresh", () => {
     await inFourStates();
     // A last delivery, processed, after every outstanding one.
     await sent("last");
-    await world.receive({ topology: BUILD, caller: FIRST_SESSION, after: 0 }, sendingAt(7_000, "rx2"));
+    await world.receive(
+      { topology: BUILD, caller: FIRST_SESSION, after: 0, returns: "passed_over" },
+      sendingAt(7_000, "rx2"),
+    );
     await world.ackReceipt(
       { commandId: command("ack-last"), topology: BUILD, caller: FIRST_SESSION, delivery: delivery("last-2") },
       sendingAt(7_100, "ack-last"),
@@ -255,7 +261,10 @@ describe("the mail a session is given when it reports in afresh", () => {
 
   it("is nothing, with the last cursor as next, when every delivery was processed", async () => {
     await sent("only");
-    await world.receive({ topology: BUILD, caller: FIRST_SESSION, after: 0 }, sendingAt(6_000, "rx"));
+    await world.receive(
+      { topology: BUILD, caller: FIRST_SESSION, after: 0, returns: "passed_over" },
+      sendingAt(6_000, "rx"),
+    );
     await world.ackReceipt(
       { commandId: command("ack"), topology: BUILD, caller: FIRST_SESSION, delivery: delivery("only-2") },
       sendingAt(6_100, "ack"),
@@ -324,7 +333,7 @@ describe("a report-in with more outstanding mail than a page", () => {
     expect(mail).toMatchObject({ next: GIVEN + 100, more: true });
     expect(await handovers()).toHaveLength(100);
     const rest = await world.receive(
-      { topology: BUILD, caller: SECOND_SESSION, after: mail.next },
+      { topology: BUILD, caller: SECOND_SESSION, after: mail.next, returns: "passed_over" },
       sendingAt(9_500, "rest"),
     );
     expect(rest.ok && rest.value.notices.map((notice) => notice.delivery)).toEqual(["d-101"]);

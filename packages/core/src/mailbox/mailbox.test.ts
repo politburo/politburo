@@ -75,7 +75,7 @@ async function sent(message: SendMessage, prefix: string, at = 5_000): Promise<r
 }
 
 function receiving(caller: MailboxCaller, after = 0): ReceiveMail {
-  return { topology: BUILD, caller, after };
+  return { topology: BUILD, caller, after, returns: "passed_over" };
 }
 
 function fetching(caller: MailboxCaller, id: string): FetchMessage {
@@ -102,10 +102,14 @@ describe("receiving", () => {
 
     const first = received(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive")));
 
-    expect(first).toEqual({ notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }], next: GIVEN + 2 });
+    expect(first).toEqual({
+      notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }],
+      returns: [],
+      next: GIVEN + 2,
+    });
     expect(await world.receive(receiving(THE_WORKER, first.next), sendingAt(7_000, "again"))).toEqual({
       ok: true,
-      value: { notices: [], next: GIVEN + 2 },
+      value: { notices: [], returns: [], next: GIVEN + 2 },
     });
   });
 
@@ -162,7 +166,7 @@ describe("receiving", () => {
 
     expect(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive"))).toEqual({
       ok: true,
-      value: { notices: [], next: 0 },
+      value: { notices: [], returns: [], next: 0 },
     });
     expect(await world.log()).toEqual(log);
     expect(await world.outcomes()).toEqual(outcomes);
@@ -171,7 +175,7 @@ describe("receiving", () => {
   it("returns at once with nothing, though mail comes a moment later", async () => {
     const answer = world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive"));
 
-    expect(await answer).toEqual({ ok: true, value: { notices: [], next: 0 } });
+    expect(await answer).toEqual({ ok: true, value: { notices: [], returns: [], next: 0 } });
     await sent(send(), "id");
     expect(deliveries(received(await world.receive(receiving(THE_WORKER), sendingAt(7_000, "again"))))).toEqual([
       "id-2",
@@ -239,7 +243,7 @@ describe("the cursor a receive is given", () => {
   it.each([0, Number.MAX_SAFE_INTEGER])("is accepted at %d", async (after) => {
     expect(await world.receive(receiving(THE_WORKER, after), sendingAt(6_000, "receive"))).toEqual({
       ok: true,
-      value: { notices: [], next: after },
+      value: { notices: [], returns: [], next: after },
     });
   });
 
@@ -288,7 +292,9 @@ describe("who may receive", () => {
       bound(ELSEWHERE, 1),
     );
 
-    expect(await world.receive({ topology, caller, after: 0 }, sendingAt(6_000, "receive"))).toEqual({
+    expect(
+      await world.receive({ topology, caller, after: 0, returns: "passed_over" }, sendingAt(6_000, "receive")),
+    ).toEqual({
       ok: false,
       error: { code: "mailbox_unknown" },
     });
@@ -483,7 +489,7 @@ describe("who may receive", () => {
 
     expect(answer).toEqual({
       ok: true,
-      value: { notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }], next: GIVEN + 2 },
+      value: { notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }], returns: [], next: GIVEN + 2 },
     });
     expect((await handovers()).map((each) => each.stream.id)).toEqual(["id-2"]);
   });
