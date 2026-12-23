@@ -82,7 +82,11 @@ export type ReceiveMail = {
   readonly returns: ReturnsRead;
 };
 
-/** Whether a receive gives the caller's returns or passes over them. */
+/**
+ * Whether a receive or a report-in gives the caller's returns or passes over
+ * them. Passed over, a receive moves its cursor past them when it can, while
+ * a report-in leaves the keys out and moves no cursor past them.
+ */
 export type ReturnsRead = "given" | "passed_over";
 
 /** One delivery a receive returns: thin, so the body comes only through a fetch. */
