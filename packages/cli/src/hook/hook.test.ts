@@ -916,7 +916,7 @@ describe("hook tool-use", () => {
   it("tells the agent, with exit 2 after every tool call, a stop the heartbeat it started learned, and starts no more", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
-    await enrol("payments/lead", home);
+    const { position } = await enrol("payments/lead", home);
     const [heartbeat = []] = (await toolUse(home)).started;
     await enrol("payments/lead", join(root, "later"));
     // What the hook started, run here: the server says a later session holds the position.
@@ -931,8 +931,7 @@ describe("hook tool-use", () => {
     expect(told).toEqual({
       exit: HOOK_TELLS_AGENT,
       stdout: "",
-      stderr:
-        "politburo: this session was replaced (session_replaced): a later session holds its position. Stop working as this position: send and ack nothing more, and do not arm the listener again.\n",
+      stderr: `politburo: this session was replaced (session_replaced): a later session holds position ${position}. Stop working as this position: send and ack nothing more, and do not arm the listener again.\n`,
       calls: 0,
       started: [],
     });
@@ -2425,7 +2424,7 @@ describe("a home that keeps several positions, none named", () => {
     ]);
   });
 
-  it("names no position to carry on as, and keeps the stop's word, when the one it binds was stopped while the told list's claim was held", async () => {
+  it("names no position to carry on as, and tells the stop with its position and no advice to join again, when the one it binds was stopped while the told list's claim was held", async () => {
     const { enrol } = await workspace();
     const home = join(root, "both");
     const lead = await enrol("payments/lead", home);
@@ -2449,8 +2448,11 @@ describe("a home that keeps several positions, none named", () => {
     const joined = await toolUseAs(home, bashCall("session-a", worker.stdout));
 
     expect(joined.exit).toBe(HOOK_TELLS_AGENT);
-    expect(joined.stderr).toContain("could not be kept as told it");
-    expect(joined.stderr).toContain("politburo: this session was replaced");
+    expect(joined.stderr).not.toContain("could not be kept as told it");
+    expect(joined.stderr).not.toContain("run the same join or enrol again");
+    expect(joined.stderr).toContain(
+      `politburo: this session was replaced (session_replaced): a later session holds position ${worker.position}.`,
+    );
     expect(joined.stderr).toContain(lostLine(lead.position));
     expect(joined.stderr).not.toContain("Carry on as");
   });
@@ -2543,10 +2545,43 @@ describe("a home that keeps several positions, none named", () => {
     const joined = await toolUseAs(home, bashCall("session-a", tester.stdout));
 
     expect(joined.exit).toBe(HOOK_TELLS_AGENT);
-    expect(joined.stderr).toContain("could not be kept as told it");
+    expect(joined.stderr).not.toContain("could not be kept as told it");
     expect(joined.stderr).toContain("politburo: this session was replaced");
     expect(joined.stderr).toContain(lostLine(lead.position, worker.position));
     expect(joined.stderr).not.toContain(`Carry on as position ${tester.position}`);
+  });
+
+  it("still names the other positions it holds when its claim is met again for the one it binds and lost", async () => {
+    const { enrol, issue, positionOf } = await workspace(TRIO);
+    const home = join(root, "trio");
+    // session-a lost the lead, still holds the worker, and is bound to the tester, whose stop is kept.
+    const lead = await enrol("payments/lead", home);
+    await toolUseAs(home, bashCall("session-a", lead.stdout));
+    now += 1_000;
+    await enrol("payments/lead", join(root, "later-lead"));
+    expect((await cli(home, ["heartbeat", "--position", lead.position])).exit).toBe(EXIT.stop);
+    now += 1_000;
+    const worker = await enrol("payments/worker", home);
+    await toolUseAs(home, bashCall("session-a", worker.stdout));
+    now += 1_000;
+    const code = await issue("payments/tester");
+    const tester = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    expect(tester.exit).toBe(EXIT.ok);
+    const testerPosition = positionOf("payments/tester");
+    await toolUseAs(home, bashCall("session-a", tester.stdout));
+    now += 1_000;
+    await enrol("payments/tester", join(root, "later-tester"));
+    expect((await cli(home, ["heartbeat", "--position", testerPosition])).exit).toBe(EXIT.stop);
+    now += 1_000;
+    // Enrolling again with the same code gives the same session back, and its claim, met by the next call.
+    const again = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    expect(again.exit).toBe(EXIT.ok);
+
+    const joined = await toolUseAs(home, bashCall("session-a", again.stdout));
+
+    expect(joined.exit).toBe(HOOK_TELLS_AGENT);
+    expect(joined.stderr).toContain(lostLine(lead.position, worker.position));
+    expect(joined.stderr).not.toContain(`Carry on as position ${testerPosition}`);
   });
 
   it("counts the lines for a lost position towards the output's bound: the charter whole at it, a pointer one past", async () => {

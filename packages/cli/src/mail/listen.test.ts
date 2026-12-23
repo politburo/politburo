@@ -22,7 +22,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
-import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
+import { REFUSAL_SENTENCES, REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { BACKOFF_MAX, HELD_MIN, LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN } from "./listen.ts";
 
@@ -417,7 +417,9 @@ describe("listen", () => {
     const heard = await worker.as(["listen", "--once", "--json"]);
 
     expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
-    expect(JSON.parse(heard.stdout)).toEqual({ charter: { changed: true, version: 1, kept: true } });
+    expect(JSON.parse(heard.stdout)).toEqual({
+      charter: { changed: true, version: 1, kept: true, printed: "fetched" },
+    });
   });
 
   it("fetches no charter when the server does not say it changed", async () => {
@@ -515,10 +517,52 @@ describe("listen", () => {
     expect(heard.exit).toBe(EXIT.fault);
     // Of the later charter, at its own version, and not a line that says to fetch it, which would replace it.
     expect(heard.stdout).toBe(
-      "charter changed: a later charter, at topology version 2, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; read the charter with the charter command\n",
+      `charter changed: a later charter, at topology version 2, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; ${REPORT_IN_AGAIN}, then read the charter with the charter command\n`,
     );
+    // The charter command needs the state, so the line says to report in first (#250).
+    expect((await worker.as(["charter"])).exit).toBe(EXIT.usage);
     expect(readFileSync(charterFile, "utf8")).toBe(later);
     expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("says with --json that a later charter standing is kept and is the one it is about", async () => {
+    const { worker } = await team();
+    const charterFile = join(worker.home, "sessions", "acme", `${worker.position}.charter.json`);
+    const later = JSON.stringify({
+      ...JSON.parse(readFileSync(charterFile, "utf8")),
+      charters: [{ topology: "build", version: 2, text: "The later charter." }],
+    });
+    interceptions.push(toldOnce());
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/fetch_charter")) {
+        writeFileSync(charterFile, later);
+        unlinkSync(worker.file);
+      }
+      return undefined;
+    });
+
+    const heard = await worker.as(["listen", "--once", "--json"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(JSON.parse(heard.stdout)).toEqual({
+      charter: { changed: true, version: 2, kept: true, printed: "standing" },
+    });
+  });
+
+  it("says with --json that a charter fetched and not kept is not kept", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/fetch_charter")) unlinkSync(worker.file);
+      return undefined;
+    });
+
+    const heard = await worker.as(["listen", "--once", "--json"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(JSON.parse(heard.stdout)).toEqual({
+      charter: { changed: true, version: 1, kept: false, printed: "fetched" },
+    });
   });
 
   it("fetches a charter left due by an earlier run before it receives, and then it is no longer due", async () => {

@@ -306,13 +306,15 @@ class Listener {
       case "failed":
         return this.#failed(obtained.failure, { timing: this.#timing(started), counter: "charter" });
       case "obtained": {
-        const { version } = obtained;
+        const { version, printed } = obtained;
         const kept = obtained.exit === EXIT.ok;
+        // A later charter standing is kept even when the state no longer reads, so the JSON says it is (#250),
+        // and which of the two the line is about.
         const line = this.#json
-          ? visibleJson({ charter: { changed: true, version, kept } })
+          ? visibleJson({ charter: { changed: true, version, kept: kept || printed === "standing", printed } })
           : kept
             ? charterChangedLine(version)
-            : obtained.printed === "standing"
+            : printed === "standing"
               ? charterStandingLine(version)
               : charterNotKeptLine(version);
         if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();

@@ -125,21 +125,31 @@ export async function obtainCharter(
     before.position === state.position;
   const later = ours && before.generation > state.generation;
   const replaced = (): ObtainedCharter => {
+    // The reason tells the JSON reader what the text tells apart: a state that names a later session, a later
+    // session's charter beside this session's own state, or no state that reads, whose code it is (#250).
+    const reason = !now.ok
+      ? now.error.code
+      : now.value.generation !== state.generation || now.value.server !== state.server
+        ? "state_later"
+        : "charter_later";
     io.stderr(
       json
-        ? `${JSON.stringify({ error: { code: "state_replaced" } })}\n`
+        ? `${JSON.stringify({ error: { code: "state_replaced", reason } })}\n`
         : now.ok
           ? "politburo: the charter was fetched, but this session's state was replaced while the call ran, so it was not kept: run the command again as the session now kept.\n"
           : // A later session's charter is kept and no state reads: a later session took the position, and reporting in
             // again with this session's own credential would replay its old binding over the later one's (#210).
             `politburo: the charter was fetched, but a later session's charter is kept, so a later session holds this position, and this session's state can no longer be read (${now.error.code}), so it was not kept: stop working as this position, and to take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
     );
-    return { kind: "ended", exit: EXIT.fault };
+    // With no state that reads, a later session holds the position and the session is told to stop, so it ends
+    // as a stop does; a state replaced while the call ran is a session still kept, and the command may run again.
+    return { kind: "ended", exit: now.ok ? EXIT.fault : EXIT.stop };
   };
   if (later) return replaced();
   // A later run kept the version the server last handed over: that one stands, and is what is printed.
   const standing = ours && before.generation === state.generation && newerThan(before, kept) ? before : undefined;
   if (!now.ok) {
+    // The words say nothing of printing: `listen`, which prints only a line of its own, shares them (#250).
     // Enrol and join put a state in place by renaming, never leaving a gap,
     // so a state gone was taken away, not replaced: what was fetched is still
     // this session's, and the server has recorded its handover, so it is
@@ -148,8 +158,8 @@ export async function obtainCharter(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason: now.error.code } })}\n`
         : standing === undefined
-          ? `politburo: the charter was fetched and is printed, but this session's state can no longer be read (${now.error.code}), so it was not kept: to keep it, ${REPORT_IN_AGAIN}.\n`
-          : `politburo: a later charter of this session, already kept, is printed in place of the one fetched, and this session's state can no longer be read (${now.error.code}): to keep the session, ${REPORT_IN_AGAIN}.\n`,
+          ? `politburo: the charter was fetched, but this session's state can no longer be read (${now.error.code}), so it was not kept: to keep it, ${REPORT_IN_AGAIN}.\n`
+          : `politburo: a later charter of this session, already kept, stands in place of the one fetched, and this session's state can no longer be read (${now.error.code}): to keep the session, ${REPORT_IN_AGAIN}.\n`,
     );
     return standing === undefined
       ? { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched" }
@@ -180,7 +190,7 @@ export async function obtainCharter(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "charter_not_kept", reason } })}\n`
-        : `politburo: the charter was fetched and is printed, but it could not be kept in ${home} (${reason}). Make the folder writable and run the command again.\n`,
+        : `politburo: the charter was fetched, but it could not be kept in ${home} (${reason}). Make the folder writable and run the command again.\n`,
     );
     return { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched" };
   }

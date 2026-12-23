@@ -569,7 +569,7 @@ describe("fetch-charter", () => {
     const ran = await lead.as(["fetch-charter"]);
 
     expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.fault, printed.stdout, 1]);
-    expect(ran.stderr).toContain("the charter was fetched and is printed, but it could not be kept in");
+    expect(ran.stderr).toContain("the charter was fetched, but it could not be kept in");
   });
 
   // Changes a file while the server answers the fetch, as another command in the same home could.
@@ -713,7 +713,7 @@ describe("fetch-charter", () => {
     // What is printed above is the charter's text, as a run with its state in place prints it.
     expect(ran.stdout).toBe(printed);
     expect(ran.stderr).toBe(
-      "politburo: the charter was fetched and is printed, but this session's state can no longer be read (state_absent), so it was not kept: to keep it, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+      "politburo: the charter was fetched, but this session's state can no longer be read (state_absent), so it was not kept: to keep it, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
     );
   });
 
@@ -759,7 +759,7 @@ describe("fetch-charter", () => {
     expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, "The later charter.\n"]);
     // Said of the charter printed, which is the later one kept, not the one fetched.
     expect(ran.stderr).toBe(
-      "politburo: a later charter of this session, already kept, is printed in place of the one fetched, and this session's state can no longer be read (state_absent): to keep the session, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+      "politburo: a later charter of this session, already kept, stands in place of the one fetched, and this session's state can no longer be read (state_absent): to keep the session, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
     );
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
   });
@@ -776,13 +776,36 @@ describe("fetch-charter", () => {
     const ran = await lead.as(["fetch-charter"]);
 
     expect(change.changed()).toBe(true);
-    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    // Told to stop working as the position, it ends as a stop does (#250).
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
     // A later session holds the position: reporting in again with this session's credential would bring it back.
     expect(ran.stderr).toBe(
       "politburo: the charter was fetched, but a later session's charter is kept, so a later session holds this position, and this session's state can no longer be read (state_absent), so it was not kept: stop working as this position, and to take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n",
     );
     expect(ran.stderr).not.toContain("again with the");
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
+  });
+
+  it.each([
+    ["the state names a later session", "state_later", EXIT.fault],
+    ["a later session's charter is kept beside this session's state", "charter_later", EXIT.fault],
+    ["a later session's charter is kept and the state is gone", "state_absent", EXIT.stop],
+  ] as const)("says with --json why the session was replaced when %s", async (_name, reason, exit) => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const state = readFileSync(lead.file, "utf8");
+    const later = readFileSync(lead.charterFile, "utf8").replace('"generation": 1', '"generation": 2');
+    const change = whileFetching(() => {
+      if (reason === "state_later") writeFileSync(lead.file, JSON.stringify({ ...JSON.parse(state), generation: 2 }));
+      else writeFileSync(lead.charterFile, later);
+      if (reason === "state_absent") unlinkSync(lead.file);
+    });
+
+    const ran = await lead.as(["fetch-charter", "--json"]);
+
+    expect(change.changed()).toBe(true);
+    expect([ran.exit, ran.stdout]).toEqual([exit, ""]);
+    expect(JSON.parse(ran.stderr)).toEqual({ error: { code: "state_replaced", reason } });
   });
 
   it("is a usage error, with no call, for a home with no session", async () => {

@@ -1,4 +1,5 @@
 import type { ReceivedAnswer } from "@politburo/core";
+import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { visibleLine } from "../visible/visible.ts";
 
 // One notice as a session is told of it: the listener prints a line for each
@@ -37,9 +38,10 @@ export function charterNotKeptLine(version: number): string {
  * The line the listener prints when the server handed a charter over while
  * a later version of this session's was already kept, and the session's
  * state could no longer be read: the later one stands and the `charter`
- * command prints it, but with no state no command runs as the session, so
- * mail waits until it reports in again.
+ * command prints it, but with no state no command runs as the session, the
+ * `charter` command among them, so mail waits until it reports in again, and
+ * the line says to report in before reading it (#250).
  */
 export function charterStandingLine(version: number): string {
-  return `charter changed: a later charter, at topology version ${version}, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; read the charter with the charter command`;
+  return `charter changed: a later charter, at topology version ${version}, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; ${REPORT_IN_AGAIN}, then read the charter with the charter command`;
 }
