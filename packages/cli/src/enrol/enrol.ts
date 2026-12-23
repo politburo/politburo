@@ -13,7 +13,7 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { noticeLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
-import { keepBindingClaim } from "../state/kept-binding.ts";
+import { dropBindingClaim, keepBindingClaim } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { forgetReportIn, keepReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
@@ -72,7 +72,7 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
 
   const redeemed = await redeem(io, { server: server.value, code, json });
   if (redeemed.kind === "ended") return redeemed.exit;
-  const { answer, state, file, claim } = redeemed;
+  const { answer, state, home, file, claim } = redeemed;
   // In the command's output, so the tool-use hook after the agent's own call finds it: with --json, as
   // JSON on standard error beside any warning, since standard output holds the answer alone.
   let output = "";
@@ -81,13 +81,29 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
     else output = `${claimLine(claim, { cli: io.cli, position: state.position })}\n`;
   }
   output += json ? `${visibleJson(withoutTokens(answer))}\n` : describe(io.cli, answer, state, file);
-  return printAnswer(io, {
+  // `join --again` would find no server where enrol was given its own by
+  // --url and --workspace, since enrol keeps no record of where it reported
+  // in; the code is kept with its command id, so enrol run again with it
+  // gives this session back, which holds however the server was named.
+  const printed = await printAnswer(io, {
     text: output,
     json,
     taken: {
-      said: `the session reported in as position ${state.position}, and its state was kept: run ${io.cli} join --again --position ${state.position} to print what it says.`,
+      said: `the session reported in as position ${state.position}, and its state was kept: run ${io.cli} enrol again with the same code to print what it says, which gives this session back.`,
       fields: { position: state.position },
     },
+  });
+  // The claim's line went with the lost answer, so nothing can bind with it,
+  // and kept it would start the CLI on every tool call until it lapsed. With
+  // --json it went to standard error, which may still have been read.
+  if (printed !== EXIT.ok && claim !== undefined && !json) await dropClaim(home, state, claim);
+  return printed;
+}
+
+/** Takes away a claim no hook can bind with; one that cannot be taken away lapses on its own. */
+export async function dropClaim(home: string, state: SessionState, claim: string): Promise<void> {
+  await dropBindingClaim(home, state, claim).catch((dropped: unknown) => {
+    if (!isFileSystemError(dropped)) throw dropped;
   });
 }
 

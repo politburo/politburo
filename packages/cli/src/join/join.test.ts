@@ -299,7 +299,7 @@ describe("join", () => {
     expect(ran.stdout).toContain("Role charter: lead in payments");
   });
 
-  it("ends with the fault code when its output is closed, keeps the session, and says to print it again with --again (#285)", async () => {
+  it("ends with the fault code when its output is closed, keeps the session, takes away the claim its lost line carried, and says to print it again with --again (#285)", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");
     const text = await invite("payments/lead");
@@ -313,10 +313,13 @@ describe("join", () => {
       `politburo: the session reported in as position ${lead}, and its state was kept: run ${CLI} join --again --position ${lead} to print what it says. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect(stateOf(lead)).toMatchObject({ generation: 1 });
+    expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.endsWith(".binding-claim.json"))).toEqual(
+      [],
+    );
     expect([again.exit, again.stdout, again.stderr]).toEqual([
       EXIT.fault,
       "",
-      "politburo: the answer could not be written to standard output (EPIPE). Nothing was changed: run the command again to read it.\n",
+      "politburo: the answer could not be written to standard output (EPIPE). Run the command again to print it.\n",
     ]);
   });
 

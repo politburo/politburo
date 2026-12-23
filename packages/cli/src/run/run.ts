@@ -398,9 +398,9 @@ Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
 send, which may then send the message twice, and apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
-applied). 4 also ends fetch-charter, issue-code and listen when a call that
-succeeded could not be written to standard output; issue-code has then
-issued a code no one saw, which lapses unused unless it is run again with
+applied). 4 also ends every command that calls the server when a call that
+succeeded could not be written to standard output, and standard error then
+says what the call did; issue-code has then issued a code no one saw, which lapses unused unless it is run again with
 the same --command-id. listen ends with 0 when interrupted or when the
 process that started it again for a proxy ends, its cursor kept, and waits
 out faults and network failures instead of ending. status ends with 1 when

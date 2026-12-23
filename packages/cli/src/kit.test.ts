@@ -1385,7 +1385,7 @@ describe("positions, with a closed output (#285)", () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const said =
-      "politburo: the answer could not be written to standard output (ENOSPC). Nothing was changed: run the command again to read it.\n";
+      "politburo: the answer could not be written to standard output (ENOSPC). Run the command again to print it.\n";
 
     const session = await lead.as(["positions"], { outputClosed: true });
     const person = await cli(join(root, "ada"), ["positions", "--as-person", "--json"], {

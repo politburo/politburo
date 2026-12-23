@@ -101,7 +101,7 @@ export async function apply(io: PrintingIo, args: readonly string[]): Promise<Ex
       said:
         values.fresh === true
           ? `topology ${visibleLine(applied.topology)} was applied at version ${applied.version}. Do not run apply --fresh again: a run again is a new command, refused as a version conflict now that this version is applied.`
-          : `topology ${visibleLine(applied.topology)} was applied at version ${applied.version}. Running apply again with the same file gives this answer back and applies nothing more.`,
+          : `topology ${visibleLine(applied.topology)} was applied at version ${applied.version}. Running apply again with the same file and options gives this answer back and applies nothing more.`,
       fields: { topology: applied.topology, version: applied.version },
     },
   });

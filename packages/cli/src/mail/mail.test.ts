@@ -1201,7 +1201,7 @@ describe("a closed output (#285)", () => {
     expect([plain.exit, plain.stdout, plain.stderr]).toEqual([
       EXIT.fault,
       "",
-      "politburo: the answer could not be written to standard output (EPIPE). Nothing was changed: run the command again to read it.\n",
+      "politburo: the answer could not be written to standard output (EPIPE). Run the command again to print it.\n",
     ]);
     expect([json.exit, json.stdout]).toEqual([EXIT.fault, ""]);
     expect(JSON.parse(json.stderr)).toEqual({ error: { code: "output_closed", reason: "EPIPE" } });
@@ -1219,7 +1219,7 @@ describe("a closed output (#285)", () => {
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.fault,
       "",
-      "politburo: the answer could not be written to standard output (EPIPE). Nothing was changed: run the command again to read it.\n",
+      "politburo: the answer could not be written to standard output (EPIPE). Run the command again to print it.\n",
     ]);
     expect(stateIn(worker.file).cursor).toBe(before);
     expect(await inboxOf(worker)).toHaveLength(1);

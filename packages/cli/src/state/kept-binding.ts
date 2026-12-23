@@ -201,9 +201,9 @@ export async function noteTold(given: {
   readonly home: string;
   readonly session: Session;
   readonly harnessSession: string;
-  /** Waits between tries: `PrintingIo.sleep`. */
+  /** Waits between tries: `Io.sleep`. */
   readonly sleep: (milliseconds: number) => Promise<void>;
-  /** The clock that bounds the waits: `PrintingIo.now`. */
+  /** The clock that bounds the waits: `Io.now`. */
   readonly clock: () => number;
   /** How long the waits may last on that clock: the hook's own limit, `NOTE_TOLD_TOOL_USE_LIMIT_MS` or `NOTE_TOLD_SESSION_START_LIMIT_MS`. */
   readonly limit: number;
@@ -396,9 +396,9 @@ export async function bindIfClaimed(given: {
   readonly session: Session;
   readonly call: { readonly harnessSession: string; readonly output: string } | undefined;
   readonly now: number;
-  /** Waits between tries for the told list's claim: `PrintingIo.sleep`. */
+  /** Waits between tries for the told list's claim: `Io.sleep`. */
   readonly sleep: (milliseconds: number) => Promise<void>;
-  /** The clock that bounds those waits: `PrintingIo.now`. */
+  /** The clock that bounds those waits: `Io.now`. */
   readonly clock: () => number;
 }): Promise<BindOutcome> {
   const { home, session, call, now, sleep, clock } = given;

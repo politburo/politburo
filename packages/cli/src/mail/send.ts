@@ -8,6 +8,7 @@ import { failUsage } from "../failure/failure.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { errorCode } from "../state/state.ts";
+import { visibleLine } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./mailbox.ts";
 
 // `politburo send`: sends a message from the session, or with `--as-person`
@@ -93,7 +94,7 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
     text: json ? `${JSON.stringify(result.value)}\n` : `${message}\n`,
     json,
     taken: {
-      said: `the message ${message} was sent. Do not send it again: running send again sends a second message.`,
+      said: `the message ${visibleLine(message)} was sent. Do not send it again: running send again sends a second message.`,
       fields: { message },
     },
   });

@@ -30,11 +30,11 @@ export async function printAnswer(
   if (written === "written") return EXIT.ok;
   const reason = written.unwritten;
   if (answer.json) {
-    io.stderr(`${visibleJson({ error: { code: "output_closed", reason, ...answer.taken?.fields } })}\n`);
+    io.stderr(`${visibleJson({ error: { ...answer.taken?.fields, code: "output_closed", reason } })}\n`);
   } else {
     io.stderr(
       answer.taken === undefined
-        ? `politburo: the answer could not be written to standard output (${reason}). Nothing was changed: run the command again to read it.\n`
+        ? `politburo: the answer could not be written to standard output (${reason}). Run the command again to print it.\n`
         : `politburo: ${answer.taken.said} Its answer could not be written to standard output (${reason}).\n`,
     );
   }

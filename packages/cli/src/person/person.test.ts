@@ -1535,7 +1535,7 @@ afterAll(() => {
 describe("a closed output (#285)", () => {
   // Node ends a process whose output went away with 1, a refusal's code, so a
   // script would apply again a file the server had taken.
-  it("ends an apply with the fault code, names the version made, and says a run again with the file gives it back", async () => {
+  it("ends an apply with the fault code, names the version made, and says a run again with the same file and options gives it back", async () => {
     const path = file("team.yaml", YAML_TEAM);
 
     const plain = await cli(["apply", path], { stdoutClosed: true });
@@ -1544,7 +1544,7 @@ describe("a closed output (#285)", () => {
     expect([plain.exit, plain.stdout, plain.stderr]).toEqual([
       EXIT.fault,
       "",
-      "politburo: topology build was applied at version 1. Running apply again with the same file gives this answer back and applies nothing more. Its answer could not be written to standard output (EPIPE).\n",
+      "politburo: topology build was applied at version 1. Running apply again with the same file and options gives this answer back and applies nothing more. Its answer could not be written to standard output (EPIPE).\n",
     ]);
     expect([again.exit, again.stdout]).toEqual([EXIT.fault, ""]);
     expect(JSON.parse(again.stderr)).toEqual({
@@ -1571,7 +1571,7 @@ describe("a closed output (#285)", () => {
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.fault,
       "",
-      "politburo: the answer could not be written to standard output (EPIPE). Nothing was changed: run the command again to read it.\n",
+      "politburo: the answer could not be written to standard output (EPIPE). Run the command again to print it.\n",
     ]);
   });
 
@@ -1605,7 +1605,7 @@ describe("a closed output (#285)", () => {
 
     expect([bound.exit, bound.stdout]).toEqual([EXIT.fault, ""]);
     expect(bound.stderr).toBe(
-      '{"error":{"code":"output_closed","reason":"EPIPE","person":"bea\\u001b\\u009b\\u007f","role":"owner","topology":"build"}}\n',
+      '{"error":{"person":"bea\\u001b\\u009b\\u007f","role":"owner","topology":"build","code":"output_closed","reason":"EPIPE"}}\n',
     );
     expect(JSON.parse(bound.stderr)).toEqual({
       error: { code: "output_closed", reason: "EPIPE", person, role: "owner", topology: "build" },

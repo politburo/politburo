@@ -686,7 +686,7 @@ describe("a person's mail commands, with a closed output (#285)", () => {
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.fault,
       "",
-      "politburo: the answer could not be written to standard output (EPIPE). Nothing was changed: run the command again to read it.\n",
+      "politburo: the answer could not be written to standard output (EPIPE). Run the command again to print it.\n",
     ]);
   });
 });

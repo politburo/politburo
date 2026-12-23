@@ -175,28 +175,33 @@ const enrolWith = (code: string, ...argv: string[]) =>
   cli(["enrol", ...argv], { env: { POLITBURO_ENROLMENT_CODE: code } });
 
 describe("enrol", () => {
-  it("ends with the fault code when its output is closed, keeps the state, and says to print it again with join --again (#285)", async () => {
+  it("ends with the fault code when its output is closed, keeps the state, takes away the claim its lost line carried, and says to enrol again with the same code (#285)", async () => {
     const { positionOf, issue } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");
     const code = await issue("payments/lead");
 
+    const claimFile = join(home, "sessions", "acme", `${lead}.binding-claim.json`);
+
     const ran = await cli(["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code }, outputClosed: true });
+    const claimAfterPlain = existsSync(claimFile);
     const json = await cli(["enrol", "--json"], { env: { POLITBURO_ENROLMENT_CODE: code }, outputClosed: true });
 
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.fault,
       "",
-      `politburo: the session reported in as position ${lead}, and its state was kept: run politburo join --again --position ${lead} to print what it says. Its answer could not be written to standard output (EPIPE).\n`,
+      `politburo: the session reported in as position ${lead}, and its state was kept: run politburo enrol again with the same code to print what it says, which gives this session back. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect(stateOf("acme", lead)).toMatchObject({ position: lead, generation: 1 });
+    expect(claimAfterPlain).toBe(false);
     expect([json.exit, json.stdout]).toEqual([EXIT.fault, ""]);
     const lines = json.stderr.trimEnd().split("\n");
     expect(JSON.parse(lines.at(-1) ?? "")).toEqual({
       error: { code: "output_closed", reason: "EPIPE", position: lead },
     });
-    const again = await cli(["join", "--again", "--position", lead]);
-    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect(again.stdout).toContain(`position ${lead}`);
+    // On standard error, which the tool-use hook may still read.
+    expect(existsSync(claimFile)).toBe(true);
+    // The second run, with the same code, gave the same session back.
+    expect(stateOf("acme", lead)).toMatchObject({ position: lead, generation: 1 });
   });
 
   it("reports in with the code from the environment, keeps the state and prints the position, the charter and the mail", async () => {
