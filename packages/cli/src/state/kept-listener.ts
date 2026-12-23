@@ -45,6 +45,21 @@ export const LISTENER_TELL_AGAIN_MS = 600_000;
  */
 export const LISTENER_CONFIRM_MS = 90_000;
 
+/**
+ * How long the tool-use hook, about to tell a listener on its own machine
+ * gone, waits for a new one to write first (23 Dec 2026, #255). The hook that
+ * follows the very tool call that armed a listener runs while the new
+ * `listen` is still starting, through `npx` too, and before it has kept any
+ * promise, so telling at once would tell the agent to arm a second. It is the
+ * tool-use hook's one delay, met only when it is about to tell, and short
+ * enough to finish inside the hook's own timeout of ten seconds; the prompt
+ * hook tells at the first look, since a person's prompt arms nothing.
+ */
+export const LISTENER_ARMING_WAIT_MS = 4_000;
+
+/** How often that wait reads the listener's file again. */
+export const LISTENER_ARMING_LOOK_MS = 250;
+
 /** The session a kept file belongs to. */
 type Kept = {
   readonly format: typeof KEPT_LISTENER_FORMAT;
@@ -95,7 +110,8 @@ const listenerSchema: z.ZodType<KeptListener> = z.strictObject({
   ...kept,
   id: z.string().min(1),
   until: z.int(),
-  machine: z.string().min(1),
+  // Empty where the operating system gives the machine no name: such a file names no machine, so its promise alone decides.
+  machine: z.string(),
   process: z.int().min(1),
   state: z.enum(["listening", "ended"]),
 });

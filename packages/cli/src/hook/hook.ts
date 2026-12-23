@@ -33,6 +33,8 @@ import { readJoined } from "../state/kept-join.ts";
 import {
   type KeptListener,
   keepListenerTold,
+  LISTENER_ARMING_LOOK_MS,
+  LISTENER_ARMING_WAIT_MS,
   LISTENER_CONFIRM_MS,
   LISTENER_TELL_AGAIN_MS,
   listenerToldClaimFile,
@@ -825,6 +827,25 @@ async function promptSubmit(io: Io, args: readonly string[]): Promise<ExitCode> 
 }
 
 /**
+ * What a hook makes of a kept listener (23 Dec 2026, #255). On the machine it
+ * ran on, the operating system answers: one that did not say it ended and
+ * whose process does not exist is `gone`, and so is one that said it ended
+ * once its time to be armed again has passed, since its end is certain. One
+ * whose process exists (a machine woken from sleep, a listener that hangs, or
+ * another program that took its id) or that ran on another machine is judged
+ * by its promise alone: `lapsed` once the time it promised has passed, to be
+ * told only after a second look. A file that names no machine, kept where the
+ * operating system gives this one no name, is judged by its promise too.
+ */
+function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "lapsed" | "none" {
+  if (listener.machine !== "" && listener.machine === io.machine.name) {
+    if (listener.state === "ended") return now > listener.until ? "gone" : "none";
+    if (io.machine.running(listener.process) === "not_running") return "gone";
+  }
+  return now > listener.until ? "lapsed" : "none";
+}
+
+/**
  * Tells the agent its listener is gone, when the listener kept a promise to
  * write again for this session and the time has passed (23 Dec 2026, #255): a
  * listener killed without a word, by a harness that restarted or a machine
@@ -837,8 +858,13 @@ async function promptSubmit(io: Io, args: readonly string[]): Promise<ExitCode> 
  * for ten minutes. After a tool call it is told on standard error with exit 2,
  * since only that reaches the agent there, and at a prompt on standard output.
  *
- * A lapsed promise is first only seen, and told once a later hook finds the
- * same one, unchanged, {@link LISTENER_CONFIRM_MS} or more after: a listener
+ * A listener {@link judgeListener} finds `gone` is told at the first look,
+ * and again every ten minutes; after a tool call, which may be the very call
+ * that armed a new one, the hook first waits up to
+ * {@link LISTENER_ARMING_WAIT_MS} for a new one to write, and tells nothing
+ * if one does. A lapsed promise is first only seen, and told once a later
+ * hook finds the same one, unchanged, {@link LISTENER_CONFIRM_MS} or more
+ * after: a listener
  * the agent has just armed has not yet written its own, and the old one it
  * replaces is lapsed, so telling at once would tell an agent that had just
  * done what the line asks. Then it is told again every ten minutes while the
@@ -849,24 +875,6 @@ async function promptSubmit(io: Io, args: readonly string[]): Promise<ExitCode> 
  * after a tool call. A listener from a CLI before #255 keeps no file, so its
  * end is never told.
  */
-/**
- * What a hook makes of a kept listener (23 Dec 2026, #255). On the machine it
- * ran on, the operating system answers: one that did not say it ended and
- * whose process does not exist is `gone`, and so is one that said it ended
- * once its time to be armed again has passed, since its end is certain. One
- * whose process exists (a machine woken from sleep, a listener that hangs, or
- * another program that took its id) or that ran on another machine is judged
- * by its promise alone: `lapsed` once the time it promised has passed, to be
- * told only after a second look.
- */
-function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "lapsed" | "none" {
-  if (listener.machine === io.machine.name) {
-    if (listener.state === "ended") return now > listener.until ? "gone" : "none";
-    if (io.machine.running(listener.process) === "not_running") return "gone";
-  }
-  return now > listener.until ? "lapsed" : "none";
-}
-
 async function tellListenerGone(
   io: Io,
   found: FoundKept,
@@ -908,6 +916,8 @@ async function tellListenerGone(
         if (judged === "gone") {
           // Its end is certain, so it is told at the first look, and again only every ten minutes.
           if (seen && told.kind === "told" && since < LISTENER_TELL_AGAIN_MS) return "none";
+          // A tool call may be the one that armed a new listener, which has not yet written.
+          if (hook === "tool-use" && (await armedWhileWaiting(io, found, listener)) === "armed") return "none";
           await keepListenerTold({ home, session: state, kind: "told", listener, at: now });
           return "tell";
         }
@@ -926,7 +936,7 @@ async function tellListenerGone(
   const command = listenerCommand(io.cli, state.position);
   tell(
     hook === "tool-use"
-      ? `politburo: this session's listener for position ${state.position} has not been heard from when it said it would be: it may have ended without a word. Arm it again: run \`${command}\` under the Monitor tool.\n`
+      ? `politburo: this session's listener for position ${state.position} has stopped, or has not been heard from when it said it would be: it may have ended without a word. Arm it again: run \`${command}\` under the Monitor tool.\n`
       : `politburo: your listener stopped. Run \`${command}\` under Monitor.\n`,
   );
   if (claimed.kind === "not_kept") {
@@ -935,6 +945,29 @@ async function tellListenerGone(
     );
   }
   return "told";
+}
+
+/**
+ * Waits, up to {@link LISTENER_ARMING_WAIT_MS} by the clock, for the
+ * listener's file to hold anything but the gone listener the hook found: a
+ * new listener's promise, or no file once a stop took it away. The wait is
+ * bounded by time, not by a count of looks, so a slow machine waits no longer.
+ */
+async function armedWhileWaiting(io: Io, found: FoundKept, gone: KeptListener): Promise<"armed" | "not_armed"> {
+  const from = io.now();
+  for (;;) {
+    const listener = await readListener(found.home, found.state);
+    if (
+      listener === undefined ||
+      listener.id !== gone.id ||
+      listener.until !== gone.until ||
+      judgeListener(io, listener, io.now()) !== "gone"
+    ) {
+      return "armed";
+    }
+    if (io.now() - from >= LISTENER_ARMING_WAIT_MS) return "not_armed";
+    await io.sleep(LISTENER_ARMING_LOOK_MS);
+  }
 }
 
 async function keepHeartbeat(io: Io, found: FoundKept): Promise<ExitCode> {

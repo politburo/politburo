@@ -23,7 +23,7 @@ import { z } from "zod";
 import { CALL_TIMEOUT_DEFAULT } from "../client/client.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
-import { thisMachine } from "../machine/machine.ts";
+import { type Machine, thisMachine } from "../machine/machine.ts";
 import { REFUSAL_SENTENCES, REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { LISTENER_GRACE_MS, LISTENER_REARM_MS } from "../state/kept-listener.ts";
@@ -112,6 +112,8 @@ type Given = {
   readonly onStdout?: (stdout: string) => void;
   /** The lines `print` writes before standard output closes; it never closes when absent. */
   readonly printsBeforeClosing?: number;
+  /** The machine the CLI runs on; this one when absent. */
+  readonly machine?: Machine;
 };
 
 async function cli(home: string, argv: readonly string[], given: Given = {}): Promise<Ran> {
@@ -152,7 +154,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
     now: () => clock,
     interrupt: (given.interrupt ?? new AbortController()).signal,
     cli: "politburo",
-    machine: thisMachine(),
+    machine: given.machine ?? thisMachine(),
     startDetached: () => {
       throw new Error("Only a hook starts a process of its own");
     },
@@ -1519,6 +1521,23 @@ describe("listen", () => {
         process: process.pid,
         state: "listening",
       });
+    });
+
+    it("runs where the operating system gives the machine no name, and keeps a file that names no machine", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      let during: Record<string, unknown> | undefined;
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) during = listenerIn(worker);
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen", "--once"], { machine: { ...thisMachine(), name: "" } });
+
+      expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+      expect(heard.stdout).not.toBe("");
+      expect(during).toMatchObject({ machine: "", process: process.pid, state: "listening" });
+      expect(listenerIn(worker)).toMatchObject({ machine: "", state: "ended" });
     });
 
     it("promises, before it renews its mailbox token, to write again within the call's own time and the grace", async () => {
