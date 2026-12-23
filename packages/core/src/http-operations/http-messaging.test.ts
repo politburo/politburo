@@ -848,22 +848,23 @@ describe("command ids", () => {
     });
   });
 
+  // Each id is SHA-256 over the text main's route stored before #296's second
+  // pull request (`ack_processing:session:kept:id-6:<outcome>:id-2.1`), worked
+  // out apart from `storedCommandId`, so a change to how the id is made, or to
+  // its parts, fails here rather than moving every stored ack with it.
   it.each([
-    ["no outcome", [], "finished"],
-    ["declined", ["declined"], "declined"],
-    ["blocked", ["blocked"], "blocked"],
-  ] as const)("stores a processing ack with %s under the id it had before #296", async (_name, outcome, part) => {
+    ["no outcome", [], "01eb9c295223e82a97ec3c64f0da58a33f2ef04e3394d5d50816e1b9816c3f36"],
+    ["finished", ["finished"], "01eb9c295223e82a97ec3c64f0da58a33f2ef04e3394d5d50816e1b9816c3f36"],
+    ["declined", ["declined"], "7e58e1122d17177f54225e87387bc425c2c7faf844ffb4f99198dd1aa7d61368"],
+    ["blocked", ["blocked"], "5435e95e8a75378369364679751b3c49357e4ffc7418f98fdef4f4953c6cdc26"],
+  ] as const)("stores a processing ack with %s under the id it had before #296", async (_name, outcome, before) => {
     const { lead, worker } = await staffed();
     const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
     resultOf(await fetchMail(as(worker.token), delivery));
     resultOf(await ackReceipt(as(worker.token), delivery));
+    expect([delivery, worker.position]).toEqual(["id-6", "id-2"]);
+
     resultOf(await ackProcessing(as(worker.token), delivery, "kept", ...outcome));
-    const before = await storedCommandId({
-      operation: "ack_processing",
-      owner: { kind: "session", id: `${worker.position}.1` },
-      given: made(commandId("kept")),
-      about: [delivery, part],
-    });
 
     expect(await world.outcomeIds()).toContain(before);
   });

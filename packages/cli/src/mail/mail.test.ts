@@ -955,25 +955,49 @@ describe("ack", () => {
   });
 
   // An older kit's standing instructions name these, and a session running one must not fail.
-  it.each([["--finished"], ["--declined"], ["--blocked"], ["--done", "--blocked"]])(
-    "acks as done with %s, which help no longer names, sending no outcome",
-    async (...options) => {
-      const { enrol } = await workspace();
-      const lead = await enrol("payments/lead");
-      const worker = await enrol("payments/worker");
-      await sent(lead, ["--to", worker.position, "--body", "One."]);
-      const [delivery = ""] = await inboxOf(worker);
-      await worker.as(["ack", delivery]);
+  it.each([
+    [["--finished"], "processing of {d}: finished"],
+    [["--declined"], "processing of {d}: declined"],
+    [["--blocked"], "processing of {d}: blocked"],
+    [["--done", "--blocked"], "{d} as done"],
+    [["--finished", "--declined"], "{d} as done"],
+  ])("acks as done with %j, which help no longer names, sending no outcome", async (options, said) => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+    await worker.as(["ack", delivery]);
 
-      const ran = await worker.as(["ack", delivery, ...options]);
-      const help = await worker.as(["ack", "--help"]);
+    const ran = await worker.as(["ack", delivery, ...options]);
+    const help = await worker.as(["ack", "--help"]);
 
-      expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, `Acked ${delivery} as done.\n`]);
-      expect(Object.hasOwn(bodyOf(callsTo("ack_processing").at(-1)), "outcome")).toBe(false);
-      expect(help.stdout).toContain("--done");
-      expect(help.stdout).not.toMatch(/--finished|--declined|--blocked/);
-    },
-  );
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, `Acked ${said.replace("{d}", delivery)}.\n`]);
+    expect(Object.hasOwn(bodyOf(callsTo("ack_processing").at(-1)), "outcome")).toBe(false);
+    expect(help.stdout).toContain("--done");
+    expect(help.stdout).not.toMatch(/--finished|--declined|--blocked/);
+  });
+
+  // Kept so a script written for a kit before #296 reads what it read then.
+  it.each([
+    [["--finished"], { acked: "processing", outcome: "finished" }],
+    [["--declined"], { acked: "processing", outcome: "declined" }],
+    [["--blocked"], { acked: "processing", outcome: "blocked" }],
+    [["--done"], { acked: "done" }],
+    [["--done", "--finished"], { acked: "done" }],
+  ])("prints with %j and --json what it printed before #296", async (options, printed) => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+    await worker.as(["ack", delivery]);
+
+    const ran = await worker.as(["ack", delivery, ...options, "--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(JSON.parse(ran.stdout)).toEqual({ delivery, ...printed });
+  });
 
   it("prints a receipt as JSON with --json", async () => {
     const { enrol } = await workspace();

@@ -944,8 +944,10 @@ export const ackReceiptRequest: z.ZodType<AckReceiptRequest> = z.strictObject({
 
 /**
  * Ack that the recipient is done with one delivery's message. A CLI from
- * before #296 names an outcome, which is accepted and passed over: nothing
- * reads it, and an ack retried with another outcome is the same ack.
+ * before #296 names an outcome, which is accepted and goes no further than
+ * the stored command id it scopes, `finished` standing in when none is named:
+ * a retry finds its stored answer, and the same id with another outcome is a
+ * new ack. The core records none.
  */
 export type AckProcessingRequest = AckReceiptRequest & { readonly outcome?: ProcessingOutcome };
 
