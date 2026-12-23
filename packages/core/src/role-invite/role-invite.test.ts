@@ -533,6 +533,31 @@ describe("an invite some of whose positions an apply retired", () => {
   });
 });
 
+describe("an invite one of whose positions drains", () => {
+  it("throws, since step 8a does not answer it yet, and appends nothing, never passing over it to a free one", async () => {
+    const [first] = WORKERS;
+    if (first === undefined) throw new Error("A worker");
+    // Nothing writes a drain yet, so the first worker's is given: bound by a code, then drained by an apply of
+    // version 2 that no longer holds its key. The two after it are free.
+    await world.given(boundByCode(first), {
+      type: "PositionDrainApplied",
+      v: 1,
+      stream: { kind: "position", id: first },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(5_500)),
+      commandId: command(`drain-${first}`),
+      payload: { topologyVersion: 2, generation: 1 },
+    });
+    await issued();
+    const before = await world.log();
+
+    await expect(redeem(command("redeem"))).rejects.toThrow(
+      `RedeemRoleInvite met position ${first} draining, which step 8a does not answer yet`,
+    );
+    expect(await world.log()).toEqual(before);
+  });
+});
+
 describe("an invite whose positions the topology no longer has", () => {
   /** An invite issued, as a later re-apply could leave it, for `positions`. */
   function issuedFor(positions: readonly string[]) {

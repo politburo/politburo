@@ -395,6 +395,12 @@ describe("deciding a redeem", () => {
     expect(ISSUED.redeem(redeem(ONE), { position: POSITION_ONE }, issuingAt(5_000)).ok).toBe(true);
   });
 
+  it("throws for a code whose position drains, since step 8a does not answer it yet", () => {
+    expect(() =>
+      ISSUED.redeem(redeem(ONE), { position: Position.fromEvents(drainingEvents()) }, issuingAt(5_000)),
+    ).toThrow(/^ReportIn met position position-1 draining, which step 8a does not answer yet$/);
+  });
+
   it("throws when the command names another position than the code was issued for", () => {
     expect(() => ISSUED.redeem(redeem(TWO), { position: POSITION_TWO }, issuingAt(5_000))).toThrow(
       /ReportIn names another position than code code-1 was issued for/,
@@ -497,7 +503,73 @@ describe("deciding an issue", () => {
       ).toEqual({ ok: false, error: { code: "position_unknown", issuer: "ada" } });
     });
   });
+
+  // Nothing writes a drain yet, so the position's is given: bound to its first session, then drained by an apply of
+  // version 2 that no longer holds its key.
+  describe("for a draining position", () => {
+    const DRAINING = Position.fromEvents(drainingEvents());
+    const OWNED = RoleBindings.fromEvents([
+      { ...firstOwnerBound("ada"), streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
+    ]);
+
+    it("throws for one of the topology named, since step 8a does not answer it yet", () => {
+      expect(() =>
+        EnrolmentCode.fromEvents([]).issue(
+          { ...issue(), code: CODE },
+          { position: DRAINING, bindings: OWNED },
+          issuingAt(5_000),
+        ),
+      ).toThrow(/^IssueEnrolmentCode met position position-1 draining, which step 8a does not answer yet$/);
+    });
+
+    it("refuses one of another topology as unknown, as it does a retired one, so no fault tells the owner of it", () => {
+      expect(
+        EnrolmentCode.fromEvents([]).issue(
+          { ...issue({ topology: made(topologyName("prod")) }), code: CODE },
+          { position: DRAINING, bindings: OWNED },
+          issuingAt(5_000),
+        ),
+      ).toEqual({ ok: false, error: { code: "position_unknown", issuer: "ada" } });
+    });
+  });
 });
+
+/** The events of position-1 created, bound to its first session, and drained by an apply of version 2. */
+function drainingEvents() {
+  const stored = (sequence: number) => ({
+    streamVersion: sequence,
+    sequence,
+    recordedAt: made(instant(500 + sequence)),
+  });
+  const stream = { kind: "position", id: "position-1" } as const;
+  return [
+    { ...positionCreated("position-1"), ...stored(1) },
+    {
+      type: "SessionBound",
+      v: 3,
+      stream,
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(600)),
+      commandId: command("report"),
+      payload: {
+        generation: 1,
+        boundBy: { kind: "enrolment_code", id: made(enrolmentCodeId("code-0")) },
+        charterVersion: 1,
+      },
+      ...stored(2),
+    },
+    {
+      type: "PositionDrainApplied",
+      v: 1,
+      stream,
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(700)),
+      commandId: command("reapply"),
+      payload: { topologyVersion: 2, generation: 1 },
+      ...stored(3),
+    },
+  ] as const;
+}
 
 describe("replaying a code's stream", () => {
   it("throws on a second EnrolmentCodeIssued", async () => {

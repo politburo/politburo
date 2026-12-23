@@ -422,6 +422,26 @@ describe("a retirement given to the position list", () => {
   });
 });
 
+describe("a drain given to the position list", () => {
+  it("throws when the list is rebuilt over it, since step 8a does not show a draining position yet", async () => {
+    // Nothing writes a drain yet, so it is given and the list rebuilt over it, which is how a projector meets a given
+    // event: a projector that passed over it would list the worker as bound.
+    await givenProjected(created(LEAD, "lead"), created(WORKER, "worker"), bound(WORKER, 1), {
+      type: "PositionDrainApplied",
+      v: 1,
+      stream: { kind: "position", id: WORKER },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(900)),
+      commandId: command("reapply"),
+      payload: { topologyVersion: 2, generation: 1 },
+    });
+
+    await expect(read(BUILD)).rejects.toThrow(
+      `The position list met a drain of position ${WORKER}, which step 8a does not show yet`,
+    );
+  });
+});
+
 describe("a row the projector did not write", () => {
   async function insert(row: readonly SqlValue[]): Promise<void> {
     await world.exec(

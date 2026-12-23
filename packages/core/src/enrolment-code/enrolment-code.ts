@@ -254,8 +254,10 @@ export class EnrolmentCode {
         // Another topology's position is unknown whatever its state, so an owner learns nothing of it.
         if (position.state.topology !== command.topology) return err({ code: "position_unknown", issuer });
         return err({ code: "position_retired", issuer });
-      // Nothing writes a drain yet: step 8a's later pull requests define how a code is refused for one.
+      // Nothing writes a drain yet: step 8a's later pull requests define how a code is refused for one. Another
+      // topology's draining position is unknown first, as a retired one is, so a fault tells no owner of it.
       case "draining":
+        if (position.state.topology !== command.topology) return err({ code: "position_unknown", issuer });
         throw new Error(
           `IssueEnrolmentCode met position ${command.position} draining, which step 8a does not answer yet`,
         );
