@@ -19,6 +19,7 @@ import {
   receivedAnswer,
   reportedInAnswer,
   sentAnswer,
+  topologyPlanAnswer,
 } from "../http-operations/http-operations.ts";
 import type { JsonObject } from "../json/json.ts";
 import { positionId } from "../position-id/position-id.ts";
@@ -1257,6 +1258,47 @@ describe("a draining session", () => {
       expect(drainer).toMatchObject({ generation: 1, drainingSince: REPORTED_AT + 1_000 });
       expect(reads.positions.filter((each) => Object.hasOwn(each, "drainingSince"))).toHaveLength(1);
       expect(released.positions.some((each) => Object.hasOwn(each, "drainingSince"))).toBe(false);
+    });
+  });
+
+  describe("in the plan of an apply", () => {
+    // The plan reads the drains from the list the owners read, so this compares it with that list's own answer.
+    it("is named with when its drain was recorded, as the owner's list shows it, and a released client is told neither", async () => {
+      const ids = await appliedIds(SCRIBED);
+      await reportIn(ids("payments/worker-1"), "worker");
+      const after = { topology: "build", teams: { payments: { lead: { role: "lead" }, scribe: { role: "worker" } } } };
+      // worker-1 drains, and worker-2, which no session held, is retired.
+      await drainedAt2(ids, { before: SCRIBED, after, drained: ["payments/worker-1"] });
+      const plan = (headers: Readonly<Record<string, string>>) =>
+        world.post("plan_topology", { topology: "build", document: after }, { ...ADA, headers });
+
+      const reads = topologyPlanAnswer.parse(resultOf(await plan(READS_CHARTER)));
+      const released = topologyPlanAnswer.parse(resultOf(await plan({})));
+      const owners = await listed(REPORTED_AT + 2_000);
+
+      expect(reads.consequences.draining).toEqual([{ key: "payments/worker-1", since: REPORTED_AT + 1_000 }]);
+      expect(reads.consequences.draining).toEqual(
+        owners.positions.flatMap(({ key, drainingSince }) =>
+          drainingSince === undefined ? [] : [{ key, since: drainingSince }],
+        ),
+      );
+      expect(Object.hasOwn(released.consequences, "draining")).toBe(false);
+    });
+
+    it("names none while no position drains", async () => {
+      await appliedIds(SCRIBED);
+
+      const planned = topologyPlanAnswer.parse(
+        resultOf(
+          await world.post(
+            "plan_topology",
+            { topology: "build", document: SCRIBED },
+            { ...ADA, headers: READS_CHARTER },
+          ),
+        ),
+      );
+
+      expect(planned.consequences.draining).toEqual([]);
     });
   });
 

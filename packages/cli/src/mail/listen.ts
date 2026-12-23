@@ -319,7 +319,15 @@ class Listener {
       return this.#failed(result, { timing, counter: "receive" });
     }
     const { notices, next } = result.value;
-    // The charter first, so mail in the same answer is read under the charter
+    // The drain before the charter, which can end the turn before anything
+    // else is printed: telling it takes no fetch, and a charter that cannot
+    // be fetched or kept would otherwise keep it from the session.
+    if (result.drainTold === true && !this.#drainPrinted) {
+      const line = this.#json ? visibleJson({ draining: true }) : DRAINING_LINE;
+      if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
+      this.#drainPrinted = true;
+    }
+    // Then the charter, so mail in the same answer is read under the charter
     // it was sent under. A fetch that ends listen, or one that failed and is
     // to be asked again, keeps no cursor, so the notices come again with the
     // next receive, after the charter.
@@ -329,11 +337,6 @@ class Listener {
       // A fetch failing past the cap leaves the charter due and lets the
       // notices through, so the server telling on every receive holds no mail.
       if (told.kind === "end" || (this.#charterDue && !this.#receiveOwed)) return told;
-    }
-    if (result.drainTold === true && !this.#drainPrinted) {
-      const line = this.#json ? visibleJson({ draining: true }) : DRAINING_LINE;
-      if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
-      this.#drainPrinted = true;
     }
     for (const notice of notices) {
       if ((await this.#print(notice)) === "closed") return this.#closed();

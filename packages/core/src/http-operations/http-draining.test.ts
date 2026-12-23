@@ -127,11 +127,56 @@ describe("a draining session told to hand over (#257)", () => {
   const reads = { [DRAIN_HEADER]: DRAIN_READS };
   const ALLOWED = ROUTES.filter((name) => EXPECTED[name] === "allowed");
 
-  it.each(ALLOWED)("on %s, when its client reads the header, is answered with it", async (name) => {
-    const answer = await world.post(name, {}, { authorization: `Bearer ${worker.token}`, headers: reads });
+  it("is answered with it on every route it may call, each served, when its client reads the header", async () => {
+    const sent = sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          {
+            commandId: "direct",
+            topology: "build",
+            to: { kind: "position", position: worker.position },
+            kind: "direct",
+            body: "Hand over what you hold.",
+          },
+          { authorization: `Bearer ${lead.token}` },
+        ),
+      ),
+    );
+    const [delivery] = sent.deliveries;
+    if (delivery === undefined) throw new Error("The send made no delivery");
+    // A body each route serves, in an order that serves each, the acks after the receive: a refusal tells nothing.
+    const calls: readonly (readonly [OperationName, object, string])[] = [
+      ["heartbeat", {}, worker.token],
+      ["issue_mailbox_token", {}, worker.token],
+      ["fetch_charter", { commandId: "charter" }, worker.token],
+      ["list_positions", { topology: "build", after: 0 }, worker.token],
+      ["receive", { topology: "build", after: 0 }, worker.mailboxToken],
+      ["fetch", { topology: "build", delivery }, worker.token],
+      ["ack_receipt", { commandId: "receipt", topology: "build", delivery }, worker.token],
+      ["ack_processing", { commandId: "processing", topology: "build", delivery, outcome: "finished" }, worker.token],
+      [
+        "send",
+        {
+          commandId: "inform",
+          topology: "build",
+          to: { kind: "position", position: lead.position },
+          kind: "inform",
+          body: "Handed over.",
+        },
+        worker.token,
+      ],
+    ];
+    expect(calls.map(([name]) => name).sort()).toEqual([...ALLOWED].sort());
 
-    // An answer to a body that does not parse is a refusal, and tells nothing.
-    expect(answer.headers.get(DRAIN_HEADER)).toBe(answer.status === 200 ? DRAIN_TOLD : null);
+    const answered: Record<string, readonly [number, string | null]> = {};
+    // One after another: calls on one world are never made together.
+    for (const [name, body, token] of calls) {
+      const answer = await world.post(name, body, { authorization: `Bearer ${token}`, headers: reads });
+      answered[name] = [answer.status, answer.headers.get(DRAIN_HEADER)];
+    }
+
+    expect(answered).toEqual(Object.fromEntries(ALLOWED.map((name) => [name, [200, DRAIN_TOLD]])));
   });
 
   it("is told on an answer that serves it, a heartbeat's", async () => {

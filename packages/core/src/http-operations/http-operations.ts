@@ -1020,6 +1020,13 @@ export type TopologyPlanAnswer = {
       readonly recipient: { readonly key: string };
       readonly sentAt: number;
     }[];
+    /**
+     * Each position of the topology that drains, with when it began. A
+     * server from before #257 gives none, and this one gives it only to a
+     * client that says it reads the charter header, so a client reads the
+     * list as not known when it is absent.
+     */
+    readonly draining?: readonly { readonly key: string; readonly since: number }[];
   };
 };
 
@@ -1061,16 +1068,33 @@ export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = answerObject({
         }),
       )
       .exactOptional(),
+    draining: z.array(answerObject({ key: z.string(), since: z.int() })).exactOptional(),
   }),
 });
 
 const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
   caller: PERSON,
   input: planTopologyRequest,
-  run: (host, { caller, input }) =>
-    planTopology(host, { request: { topology: input.topology, caller, document: input.document } }),
-  answer: (plan: TopologyPlan): TopologyPlanAnswer => plan,
+  run: async (host, { caller, input, readsCharter }) => {
+    const plan = await planTopology(host, { request: { topology: input.topology, caller, document: input.document } });
+    // `draining` came after the released CLI 0.4.1, which reads this answer
+    // with a strict schema and would refuse the key: it goes only to a client
+    // whose request says it reads the charter header, as the owners' list's
+    // `drainingSince` does.
+    return !plan.ok || readsCharter ? plan : ok(asReleasedPlan(plan.value));
+  },
+  answer: (plan: TopologyPlan | ReleasedPlan): TopologyPlanAnswer => plan,
 });
+
+/** A plan as the released CLI 0.4.1 reads it: without the positions that drain. */
+type ReleasedPlan = Omit<TopologyPlan, "consequences"> & {
+  readonly consequences: Omit<TopologyPlan["consequences"], "draining">;
+};
+
+function asReleasedPlan(plan: TopologyPlan): ReleasedPlan {
+  const { draining: _draining, ...consequences } = plan.consequences;
+  return { ...plan, consequences };
+}
 
 // --- list_positions -----------------------------------------------------------
 

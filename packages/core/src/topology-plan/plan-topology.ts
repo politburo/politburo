@@ -9,6 +9,7 @@ import type { MessageSender } from "../message-party/message-party.ts";
 import { load } from "../model/model.ts";
 import { readDrains, readHoldings } from "../position-holdings/position-holdings.ts";
 import type { PositionId } from "../position-id/position-id.ts";
+import { type DrainingEntry, readDraining } from "../position-list/position-list.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
@@ -97,6 +98,13 @@ export type PlanConsequences = {
   readonly olderCharters: readonly OlderCharter[];
   /** In the applied version's order of recipient keys, then each recipient's order of deliveries. */
   readonly standingDirectives: readonly StandingDirective[];
+  /**
+   * Each position of the topology that drains now, with when it began, in
+   * the order its apply created them: an earlier apply retired its key, so it
+   * is of no version the plan lists, and its session may still be handing
+   * its work over. A key the document adds back while it drains is refused.
+   */
+  readonly draining: readonly DrainingEntry[];
 };
 
 /**
@@ -141,7 +149,9 @@ export type TopologyPlanError =
  *
  * The consequences are read in the same transaction as the version: whether
  * a session was ever bound to each position of the version applied, from its
- * own stream; how much outstanding mail it holds, from its mailbox; and,
+ * own stream; how much outstanding mail it holds, from its mailbox; every
+ * position of the topology that drains, and since when, from the position
+ * list; and,
  * for each position the document keeps, every directive to it with no
  * processing ack that no grant of the new version covers, judged by the rule
  * its send was authorised by (see `grantStands`). A directive from or to a
@@ -197,7 +207,7 @@ export function planTopology(
         ...change,
         mark: reapplyRefusal(change, holds) === undefined ? "taken" : "refused",
       })),
-      consequences: { positions, olderCharters, standingDirectives },
+      consequences: { positions, olderCharters, standingDirectives, draining: await readDraining(tx, topology) },
     });
   });
 }

@@ -429,6 +429,61 @@ describe("listen", () => {
     expect(heard.stdout.split("\n")[0]).toBe(JSON.stringify({ draining: true }));
   });
 
+  it("takes no other value of the header as a drain (#257)", async () => {
+    const { worker } = await team();
+    interceptions.push((seen) =>
+      seen.path.endsWith("/receive")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({ result: { notices: [{ delivery: "d-1", message: "m-1", cursor: 1 }], next: 1 } }),
+            headers: { [DRAIN_HEADER]: `${DRAIN_TOLD}-not` },
+          }
+        : undefined,
+    );
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect([heard.exit, heard.stdout]).toEqual([EXIT.ok, "d-1 m-1 1\n"]);
+  });
+
+  it("ends when standard output closes on the drain's line, keeping no cursor and receiving no more (#257)", async () => {
+    const { worker } = await team();
+    interceptions.push(drainTold({ delivery: "delivery-1", message: "message-1" }));
+
+    const heard = await worker.as(["listen", "--once"], { printsBeforeClosing: 0 });
+
+    expect([heard.exit, heard.stdout]).toEqual([EXIT.fault, ""]);
+    expect(callsTo("receive")).toHaveLength(1);
+    expect(stateIn(worker.file).cursor).toBe(0);
+  });
+
+  it("prints the drain's line before the charter told in the same answer, which a failed fetch cannot hold back (#257)", async () => {
+    const { worker } = await team();
+    let told = false;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive") || told) return undefined;
+      told = true;
+      return {
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify({ result: { notices: [], next: 0 } }),
+        headers: { [CHARTER_HEADER]: CHARTER_CHANGED, [DRAIN_HEADER]: DRAIN_TOLD },
+      };
+    });
+    interceptions.push(answering("fetch_charter", 500, { code: "fault" }, 1));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    // The fetch fails once, so the charter's line comes from the fetch asked again, which ends the run.
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toBe(
+      "draining: an apply no longer holds this position, so hand over: inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then stop\n" +
+        "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+    expect(callsTo("receive")).toHaveLength(1);
+  });
+
   it("prints a line for a notice as mail arrives, with a held receive and the mailbox token", async () => {
     const { lead, worker } = await team();
     holding = true;
