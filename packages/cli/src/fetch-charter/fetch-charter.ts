@@ -30,7 +30,12 @@ export async function fetchCharter(io: Io, args: readonly string[]): Promise<Exi
   const session = await openSession(io, options.value);
   if (!session.ok) return failUsage(io, { json, message: session.error.message });
   const { home, state } = session.value;
-  const obtained = await obtainCharter(io, { session: session.value, json, attempts: { kind: "retried" } });
+  const obtained = await obtainCharter(io, {
+    session: session.value,
+    json,
+    attempts: { kind: "retried" },
+    otherSession: "run_again",
+  });
   switch (obtained.kind) {
     case "failed": {
       const failure = obtained.failure;

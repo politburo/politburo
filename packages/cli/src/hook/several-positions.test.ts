@@ -239,7 +239,8 @@ describe("a home that holds two positions, each joined by its own session", () =
   }, 30_000);
 
   it("tells a session to stop when another session in the home joins as its position, and the others carry on", async () => {
-    const { invite } = await workspaceWithTopology();
+    const { positionOf, invite } = await workspaceWithTopology();
+    const worker = positionOf("payments/worker");
     const home = join(root, "shared");
     const first = session(home, "session-first");
     const second = session(home, "session-second");
@@ -259,9 +260,12 @@ describe("a home that holds two positions, each joined by its own session", () =
     // The session it took the position from is told to stop, at its calls and at its start.
     const stopped = await second.toolUse("ok");
     expect([stopped.exit, stopped.started]).toEqual([EXIT.usage, []]);
-    expect(stopped.stderr).toContain("Stop working as this position");
+    // Scoped to the position, since the lines for the session's other positions can follow (#250).
+    expect(stopped.stderr).toContain(
+      `Stop working as position ${worker}: send and ack nothing more as it, and do not arm its listener.`,
+    );
     const resumed = await second.start("resume");
-    expect(resumed.stdout).toContain("Stop working as this position");
+    expect(resumed.stdout).toContain(`Stop working as position ${worker}:`);
     expect(resumed.stdout).not.toContain(charterOf("lead"));
 
     // The new worker and the lead each act as their own.

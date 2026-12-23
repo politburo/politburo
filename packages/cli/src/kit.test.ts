@@ -553,10 +553,11 @@ describe("fetch-charter", () => {
       const ran = await lead.as(["fetch-charter"]);
 
       expect(replaced).toBe(true);
-      // Another session holds the state, as listen's own check of it would find, so this one stops (#250).
-      expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
-      expect(ran.stderr).toContain(
-        `this session's state was replaced while the call ran, so a later session holds position ${lead.position} and the charter was not kept: stop working as this position`,
+      // A command run once is told to run again as the session now kept, which in a shared home is most often the
+      // agent's own later report-in: only listen, whose tokens are the replaced session's, stops here (#250).
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+      expect(ran.stderr).toBe(
+        "politburo: the charter was fetched, but this session's state was replaced while the call ran, so it was not kept: run the command again as the session now kept.\n",
       );
       expect(readFileSync(lead.charterFile, "utf8")).toBe(kept);
       // The state is another session's, so no stop of this one is kept beside it.
@@ -797,18 +798,14 @@ describe("fetch-charter", () => {
   });
 
   it.each([
-    ["the state names a later session", "state_other_session"],
     ["a later session's charter is kept beside this session's state", "charter_later"],
     ["a later session's charter is kept and the state is gone", "state_absent"],
   ] as const)("says with --json why the session was replaced when %s, and that it must stop", async (_name, reason) => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
-    const state = readFileSync(lead.file, "utf8");
     const later = readFileSync(lead.charterFile, "utf8").replace('"generation": 1', '"generation": 2');
     const change = whileFetching(() => {
-      if (reason === "state_other_session")
-        writeFileSync(lead.file, JSON.stringify({ ...JSON.parse(state), generation: 2 }));
-      else writeFileSync(lead.charterFile, later);
+      writeFileSync(lead.charterFile, later);
       if (reason === "state_absent") unlinkSync(lead.file);
     });
 
@@ -817,6 +814,21 @@ describe("fetch-charter", () => {
     expect(change.changed()).toBe(true);
     expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
     expect(JSON.parse(ran.stderr)).toEqual({ error: { code: "state_replaced", reason, stop: true } });
+  });
+
+  it("says with --json that the state now holds another session, with no stop, when it does", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const state = readFileSync(lead.file, "utf8");
+    const change = whileFetching(() => {
+      writeFileSync(lead.file, JSON.stringify({ ...JSON.parse(state), generation: 2 }));
+    });
+
+    const ran = await lead.as(["fetch-charter", "--json"]);
+
+    expect(change.changed()).toBe(true);
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(ran.stderr)).toEqual({ error: { code: "state_replaced", reason: "state_other_session" } });
   });
 
   it("is a usage error, with no call, for a home with no session", async () => {

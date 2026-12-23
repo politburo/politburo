@@ -70,9 +70,16 @@ export async function obtainCharter(
      * whose interrupt ends the call, as it does a receive.
      */
     readonly attempts: { readonly kind: "retried" } | { readonly kind: "single"; readonly signal: AbortSignal };
+    /**
+     * What a state that now holds another session ends: `stop` for `listen`, whose tokens and cursor are the
+     * replaced session's and which must not be armed again as it; `run_again` for a command run once, whose
+     * next run reads the state now kept, which in a shared home is most often the agent's own later report-in,
+     * since sessions that share a home are one session (#250).
+     */
+    readonly otherSession: "stop" | "run_again";
   },
 ): Promise<ObtainedCharter> {
-  const { session, json, attempts } = given;
+  const { session, json, attempts, otherSession } = given;
   const { server, home, state, credential } = session;
 
   // Kept before the call, so a run cut off once the server has recorded the
@@ -128,7 +135,7 @@ export async function obtainCharter(
   const later = ours && before.generation > state.generation;
   const replaced = async (): Promise<ObtainedCharter> => {
     // The reason tells the JSON reader which of three it met: a state that now holds another session, counted as
-    // `keepCursor` counts it, so `listen` stops here as it stops there; a later session's charter beside this
+    // `keepCursor` counts it, so `listen` stops here as it stops there, while a command run once says to run it again; a later session's charter beside this
     // session's own state, which a later report-in left when it could not write its state (#251); or no state
     // that reads beside a later session's charter, whose code it is (#250).
     const reason = !now.ok
@@ -136,6 +143,16 @@ export async function obtainCharter(
       : now.value.generation !== state.generation || now.value.server !== state.server
         ? "state_other_session"
         : "charter_later";
+    if (reason === "state_other_session" && otherSession === "run_again") {
+      // No stop is kept, as `keepStopTold` keeps none for a state of another session, and the session now kept is not
+      // told to stop: its next run reads that state.
+      io.stderr(
+        json
+          ? `${JSON.stringify({ error: { code: "state_replaced", reason } })}\n`
+          : "politburo: the charter was fetched, but this session's state was replaced while the call ran, so it was not kept: run the command again as the session now kept.\n",
+      );
+      return { kind: "ended", exit: EXIT.fault };
+    }
     const why = !now.ok
       ? `a later session's charter is kept and this session's state can no longer be read (${now.error.code})`
       : reason === "state_other_session"

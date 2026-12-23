@@ -418,7 +418,7 @@ describe("listen", () => {
 
     expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
     expect(JSON.parse(heard.stdout)).toEqual({
-      charter: { changed: true, version: 1, kept: true, printed: "fetched" },
+      charter: { changed: true, version: 1, kept: true, printed: "fetched", state: "read" },
     });
   });
 
@@ -586,7 +586,7 @@ describe("listen", () => {
 
     expect(heard.exit).toBe(EXIT.fault);
     expect(JSON.parse(heard.stdout)).toEqual({
-      charter: { changed: true, version: 2, kept: true, printed: "standing" },
+      charter: { changed: true, version: 2, kept: true, printed: "standing", state: "unread" },
     });
   });
 
@@ -602,7 +602,7 @@ describe("listen", () => {
 
     expect(heard.exit).toBe(EXIT.fault);
     expect(JSON.parse(heard.stdout)).toEqual({
-      charter: { changed: true, version: 1, kept: false, printed: "fetched" },
+      charter: { changed: true, version: 1, kept: false, printed: "fetched", state: "unread" },
     });
   });
 

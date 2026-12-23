@@ -277,7 +277,7 @@ describe("the repository's Claude Code settings", () => {
     expect(told).toEqual({
       exit: HOOK_TELLS_AGENT,
       stdout: "",
-      stderr: `politburo: this session was replaced (session_replaced): a later session holds position ${position}. Stop working as this position: send and ack nothing more, and do not arm the listener again.\n`,
+      stderr: `politburo: this session was replaced (session_replaced): a later session holds position ${position}. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener.\n`,
     });
     expect(held).toHaveLength(1);
   }, 60_000);

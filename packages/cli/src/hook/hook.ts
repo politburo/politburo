@@ -494,7 +494,7 @@ async function otherSessionLine(found: {
   if (await wasTold(home, state, input.session)) {
     return {
       kind: "stop",
-      line: `politburo: position ${state.position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as this position: send and ack nothing more, and do not arm the listener again. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`,
+      line: `politburo: position ${state.position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener. To take it back, ask an owner of the topology for a fresh invite and join with it.\n`,
     };
   }
   const rejoin =
@@ -749,7 +749,7 @@ async function keepPresent(io: Io, found: { readonly home: string; readonly stat
     // call. No more heartbeats are sent, which would only be told to stop again.
     io.stderr(
       // The position is named, since the lines for a session's other positions can follow it (#250).
-      `politburo: this session was replaced (${visibleLine(stop.code)}): a later session holds position ${state.position}. Stop working as this position: send and ack nothing more, and do not arm the listener again.\n`,
+      `politburo: this session was replaced (${visibleLine(stop.code)}): a later session holds position ${state.position}. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener.\n`,
     );
     return HOOK_TELLS_AGENT;
   }
