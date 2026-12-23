@@ -185,8 +185,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             to be joined to them by hand; with --replace, hooks exactly
             as an init wrote them are replaced, and the prompt hook
             joined among a person's own is moved, one copy kept. A CLI
-            before 0.7.0 has no prompt hook: none is written for it, with
-            --replace the one an init wrote is taken away, and one
+            before 0.7.0 has no prompt hook: none is written for it; the
+            one an init wrote is taken away with --replace, and one
             joined among a person's own is left for them to take away.
             Its other settings are kept.
               --write              Write the file instead of printing it.

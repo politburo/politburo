@@ -1056,7 +1056,7 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
       ` That also keeps one of the 3 copies of init's prompt-submit hook joined among a person's own UserPromptSubmit hooks, to run @politburo/cli@${VERSION}, and takes away the other 2.`,
     );
     expect((await cli(["init", "--write", "--cli-version", "0.6.0"])).stderr).toContain(
-      ` That leaves init's prompt-submit hook to run @politburo/cli@${VERSION} and @politburo/cli@0.7.0, joined among a person's own UserPromptSubmit hooks 3 times, as it is, since @politburo/cli@0.6.0 has none, for a person to take away by hand.`,
+      ` That leaves init's prompt-submit hook to run @politburo/cli@${VERSION} and @politburo/cli@0.7.0, joined among a person's own UserPromptSubmit hooks 3 times, every copy as it is, since @politburo/cli@0.6.0 has none, for a person to take away by hand.`,
     );
   });
 
@@ -1188,7 +1188,9 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
   it("takes a joined hook whose version is not exact for the person's own, and names no such version", async () => {
     const unquoted = (version: string) => {
       const hook = kitHooks("0.7.0").UserPromptSubmit[0].hooks[0];
-      // The version in the command as it stands, unquoted, so the line's pattern reads it and only the check refuses it.
+      // The version in the command as it stands, unquoted, so the line's pattern reads it. A version with an escape is
+      // refused twice over: by the check, and by the line init writes for it, which quotes it and so differs. The
+      // latest and 0.7 cases are the ones that test the check alone.
       return { ...hook, command: hook.command.replace("@politburo/cli@0.7.0 ", `@politburo/cli@${version} `) };
     };
     for (const [version, hook] of [

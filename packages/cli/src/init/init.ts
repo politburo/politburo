@@ -760,7 +760,7 @@ async function readExisting(given: {
     const joinedNote = !hasPromptHook(named)
       ? joined.length === 0
         ? ""
-        : ` That leaves init's prompt-submit hook to run @politburo/cli@${joined.join(" and @politburo/cli@")}, joined among a person's own UserPromptSubmit hooks${timesJoined(copies)}, as it is, since @politburo/cli@${named} has none, for a person to take away by hand.`
+        : ` That leaves init's prompt-submit hook to run @politburo/cli@${joined.join(" and @politburo/cli@")}, joined among a person's own UserPromptSubmit hooks${timesJoined(copies)}, ${copies > 1 ? "every copy " : ""}as it is, since @politburo/cli@${named} has none, for a person to take away by hand.`
       : !moves
         ? ""
         : copies > 1
