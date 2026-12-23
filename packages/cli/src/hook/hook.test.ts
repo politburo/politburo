@@ -37,7 +37,12 @@ import {
 } from "../state/kept-binding.ts";
 import { isFileSystemError, keepStopTold, withHeartbeatClaim } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
-import { LISTENER_ARMING_WAIT_MS, LISTENER_CONFIRM_MS, LISTENER_TELL_AGAIN_MS } from "../state/kept-listener.ts";
+import {
+  LISTENER_ARMING_LOOK_MS,
+  LISTENER_ARMING_WAIT_MS,
+  LISTENER_CONFIRM_MS,
+  LISTENER_TELL_AGAIN_MS,
+} from "../state/kept-listener.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
 import { HEARTBEAT_INTERVAL, HOOK_KIND_MAX, HOOK_LINE_RESERVE, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
 import {
@@ -2447,6 +2452,61 @@ describe("telling a session its listener is gone (#255)", () => {
       const before = now;
       const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
       expect([atPrompt.exit, atPrompt.stdout, now]).toEqual([EXIT.ok, promptLine(position), before]);
+    });
+
+    it("holds no claim through the tool-use hook's wait, so a hook ended during it leaves the next prompt free to tell", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+      const claim = join(home, "sessions", "acme", `${position}.listener-told.claim`);
+      // A hook killed during the wait leaves behind whatever claim it held then; a failing wait ends this one there.
+      let left: string | undefined;
+      atSleep = () => {
+        left = existsSync(claim) ? readFileSync(claim, "utf8") : undefined;
+        sleepFails = true;
+      };
+
+      await toolUseAs(home, bashCall("session-a", "ls"));
+      sleepFails = false;
+      if (left !== undefined) writeFileSync(claim, left);
+      const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+      expect(left).toBeUndefined();
+      expect([atPrompt.exit, atPrompt.stdout]).toEqual([EXIT.ok, promptLine(position)]);
+    });
+
+    it("ends the tool-use hook's wait when the clock goes back during it, which would otherwise outlast the hook's timeout", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+      const before = now;
+      atSleep = () => {
+        now -= 60_000;
+      };
+
+      const told = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+      // One wait, then the step back ends it: no more waits move the clock on.
+      expect(now).toBe(before + LISTENER_ARMING_LOOK_MS - 60_000);
+    });
+
+    it("tells a stop learned during the tool-use hook's wait, not the listener's end", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+      const stopFile = join(home, "sessions", "acme", `${position}.stop.json`);
+      // Kept by the heartbeat this hook started, as another session took the position.
+      const state = JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.json`), "utf8"));
+      atSleep = () =>
+        writeFileSync(
+          stopFile,
+          `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position, generation: state.generation, code: "session_replaced" })}\n`,
+        );
+
+      const told = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect(existsSync(stopFile)).toBe(true);
+      expect(told.exit).toBe(HOOK_TELLS_AGENT);
+      expect(told.stderr).toMatch(/^politburo: this session was replaced /);
+      expect(told.stderr).not.toContain("Arm it again");
     });
 
     it("tells a listener that said it ended, past its time, after the tool-use hook's wait finds no new one", async () => {

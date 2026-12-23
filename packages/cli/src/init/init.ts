@@ -50,7 +50,11 @@ export const INIT_OPTIONS: Options = OPTIONS;
 /** The seconds Claude Code gives the session-start hook, room for `npx` to fetch the CLI the first time. */
 export const SESSION_START_TIMEOUT = 120;
 
-/** The seconds Claude Code gives the tool-use hook, which starts a heartbeat and returns at once once the CLI is fetched. */
+/**
+ * The seconds Claude Code gives the tool-use hook, which starts a heartbeat
+ * detached once the CLI is fetched, and may wait up to four seconds for a
+ * listener just armed and five for the list of sessions told their position.
+ */
 export const TOOL_USE_TIMEOUT = 30;
 
 /** The seconds Claude Code gives the prompt-submit hook, which holds the person's prompt while it runs. */

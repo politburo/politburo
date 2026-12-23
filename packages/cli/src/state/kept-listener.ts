@@ -50,10 +50,14 @@ export const LISTENER_CONFIRM_MS = 90_000;
  * gone, waits for a new one to write first (23 Dec 2026, #255). The hook that
  * follows the very tool call that armed a listener runs while the new
  * `listen` is still starting, through `npx` too, and before it has kept any
- * promise, so telling at once would tell the agent to arm a second. It is the
- * tool-use hook's one delay, met only when it is about to tell, and short
- * enough to finish inside the hook's own timeout of ten seconds; the prompt
- * hook tells at the first look, since a person's prompt arms nothing.
+ * promise, so telling at once would tell the agent to arm a second. It is met
+ * only when the hook is about to tell, before it takes its claim, so a hook
+ * ended during it holds nothing. With binding's wait for the told list
+ * (`NOTE_TOLD_TOOL_USE_LIMIT_MS`, five seconds) in the same run, which only
+ * sessions starting at once in one home meet, the hook comes close to the ten
+ * seconds this repository's settings give it, so the two together must stay
+ * under that; the prompt hook tells at the first look, since a person's prompt
+ * arms nothing.
  */
 export const LISTENER_ARMING_WAIT_MS = 4_000;
 

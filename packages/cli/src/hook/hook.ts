@@ -803,6 +803,10 @@ async function keepPresent(io: Io, found: FoundKept): Promise<Present> {
   }
   const ended = await keepHeartbeat(io, found);
   const told = await tellListenerGone(io, found, "tool-use");
+  if (told === "stopped") {
+    // Learned during the arming wait, by the heartbeat just started or another command: told now, not at the next call.
+    return keepPresent(io, found);
+  }
   return { exit: told === "told" ? HOOK_TELLS_AGENT : ended, stop: "none" };
 }
 
@@ -862,7 +866,9 @@ function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "l
  * and again every ten minutes; after a tool call, which may be the very call
  * that armed a new one, the hook first waits up to
  * {@link LISTENER_ARMING_WAIT_MS} for a new one to write, and tells nothing
- * if one does. A lapsed promise is first only seen, and told once a later
+ * if one does. The wait comes before the claim, so a hook ended during it
+ * leaves none behind to quiet the hooks after it, and a stop learned during
+ * it is told in place of the listener's end. A lapsed promise is first only seen, and told once a later
  * hook finds the same one, unchanged, {@link LISTENER_CONFIRM_MS} or more
  * after: a listener
  * the agent has just armed has not yet written its own, and the old one it
@@ -879,7 +885,7 @@ async function tellListenerGone(
   io: Io,
   found: FoundKept,
   hook: "tool-use" | "prompt-submit",
-): Promise<"told" | "none"> {
+): Promise<"told" | "stopped" | "none"> {
   // After a tool call only standard error with exit 2 reaches the agent; at a prompt, standard output does,
   // and joins the conversation at every prompt, so a prompt's hook prints its one line and nothing else.
   const tell = hook === "tool-use" ? io.stderr : io.stdout;
@@ -891,12 +897,22 @@ async function tellListenerGone(
   const now = io.now();
   const judge = (listener: KeptListener | undefined): "gone" | "lapsed" | "none" =>
     listener === undefined ? "none" : judgeListener(io, listener, now);
-  if (judge(await readListener(home, state)) === "none") {
+  const first = await readListener(home, state);
+  const judgedFirst = judge(first);
+  if (first === undefined || judgedFirst === "none") {
     const tidied = await tryKeeping(() => removeListenerTold(home, state));
     if (tidied.kind === "not_kept") {
       note(`politburo: when the listener's end was told could not be taken away (${kindText(tidied.reason)}).\n`);
     }
     return "none";
+  }
+  // A tool call may be the one that armed a new listener, which has not yet written. The wait comes before the
+  // claim, so a hook ended during it leaves no claim to quiet the hooks after it; one told within ten minutes
+  // tells nothing whatever the wait finds, so it is not made.
+  if (hook === "tool-use" && judgedFirst === "gone" && !(await toldRecently(home, state, first, now))) {
+    if ((await armedWhileWaiting(io, found, first)) === "armed") return "none";
+    // The heartbeat this hook started may have learned a stop meanwhile, which is the word to give.
+    if ((await readStop(home, state)) !== undefined) return "stopped";
   }
   const claimed = await tryKeeping(() =>
     withFileClaim({
@@ -916,8 +932,6 @@ async function tellListenerGone(
         if (judged === "gone") {
           // Its end is certain, so it is told at the first look, and again only every ten minutes.
           if (seen && told.kind === "told" && since < LISTENER_TELL_AGAIN_MS) return "none";
-          // A tool call may be the one that armed a new listener, which has not yet written.
-          if (hook === "tool-use" && (await armedWhileWaiting(io, found, listener)) === "armed") return "none";
           await keepListenerTold({ home, session: state, kind: "told", listener, at: now });
           return "tell";
         }
@@ -947,14 +961,32 @@ async function tellListenerGone(
   return "told";
 }
 
+/** Whether this listener's end was told by a hook within the last ten minutes, which tells it no more until then. */
+async function toldRecently(
+  home: string,
+  state: FoundKept["state"],
+  listener: KeptListener,
+  now: number,
+): Promise<boolean> {
+  const told = await readListenerTold(home, state);
+  if (told === undefined || told.kind !== "told" || told.id !== listener.id || told.until !== listener.until) {
+    return false;
+  }
+  // A time kept from the future, after the clock went back, counts as long ago, as under the claim.
+  return now >= told.at && now - told.at < LISTENER_TELL_AGAIN_MS;
+}
+
 /**
  * Waits, up to {@link LISTENER_ARMING_WAIT_MS} by the clock, for the
  * listener's file to hold anything but the gone listener the hook found: a
  * new listener's promise, or no file once a stop took it away. The wait is
- * bounded by time, not by a count of looks, so a slow machine waits no longer.
+ * bounded by time, not by a count of looks, so a slow machine waits no longer,
+ * and a clock that goes back during it ends it, since the wait would
+ * otherwise outlast the hook's own timeout.
  */
 async function armedWhileWaiting(io: Io, found: FoundKept, gone: KeptListener): Promise<"armed" | "not_armed"> {
   const from = io.now();
+  let last = from;
   for (;;) {
     const listener = await readListener(found.home, found.state);
     if (
@@ -965,7 +997,9 @@ async function armedWhileWaiting(io: Io, found: FoundKept, gone: KeptListener): 
     ) {
       return "armed";
     }
-    if (io.now() - from >= LISTENER_ARMING_WAIT_MS) return "not_armed";
+    const at = io.now();
+    if (at < last || at - from >= LISTENER_ARMING_WAIT_MS) return "not_armed";
+    last = at;
     await io.sleep(LISTENER_ARMING_LOOK_MS);
   }
 }
