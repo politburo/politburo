@@ -11,7 +11,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { appliedTopologyAnswer, CHARTER_CHANGED, CHARTER_HEADER, issuedEnrolmentCodeAnswer } from "@politburo/core";
+import {
+  appliedTopologyAnswer,
+  CHARTER_CHANGED,
+  CHARTER_HEADER,
+  DRAIN_HEADER,
+  DRAIN_READS,
+  DRAIN_TOLD,
+  issuedEnrolmentCodeAnswer,
+} from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -358,7 +366,69 @@ function toldOnce(): (seen: SeenRequest) => Interception | undefined {
   };
 }
 
+/** Answers each receive with the header that tells a draining session to hand over, the third with a notice and the first two with none. */
+function drainTold(notice: {
+  readonly delivery: string;
+  readonly message: string;
+}): (seen: SeenRequest) => Interception | undefined {
+  let answered = 0;
+  return (seen) => {
+    if (!seen.path.endsWith("/receive")) return undefined;
+    answered += 1;
+    const notices = answered === 3 ? [{ ...notice, cursor: 1 }] : [];
+    return {
+      kind: "answer",
+      status: 200,
+      body: JSON.stringify({ result: { notices, next: answered } }),
+      headers: { [DRAIN_HEADER]: DRAIN_TOLD },
+    };
+  };
+}
+
 describe("listen", () => {
+  it("asks to be told a drain, and prints the line that says to hand over once however often it is told (#257)", async () => {
+    const { worker } = await team();
+    const notice = { delivery: "delivery-1", message: "message-1" };
+    interceptions.push(drainTold(notice));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    // The interception answers at once, so the two receives with no mail back off, as from a busy host.
+    expect(
+      heard.stderr
+        .trimEnd()
+        .split("\n")
+        .map((line) => line.includes("answered at once with no mail")),
+    ).toEqual([true, true]);
+    expect(heard.stdout).toBe(
+      "draining: an apply no longer holds this position, so hand over: inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then stop\n" +
+        "delivery-1 message-1 1\n",
+    );
+    expect(callsTo("receive").map((each) => each.headers[DRAIN_HEADER])).toEqual([
+      DRAIN_READS,
+      DRAIN_READS,
+      DRAIN_READS,
+    ]);
+  });
+
+  it("says a drain in a JSON object of its own with --json (#257)", async () => {
+    const { worker } = await team();
+    interceptions.push(drainTold({ delivery: "delivery-1", message: "message-1" }));
+
+    const heard = await worker.as(["listen", "--once", "--json"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    // The interception answers at once, so the two receives with no mail back off, as from a busy host.
+    expect(
+      heard.stderr
+        .trimEnd()
+        .split("\n")
+        .map((line) => line.includes('"not_held"')),
+    ).toEqual([true, true]);
+    expect(heard.stdout.split("\n")[0]).toBe(JSON.stringify({ draining: true }));
+  });
+
   it("prints a line for a notice as mail arrives, with a held receive and the mailbox token", async () => {
     const { lead, worker } = await team();
     holding = true;

@@ -1,4 +1,13 @@
-import { CHARTER_CHANGED, CHARTER_HEADER, CHARTER_READS, type OperationName, type Secret } from "@politburo/core";
+import {
+  CHARTER_CHANGED,
+  CHARTER_HEADER,
+  CHARTER_READS,
+  DRAIN_HEADER,
+  DRAIN_READS,
+  DRAIN_TOLD,
+  type OperationName,
+  type Secret,
+} from "@politburo/core";
 import { z } from "zod";
 import type { Server } from "../configuration/configuration.ts";
 
@@ -22,14 +31,14 @@ export type Credential =
 /**
  * How a call ended.
  *
- * - `ok`: the answer's `result`, read by the operation's schema, and `charterChanged` when the server told the calling session its charter changed.
+ * - `ok`: the answer's `result`, read by the operation's schema, `charterChanged` when the server told the calling session its charter changed, and `drainTold` when it told the session its position drains, so it is to hand over.
  * - `refused`: an `error` with its code and the refusal's other fields, such as `path` or `current`. A code is always of the core's shape, safe to print as it is; the other fields are the server's text, printed only through `visibleJson`.
  * - `stop`: a refusal with `stop: true`: a later session holds this position, or an apply retired it, and this session must stop.
  * - `fault`: an answer, with its status, that is not a result or a refusal: the server failed (500 or more), or answered with something the schemas do not read; `reason` says which, never what was sent.
  * - `network`: no answer came: the connection failed or the call timed out.
  */
 export type CallResult<T> =
-  | { readonly kind: "ok"; readonly value: T; readonly charterChanged?: true }
+  | { readonly kind: "ok"; readonly value: T; readonly charterChanged?: true; readonly drainTold?: true }
   | {
       readonly kind: "refused";
       readonly status: number;
@@ -82,11 +91,12 @@ export async function call<T>(request: {
   readonly signal?: AbortSignal;
 }): Promise<CallResult<T>> {
   const { server, operation, body, credential, answer } = request;
-  // Says this CLI reads the charter header, so a receive that tells it is answered at once.
+  // Says this CLI reads the charter header, so a receive that tells it is answered at once, and the drain header.
   const headers: Record<string, string> = {
     "content-type": "application/json",
     accept: "application/json",
     [CHARTER_HEADER]: CHARTER_READS,
+    [DRAIN_HEADER]: DRAIN_READS,
   };
   if (credential.kind === "bearer") headers.authorization = `Bearer ${credential.token.reveal()}`;
   if (credential.kind === "owner") headers.authorization = `Owner ${credential.token.reveal()}`;
@@ -123,9 +133,9 @@ export async function call<T>(request: {
       return { kind: "fault", status, reason: "the server's answer is not one this command reads" };
     }
     // A header, not a key of the result: a CLI published before it reads results with strict schemas.
-    return response.headers.get(CHARTER_HEADER) === CHARTER_CHANGED
-      ? { kind: "ok", value: result.data, charterChanged: true }
-      : { kind: "ok", value: result.data };
+    const told = response.headers.get(CHARTER_HEADER) === CHARTER_CHANGED ? { charterChanged: true as const } : {};
+    const drain = response.headers.get(DRAIN_HEADER) === DRAIN_TOLD ? { drainTold: true as const } : {};
+    return { kind: "ok", value: result.data, ...told, ...drain };
   }
   const refused = refusal.safeParse(parsed);
   if (!refused.success || status < 400) {

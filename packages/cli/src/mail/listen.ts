@@ -19,6 +19,7 @@ import {
   charterNotKeptLine,
   charterStandingLine,
   charterUnreadLine,
+  DRAINING_LINE,
   type Notice,
   noticeLine,
 } from "../notice/notice.ts";
@@ -146,6 +147,8 @@ class Listener {
   // server said it changed, or an earlier run left it due, and no line has
   // told it yet.
   #charterDue = false;
+  // Whether this run printed the draining line, which it prints once however often the server tells it.
+  #drainPrinted = false;
   // How many fetches of a due charter have failed in a row, in this run: the
   // count its waits are made from. It is the charter's own, apart from
   // `#failures`, so a receive between two fetches, told or held, does not
@@ -326,6 +329,11 @@ class Listener {
       // A fetch failing past the cap leaves the charter due and lets the
       // notices through, so the server telling on every receive holds no mail.
       if (told.kind === "end" || (this.#charterDue && !this.#receiveOwed)) return told;
+    }
+    if (result.drainTold === true && !this.#drainPrinted) {
+      const line = this.#json ? visibleJson({ draining: true }) : DRAINING_LINE;
+      if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
+      this.#drainPrinted = true;
     }
     for (const notice of notices) {
       if ((await this.#print(notice)) === "closed") return this.#closed();
