@@ -483,6 +483,12 @@ describe("rebuilding the position list", () => {
         await tx.exec("ALTER TABLE position_list DROP COLUMN retired_in", []);
         // Step 14's table too, the inbox's returns.
         await tx.exec("DROP TABLE inbox_returns", []);
+        // Step 15's index, put back as step 6 made it.
+        await tx.exec("DROP INDEX inbox_open", []);
+        await tx.exec(
+          "CREATE INDEX inbox_outstanding ON inbox (mailbox, sequence) WHERE state <> 'processing_acked'",
+          [],
+        );
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),

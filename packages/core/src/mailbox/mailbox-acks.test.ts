@@ -315,7 +315,7 @@ describe("acking processing", () => {
       commandId: "processing",
       payload: { generation: 1 },
     });
-    expect(await stateOf(THE_WORKER)).toEqual(["processing_acked"]);
+    expect(await stateOf(THE_WORKER)).toEqual(["done"]);
   });
 
   it("refuses a processing ack with no receipt as delivery_receipt_not_acked, appending nothing", async () => {
@@ -397,7 +397,7 @@ describe("acking processing", () => {
     );
 
     expect((await world.log()).at(-1)?.type).toBe("DeliveryHandedOver");
-    expect(await stateOf(THE_WORKER)).toEqual(["processing_acked"]);
+    expect(await stateOf(THE_WORKER)).toEqual(["done"]);
   });
 
   it.each([
@@ -493,6 +493,6 @@ describe("a person's processing ack", () => {
       assertedBy: { kind: "person", id: "ada" },
       payload: {},
     });
-    expect(await stateOf(ADA)).toEqual(["processing_acked"]);
+    expect(await stateOf(ADA)).toEqual(["done"]);
   });
 });
