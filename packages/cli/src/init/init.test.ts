@@ -1582,3 +1582,48 @@ describe("the hooks' command lines", () => {
     });
   });
 });
+
+describe("init for a CLI before --hook-input (#194)", () => {
+  const refusal = {
+    exit: EXIT.usage,
+    stdout: "",
+    stderr:
+      "politburo: init writes hooks that pass the harness's input to the CLI with --hook-input, which a CLI before 0.3.0 refuses, so under them the kit would not run: give --cli-version 0.3.0 or later.\n",
+  };
+
+  it("refuses a version before 0.3.0, a pre-release of 0.3.0 among them, whether it prints or writes, new or replacing", async () => {
+    for (const version of ["0.2.0", "0.2.99", "0.1.0", "0.3.0-rc.1"]) {
+      for (const options of [[], ["--write"], ["--replace"], ["--write", "--replace"], ["--here"]]) {
+        const ran = await cli(["init", ...options, "--cli-version", version]);
+
+        expect({ version, options, ran }).toEqual({ version, options, ran: refusal });
+      }
+    }
+    expect(existsSync(join(repository, ".claude"))).toBe(false);
+    expect(readdirSync(repository)).toEqual([".git"]);
+  });
+
+  it("refuses one before 0.3.0 in place of hooks already there, and leaves the file as it is", async () => {
+    mkdirSync(join(repository, ".claude"));
+    writeFileSync(settingsFile(), WRITTEN_BY_0_2_0);
+
+    for (const options of [["--replace"], ["--write", "--replace"], ["--write"]]) {
+      const ran = await cli(["init", ...options, "--cli-version", "0.2.0"]);
+
+      expect({ options, ran }).toEqual({ options, ran: refusal });
+    }
+    expect(readFileSync(settingsFile(), "utf8")).toBe(WRITTEN_BY_0_2_0);
+  });
+
+  it("writes 0.3.0's hooks, without the prompt hook, as for any version up to 0.7.0", async () => {
+    const printed = await cli(["init", "--cli-version", "0.3.0"]);
+    const written = await cli(["init", "--write", "--cli-version", "0.3.0"]);
+
+    expect([printed.exit, printed.stdout]).toEqual([
+      EXIT.ok,
+      `${JSON.stringify({ hooks: olderKit("0.3.0") }, null, 2)}\n`,
+    ]);
+    expect(written.exit).toBe(EXIT.ok);
+    expect(readFileSync(settingsFile(), "utf8")).toBe(printed.stdout);
+  });
+});
