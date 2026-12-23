@@ -84,8 +84,10 @@ export const LISTENER_ARMING_WAIT_MS = 4_000;
  * otherwise judge by the first look and tell the agent to arm a second. The
  * bound covers a listener starting through `npx` on a slow machine: ten
  * seconds, or the tool-use hook's own arming wait if that is ever longer. A
- * prompt that holds back keeps nothing, so the first look stays as it was and
- * the next prompt or look past the bound tells.
+ * prompt that holds back keeps nothing, so the first look stays as it was:
+ * the next prompt that starts Node past the bound tells, and a tool call tells
+ * once {@link LISTENER_CONFIRM_MS} has passed since the latest look, which it
+ * judges by.
  */
 export const LISTENER_PROMPT_SETTLE_MS: number = Math.max(10_000, LISTENER_ARMING_WAIT_MS);
 
@@ -123,7 +125,9 @@ export type KeptListener = Kept & {
  * seen unchanged for {@link LISTENER_CONFIRM_MS}. A promise that changed is
  * another, and seen afresh. A sighting a tool call made afresh of a look
  * {@link LISTENER_SEEN_LAPSE_MS} old keeps that look's time as `first`, which
- * a prompt judges by, so the tool call's look takes nothing from a prompt.
+ * a prompt judges by once {@link LISTENER_PROMPT_SETTLE_MS} has passed since
+ * the tool call's look, so that look takes nothing from a prompt but those
+ * few seconds.
  */
 export type ListenerTold = Kept & {
   readonly kind: "seen" | "told";
