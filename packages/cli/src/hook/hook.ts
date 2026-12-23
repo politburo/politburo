@@ -897,7 +897,8 @@ function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "l
  * taken away once a listener keeps its promise again. It decides under a
  * claim, so two hooks at once tell once. What it saw or told that cannot be
  * kept is told at once, and again at the next hook, with a line that says so
- * after a tool call. A listener from a CLI before #255 keeps no file, so its
+ * after a tool call, but for a tool call's look at a promise already sighted,
+ * which tells nothing when it cannot be kept, as the hook had decided. A listener from a CLI before #255 keeps no file, so its
  * end is never told.
  */
 async function tellListenerGone(
@@ -957,7 +958,7 @@ async function tellListenerGone(
         const now = io.now();
         // Read again under the claim: another hook may have seen or told it since, and the listener may have ended.
         const listener = await readListener(home, state);
-        // Read before the machine is asked whether the listener runs, the one step under the claim a test can act
+        // Read before the machine is asked whether the listener runs, the one step after this read a test can act
         // at, so a test can refuse the write of a look after the record was read.
         const told = await readListenerTold(home, state);
         const judged = listener === undefined ? "none" : judgeListener(io, listener, now);
@@ -1001,7 +1002,8 @@ async function tellListenerGone(
         if (now - look.at < (look.kind === "seen" ? LISTENER_CONFIRM_MS : LISTENER_TELL_AGAIN_MS)) {
           // The call that arms a listener may be this one, which keeps no sighting of its own: it keeps the time
           // of its look for the prompt's hold-back alone, leaving the first look and the sighting as they were. The
-          // hook has decided to tell nothing, so a look it cannot keep, as on a full disk, tells nothing either.
+          // hook has decided to tell nothing, so a look it cannot keep, as when the disk fills after the claim
+          // was taken, tells nothing either.
           if (hook === "tool-use" && look.kind === "seen" && told !== undefined) {
             await tryKeeping(() =>
               keepListenerTold({
