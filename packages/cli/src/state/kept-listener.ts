@@ -28,9 +28,11 @@ export const LISTENER_GRACE_MS = 120_000;
 /**
  * How long a listener that ended may stay unarmed: it promises this past its
  * end, so the agent's ordinary arming again after a `--once` that printed
- * notices, or after a refusal, a fault or an interrupt, tells nobody. Only a
- * stop takes the file away, since the session must not arm the listener after
- * one (23 Dec 2026, #255).
+ * notices, or after a refusal, a fault or an interrupt, tells nobody. A stop
+ * takes the file away, since the session must not arm the listener after one
+ * (23 Dec 2026, #255), and the end of the process that started it again for a
+ * proxy, which nobody asked for, promises only that it is listening, so the
+ * next hook tells the session (#264).
  */
 export const LISTENER_REARM_MS = 600_000;
 

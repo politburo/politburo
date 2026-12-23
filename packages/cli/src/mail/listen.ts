@@ -191,9 +191,9 @@ class Listener {
    * (23 Dec 2026, #255). An end it reaches leaves a promise of the time the
    * agent takes to arm it again, but for a stop, after which the agent must
    * not arm it, which takes the file away, and for the end of the process
-   * that started it again for a proxy, which nobody asked for: its last
-   * promise stays, so the next hook sees its process gone and tells the
-   * session at once (#264).
+   * that started it again for a proxy, which nobody asked for: it leaves a
+   * promise that it is listening, so the next hook sees its process gone and
+   * tells the session once the operating system no longer lists it (#264).
    */
   async run(): Promise<ExitCode> {
     const exit = await this.#listen();
@@ -204,7 +204,11 @@ class Listener {
         if (!isFileSystemError(error)) throw error;
         this.#promiseNotKept(error);
       }
-    } else if (this.#io.interrupt.reason !== STARTER_GONE) {
+    } else if (this.#io.interrupt.reason === STARTER_GONE) {
+      // Kept even by a run that had kept none yet, its starter gone while it
+      // loaded: with no file, the hooks would never tell the session.
+      await this.#promise(CALL_TIMEOUT_DEFAULT);
+    } else {
       await this.#promise(LISTENER_REARM_MS - LISTENER_GRACE_MS, "ended");
     }
     return exit;

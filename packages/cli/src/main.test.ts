@@ -678,8 +678,14 @@ describe("the CLI started again for a proxy", () => {
     );
   }, 30_000);
 
-  it("ends listen at once when the process that started it again went before it could listen", async () => {
-    const { server, env } = await heldSession();
+  it("ends listen at once when the process that started it again went before it could listen, and the next prompt tells the session (#264)", async () => {
+    const { server, env, enrolled } = await heldSession();
+    const call = JSON.stringify({
+      session_id: "session-a",
+      hook_event_name: "PostToolUse",
+      tool_response: { stdout: enrolled },
+    });
+    expect((await politburo(["hook", "tool-use", "--hook-input"], env, { stdin: call })).exit).toBe(EXIT.ok);
 
     // Told it was started again, with no channel: the process that started it is already gone.
     const began = Date.now();
@@ -688,6 +694,13 @@ describe("the CLI started again for a proxy", () => {
     expect(listened).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
     expect(Date.now() - began).toBeLessThan(20_000);
     expect(receives(server)).toBe(0);
+    // It had kept no promise yet, so it keeps one as it ends: with none, the hooks would never tell.
+    const prompt = JSON.stringify({ session_id: "session-a", hook_event_name: "UserPromptSubmit", prompt: "carry on" });
+    const next = await politburo(["hook", "prompt-submit", "--hook-input"], env, { stdin: prompt });
+    expect([next.exit, next.stderr]).toEqual([EXIT.ok, ""]);
+    expect(next.stdout).toMatch(
+      /^politburo: your listener stopped\. Run `.+ listen --once --position \S+` under Monitor\.\n$/,
+    );
   }, 30_000);
 
   it("leaves a listen whose channel another program opened running when that program is killed", async () => {
