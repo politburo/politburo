@@ -28,6 +28,7 @@ import {
   type PositionCreatedPayload,
   type PositionDrainApplied,
   type PositionEvent,
+  type PositionHandOverDeclared,
   type PositionRetired,
   type PositionVersionApplied,
   type RetirePosition,
@@ -1658,11 +1659,11 @@ describe("replaying a drain", () => {
     }
   });
 
-  it("throws on a binding, a later version or a retirement after it, which the decisions refuse first", () => {
+  // A retirement after a drain ends it, at the version that began it; "replaying a drain's end" tests that.
+  it("throws on a binding or a later version after it, which the decisions refuse first", () => {
     const cases = [
       { event: bound("position-1", 2), type: "SessionBound" },
       { event: versionApplied("position-1", 3), type: "PositionVersionApplied" },
-      { event: retired("position-1", 3), type: "PositionRetired" },
     ];
     for (const { event, type } of cases) {
       expect(() =>
@@ -1699,5 +1700,233 @@ describe("replaying a drain", () => {
         each.dispose();
       }
     }
+  });
+});
+
+/** A PositionHandOverDeclared as an earlier hand-over would have recorded it. */
+function declared(position: string, generation: number): PositionHandOverDeclared {
+  return {
+    type: "PositionHandOverDeclared",
+    v: 1,
+    stream: { kind: "position", id: position },
+    assertedBy: { kind: "position", id: position },
+    occurredAt: made(instant(960)),
+    commandId: command("hand-over"),
+    payload: { generation },
+  };
+}
+
+/** A position created at version 2, bound twice and drained by version 3 for its second session. */
+const draining = (): Position =>
+  Position.fromEvents(
+    stored([
+      created("position-1", { topologyVersion: 2 }),
+      bound("position-1", 1),
+      bound("position-1", 2),
+      drained("position-1", 3, 2),
+    ]),
+  );
+
+describe("deciding a hand-over", () => {
+  it("records the draining session's declaration, asserted by the position, then the retirement that ends the drain at the version that began it, asserted by the control plane", () => {
+    const decided = draining().declareHandOver(
+      { commandId: command("hand-over"), position: id("position-1"), generation: 2 },
+      at(1_000),
+    );
+
+    expect(decided).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "PositionHandOverDeclared",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "position", id: "position-1" },
+          occurredAt: 1_000,
+          commandId: "hand-over",
+          payload: { generation: 2 },
+        },
+        {
+          type: "PositionRetired",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: 1_000,
+          commandId: "hand-over",
+          payload: { topologyVersion: 3 },
+        },
+      ],
+    });
+  });
+
+  it("refuses any session but the draining one: an earlier generation, one never bound, and a generation that is no whole number", () => {
+    for (const generation of [1, 3, 0, 2.5]) {
+      expect(
+        draining().declareHandOver(
+          { commandId: command("hand-over"), position: id("position-1"), generation },
+          at(1_000),
+        ),
+      ).toEqual({ ok: false, error: { code: "hand_over_session_not_current" } });
+    }
+  });
+
+  it("refuses a position that is not draining, and one whose drain has ended as retired", () => {
+    const positions: readonly (readonly [readonly PositionEvent[], string])[] = [
+      [[], "position_not_draining"],
+      [[created("position-1")], "position_not_draining"],
+      [[created("position-1"), bound("position-1", 1)], "position_not_draining"],
+      [[created("position-1"), retired("position-1", 2)], "position_retired"],
+      [
+        [
+          created("position-1"),
+          bound("position-1", 1),
+          drained("position-1", 2, 1),
+          declared("position-1", 1),
+          retired("position-1", 2),
+        ],
+        "position_retired",
+      ],
+    ];
+    for (const [events, code] of positions) {
+      expect(
+        Position.fromEvents(stored(events)).declareHandOver(
+          { commandId: command("hand-over"), position: id("position-1"), generation: 1 },
+          at(1_000),
+        ),
+      ).toEqual({ ok: false, error: { code } });
+    }
+  });
+});
+
+describe("deciding an owner's end of a drain", () => {
+  it("records the retirement alone, at the version that began the drain, asserted by the owner", () => {
+    const decided = draining().endDrain(
+      { commandId: command("end-drain"), position: id("position-1"), endedBy: { kind: "person", id: "ada" } },
+      at(1_000),
+    );
+
+    expect(decided).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "PositionRetired",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "person", id: "ada" },
+          occurredAt: 1_000,
+          commandId: "end-drain",
+          payload: { topologyVersion: 3 },
+        },
+      ],
+    });
+  });
+
+  it("refuses a position that is not draining, and one whose drain has ended as retired", () => {
+    const positions: readonly (readonly [readonly PositionEvent[], string])[] = [
+      [[], "position_not_draining"],
+      [[created("position-1")], "position_not_draining"],
+      [[created("position-1"), bound("position-1", 1)], "position_not_draining"],
+      [
+        [created("position-1"), bound("position-1", 1), drained("position-1", 2, 1), retired("position-1", 2)],
+        "position_retired",
+      ],
+    ];
+    for (const [events, code] of positions) {
+      expect(
+        Position.fromEvents(stored(events)).endDrain(
+          { commandId: command("end-drain"), position: id("position-1"), endedBy: { kind: "person", id: "ada" } },
+          at(1_000),
+        ),
+      ).toEqual({ ok: false, error: { code } });
+    }
+  });
+
+  it("is still refused to an apply's retirement, which never ends a drain", () => {
+    expect(draining().retire(retire(4), at(1_000))).toEqual({ ok: false, error: { code: "position_draining" } });
+  });
+});
+
+describe("a position whose drain ended", () => {
+  const ended = (by: "hand-over" | "owner"): Position =>
+    Position.fromEvents(
+      stored([
+        created("position-1", { topologyVersion: 2 }),
+        bound("position-1", 1),
+        bound("position-1", 2),
+        drained("position-1", 3, 2),
+        ...(by === "hand-over" ? [declared("position-1", 2)] : []),
+        retired("position-1", 3),
+      ]),
+    );
+
+  it("is retired at the version that began the drain, keeps the last version it held and its last session's generation, and has no session, whichever way the drain ended", () => {
+    for (const by of ["hand-over", "owner"] as const) {
+      expect(ended(by).state).toMatchObject({ status: "retired", topologyVersion: 2, retiredIn: 3, lastGeneration: 2 });
+      expect(Object.hasOwn(ended(by).state, "session")).toBe(false);
+      expect(ended(by).lastCharterVersion()).toBeUndefined();
+      expect([1, 2, 3].map((generation) => ended(by).admits(generation))).toEqual([false, false, false]);
+    }
+  });
+
+  it("keeps no generation for a position retired with no session, which never had one to tell", () => {
+    const state = Position.fromEvents(stored([created("position-1"), retired("position-1", 2)])).state;
+    expect(Object.hasOwn(state, "lastGeneration")).toBe(false);
+  });
+});
+
+describe("replaying a drain's end", () => {
+  const draining3 = [
+    created("position-1", { topologyVersion: 2 }),
+    bound("position-1", 1),
+    drained("position-1", 3, 1),
+  ] as const;
+
+  it("throws on a declaration that follows a position that is not draining", () => {
+    const histories: readonly (readonly [readonly PositionEvent[], string])[] = [
+      [[], "absent"],
+      [[created("position-1")], "created"],
+      [[created("position-1"), bound("position-1", 1)], "bound"],
+      [[created("position-1"), retired("position-1", 2)], "retired"],
+    ];
+    for (const [events, status] of histories) {
+      expect(() => Position.fromEvents(stored([...events, declared("position-1", 1)]))).toThrow(
+        `PositionHandOverDeclared cannot follow a position that is ${status}, in position/position-1 at stream version ${events.length + 1}`,
+      );
+    }
+  });
+
+  it("throws on a declaration for any generation but the draining session's", () => {
+    expect(() => Position.fromEvents(stored([...draining3, declared("position-1", 2)]))).toThrow(
+      "PositionHandOverDeclared gives generation 2 to a session of generation 1",
+    );
+  });
+
+  it("throws on a retirement of a draining position at any version but the one that began the drain", () => {
+    for (const version of [2, 4]) {
+      expect(() => Position.fromEvents(stored([...draining3, retired("position-1", version)]))).toThrow(
+        `PositionRetired gives version ${version} to a drain begun in version 3`,
+      );
+    }
+  });
+
+  it("throws on anything after the retirement that ends a drain", () => {
+    const ended = [...draining3, declared("position-1", 1), retired("position-1", 3)];
+    for (const next of [
+      bound("position-1", 2),
+      declared("position-1", 1),
+      retired("position-1", 4),
+      drained("position-1", 4, 1),
+    ]) {
+      expect(() => Position.fromEvents(stored([...ended, next]))).toThrow(/cannot follow a position that is retired/);
+    }
+  });
+
+  it("refuses a declaration whose payload is not a whole generation from 1, or carries another key", () => {
+    for (const payload of [{ generation: 0 }, { generation: 1.5 }, {}, { generation: 1, topologyVersion: 3 }]) {
+      expect(Position.events.safeParse({ type: "PositionHandOverDeclared", v: 1, payload }).success).toBe(false);
+    }
+    expect(
+      Position.events.safeParse({ type: "PositionHandOverDeclared", v: 2, payload: { generation: 1 } }).success,
+    ).toBe(false);
   });
 });
