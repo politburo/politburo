@@ -1265,6 +1265,9 @@ describe("a closed output (#285)", () => {
       `politburo: the processing of ${other} was acked. Acking its processing again is refused, with 1. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect(callsTo("ack_processing").map((call) => Object.hasOwn(bodyOf(call), "outcome"))).toEqual([false, false]);
+    // As the lines say: each, run again, is refused.
+    expect((await worker.as(["ack", delivery, "--finished"])).exit).toBe(EXIT.refused);
+    expect((await worker.as(["ack", other, "--declined"])).exit).toBe(EXIT.refused);
   });
 
   it("ends a read with the fault code, and says reading again reads it again", async () => {
