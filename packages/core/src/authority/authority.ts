@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type GrantSet, type RoleInTeam, reaches, sameRoleInTeam } from "../grant-set/grant-set.ts";
+import { type GrantSet, type RoleInTeam, reaches, reachesByPath, sameRoleInTeam } from "../grant-set/grant-set.ts";
 import { isPersonId } from "../identity/identity.ts";
 import type { MessageKind } from "../message-kind/message-kind.ts";
 import { PEOPLE_OVER_POSITIONS, POSITIONS_OVER_PEOPLE } from "../person-grants/person-grants.ts";
@@ -204,6 +204,39 @@ export function supervises(
   }
   const targets = holdings(position);
   return holdingsOf(supervisor).some((holding) => granted(source.grants, { grantKind: "direct", holding, targets }));
+}
+
+/**
+ * Whether `sender` holds a grant of `grantKind` reaching `position` by the
+ * grants `document` gives, each of the position's memberships read as a team
+ * path and a role whether or not `document` declares them: what the check
+ * asks of a declared position, for one an apply took out of the document. A
+ * position is given grants by its own roles there, read through
+ * `reachesByPath`, and a person by the built-in grants of their roles, which
+ * reach every position. A grant the document no longer gives reaches
+ * nothing, so a grant taken away is gone; one kept still reaches a team the
+ * document removed.
+ */
+export function grantedByPath(
+  document: Pick<NormalisedTopology, "topology" | "roles">,
+  asked: { readonly grantKind: GrantKind; readonly sender: Sender; readonly position: PositionParty },
+): boolean {
+  const { grantKind, sender, position } = asked;
+  const offDocument = [position, sender].find((party) => party.topology !== document.topology);
+  if (offDocument !== undefined) {
+    throw new Error(`The check by path was given topology ${document.topology} for a party in ${offDocument.topology}`);
+  }
+  switch (sender.kind) {
+    case "position":
+      return sender.memberships.some((holder) =>
+        position.memberships.some((target) => reachesByPath(document, { kind: grantKind, holder, target })),
+      );
+    case "person":
+      // No recorded grant is held by a person, so the built-in grants alone, read by the one rule, decide.
+      return holdingsOf(sender).some((holding) => granted([], { grantKind, holding, targets: holdings(position) }));
+    default:
+      return unreachable(sender);
+  }
 }
 
 /** What any party holds, as grants see it: a position's memberships, a person's roles or the person role addressed. */

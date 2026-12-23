@@ -1083,6 +1083,28 @@ describe("a draining session", () => {
     expect(answer.more).toBe(false);
   });
 
+  it("is still given a supervisor whose grant to direct it the apply that drained it took away, as the send to it still goes through", async () => {
+    // Version 2 declares a lead that may only message its subtree, so its grant to direct the worker is gone at
+    // once; a draining session's list, like its informs, is still read at the version it last held.
+    const ids = await appliedIds(TEAM);
+    const token = await reportIn(ids("payments/worker-1"), "worker");
+    await drainedAt2(ids, {
+      before: TEAM,
+      after: {
+        topology: "build",
+        roles: { lead: { grants: [{ may: "message", over: "subtree" }] } },
+        teams: { payments: { lead: { role: "lead" } } },
+      },
+      drained: ["payments/worker-1"],
+    });
+
+    const answer = await drainerLists(token);
+
+    expect(answer.positions.map(({ key, addressing }) => ({ key, addressing }))).toEqual([
+      { key: "payments/lead", addressing: "message" },
+    ]);
+  });
+
   it("is not given its own position, even where its role directs its own, and is given a peer of that role", async () => {
     // A peer directs and messages its own team, its own role included, so each peer supervises the other.
     const peers = (count: number) => ({
@@ -1104,6 +1126,35 @@ describe("a draining session", () => {
     const answer = await drainerLists(token);
 
     expect(answer.positions.map(({ key, addressing }) => ({ key, addressing }))).toEqual([
+      { key: "payments/peer-1", addressing: "message" },
+    ]);
+  });
+
+  it("is given a peer that supervises it and that the same apply drained, by removing the role they shared, as the send to it goes through", async () => {
+    const peers = {
+      topology: "build",
+      roles: {
+        peer: {
+          grants: [
+            { may: "direct", over: "team" },
+            { may: "message", over: "team" },
+          ],
+        },
+      },
+      teams: { payments: { lead: { role: "lead" }, peer: { role: "peer", count: 2 } } },
+    };
+    const ids = await appliedIds(peers);
+    const token = await reportIn(ids("payments/peer-2"), "peer");
+    await drainedAt2(ids, {
+      before: peers,
+      after: { topology: "build", teams: { payments: { lead: { role: "lead" } } } },
+      drained: ["payments/peer-1", "payments/peer-2"],
+    });
+
+    const answer = await drainerLists(token);
+
+    expect(answer.positions.map(({ key, addressing }) => ({ key, addressing }))).toEqual([
+      { key: "payments/lead", addressing: "message" },
       { key: "payments/peer-1", addressing: "message" },
     ]);
   });

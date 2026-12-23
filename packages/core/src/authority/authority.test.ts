@@ -14,6 +14,7 @@ import {
   type AuthoritySource,
   type AuthorityStamp,
   authoriseSend,
+  grantedByPath,
   grantStands,
   type PersonParty,
   type PersonRoleParty,
@@ -528,6 +529,54 @@ describe("whether a party supervises a position", () => {
     expect(() =>
       supervises(source, { supervisor: party([member("lead", "a")], { version: 2 }), position: worker }),
     ).toThrow("for a party in build version 2");
+  });
+});
+
+describe("whether a sender's grants reach a position by its team path and role, read from a document", () => {
+  // a holds a lead, and a/b below it held a worker until an apply removed it.
+  const document = applied({ a: { lead: { role: "lead" } } }).document;
+  const asks = (grantKind: "direct" | "message", sender: Sender, of: RoleInTeam = member("worker", "a/b")): boolean =>
+    grantedByPath(document, { grantKind, sender, position: party([of]) });
+
+  it("is true of a position whose role's grant reaches the path, whether or not the document declares a team there", () => {
+    expect(asks("direct", party([member("lead", "a")]))).toBe(true);
+    expect(asks("message", party([member("lead", "a")]))).toBe(true);
+  });
+
+  it("is false of a position whose role's grants do not reach the path, or reach it with another kind", () => {
+    expect(asks("direct", party([member("lead", "a")]), member("worker", "c"))).toBe(false);
+    expect(asks("direct", party([member("worker", "a")]), member("lead", "a"))).toBe(false);
+  });
+
+  it("is true of a person holding the owner role and false of one holding none, by the grants built in", () => {
+    expect(asks("message", person(["owner"]))).toBe(true);
+    expect(asks("direct", person(["owner"]))).toBe(true);
+    expect(asks("direct", person([]))).toBe(false);
+  });
+
+  it("throws when either party is not of the document's topology", () => {
+    const worker = party([member("worker", "a/b")]);
+    expect(() =>
+      grantedByPath(document, {
+        grantKind: "direct",
+        sender: person(["owner"], { topology: "prod" }),
+        position: worker,
+      }),
+    ).toThrow("for a party in prod");
+    expect(() =>
+      grantedByPath(document, {
+        grantKind: "direct",
+        sender: party([member("lead", "a")], { topology: "prod" }),
+        position: worker,
+      }),
+    ).toThrow("for a party in prod");
+    expect(() =>
+      grantedByPath(document, {
+        grantKind: "direct",
+        sender: person(["owner"]),
+        position: party([member("worker", "a/b")], { topology: "prod" }),
+      }),
+    ).toThrow("for a party in prod");
   });
 });
 
