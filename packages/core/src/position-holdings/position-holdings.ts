@@ -42,13 +42,15 @@ export async function readHoldings(
 function boundOf(position: Position, key: PositionKey): boolean {
   const { status } = position.state;
   switch (status) {
-    // A draining position's session is still bound, handing over, until its drain ends.
     case "bound":
-    case "draining":
       return true;
     case "created":
       return false;
+    // A position drains only for an apply that no longer holds its key, and a
+    // key added back while its earlier position drains is refused, so no
+    // version since holds a draining one: only given events reach it.
     case "absent":
+    case "draining":
     case "retired":
       throw new Error(`The version applied holds ${key}, whose position is ${status}`);
     default:

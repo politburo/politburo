@@ -721,6 +721,21 @@ describe("enrol's endings", () => {
     expect(ran.stderr).not.toContain(REFUSAL_SENTENCES.position_draining);
   });
 
+  it.each(["constructor", "__proto__"])(
+    "reads its own sentences by own key alone, so a code %s prints with no sentence",
+    async (code) => {
+      // A code is lowercase letters, digits and underscores, so these two of
+      // Object's members can come as codes: an index into the table would
+      // reach them and print a function's source or an object.
+      interceptions.push(() => ({ kind: "answer", status: 409, body: JSON.stringify({ error: { code } }) }));
+
+      const ran = await enrolWith("nobody.0000");
+
+      expect(ran.exit).toBe(EXIT.refused);
+      expect(ran.stderr).toBe(`politburo: refused: ${code}\n`);
+    },
+  );
+
   it("writes a refusal as JSON with --json", async () => {
     const ran = await enrolWith("nobody.0000", "--json");
 

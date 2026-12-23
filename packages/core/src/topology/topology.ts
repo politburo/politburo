@@ -227,7 +227,8 @@ export type TopologyError =
  * What keeps a removed key's position from being retired: `session`, a
  * session was bound to it, which nothing yet unbinds, or `mail`, no session
  * ever was and it holds deliveries with no processing ack. A position with
- * both is held by its session, and so is one that drains (#257). The
+ * both is held by its session. No version holds a draining one's key, so
+ * neither reading meets it (#257). The
  * topology's decision refuses only a session's hold, judged from the
  * position's own stream; mail is the operation's look before the command,
  * until step 8c returns what a retired position holds (ruled on #247, 23 Dec
@@ -762,7 +763,8 @@ export function topologyDiff(before: NormalisedTopology, after: NormalisedTopolo
     .map(({ key }) => ({ change: "position_added", key }));
   // One pass in key order, so the first change that is not a key added is the
   // first removed or role-changed key, the detail a refused re-apply has named
-  // since #179.
+  // since #179. Keys added come first, so a key added back while its earlier
+  // position drains is named before any of them (#257).
   for (const { key, role } of before.positions) {
     const kept = roles.get(key);
     if (kept === undefined) changes.push({ change: "position_removed", key });
@@ -859,16 +861,17 @@ function sessionHolds(
   for (const { key, id } of removed) {
     const status = positions.get(id)?.state.status;
     switch (status) {
-      // A draining position's session is still bound, handing over, until its drain ends.
       case "bound":
-      case "draining":
         holds.set(key, "session");
         break;
       case "created":
         holds.set(key, "none");
         break;
+      // No version holds a draining position's key: it drains only for an
+      // apply that no longer holds it, and a key added back while it drains is refused.
       case undefined:
       case "absent":
+      case "draining":
       case "retired":
         throw new Error(`ApplyTopology removes ${key}, whose position ${id} is ${status ?? "not loaded"}`);
       default:

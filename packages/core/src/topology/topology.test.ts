@@ -911,17 +911,15 @@ describe("a key removed whose position is retired or drains already", () => {
   ] as const;
 
   it.each([
-    ["retired", retirement, "throws"],
-    ["draining", bindingAndDrain, "refuses"],
-  ] as const)("for one %s, the apply %s and appends nothing", async (status, ended, outcome) => {
+    ["retired", retirement],
+    ["draining", bindingAndDrain],
+  ] as const)("for one %s, the apply throws and appends nothing", async (status, ended) => {
     // A position retired or draining already while the version applied
-    // still holds its key, as a bug elsewhere could leave a retired one and
-    // given events leave a drain: the look before the command reads each
-    // removed key's position. A retired one throws, as the decision and the
-    // policy's retirement would; a draining one's session is still bound,
-    // so the look answers it as held by that session and the decision
-    // refuses the removal, as for any bound position. The other positions of
-    // the version are created.
+    // still holds its key, which only given events leave: a position drains
+    // only for an apply that no longer holds its key, and a key added back
+    // while it drains is refused. The look before the command reads each
+    // removed key's position and throws, as the decision and the policy's
+    // retirement would. The other positions of the version are created.
     const kept = [
       ["earlier-2", "payments/lead", "lead"],
       ["earlier-3", "payments/workers-1", "worker"],
@@ -969,18 +967,9 @@ describe("a key removed whose position is retired or drains already", () => {
       apply({ commandId: command("again"), baseVersion: 1, document: SHRUNK }),
       noNewIds(6_000),
     );
-    if (outcome === "throws") {
-      await expect(applying).rejects.toThrow(
-        `The version applied holds payments/api/reviewer, whose position is ${status}`,
-      );
-    } else {
-      expect(await applying).toEqual(
-        err({
-          code: "topology_reapply_not_supported",
-          detail: { change: "position_removed", key: "payments/api/reviewer", heldBy: "session" },
-        }),
-      );
-    }
+    await expect(applying).rejects.toThrow(
+      `The version applied holds payments/api/reviewer, whose position is ${status}`,
+    );
     expect(await world.log()).toEqual(before);
   });
 });
@@ -1884,7 +1873,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
     ).toThrow("ApplyTopology removes payments/api/reviewer, whose position position-1 is not loaded");
   });
 
-  it("throws when a key removed is judged with its position absent or retired already, and holds a draining one by its session", () => {
+  it("throws when a key removed is judged with its position absent, retired or draining already", () => {
     const created = positionOf("position-1", "payments/api/reviewer", false);
     const [createdEvent] = made(
       created.retire(
@@ -1916,6 +1905,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
     for (const [position, status] of [
       [Position.fromEvents([]), "absent"],
       [retired, "retired"],
+      [draining, "draining"],
     ] as const) {
       const removing = new Map([
         [made(positionId("position-1")), position],
@@ -1930,24 +1920,6 @@ describe("re-applies that drop and bring back keys, as a property", () => {
         }),
       ).toThrow(`ApplyTopology removes payments/api/reviewer, whose position position-1 is ${status}`);
     }
-    // A draining position's session is still bound, handing over, so its key is held by that session.
-    const removing = new Map([
-      [made(positionId("position-1")), draining],
-      [made(positionId("position-4")), positionOf("position-4", "payments/workers-2", false)],
-    ]);
-    expect(
-      first().apply(shrink(["position-1", "position-4"]), {
-        bindings: owner,
-        context: noNewIds(6_000),
-        removing,
-        addingBack: new Map(),
-      }),
-    ).toEqual(
-      err({
-        code: "topology_reapply_not_supported",
-        detail: { change: "position_removed", key: "payments/api/reviewer", heldBy: "session" },
-      }),
-    );
   });
 
   it("throws when a key removed is judged with nothing said of what holds it, since every removal is told", () => {
