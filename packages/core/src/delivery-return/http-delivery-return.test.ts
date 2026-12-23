@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { drainingWorker, type ReportedSession } from "../../test-support/http/draining-session.ts";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import type { DeliveryState } from "../delivery/delivery.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
-import { receivedAnswer, sentAnswer } from "../http-operations/http-operations.ts";
+import {
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
+  receivedAnswer,
+  reportedInAnswer,
+  sentAnswer,
+} from "../http-operations/http-operations.ts";
 import { INBOX_PAGE_MAX } from "../inbox/inbox.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Storage } from "../storage/storage.ts";
@@ -105,6 +113,43 @@ async function outstandingOfWorker(): Promise<readonly string[]> {
   );
 }
 
+/**
+ * Lists returns in a position's mailbox, as the inbox's projector would for
+ * mail it sent that came back, each a row of its own, with cursors past any
+ * the log gives here.
+ */
+async function listReturns(target: HttpWorld, position: string, deliveries: readonly string[]): Promise<void> {
+  await target.core((_core, host) =>
+    host.storage.transaction(async (tx) => {
+      const [last] = await tx.query("SELECT COALESCE(MAX(sequence), 0) AS last FROM inbox_returns", []);
+      const from = Math.max(10_000, Number(last?.last ?? 0));
+      for (const [index, delivery] of deliveries.entries()) {
+        await tx.exec(
+          "INSERT INTO inbox_returns (sequence, delivery_id, mailbox, message_id, recipient, sender, kind, reason, returned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          [
+            from + index + 1,
+            delivery,
+            JSON.stringify(["position", position]),
+            `message-of-${delivery}`,
+            "returned-by",
+            JSON.stringify({ kind: "position", position, generation: 1 }),
+            "direct",
+            "hand_over",
+            10_000,
+          ],
+        );
+      }
+    }),
+  );
+}
+
+/** The mail in a report-in's answer as the released CLI 0.4.1 reads it: strictly, without returns. */
+const RELEASED_MAIL = z.strictObject({
+  notices: z.array(z.strictObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+  next: z.int(),
+  more: z.boolean(),
+});
+
 const ending = { commandId: "end", topology: "build", position: "" };
 const endDrain = () => world.post("end_drain", { ...ending, position: worker.position }, ADA);
 
@@ -160,12 +205,13 @@ describe("the end of a drain", () => {
   });
 });
 
-// The owners' condition on part 2 of #259, which lands before anything shows
-// a return: the senders' mailboxes answer a receive, and the inbox, which
-// receives from 0, as they did before the returns, and the returns hold no
-// cursor back, so mail that comes after them is received from the cursor
-// the last receive gave.
-describe("the senders' mailboxes, while nothing shows a return", () => {
+// Part 2b of #259: a receive gives a sender its returns only when its
+// request says it reads them, beside its deliveries in cursor order; a
+// request without the header is answered as before the returns, which the
+// owners asked of part 2a, but its cursor moves past them, so a client that
+// never reads returns is not given them later, and mail that comes after
+// them is received from the cursor the last receive gave.
+describe("the senders' mailboxes after a return", () => {
   async function sendToLead(id: string): Promise<string> {
     const sent = sentAnswer.parse(
       resultOf(
@@ -187,28 +233,323 @@ describe("the senders' mailboxes, while nothing shows a return", () => {
     return delivery;
   }
 
-  const receive = (caller: Readonly<Record<string, string>>, after: number) =>
-    world.post("receive", { topology: "build", after }, caller);
+  const READS_RETURNS = { "politburo-returns": "reads" } as const;
+  type Reads = "reads returns" | "does not";
+  const receive = (
+    caller: Readonly<Record<string, string>>,
+    request: { readonly after: number; readonly wait?: number },
+    reads: Reads = "does not",
+  ) =>
+    world.post(
+      "receive",
+      { topology: "build", ...request },
+      { ...caller, ...(reads === "reads returns" ? { headers: READS_RETURNS } : {}) },
+    );
+  const answerOf = async (answer: ReturnType<typeof receive>) => receivedAnswer.parse(resultOf(await answer));
+  const deliveries = (items: readonly { readonly delivery: string }[] | undefined) =>
+    (items ?? []).map((item) => item.delivery);
 
-  it("answer a receive and an inbox as before the returns, and hold no cursor back", async () => {
+  it("gives a session and a person their returns, beside their deliveries in cursor order, when they read them", async () => {
+    const earlier = await sendToLead("to-lead");
+    const mail = await mailToWorker();
+    expect(await endDrain()).toMatchObject({ status: 200 });
+    const later = await sendToLead("to-lead-later");
+
+    const ofLead = await answerOf(receive(asSession(lead), { after: 0 }, "reads returns"));
+    const ofAda = await answerOf(receive(ADA, { after: 0 }, "reads returns"));
+
+    expect(deliveries(ofLead.notices)).toEqual([earlier, later]);
+    expect(deliveries(ofLead.returns)).toEqual([mail.untouched, mail.fetched]);
+    // The earlier delivery, both returns, then the later delivery.
+    const [early, late] = ofLead.notices.map((notice) => notice.cursor);
+    const [firstReturn, secondReturn] = (ofLead.returns ?? []).map((given) => given.cursor);
+    expect([early, firstReturn, secondReturn, late]).toEqual(
+      [early, firstReturn, secondReturn, late].toSorted((a = 0, b = 0) => a - b),
+    );
+    expect(new Set([early, firstReturn, secondReturn, late]).size).toBe(4);
+    expect(ofLead.next).toBe(late);
+    expect(deliveries(ofAda.returns)).toEqual([mail.fromOwner]);
+    expect(ofLead.returns?.[0]).toEqual({ delivery: mail.untouched, message: expect.any(String), cursor: firstReturn });
+  });
+
+  it("answers a request that does not read returns as before them, with its cursor past them", async () => {
     const earlier = await sendToLead("to-lead");
     await mailToWorker();
-    const inboxBefore = await receive(asSession(lead), 0);
-    const { next } = receivedAnswer.parse(resultOf(inboxBefore));
-    const fromNextBefore = await receive(asSession(lead), next);
-    const ownersBefore = await receive(ADA, 0);
-    expect(inboxBefore).toMatchObject({ status: 200, body: { result: { notices: [{ delivery: earlier }] } } });
-
+    const before = await receive(asSession(lead), { after: 0 });
+    const ownersBefore = await receive(ADA, { after: 0 });
     expect(await endDrain()).toMatchObject({ status: 200 });
-    expect(await outstandingOfWorker()).toHaveLength(1);
 
-    expect(await receive(asSession(lead), 0)).toEqual(inboxBefore);
-    expect(await receive(asSession(lead), next)).toEqual(fromNextBefore);
-    expect(await receive(ADA, 0)).toEqual(ownersBefore);
+    const after = await receive(asSession(lead), { after: 0 });
+    const reading = await answerOf(receive(asSession(lead), { after: 0 }, "reads returns"));
+
+    expect(before).toMatchObject({ status: 200, body: { result: { notices: [{ delivery: earlier }] } } });
+    expect(after).toEqual({
+      ...before,
+      body: { result: { ...receivedAnswer.parse(resultOf(before)), next: reading.next } },
+    });
+    expect(Object.hasOwn(receivedAnswer.parse(resultOf(after)), "returns")).toBe(false);
+    expect(await answerOf(receive(ADA, { after: 0 }))).toEqual({
+      notices: receivedAnswer.parse(resultOf(ownersBefore)).notices,
+      next: (await answerOf(receive(ADA, { after: 0 }, "reads returns"))).next,
+    });
+    // Nothing is given again from the cursor it gave, and mail after the returns is.
+    const { next } = receivedAnswer.parse(resultOf(after));
+    expect(await answerOf(receive(asSession(lead), { after: next }, "reads returns"))).toEqual({
+      notices: [],
+      returns: [],
+      next,
+    });
     const later = await sendToLead("to-lead-later");
-    expect(receivedAnswer.parse(resultOf(await receive(asSession(lead), next))).notices).toMatchObject([
-      { delivery: later },
-    ]);
+    expect(deliveries((await answerOf(receive(asSession(lead), { after: next }))).notices)).toEqual([later]);
+  });
+
+  describe("given to a session of the sender that reports in after them", () => {
+    async function reportInAgain(reads: Reads, prefix: string) {
+      const issued = issuedEnrolmentCodeAnswer.parse(
+        resultOf(
+          await world.post(
+            "issue_enrolment_code",
+            { commandId: `issue-${prefix}`, topology: "build", position: lead.position },
+            ADA,
+          ),
+        ),
+      );
+      const reported = await world.post(
+        "report_in",
+        { commandId: `report-${prefix}`, code: issued.code },
+        reads === "reads returns" ? { headers: READS_RETURNS } : {},
+      );
+      const answer = reportedInAnswer.parse(resultOf(reported));
+      return { mail: answer.mail, raw: reported, session: { authorization: `Bearer ${answer.token}` } };
+    }
+
+    async function returnsThenLaterMail() {
+      const earlier = await sendToLead("to-lead");
+      const mail = await mailToWorker();
+      expect(await endDrain()).toMatchObject({ status: 200 });
+      const later = await sendToLead("to-lead-later");
+      return { earlier, later, returned: [mail.untouched, mail.fetched] };
+    }
+
+    it("are listed beside its mail, with next where it would be without them, when it reads them", async () => {
+      const { earlier, later, returned } = await returnsThenLaterMail();
+      const { mail: without } = await reportInAgain("does not", "first");
+
+      const { mail, session } = await reportInAgain("reads returns", "again");
+
+      expect(deliveries(mail.notices)).toEqual([earlier, later]);
+      expect(deliveries(mail.returns)).toEqual(returned);
+      expect(mail.moreReturns).toBe(false);
+      expect({ next: mail.next, more: mail.more }).toEqual({ next: without.next, more: without.more });
+      expect(mail.returns?.[0]).toEqual({
+        delivery: returned[0],
+        message: expect.any(String),
+        cursor: expect.any(Number),
+      });
+      // A receive from the cursor it gave gives nothing it was given again.
+      expect(await answerOf(receive(session, { after: mail.next }, "reads returns"))).toEqual({
+        notices: [],
+        returns: [],
+        next: mail.next,
+      });
+    });
+
+    it("are left out of the answer to a report-in that does not read them, which the released CLI reads", async () => {
+      const { earlier, later } = await returnsThenLaterMail();
+
+      const { mail, raw } = await reportInAgain("does not", "again");
+
+      expect(deliveries(mail.notices)).toEqual([earlier, later]);
+      expect(mail).toMatchObject({ next: mail.notices.at(-1)?.cursor, more: false });
+      expect([Object.hasOwn(mail, "returns"), Object.hasOwn(mail, "moreReturns")]).toEqual([false, false]);
+      const released = RELEASED_MAIL.parse(
+        z.strictObject({ result: z.looseObject({ mail: z.unknown() }) }).parse(raw.body).result.mail,
+      );
+      expect(deliveries(released.notices)).toEqual([earlier, later]);
+    });
+
+    it("are read from an answer only with whether more follow, and that only with them", async () => {
+      await returnsThenLaterMail();
+      const { raw } = await reportInAgain("reads returns", "again");
+      const answer = z.strictObject({ result: z.looseObject({ mail: z.looseObject({}) }) }).parse(raw.body).result;
+      const withMail = (keep: (key: string) => boolean) => ({
+        ...answer,
+        mail: Object.fromEntries(Object.entries(answer.mail).filter(([key]) => keep(key))),
+      });
+
+      expect(reportedInAnswer.safeParse(withMail(() => true)).success).toBe(true);
+      expect(reportedInAnswer.safeParse(withMail((key) => key !== "returns" && key !== "moreReturns")).success).toBe(
+        true,
+      );
+      expect(reportedInAnswer.safeParse(withMail((key) => key !== "moreReturns")).success).toBe(false);
+      expect(reportedInAnswer.safeParse(withMail((key) => key !== "returns")).success).toBe(false);
+    });
+
+    it("are listed for the first 100, saying more follow only when a 101st does", async () => {
+      const inMailbox = (count: number, from: number) =>
+        Array.from({ length: count }, (_, index) => `listed-${from + index}`);
+      await listReturns(world, lead.position, inMailbox(100, 1));
+
+      const { mail: atBound } = await reportInAgain("reads returns", "at-bound");
+      await listReturns(world, lead.position, inMailbox(1, 101));
+      const { mail: past } = await reportInAgain("reads returns", "past-bound");
+
+      expect(deliveries(atBound.returns)).toEqual(inMailbox(100, 1));
+      expect(atBound.moreReturns).toBe(false);
+      expect(deliveries(past.returns)).toEqual(inMailbox(100, 1));
+      expect(past.moreReturns).toBe(true);
+    });
+
+    it("are listed to a session that reports in with a role invite, when it reads them", async () => {
+      const other = httpWorld();
+      try {
+        other.host.identity.signIn("ada-credential", "ada");
+        const applied = appliedTopologyAnswer.parse(
+          resultOf(
+            await other.post(
+              "apply_topology",
+              {
+                commandId: "apply",
+                topology: "build",
+                baseVersion: 0,
+                document: { topology: "build", teams: { payments: { worker: { role: "worker", count: 2 } } } },
+              },
+              ADA,
+            ),
+          ),
+        );
+        const workers = applied.positions.map((position) => position.id);
+        for (const [index, position] of workers.entries()) await listReturns(other, position, [`to-${index}`]);
+        const invite = issuedRoleInviteAnswer.parse(
+          resultOf(
+            await other.post(
+              "issue_role_invite",
+              { commandId: "invite", topology: "build", team: "payments", role: "worker", uses: 2 },
+              ADA,
+            ),
+          ),
+        );
+        const reportIn = async (id: string, reads: Reads) =>
+          reportedInAnswer.parse(
+            resultOf(
+              await other.post(
+                "report_in",
+                { commandId: id, code: invite.code },
+                reads === "reads returns" ? { headers: READS_RETURNS } : {},
+              ),
+            ),
+          );
+
+        const reading = await reportIn("reading", "reads returns");
+        const notReading = await reportIn("not-reading", "does not");
+
+        expect([reading.position, notReading.position]).toEqual(workers);
+        expect({ returns: deliveries(reading.mail.returns), more: reading.mail.moreReturns }).toEqual({
+          returns: ["to-0"],
+          more: false,
+        });
+        expect(Object.hasOwn(notReading.mail, "returns")).toBe(false);
+      } finally {
+        other.dispose();
+      }
+    });
+  });
+
+  it("answers at once a receive that finds only returns, and holds one that does not read them", async () => {
+    const earlier = await sendToLead("to-lead");
+    await mailToWorker();
+    const { next } = await answerOf(receive(asSession(lead), { after: 0 }));
+    expect(await endDrain()).toMatchObject({ status: 200 });
+    const [cursor] = (await answerOf(receive(asSession(lead), { after: 0 }, "reads returns"))).notices.map(
+      (notice) => notice.cursor,
+    );
+    expect(cursor).toBe(next);
+    expect(earlier).toBeDefined();
+
+    const reading = await receive(asSession(lead), { after: next, wait: 5_000 }, "reads returns");
+    const notReading = await receive(asSession(lead), { after: next, wait: 5_000 });
+
+    expect(reading.wait).toBeUndefined();
+    expect(receivedAnswer.parse(resultOf(reading)).returns).toHaveLength(2);
+    expect(notReading.wait).toEqual({ position: lead.position, longest: 5_000 });
+  });
+});
+
+describe("a receive across a page of deliveries and returns", () => {
+  async function sendTo(position: string, id: string): Promise<string> {
+    const sent = sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          { commandId: id, topology: "build", to: { kind: "position", position }, kind: "direct", body: id },
+          ADA,
+        ),
+      ),
+    );
+    const [delivery] = sent.deliveries;
+    if (delivery === undefined) throw new Error("The send made no delivery");
+    return delivery;
+  }
+  const receiveAs = (after: number, headers: Readonly<Record<string, string>> = {}) =>
+    world
+      .post("receive", { topology: "build", after }, { ...asSession(lead), headers })
+      .then((answer) => receivedAnswer.parse(resultOf(answer)));
+
+  // A page of the lead's mail returned, then one delivery to it after the
+  // returns: a read that gives returns pages over both, a page at a time.
+  it("gives a page of both at most, and the rest from the cursor it gave", { timeout: 60_000 }, async () => {
+    for (let each = 0; each < INBOX_PAGE_MAX; each += 1) {
+      await world.post(
+        "send",
+        {
+          commandId: `mail-${each}`,
+          topology: "build",
+          to: { kind: "position", position: worker.position },
+          kind: "direct",
+          body: `mail-${each}`,
+        },
+        asSession(lead),
+      );
+    }
+    expect(await endDrain()).toMatchObject({ status: 200 });
+    const last = await sendTo(lead.position, "to-lead");
+
+    const first = await receiveAs(0, { "politburo-returns": "reads" });
+    const second = await receiveAs(first.next, { "politburo-returns": "reads" });
+
+    expect([first.notices.length, first.returns?.length]).toEqual([0, INBOX_PAGE_MAX]);
+    expect(second.notices.map((notice) => notice.delivery)).toEqual([last]);
+    expect(second.returns).toEqual([]);
+  });
+
+  // A page of deliveries to the lead and one more, then a return: a read
+  // that passes over returns moves its cursor past them only once it has
+  // given every delivery before them, or the last delivery would be skipped.
+  it("passes over returns only once no delivery before them is left", { timeout: 60_000 }, async () => {
+    const sent: string[] = [];
+    for (let each = 0; each <= INBOX_PAGE_MAX; each += 1) sent.push(await sendTo(lead.position, `to-lead-${each}`));
+    await world.post(
+      "send",
+      {
+        commandId: "returned",
+        topology: "build",
+        to: { kind: "position", position: worker.position },
+        kind: "direct",
+        body: "r",
+      },
+      asSession(lead),
+    );
+    expect(await endDrain()).toMatchObject({ status: 200 });
+
+    const first = await receiveAs(0);
+    const second = await receiveAs(first.next);
+    const third = await receiveAs(second.next, { "politburo-returns": "reads" });
+
+    expect(first.notices).toHaveLength(INBOX_PAGE_MAX);
+    expect(first.next).toBe(first.notices.at(-1)?.cursor);
+    expect(second.notices.map((notice) => notice.delivery)).toEqual([sent.at(-1)]);
+    expect(second.next).toBeGreaterThan(second.notices.at(-1)?.cursor ?? 0);
+    expect(third).toEqual({ notices: [], returns: [], next: second.next });
   });
 });
 

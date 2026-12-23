@@ -14,7 +14,7 @@ import type { RoleInTeam } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
-import { handOverWaiting, type WaitingMail } from "../mailbox/mailbox.ts";
+import { handOverWaiting, type ReturnsRead, type WaitingMail } from "../mailbox/mailbox.ts";
 import { type MailboxToken, signMailboxToken } from "../mailbox-token/mailbox-token.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
@@ -161,7 +161,9 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
  * decides nothing, as a role invite's positions are read.
  *
  * Then the position's outstanding mail is handed over to the session by the
- * route `report_in`, first page only, and returned with whether more waits.
+ * route `report_in`, first page only, and returned with whether more waits;
+ * with `returns` given, the mailbox's returns are listed beside it, as
+ * {@link handOverWaiting} says.
  *
  * A retry of the same command id with the same code returns the same binding
  * and session token, and redeems and binds nothing again, unless the
@@ -181,7 +183,7 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
  */
 export async function reportIn(
   host: ReportInHost,
-  call: { readonly command: ReportIn; readonly context: CallContext },
+  call: { readonly command: ReportIn; readonly context: CallContext; readonly returns: ReturnsRead },
 ): Promise<Result<ReportedIn, ReportInError>> {
   const { command, context } = call;
   // Fetched first, so a host with no key never binds a session nobody could be given a token for.
@@ -206,7 +208,12 @@ export async function reportIn(
   }
   const { position, generation, charterVersion, ...redeemed } = outcome(handled.value);
   if (redeemed.code !== code.value) throw presentedAnother(command, { stored: redeemed.code, presented: code.value });
-  return sessionFor(host, { credentialKey, binding: { position, generation, charterVersion }, context });
+  return sessionFor(host, {
+    credentialKey,
+    binding: { position, generation, charterVersion },
+    context,
+    returns: call.returns,
+  });
 }
 
 /** The position a code was issued for, absent for a code never issued. */
@@ -242,7 +249,7 @@ function issuedFor(code: EnrolmentCode): PositionId | undefined {
  */
 export async function reportInWithRoleInvite(
   host: ReportInHost,
-  call: { readonly command: ReportInWithRoleInvite; readonly context: CallContext },
+  call: { readonly command: ReportInWithRoleInvite; readonly context: CallContext; readonly returns: ReturnsRead },
 ): Promise<Result<ReportedIn, ReportInError>> {
   const { command, context } = call;
   const credentialKey = await CredentialKey.fetch(host.secrets);
@@ -253,7 +260,7 @@ export async function reportInWithRoleInvite(
     context,
   });
   if (!redeemed.ok) return redeemed;
-  return sessionFor(host, { credentialKey, binding: redeemed.value, context });
+  return sessionFor(host, { credentialKey, binding: redeemed.value, context, returns: call.returns });
 }
 
 /**
@@ -268,6 +275,7 @@ async function sessionFor(
     credentialKey,
     binding,
     context,
+    returns,
   }: {
     readonly credentialKey: CredentialKey;
     readonly binding: {
@@ -276,6 +284,7 @@ async function sessionFor(
       readonly charterVersion: number | undefined;
     };
     readonly context: CallContext;
+    readonly returns: ReturnsRead;
   },
 ): Promise<Result<ReportedIn, SessionReplaced | SessionPositionRetired>> {
   const { position, generation, charterVersion } = binding;
@@ -312,6 +321,7 @@ async function sessionFor(
   const mail = await handOverWaiting(host, {
     request: { topology: state.topology, caller: { kind: "position", position, generation } },
     context,
+    returns,
   });
   return ok({
     position,

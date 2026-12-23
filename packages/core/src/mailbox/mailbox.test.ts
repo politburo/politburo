@@ -75,7 +75,7 @@ async function sent(message: SendMessage, prefix: string, at = 5_000): Promise<r
 }
 
 function receiving(caller: MailboxCaller, after = 0): ReceiveMail {
-  return { topology: BUILD, caller, after };
+  return { topology: BUILD, caller, after, returns: "passed_over" };
 }
 
 function fetching(caller: MailboxCaller, id: string): FetchMessage {
@@ -102,10 +102,14 @@ describe("receiving", () => {
 
     const first = received(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive")));
 
-    expect(first).toEqual({ notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }], next: GIVEN + 2 });
+    expect(first).toEqual({
+      notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }],
+      returns: [],
+      next: GIVEN + 2,
+    });
     expect(await world.receive(receiving(THE_WORKER, first.next), sendingAt(7_000, "again"))).toEqual({
       ok: true,
-      value: { notices: [], next: GIVEN + 2 },
+      value: { notices: [], returns: [], next: GIVEN + 2 },
     });
   });
 
@@ -162,7 +166,7 @@ describe("receiving", () => {
 
     expect(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive"))).toEqual({
       ok: true,
-      value: { notices: [], next: 0 },
+      value: { notices: [], returns: [], next: 0 },
     });
     expect(await world.log()).toEqual(log);
     expect(await world.outcomes()).toEqual(outcomes);
@@ -171,7 +175,7 @@ describe("receiving", () => {
   it("returns at once with nothing, though mail comes a moment later", async () => {
     const answer = world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive"));
 
-    expect(await answer).toEqual({ ok: true, value: { notices: [], next: 0 } });
+    expect(await answer).toEqual({ ok: true, value: { notices: [], returns: [], next: 0 } });
     await sent(send(), "id");
     expect(deliveries(received(await world.receive(receiving(THE_WORKER), sendingAt(7_000, "again"))))).toEqual([
       "id-2",
@@ -239,7 +243,7 @@ describe("the cursor a receive is given", () => {
   it.each([0, Number.MAX_SAFE_INTEGER])("is accepted at %d", async (after) => {
     expect(await world.receive(receiving(THE_WORKER, after), sendingAt(6_000, "receive"))).toEqual({
       ok: true,
-      value: { notices: [], next: after },
+      value: { notices: [], returns: [], next: after },
     });
   });
 
@@ -288,7 +292,9 @@ describe("who may receive", () => {
       bound(ELSEWHERE, 1),
     );
 
-    expect(await world.receive({ topology, caller, after: 0 }, sendingAt(6_000, "receive"))).toEqual({
+    expect(
+      await world.receive({ topology, caller, after: 0, returns: "passed_over" }, sendingAt(6_000, "receive")),
+    ).toEqual({
       ok: false,
       error: { code: "mailbox_unknown" },
     });
@@ -483,9 +489,96 @@ describe("who may receive", () => {
 
     expect(answer).toEqual({
       ok: true,
-      value: { notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }], next: GIVEN + 2 },
+      value: { notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }], returns: [], next: GIVEN + 2 },
     });
     expect((await handovers()).map((each) => each.stream.id)).toEqual(["id-2"]);
+  });
+
+  describe("with a return between its deliveries", () => {
+    /**
+     * The lead's mail to the worker at GIVEN + 2, sent before each test, and
+     * at GIVEN + 6, and a return
+     * of the worker's own mail to the lead at GIVEN + 4, written as the inbox
+     * would key it: the worker's mail came back to its mailbox.
+     */
+    async function returnBetween(): Promise<void> {
+      await sent(
+        send({
+          commandId: command("r"),
+          sender: { kind: "position", position: WORKER, generation: 1 },
+          to: { kind: "position", position: LEAD },
+          kind: "inform",
+        }),
+        "r",
+      );
+      await sent(send({ commandId: command("b") }), "b");
+      await world.exec(
+        `INSERT INTO inbox_returns (sequence, delivery_id, mailbox, message_id, recipient, sender, kind, reason, returned_at)
+         SELECT sequence, delivery_id, ?, message_id, ?, sender, kind, 'no_session', 5000 FROM inbox WHERE delivery_id = 'r-2'`,
+        [JSON.stringify(["position", WORKER]), LEAD],
+      );
+    }
+
+    const receiveAsReplacedAt = (before: number, returns: ReceiveMail["returns"]) =>
+      world.unopened(async (core, host) => {
+        await core.openWorkspace(host.storage, { at: made(core.instant(6_000)) });
+        let transactions = 0;
+        const storage: Storage = {
+          transaction: async (work) => {
+            transactions += 1;
+            if (transactions === before) {
+              await host.storage.transaction(async (tx) => {
+                const appended = await core.appendEvents(tx, {
+                  stream: bound(WORKER, 2).stream,
+                  expectedVersion: 2,
+                  recordedAt: made(core.instant(6_000)),
+                  events: [bound(WORKER, 2)],
+                });
+                if (!appended.ok) throw new Error(appended.error.code);
+              });
+            }
+            return host.storage.transaction(work);
+          },
+        };
+        return core.receiveMail(
+          { storage },
+          { request: { ...receiving(THE_WORKER), returns }, context: sendingAt(6_000, "receive") },
+        );
+      });
+
+    it("gives the return before the handover refused, with the cursor after it", async () => {
+      await returnBetween();
+
+      expect(await receiveAsReplacedAt(3, "given")).toEqual({
+        ok: true,
+        value: {
+          notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }],
+          returns: [{ delivery: "r-2", message: "r-1", cursor: GIVEN + 4 }],
+          next: GIVEN + 4,
+        },
+      });
+    });
+
+    it("is refused when a later session is bound before its first handover, a return before it or not", async () => {
+      await returnBetween();
+      // The return moved before the first delivery, as one written before the lead's mail would be keyed.
+      await world.exec("UPDATE inbox_returns SET sequence = ? WHERE delivery_id = 'r-2'", [GIVEN + 1]);
+
+      expect(await receiveAsReplacedAt(2, "given")).toEqual({
+        ok: false,
+        error: { code: "mailbox_session_not_current" },
+      });
+      expect(await handovers()).toEqual([]);
+    });
+
+    it("passing over returns, keeps the cursor at the last delivery handed over, short of the return", async () => {
+      await returnBetween();
+
+      expect(await receiveAsReplacedAt(3, "passed_over")).toEqual({
+        ok: true,
+        value: { notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }], returns: [], next: GIVEN + 2 },
+      });
+    });
   });
 
   it("is refused when a later session is bound before its first handover", async () => {

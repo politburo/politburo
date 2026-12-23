@@ -54,7 +54,10 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
   );
   if (!sent.ok) throw new Error(`Expected a send, got ${sent.error.code}`);
   const caller = { kind: "position", position: WORKER, generation: 2 } as const;
-  const received = await world.receive({ topology: BUILD, caller, after: 0 }, sendingAt(RECEIVED_AT, "receive"));
+  const received = await world.receive(
+    { topology: BUILD, caller, after: 0, returns: "passed_over" },
+    sendingAt(RECEIVED_AT, "receive"),
+  );
   const [notice] = received.ok ? received.value.notices : [];
   if (notice === undefined) throw new Error("Expected the receive to return the message");
   const acked = await world.ackReceipt(

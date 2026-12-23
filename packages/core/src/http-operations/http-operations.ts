@@ -53,6 +53,7 @@ import {
   fetchMessage,
   type ReceivedMail,
   type ReceiveError,
+  type ReturnsRead,
   receiveMail,
 } from "../mailbox/mailbox.ts";
 import type { MailboxCaller, ReceiveCaller } from "../mailbox-caller/mailbox-caller.ts";
@@ -412,11 +413,30 @@ export type ReportedInAnswer = {
   readonly charters: readonly CharterAnswer[];
   readonly token: string;
   readonly mailboxToken: { readonly text: string; readonly validUntil: number };
+  /**
+   * `returns` and `moreReturns` are in it only for a request that reads
+   * returns, by `politburo-returns: reads`, since a CLI up to 0.4.1 reads it with
+   * a strict schema, and are in it together or not at all.
+   */
   readonly mail: {
-    readonly notices: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
+    readonly notices: readonly MailNoticeAnswer[];
     readonly next: number;
     readonly more: boolean;
-  };
+  } & (
+    | { readonly returns?: never; readonly moreReturns?: never }
+    | { readonly returns: readonly MailNoticeAnswer[]; readonly moreReturns: boolean }
+  );
+};
+
+/** A delivery or a return in report-in's mail, by its cursor. */
+type MailNoticeAnswer = { readonly delivery: string; readonly message: string; readonly cursor: number };
+
+const mailNoticeAnswer = answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() });
+
+const mailAnswerBase = {
+  notices: z.array(mailNoticeAnswer),
+  next: z.int(),
+  more: z.boolean(),
 };
 
 export const reportedInAnswer: z.ZodType<ReportedInAnswer> = answerObject({
@@ -428,17 +448,21 @@ export const reportedInAnswer: z.ZodType<ReportedInAnswer> = answerObject({
   charters: z.array(charterAnswer),
   token: z.string(),
   mailboxToken: answerObject({ text: z.string(), validUntil: z.int() }),
-  mail: answerObject({
-    notices: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
-    next: z.int(),
-    more: z.boolean(),
-  }),
+  // Each member names both keys, so one without the other matches neither.
+  mail: z.union([
+    answerObject({
+      ...mailAnswerBase,
+      returns: z.never().exactOptional(),
+      moreReturns: z.never().exactOptional(),
+    }),
+    answerObject({ ...mailAnswerBase, returns: z.array(mailNoticeAnswer), moreReturns: z.boolean() }),
+  ]),
 });
 
 const reportInRoute: Route<ReportInError> = route({
   caller: CREDENTIAL_IN_BODY,
   input: reportInRequest,
-  run: async (host, { operation, input, context }): Promise<Result<ReportedIn, ReportInError>> => {
+  run: async (host, { operation, input, context, readsReturns }): Promise<Result<ReportedIn, ReportInError>> => {
     // The text is an enrolment code or a role invite, told by which kind it
     // checks as. A text that checks as neither stores nothing, and is
     // refused as a code, as it was before invites came.
@@ -450,10 +474,12 @@ const reportInRoute: Route<ReportInError> = route({
     // several sessions, each under the command id its client gives.
     const owner = { kind: presented.kind, id: presented.id };
     const stored = await storedCommandId({ operation, owner, given: input.commandId });
+    // A client that reads returns is given them beside its mail, a released one none.
+    const returns = readsReturns ? "given" : "passed_over";
     const reported =
       presented.kind === "enrolment_code"
-        ? await reportIn(host, { command: { commandId: stored, code: input.code }, context })
-        : await reportInWithRoleInvite(host, { command: { commandId: stored, invite: input.code }, context });
+        ? await reportIn(host, { command: { commandId: stored, code: input.code }, context, returns })
+        : await reportInWithRoleInvite(host, { command: { commandId: stored, invite: input.code }, context, returns });
     // A contact of the session it bound, the first of its generation, which
     // starts that generation's record. A retry records it again, at its own
     // time; for a binding a later one replaced, it writes nothing.
@@ -662,23 +688,31 @@ export const receiveRequest: z.ZodType<ReceiveRequest> = z.strictObject({
   wait: z.int().min(0).max(RECEIVE_WAIT_MAX).exactOptional(),
 });
 
-/** What a receive returns: a notice of each delivery after the cursor, at most 100, and the cursor to receive from next. */
+/**
+ * What a receive returns: a notice of each delivery after the cursor and,
+ * for a request that reads returns, each return, at most 100 together, and
+ * the cursor to receive from next. A request that does not read returns gets
+ * no `returns` key.
+ */
 export type ReceivedAnswer = {
   readonly notices: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
+  readonly returns?: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
   readonly next: number;
 };
 
 export const receivedAnswer: z.ZodType<ReceivedAnswer> = answerObject({
   notices: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+  returns: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })).exactOptional(),
   next: z.int(),
 });
 
 const receiveRoute: Route<ReceiverRefusal | ReceiveError> = route({
   caller: RECEIVER,
   input: receiveRequest,
-  run: async (host, { caller, input, context, readsCharter }) => {
+  run: async (host, { caller, input, context, readsCharter, readsReturns }) => {
+    const returns = readsReturns ? "given" : "passed_over";
     const received = await receiveMail(host, {
-      request: { topology: input.topology, caller: receiverOf(caller), after: input.after },
+      request: { topology: input.topology, caller: receiverOf(caller), after: input.after, returns },
       context,
     });
     if (!received.ok) return received;
@@ -686,13 +720,23 @@ const receiveRoute: Route<ReceiverRefusal | ReceiveError> = route({
     // A session told its charter changed is answered at once, so it hears it
     // before any mail, but only when its client reads the header: one that
     // does not never fetches the charter, and would never be held again.
-    const empty = received.value.notices.length === 0;
+    const empty = received.value.notices.length === 0 && received.value.returns.length === 0;
     const wait =
       empty && !(told && readsCharter) ? waitFor({ caller, asked: input.wait ?? 0, now: context.now }) : undefined;
-    return ok({ received: received.value, told, ...(wait === undefined ? {} : { wait }) });
+    return ok({ received: received.value, returns, told, ...(wait === undefined ? {} : { wait }) });
   },
-  answer: ({ received }: { readonly received: ReceivedMail; readonly told: boolean; readonly wait?: MailWait }) => ({
+  answer: ({
+    received,
+    returns,
+  }: {
+    readonly received: ReceivedMail;
+    readonly returns: ReturnsRead;
+    readonly told: boolean;
+    readonly wait?: MailWait;
+  }) => ({
     notices: received.notices,
+    // Only a request that reads returns is given the key, as #259 has it.
+    ...(returns === "given" ? { returns: received.returns } : {}),
     next: received.next,
   }),
   wait: ({ wait }) => wait,

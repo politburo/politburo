@@ -164,7 +164,13 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
     receive,
     fetch: (request, context) => call((loaded, host) => loaded.fetchMessage(host, { request, context })),
     reportIn: ({ commandId, code }, context) =>
-      call((loaded, host) => loaded.reportIn(host, { command: { commandId, code: new loaded.Secret(code) }, context })),
+      call((loaded, host) =>
+        loaded.reportIn(host, {
+          command: { commandId, code: new loaded.Secret(code) },
+          context,
+          returns: "passed_over",
+        }),
+      ),
     authenticate: (text) => call((loaded, host) => loaded.authenticateSessionToken(host, new loaded.Secret(text))),
     issueMailboxToken: (sessionToken, now) =>
       call((loaded, host) => loaded.issueMailboxToken(host, { sessionToken: new loaded.Secret(sessionToken), now })),

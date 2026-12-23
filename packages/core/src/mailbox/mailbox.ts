@@ -19,7 +19,15 @@ import { type AssertedBy, type CommandId, commandId, type StoredEvent } from "..
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle, type ModelLoader } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
-import { INBOX_PAGE_MAX, lastCursor, type Mailbox, readInbox, readOutstanding } from "../inbox/inbox.ts";
+import {
+  INBOX_PAGE_MAX,
+  lastCursor,
+  lastReturnCursor,
+  type Mailbox,
+  readInbox,
+  readOutstanding,
+  readReturns,
+} from "../inbox/inbox.ts";
 import {
   type CallerError,
   type CallerReading,
@@ -37,6 +45,7 @@ import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
@@ -64,7 +73,21 @@ export type ReceiveMail = {
   readonly topology: TopologyName;
   readonly caller: ReceiveCaller;
   readonly after: number;
+  /**
+   * What the receive does with the returns in the caller's mailbox, the mail
+   * it sent that came back: `given`, beside its deliveries in cursor order,
+   * or `passed_over`, given none, for a client that does not read them. A
+   * receive that passes over returns still moves its cursor past them.
+   */
+  readonly returns: ReturnsRead;
 };
+
+/**
+ * Whether a receive or a report-in gives the caller's returns or passes over
+ * them. Passed over, a receive moves its cursor past them when it can, while
+ * a report-in leaves the keys out, and its `next` comes from deliveries alone.
+ */
+export type ReturnsRead = "given" | "passed_over";
 
 /** One delivery a receive returns: thin, so the body comes only through a fetch. */
 export type MailNotice = {
@@ -75,11 +98,31 @@ export type MailNotice = {
 };
 
 /**
- * What a receive returns: a notice of each delivery after the cursor, in
- * order, at most {@link INBOX_PAGE_MAX}, and the cursor to receive from next,
- * which is the cursor given when there is none.
+ * One return a receive gives: mail the caller sent that came back to it
+ * because no session of its recipient's position said it had it. Thin, as a
+ * notice is.
  */
-export type ReceivedMail = { readonly notices: readonly MailNotice[]; readonly next: number };
+export type ReturnNotice = {
+  readonly delivery: DeliveryId;
+  readonly message: MessageId;
+  /** The cursor after this return: a receive from it returns what follows. */
+  readonly cursor: number;
+};
+
+/**
+ * What a receive returns: a notice of each delivery after the cursor and,
+ * when it gives returns, each return, together at most
+ * {@link INBOX_PAGE_MAX} in cursor order; and the cursor to receive from
+ * next, which is the cursor given when there is nothing after it, but for a
+ * receive that passes over returns, whose `next` also passes them once no
+ * delivery before them is left.
+ */
+export type ReceivedMail = {
+  readonly notices: readonly MailNotice[];
+  /** Always empty for a receive that passes over returns. */
+  readonly returns: readonly ReturnNotice[];
+  readonly next: number;
+};
 
 export type ReceiveError =
   | CallerError
@@ -91,12 +134,27 @@ export type ReceiveError =
  * each delivery handed over, in cursor order, at most {@link INBOX_PAGE_MAX};
  * the cursor to receive from next; and whether more outstanding mail waits
  * that the answer does not hold, which a receive from `next` returns among
- * the rest of the mailbox.
+ * the rest of the mailbox. `more` speaks of deliveries alone.
+ *
+ * Given to a report-in that reads returns, it also holds the mailbox's
+ * returns, the first {@link INBOX_PAGE_MAX} by cursor, and `moreReturns`,
+ * whether more follow them. A return asks no work, so it is listed again at
+ * every report-in, and `next` is not moved for it: a cursor moved back to a
+ * return would give again every delivery after it, processed ones included.
  */
-export type WaitingMail = {
+export type WaitingMail = WaitingDeliveries | (WaitingDeliveries & WaitingReturns);
+
+/** The deliveries a report-in hands over, and where the session receives from next. */
+export type WaitingDeliveries = {
   readonly notices: readonly MailNotice[];
   readonly next: number;
   readonly more: boolean;
+};
+
+/** The returns a report-in that reads them lists, and whether more follow them. */
+export type WaitingReturns = {
+  readonly returns: readonly ReturnNotice[];
+  readonly moreReturns: boolean;
 };
 
 /** Fetch the message of one delivery in `caller`'s mailbox, judged in `topology` as a receive is. */
@@ -312,19 +370,29 @@ export async function ackProcessing(
  * no outcome. An old cursor returns the same deliveries in the same order,
  * and hands each over again.
  *
+ * A receive that gives returns reads them in the same transaction, and gives
+ * the deliveries and the returns after the cursor in cursor order, a page of
+ * at most {@link INBOX_PAGE_MAX} of both together; a return is given and
+ * hands nothing over. One that passes over returns reads its page of
+ * deliveries as before, and when that page holds every delivery after the
+ * cursor, its `next` passes the mailbox's last return too, so a client that
+ * never reads returns is not given them later from an old cursor
+ * (23 Dec 2026, #259).
+ *
  * A caller who loses its standing while a receive is handing over (a later
  * session binds the position, or the person's role is unbound) stops it at
- * the next handover: the receive returns the notices of the
- * deliveries handed over before it, with the cursor after the last, as their
- * handovers record. Refused at the first, the receive is refused with that
- * handover's error.
+ * the next handover: the receive returns the notices of the deliveries
+ * handed over before it and the returns before it, with the cursor after the
+ * last, as their handovers record. Refused before any delivery was handed
+ * over, the receive is refused with that handover's error, whatever returns
+ * came before it, which a receive from the same cursor gives again.
  */
 export async function receiveMail(
   host: MailboxHost,
   call: { readonly request: ReceiveMail; readonly context: CallContext },
 ): Promise<Result<ReceivedMail, ReceiveError>> {
   const { context } = call;
-  const { topology, after } = call.request;
+  const { topology, after, returns } = call.request;
   // A listener receives as its position's session, so everything after this reads one kind of caller.
   const caller = receivingAs(call.request.caller);
   const request = { topology, caller };
@@ -333,27 +401,75 @@ export async function receiveMail(
     const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
     const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
     if (!judged.ok) return judged;
-    return ok(await readInbox(tx, { mailbox: mailboxOf(caller), after, limit: INBOX_PAGE_MAX }));
+    return ok(await readReceivePage(tx, { mailbox: mailboxOf(caller), after, returns }));
   });
   if (!page.ok) return page;
   // One after another: each handover is a command, and a later one must not start before an earlier commits.
   const notices: MailNotice[] = [];
-  for (const { delivery, message, cursor } of page.value.entries) {
-    const handed = await handOver(host, { request, delivery, route: "receive", context });
+  const given: ReturnNotice[] = [];
+  let next = after;
+  for (const item of page.value.items) {
+    const { kind, ...notice } = item;
+    if (kind === "return") {
+      given.push(notice);
+      next = notice.cursor;
+      continue;
+    }
+    const handed = await handOver(host, { request, delivery: notice.delivery, route: "receive", context });
     if (!handed.ok) {
       // The inbox listed the delivery in this caller's mailbox, so only the caller can be refused.
       if (handed.error.code === "delivery_unknown") {
-        throw new Error(`Delivery ${delivery} is in the inbox of a caller its delivery does not name`);
+        throw new Error(`Delivery ${notice.delivery} is in the inbox of a caller its delivery does not name`);
       }
       // The caller lost its standing since the read: a later session holds the
       // position, or the person holds no role now. What was handed over is
       // given, as its handovers record.
       if (notices.length === 0) return err(handed.error);
-      break;
+      return ok({ notices, returns: given, next });
     }
-    notices.push({ delivery, message, cursor });
+    notices.push(notice);
+    next = notice.cursor;
   }
-  return ok({ notices, next: notices.at(-1)?.cursor ?? page.value.next });
+  return ok({ notices, returns: given, next: Math.max(next, page.value.passedTo) });
+}
+
+/** One item of a receive's page: a delivery to hand over, or a return to give. */
+type ReceiveItem = ({ readonly kind: "delivery" } & MailNotice) | ({ readonly kind: "return" } & ReturnNotice);
+
+/**
+ * A receive's page, in cursor order, and the cursor of the last return it
+ * passes over, which `next` moves to once every item is given, or 0.
+ */
+type ReceivePage = { readonly items: readonly ReceiveItem[]; readonly passedTo: number };
+
+async function readReceivePage(
+  tx: StorageTransaction,
+  read: { readonly mailbox: Mailbox; readonly after: number; readonly returns: ReturnsRead },
+): Promise<ReceivePage> {
+  const { mailbox, after } = read;
+  const page = { mailbox, after, limit: INBOX_PAGE_MAX };
+  const deliveries = (await readInbox(tx, page)).entries.map(
+    ({ delivery, message, cursor }): ReceiveItem => ({ kind: "delivery", delivery, message, cursor }),
+  );
+  switch (read.returns) {
+    case "passed_over":
+      // A full page may have deliveries after it, which come before a later
+      // return, so the returns past it are passed by the receive that reads them.
+      return {
+        items: deliveries,
+        passedTo: deliveries.length < INBOX_PAGE_MAX ? await lastReturnCursor(tx, mailbox) : 0,
+      };
+    case "given": {
+      const returned = (await readReturns(tx, page)).entries.map(
+        ({ delivery, message, cursor }): ReceiveItem => ({ kind: "return", delivery, message, cursor }),
+      );
+      // Each read holds the first page of its own kind, so the first page of both is among them.
+      const items = [...deliveries, ...returned].sort((a, b) => a.cursor - b.cursor).slice(0, INBOX_PAGE_MAX);
+      return { items, passedTo: 0 };
+    }
+    default:
+      return unreachable(read.returns);
+  }
 }
 
 /**
@@ -368,19 +484,26 @@ export async function receiveMail(
  * is handed over as a receive hands over, by a command of its own with an id
  * from the call context. `next` is the mailbox's last cursor when nothing
  * more is outstanding, so a receive from it returns only mail that came
- * later; otherwise it is the cursor after the last notice, and `more` says
+ * later and, when it reads returns, those after that cursor; otherwise it is the cursor after the last notice, and `more` says
  * the rest waits.
  *
  * A session that loses its standing partway (a later session binds the
  * position) stops it as it stops a receive: the answer holds the notices
  * handed over before, with the cursor after the last, or 0 when none, and
  * `more` is true. The session learns it was replaced at its next call.
+ *
+ * With `returns` given, the mailbox's returns are read in the same
+ * transaction, a page and a look at whether one more follows it, and listed
+ * beside the deliveries on every ending, a refused one included; `next` is
+ * the same either way. Passed over, the answer has no such keys, as a
+ * released client reads it (23 Dec 2026, #259).
  */
 export async function handOverWaiting(
   host: MailboxHost,
   call: {
     readonly request: { readonly topology: TopologyName; readonly caller: MailboxCaller };
     readonly context: CallContext;
+    readonly returns: ReturnsRead;
   },
 ): Promise<WaitingMail> {
   const { request, context } = call;
@@ -388,8 +511,15 @@ export async function handOverWaiting(
   const read = await host.storage.transaction(async (tx) => {
     const page = await readOutstanding(tx, { mailbox, after: 0, limit: INBOX_PAGE_MAX });
     const beyond = await readOutstanding(tx, { mailbox, after: page.next, limit: 1 });
-    return { page, more: beyond.entries.length > 0, last: await lastCursor(tx, mailbox) };
+    return {
+      page,
+      more: beyond.entries.length > 0,
+      last: await lastCursor(tx, mailbox),
+      returned: await waitingReturns(tx, { mailbox, returns: call.returns }),
+    };
   });
+  const waiting = (mail: WaitingDeliveries): WaitingMail =>
+    read.returned === undefined ? mail : { ...mail, ...read.returned };
   const notices: MailNotice[] = [];
   for (const { delivery, message, cursor } of read.page.entries) {
     const handed = await handOver(host, { request, delivery, route: "report_in", context });
@@ -398,11 +528,32 @@ export async function handOverWaiting(
       if (handed.error.code === "delivery_unknown") {
         throw new Error(`Delivery ${delivery} is in the inbox of a caller its delivery does not name`);
       }
-      return { notices, next: notices.at(-1)?.cursor ?? 0, more: true };
+      return waiting({ notices, next: notices.at(-1)?.cursor ?? 0, more: true });
     }
     notices.push({ delivery, message, cursor });
   }
-  return read.more ? { notices, next: read.page.next, more: true } : { notices, next: read.last, more: false };
+  return waiting(read.more ? { notices, next: read.page.next, more: true } : { notices, next: read.last, more: false });
+}
+
+/** The first page of the mailbox's returns, and whether one more follows it, for a report-in that reads them. */
+async function waitingReturns(
+  tx: StorageTransaction,
+  read: { readonly mailbox: Mailbox; readonly returns: ReturnsRead },
+): Promise<WaitingReturns | undefined> {
+  switch (read.returns) {
+    case "passed_over":
+      return undefined;
+    case "given": {
+      const page = await readReturns(tx, { mailbox: read.mailbox, after: 0, limit: INBOX_PAGE_MAX });
+      const beyond = await readReturns(tx, { mailbox: read.mailbox, after: page.next, limit: 1 });
+      return {
+        returns: page.entries.map(({ delivery, message, cursor }) => ({ delivery, message, cursor })),
+        moreReturns: beyond.entries.length > 0,
+      };
+    }
+    default:
+      return unreachable(read.returns);
+  }
 }
 
 /**

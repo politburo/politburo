@@ -277,7 +277,10 @@ describe("what a listener may do", () => {
     const checked = await world.checkMailboxToken(mailboxToken.text.reveal(), at(REPORTED_AT));
     if (!checked.ok) throw new Error(`Expected a listener, got ${checked.error.code}`);
 
-    const received = await world.receive({ topology: BUILD, caller: checked.value, after: 0 }, sendingAt(9_500, "rx"));
+    const received = await world.receive(
+      { topology: BUILD, caller: checked.value, after: 0, returns: "passed_over" },
+      sendingAt(9_500, "rx"),
+    );
 
     expect(received.ok && received.value.notices.map((notice) => notice.delivery)).toEqual(["a-2"]);
     const [handover] = (await world.log()).filter((event) => event.type === "DeliveryHandedOver");
@@ -298,10 +301,13 @@ describe("what a listener may do", () => {
       sendingAt(9_100, "to-lead"),
     );
 
-    const received = await world.receive({ topology: BUILD, caller: LISTENER, after: 0 }, sendingAt(9_500, "rx"));
+    const received = await world.receive(
+      { topology: BUILD, caller: LISTENER, after: 0, returns: "passed_over" },
+      sendingAt(9_500, "rx"),
+    );
     const text = mailboxToken.text.reveal();
 
-    expect(received).toEqual({ ok: true, value: { notices: [], next: 0 } });
+    expect(received).toEqual({ ok: true, value: { notices: [], returns: [], next: 0 } });
     expect(await world.checkMailboxToken(text.replace("position-2.", "position-1."), at(REPORTED_AT))).toEqual(INVALID);
   });
 
@@ -309,7 +315,12 @@ describe("what a listener may do", () => {
     await reportIn("code-a");
     await reportIn("code-b");
 
-    expect(await world.receive({ topology: BUILD, caller: LISTENER, after: 0 }, sendingAt(9_500, "rx"))).toEqual({
+    expect(
+      await world.receive(
+        { topology: BUILD, caller: LISTENER, after: 0, returns: "passed_over" },
+        sendingAt(9_500, "rx"),
+      ),
+    ).toEqual({
       ok: false,
       error: { code: "mailbox_session_not_current" },
     });
@@ -318,7 +329,10 @@ describe("what a listener may do", () => {
   it("cannot fetch, ack or send: none compiles, and each throws at run time", async () => {
     await reportIn("code-a");
     await mailForTheWorker("a");
-    await world.receive({ topology: BUILD, caller: LISTENER, after: 0 }, sendingAt(9_500, "rx"));
+    await world.receive(
+      { topology: BUILD, caller: LISTENER, after: 0, returns: "passed_over" },
+      sendingAt(9_500, "rx"),
+    );
     const before = (await world.log()).length;
 
     await expect(

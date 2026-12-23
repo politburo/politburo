@@ -223,6 +223,8 @@ export {
   type MailWait,
   REQUEST_BODY_MAX_BYTES,
   REQUEST_DEPTH_MAX,
+  RETURNS_HEADER,
+  RETURNS_READS,
   type Route,
   type RouteAnswer,
   type RouteRefusal,
@@ -274,6 +276,8 @@ export {
   type ReceivedMail,
   type ReceiveError,
   type ReceiveMail,
+  type ReturnNotice,
+  type ReturnsRead,
   receiveMail,
   type WaitingMail,
 } from "./mailbox/mailbox.ts";

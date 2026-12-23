@@ -342,6 +342,20 @@ export async function readReturns(tx: StorageTransaction, read: InboxRead): Prom
   return { entries, next: entries.at(-1)?.cursor ?? after };
 }
 
+/**
+ * The cursor of the last return in the sender's mailbox `mailbox`, the log
+ * sequence number of its `DeliveryReturned`, or 0 for a mailbox with none.
+ *
+ * Throws on a row that does not parse, as {@link readReturns} does.
+ */
+export async function lastReturnCursor(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
+  const rows = await tx.query(
+    `SELECT ${RETURN_COLUMNS.join(", ")} FROM inbox_returns WHERE mailbox = ? ORDER BY sequence DESC LIMIT 1`,
+    [mailboxKey(mailbox)],
+  );
+  return rows.map(parseReturnRow).at(0)?.cursor ?? 0;
+}
+
 /** One read of a mailbox: from the cursor `after`, at most `limit` deliveries. */
 export type InboxRead = { readonly mailbox: Mailbox; readonly after: number; readonly limit: number };
 

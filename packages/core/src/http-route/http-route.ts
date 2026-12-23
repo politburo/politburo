@@ -80,6 +80,19 @@ export const DRAIN_READS = "reads";
 export const DRAIN_TOLD = "hand-over";
 
 /**
+ * The request header that says the client reads returns, the mail it sent
+ * that came back, with the value {@link RETURNS_READS}. A receive and a
+ * report-in give returns only to such a request, under keys of their
+ * answers, since a CLI published before #205 reads every answer with a
+ * strict schema; a request without it is served as before, and a receive's
+ * cursor still moves past them (23 Dec 2026, #259).
+ */
+export const RETURNS_HEADER = "politburo-returns";
+
+/** The value of {@link RETURNS_HEADER} on a request whose client reads returns. */
+export const RETURNS_READS = "reads";
+
+/**
  * What a route answers: the `result` to send, the wait to hold first when
  * there is one, whether the calling session is told its charter changed,
  * and whether it is told its position drains.
@@ -118,6 +131,8 @@ export type RouteCall<C, I> = {
   readonly context: CallContext;
   /** Whether the request says its client reads {@link CHARTER_HEADER} in the answer. */
   readonly readsCharter: boolean;
+  /** Whether the request says, by {@link RETURNS_HEADER}, that its client reads returns. */
+  readonly readsReturns: boolean;
 };
 
 /**
@@ -151,7 +166,8 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       const input = definition.input.safeParse(body.value);
       if (!input.success) return err({ code: "request_invalid", path: firstPath(input.error) });
       const readsCharter = request.headers.get(CHARTER_HEADER) === CHARTER_READS;
-      const call = { operation, caller: caller.value.caller, input: input.data, context, readsCharter };
+      const readsReturns = request.headers.get(RETURNS_HEADER) === RETURNS_READS;
+      const call = { operation, caller: caller.value.caller, input: input.data, context, readsCharter, readsReturns };
       const done = await definition.run(host, call);
       if (!done.ok) return done;
       const wait = definition.wait?.(done.value);
