@@ -268,6 +268,16 @@ function joinedCopies(value: unknown): number {
   return hooksIn(value).filter((hook) => joinedVersion(hook) !== undefined).length;
 }
 
+/** The copies of a joined hook beyond the one kept, for an ending to name. */
+function spareCopies(copies: number): string {
+  return copies === 2 ? "the other" : `the other ${copies - 1}`;
+}
+
+/** How a joined hook's count reads in an ending: nothing for one copy. */
+function timesJoined(copies: number): string {
+  return copies > 1 ? ` ${copies} times` : "";
+}
+
 /**
  * The version of one hook that is exactly the prompt-submit hook an `init`
  * wrote for it, in any set of lines `WRITTEN_LINES` keeps, so a set frozen
@@ -295,8 +305,8 @@ function hooksIn(value: unknown): readonly unknown[] {
 /**
  * A person's own prompt-submit hooks with the first one joined as an `init`
  * wrote it put in the version given's place, and every other entry, key and
- * hook as it was. A second joined hook would run the same command twice at
- * every prompt once moved, so it goes, and so does an entry it leaves empty.
+ * hook as it was. A second joined hook is a spare copy, which init has no
+ * need of, so it goes, and so does an entry it leaves empty.
  */
 function moveJoined(value: unknown, version: string): unknown {
   if (!Array.isArray(value)) return value;
@@ -545,8 +555,9 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
 /**
  * Whether `--replace` changes init's prompt-submit hook joined among a
  * person's own, for a CLI that has the hook: one of another version is
- * moved, and a second copy, which would run the command again at every
- * prompt, is taken away.
+ * moved, and a spare copy is taken away. Claude Code runs identical copies
+ * once, so two at one version do not run twice, but copies of two versions
+ * both run, and one copy is all init needs.
  */
 function movesJoined(given: {
   readonly named: string;
@@ -580,20 +591,20 @@ function promptSentence(given: {
   if (!hasPromptHook(named)) {
     return joined.length === 0
       ? ` Its UserPromptSubmit hooks are a person's own, which init leaves as they are: @politburo/cli@${named} has no prompt-submit hook to join to them.`
-      : ` Its UserPromptSubmit hooks are a person's own, and init's prompt-submit hook to run ${versions(joined)} is joined among them: @politburo/cli@${named} has no prompt-submit hook, so init leaves it as it is, for a person to take away by hand.`;
+      : ` Its UserPromptSubmit hooks are a person's own, and init's prompt-submit hook to run ${versions(joined)} is joined among them${timesJoined(copies)}: @politburo/cli@${named} has no prompt-submit hook, so init leaves ${copies > 1 ? "every copy" : "it"} as it is, for a person to take away by hand.`;
   }
   if (movesJoined({ named, joinedOther, copies })) {
-    const others = copies === 2 ? "the other" : `the other ${copies - 1}`;
+    const others = spareCopies(copies);
     if (mode === "add") {
       const command = `init --replace${here ? " --here" : ""} --cli-version ${named}`;
       return copies > 1
-        ? ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are, its prompt-submit hook joined among them ${copies} times to run ${versions(joined)} included, which runs the command ${copies} times at every prompt: ${command} shows one kept, to run @politburo/cli@${named}, and ${others} taken away, and the same with --write does it.`
+        ? ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are, its prompt-submit hook joined among them ${copies} times to run ${versions(joined)} included: ${command} shows one kept, to run @politburo/cli@${named}, and ${others} taken away, and the same with --write does it.`
         : ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are, its prompt-submit hook joined among them to run ${versions(joinedOther)} included: ${command} shows that one moved to @politburo/cli@${named}, and the same with --write moves it.`;
     }
     const [move, keep, take] =
       act === "write" ? ["moves", "keeps", "takes away"] : ["would move", "would keep", "would take away"];
     return copies > 1
-      ? ` Its UserPromptSubmit hooks are a person's own, which init leaves as they are, but for its prompt-submit hook joined among them ${copies} times to run ${versions(joined)}: it ${keep} one, to run @politburo/cli@${named}, and ${take} ${others}, so the command runs once at every prompt.`
+      ? ` Its UserPromptSubmit hooks are a person's own, which init leaves as they are, but for its prompt-submit hook joined among them ${copies} times to run ${versions(joined)}: it ${keep} one, to run @politburo/cli@${named}, and ${take} ${others}.`
       : ` Its UserPromptSubmit hooks are a person's own, which init leaves as they are, but for its prompt-submit hook joined among them, which it ${move} from ${versions(joinedOther)} to @politburo/cli@${named}.`;
   }
   if (joined.length > 0) {
@@ -739,7 +750,7 @@ async function readExisting(given: {
   }
   // Every event already holds what this init would write, and no event it does not write holds its hooks (an
   // older CLI's has no prompt-submit hook): there is nothing to replace, but for a hook joined by hand for another
-  // version or joined twice, which only --replace moves, and which the ending names otherwise.
+  // version or joined more than once, which only --replace moves, and which the ending names otherwise.
   if ((!moves || taking === "add") && events.every((event) => isDeepStrictEqual(hooks[event], writes[event])))
     return { kind: "current", promptKept, joined, joinedOther, copies, settings: value, hooks };
   // init's own prompt-submit hooks, which a CLI without the hook has nothing to put in place of.
@@ -749,11 +760,11 @@ async function readExisting(given: {
     const joinedNote = !hasPromptHook(named)
       ? joined.length === 0
         ? ""
-        : ` That leaves init's prompt-submit hook to run @politburo/cli@${joined.join(" and @politburo/cli@")}, joined among a person's own UserPromptSubmit hooks, as it is, since @politburo/cli@${named} has none, for a person to take away by hand.`
+        : ` That leaves init's prompt-submit hook to run @politburo/cli@${joined.join(" and @politburo/cli@")}, joined among a person's own UserPromptSubmit hooks${timesJoined(copies)}, as it is, since @politburo/cli@${named} has none, for a person to take away by hand.`
       : !moves
         ? ""
         : copies > 1
-          ? ` That also keeps one of the ${copies} copies of init's prompt-submit hook joined among a person's own UserPromptSubmit hooks, to run @politburo/cli@${named}, and takes away the others.`
+          ? ` That also keeps one of the ${copies} copies of init's prompt-submit hook joined among a person's own UserPromptSubmit hooks, to run @politburo/cli@${named}, and takes away ${spareCopies(copies)}.`
           : ` That also moves init's prompt-submit hook joined among a person's own UserPromptSubmit hooks from @politburo/cli@${joinedOther.join(" and @politburo/cli@")} to @politburo/cli@${named}.`;
     return {
       kind: "refused",

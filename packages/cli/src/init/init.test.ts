@@ -979,7 +979,7 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
     }
   });
 
-  it("moves the first joined hook and drops a second, so the command runs once at every prompt", async () => {
+  it("moves the first joined hook and drops a second, a spare copy", async () => {
     const own = kitHooks(VERSION).UserPromptSubmit[0].hooks[0];
     write([
       { hooks: [mine, kitHooks("0.7.0").UserPromptSubmit[0].hooks[0]] },
@@ -1042,8 +1042,82 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
       }),
     );
     expect((await cli(["init", "--write"])).stderr).toContain(
-      ` That also keeps one of the 2 copies of init's prompt-submit hook joined among a person's own UserPromptSubmit hooks, to run @politburo/cli@${VERSION}, and takes away the others.`,
+      ` That also keeps one of the 2 copies of init's prompt-submit hook joined among a person's own UserPromptSubmit hooks, to run @politburo/cli@${VERSION}, and takes away the other.`,
     );
+
+    // Three copies: one kept and the other two taken away, for a CLI with the hook; every copy left, for one without.
+    const three = [
+      ...joinedFor(VERSION),
+      { hooks: [kitHooks("0.7.0").UserPromptSubmit[0].hooks[0]] },
+      { hooks: [kitHooks(VERSION).UserPromptSubmit[0].hooks[0]] },
+    ];
+    writeFileSync(settingsFile(), JSON.stringify({ hooks: { ...olderKit("0.7.0"), UserPromptSubmit: three } }));
+    expect((await cli(["init", "--write"])).stderr).toContain(
+      ` That also keeps one of the 3 copies of init's prompt-submit hook joined among a person's own UserPromptSubmit hooks, to run @politburo/cli@${VERSION}, and takes away the other 2.`,
+    );
+    expect((await cli(["init", "--write", "--cli-version", "0.6.0"])).stderr).toContain(
+      ` That leaves init's prompt-submit hook to run @politburo/cli@${VERSION} and @politburo/cli@0.7.0, joined among a person's own UserPromptSubmit hooks 3 times, as it is, since @politburo/cli@0.6.0 has none, for a person to take away by hand.`,
+    );
+  });
+
+  it("names three or more copies as such, and takes away every spare one", async () => {
+    const own = kitHooks(VERSION).UserPromptSubmit[0].hooks[0];
+    const older = kitHooks("0.7.0").UserPromptSubmit[0].hooks[0];
+    const three = [{ hooks: [mine, own] }, { hooks: [older] }, { matcher: "x", hooks: [own, mine] }];
+    write(three);
+    const versions = `@politburo/cli@${VERSION} and @politburo/cli@0.7.0`;
+
+    const plain = await cli(["init", "--write"]);
+    const previewed = await cli(["init", "--replace"]);
+    const ran = await cli(["init", "--write", "--replace"]);
+
+    expect(plain.stdout).toBe(
+      current(
+        ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are, its prompt-submit hook joined among them 3 times to run ${versions} included: init --replace --cli-version ${VERSION} shows one kept, to run @politburo/cli@${VERSION}, and the other 2 taken away, and the same with --write does it.`,
+      ),
+    );
+    expect(previewed.stderr).toContain(
+      ` but for its prompt-submit hook joined among them 3 times to run ${versions}: it would keep one, to run @politburo/cli@${VERSION}, and would take away the other 2.\n`,
+    );
+    expect(ran.stdout).toBe(
+      written(
+        ` Its UserPromptSubmit hooks are a person's own, which init leaves as they are, but for its prompt-submit hook joined among them 3 times to run ${versions}: it keeps one, to run @politburo/cli@${VERSION}, and takes away the other 2.`,
+      ),
+    );
+    expect(hooksIn(readFileSync(settingsFile(), "utf8")).UserPromptSubmit).toEqual([
+      { hooks: [mine, own] },
+      { matcher: "x", hooks: [mine] },
+    ]);
+  });
+
+  it("for a CLI without the hook, names how many copies are joined, and leaves every one", async () => {
+    const older = kitHooks("0.7.0").UserPromptSubmit[0].hooks[0];
+    const prompt = [{ hooks: [mine, older] }, { hooks: [older] }];
+    write(prompt);
+
+    const ran = await cli(["init", "--write", "--replace", "--cli-version", "0.6.0"]);
+
+    expect(ran.stdout).toContain(
+      " Its UserPromptSubmit hooks are a person's own, and init's prompt-submit hook to run @politburo/cli@0.7.0 is joined among them 2 times: @politburo/cli@0.6.0 has no prompt-submit hook, so init leaves every copy as it is, for a person to take away by hand.\n",
+    );
+    expect(hooksIn(readFileSync(settingsFile(), "utf8")).UserPromptSubmit).toEqual(prompt);
+  });
+
+  it("names --here in the command that moves a joined hook, for a folder that is no repository", async () => {
+    const outside = join(root, "outside");
+    mkdirSync(join(outside, ".claude"), { recursive: true });
+    const file = join(outside, ".claude", "settings.json");
+    for (const prompt of [
+      joinedFor("0.7.0"),
+      [...joinedFor(VERSION), { hooks: [mine, kitHooks(VERSION).UserPromptSubmit[0].hooks[0]] }],
+    ]) {
+      writeFileSync(file, JSON.stringify({ hooks: { ...olderKit(VERSION), UserPromptSubmit: prompt } }));
+
+      const ran = await cli(["init", "--write", "--here"], { cwd: outside });
+
+      expect(ran.exit).toBe(EXIT.ok);
+      expect(ran.stdout).toContain(` init --replace --here --cli-version ${VERSION} shows `);
+    }
   });
 
   it("with --replace, says in a preview what it would move, and nothing it has not done", async () => {
@@ -1069,12 +1143,12 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
       const ran = await cli(["init", "--write", "--replace"]);
 
       expect(previewed.stderr).toContain(
-        ` but for its prompt-submit hook joined among them 2 times to run ${versions}: it would keep one, to run @politburo/cli@${VERSION}, and would take away the other, so the command runs once at every prompt.\n`,
+        ` but for its prompt-submit hook joined among them 2 times to run ${versions}: it would keep one, to run @politburo/cli@${VERSION}, and would take away the other.\n`,
       );
       expect(ran).toEqual({
         exit: EXIT.ok,
         stdout: written(
-          ` Its UserPromptSubmit hooks are a person's own, which init leaves as they are, but for its prompt-submit hook joined among them 2 times to run ${versions}: it keeps one, to run @politburo/cli@${VERSION}, and takes away the other, so the command runs once at every prompt.`,
+          ` Its UserPromptSubmit hooks are a person's own, which init leaves as they are, but for its prompt-submit hook joined among them 2 times to run ${versions}: it keeps one, to run @politburo/cli@${VERSION}, and takes away the other.`,
         ),
         stderr: "",
       });
@@ -1082,7 +1156,7 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
     }
   });
 
-  it("without --replace, says two copies at the version given run the command twice, and changes nothing", async () => {
+  it("without --replace, names two copies at the version given and the command that takes one away, and changes nothing", async () => {
     const own = kitHooks(VERSION).UserPromptSubmit[0].hooks[0];
     write([{ hooks: [mine, own] }, { hooks: [own] }]);
     const text = readFileSync(settingsFile(), "utf8");
@@ -1090,7 +1164,7 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
     expect(await cli(["init", "--write"])).toEqual({
       exit: EXIT.ok,
       stdout: current(
-        ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are, its prompt-submit hook joined among them 2 times to run @politburo/cli@${VERSION} included, which runs the command 2 times at every prompt: init --replace --cli-version ${VERSION} shows one kept, to run @politburo/cli@${VERSION}, and the other taken away, and the same with --write does it.`,
+        ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are, its prompt-submit hook joined among them 2 times to run @politburo/cli@${VERSION} included: init --replace --cli-version ${VERSION} shows one kept, to run @politburo/cli@${VERSION}, and the other taken away, and the same with --write does it.`,
       ),
       stderr: "",
     });
@@ -1112,8 +1186,18 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
   });
 
   it("takes a joined hook whose version is not exact for the person's own, and names no such version", async () => {
-    for (const version of ["latest", "0.7.0\u001b[2J"]) {
-      const prompt = [{ hooks: [mine, kitHooks(version).UserPromptSubmit[0].hooks[0]] }];
+    const unquoted = (version: string) => {
+      const hook = kitHooks("0.7.0").UserPromptSubmit[0].hooks[0];
+      // The version in the command as it stands, unquoted, so the line's pattern reads it and only the check refuses it.
+      return { ...hook, command: hook.command.replace("@politburo/cli@0.7.0 ", `@politburo/cli@${version} `) };
+    };
+    for (const [version, hook] of [
+      ["latest", kitHooks("latest").UserPromptSubmit[0].hooks[0]],
+      ["0.7", kitHooks("0.7").UserPromptSubmit[0].hooks[0]],
+      ["0.7.0\u001b[2J", kitHooks("0.7.0\u001b[2J").UserPromptSubmit[0].hooks[0]],
+      ["0.7.0\u001b[2J", unquoted("0.7.0\u001b[2J")],
+    ] as const) {
+      const prompt = [{ hooks: [mine, hook] }];
       write(prompt);
 
       const ran = await cli(["init", "--write", "--replace"]);
