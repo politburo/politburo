@@ -296,7 +296,6 @@ function listenerFileOf(session: { readonly home: string; readonly position: str
   return join(session.home, "sessions", "acme", `${session.position}.listener.json`);
 }
 
-/** What that file holds, or undefined when there is none. */
 /**
  * The listener's file as the hooks of cli-v0.7.0 read it, with a strict
  * schema, so a key added to the file makes it one that does not read there.
@@ -314,6 +313,7 @@ const RELEASED_LISTENER_SCHEMA = z.strictObject({
   state: z.enum(["listening", "ended"]),
 });
 
+/** What that file holds, or undefined when there is none. */
 function listenerIn(session: {
   readonly home: string;
   readonly position: string;
