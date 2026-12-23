@@ -3,10 +3,11 @@ import type { Host } from "../host/host.ts";
 import type { MailboxTokenCaller } from "../mailbox-caller/mailbox-caller.ts";
 import {
   authenticateSessionToken,
+  type CheckedSession,
+  holdOf,
   type SessionReplaced,
   type SessionToken,
   type SessionTokenError,
-  standingOf,
 } from "../position/session-token.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
@@ -122,8 +123,9 @@ export async function mailboxTokenFor(
  * still valid, but whose generation a later binding replaced is
  * `session_replaced`. Anything else is `mailbox_token_invalid`.
  *
- * This is the one place a mailbox token becomes a caller, and the caller it
- * makes is one only receive accepts.
+ * The caller it makes is one only receive accepts. A draining session's
+ * listener is accepted too: receive is a call the drain allows, and the token
+ * is good for nothing else, so the token needs no narrowing of its own.
  *
  * The check admits one call. Over HTTP each ask of a held receive is the
  * request served again, so the token is checked at every ask. The wait the
@@ -139,6 +141,27 @@ export async function checkMailboxToken(
   host: MailboxTokenHost,
   call: { readonly token: Secret<string>; readonly now: Instant },
 ): Promise<Result<MailboxTokenCaller, MailboxTokenError>> {
+  const checked = await checkListenerToken(host, call);
+  return checked.ok ? ok(checked.value.caller) : checked;
+}
+
+/**
+ * A mailbox token that checked: the listener it makes, and whether its
+ * position drains, as {@link CheckedSession} says of a session token.
+ */
+export type CheckedListener = { readonly caller: MailboxTokenCaller; readonly hold: CheckedSession["hold"] };
+
+/**
+ * {@link checkMailboxToken}, with whether the listener's position drains,
+ * read from the same load of its stream, for the caller rule that judges a
+ * drain.
+ *
+ * This is the one place a mailbox token becomes a caller.
+ */
+export async function checkListenerToken(
+  host: MailboxTokenHost,
+  call: { readonly token: Secret<string>; readonly now: Instant },
+): Promise<Result<CheckedListener, MailboxTokenError>> {
   const key = await CredentialKey.fetch(host.secrets);
   const token = await key.verify({ kind: "mailbox_token", text: call.token, subject: mailboxTokenSubject });
   if (!token.ok) return err({ code: "mailbox_token_invalid" });
@@ -146,16 +169,17 @@ export async function checkMailboxToken(
   // An expired token is no token: the session learns of its replacement at
   // its next call with its session token, which does not expire.
   if (call.now > validUntil) return err({ code: "mailbox_token_invalid" });
-  const standing = await standingOf(host, token.value);
-  switch (standing) {
-    case "current":
-      return ok({ kind: "mailbox_token", position, generation });
+  const hold = await holdOf(host, token.value);
+  switch (hold) {
+    case "bound":
+    case "draining":
+      return ok({ caller: { kind: "mailbox_token", position, generation }, hold });
     case "replaced":
       return err({ code: "session_replaced" });
     case "unbound":
       return err({ code: "mailbox_token_invalid" });
     default:
-      return unreachable(standing);
+      return unreachable(hold);
   }
 }
 

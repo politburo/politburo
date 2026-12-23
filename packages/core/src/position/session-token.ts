@@ -56,7 +56,29 @@ export type SessionReplaced = { readonly code: "session_replaced" };
  */
 export type SessionPositionRetired = { readonly code: "session_position_retired" };
 
+/**
+ * The session's position is draining: an apply no longer holds its key while
+ * the session is bound to it, and the route is not one a draining session may
+ * call. Judged by the caller rule after the token checked, from the position's
+ * state the check read, so the route's operation never runs. The session stays
+ * current, so it is no stop: it may still hand over (23 Dec 2026, #257).
+ */
+export type SessionPositionDraining = { readonly code: "position_draining" };
+
 export type SessionTokenError = SessionTokenInvalid | SessionReplaced;
+
+/**
+ * Where a checked token's session stands: `bound` while it holds its
+ * position, `draining` while it holds a position that drains, and `replaced`
+ * or `unbound` as {@link Position.standing} says.
+ */
+export type SessionHold = "bound" | "draining" | "replaced" | "unbound";
+
+/**
+ * A session token that checked: the caller it makes, and whether its position
+ * drains, which narrows what the caller rule lets it call.
+ */
+export type CheckedSession = { readonly caller: SessionCaller; readonly hold: "bound" | "draining" };
 
 /** What authenticating a token needs of the host: its storage, and the secrets that hold the credential key. */
 export type SessionTokenHost = Pick<Host, "storage" | "secrets">;
@@ -86,8 +108,6 @@ export function signSessionToken(key: CredentialKey, token: SessionToken): Promi
  * replaced is `session_replaced`. Anything else is `session_token_invalid`,
  * the same for every way it can be wrong.
  *
- * This is the one place a session token becomes a caller.
- *
  * Throws when the host holds no usable credential key: a set-up fault is not
  * a wrong token.
  */
@@ -95,18 +115,52 @@ export async function authenticateSessionToken(
   host: SessionTokenHost,
   presented: Secret<string>,
 ): Promise<Result<SessionCaller, SessionTokenError>> {
+  const checked = await checkSessionToken(host, presented);
+  return checked.ok ? ok(checked.value.caller) : checked;
+}
+
+/**
+ * {@link authenticateSessionToken}, with whether the session's position
+ * drains, read from the same load of its stream, so a caller rule judges the
+ * drain of the very state the token was checked against.
+ *
+ * This is the one place a session token becomes a caller.
+ */
+export async function checkSessionToken(
+  host: SessionTokenHost,
+  presented: Secret<string>,
+): Promise<Result<CheckedSession, SessionTokenError>> {
   const key = await CredentialKey.fetch(host.secrets);
   const token = await key.verify({ kind: "session_token", text: presented, subject: sessionTokenSubject });
   if (!token.ok) return err({ code: "session_token_invalid" });
   const { position, generation } = token.value;
-  const standing = await standingOf(host, token.value);
-  switch (standing) {
-    case "current":
-      return ok({ kind: "position", position, generation });
+  const hold = await holdOf(host, token.value);
+  switch (hold) {
+    case "bound":
+    case "draining":
+      return ok({ caller: { kind: "position", position, generation }, hold });
     case "replaced":
       return err({ code: "session_replaced" });
     case "unbound":
       return err({ code: "session_token_invalid" });
+    default:
+      return unreachable(hold);
+  }
+}
+
+/**
+ * Where the session a checked token names stands, and whether its position
+ * drains, read from its position's stream in a transaction of its own.
+ */
+export async function holdOf(host: Pick<Host, "storage">, session: SessionToken): Promise<SessionHold> {
+  const { model } = await host.storage.transaction((tx) => load(tx, Position, session.position));
+  const standing = model.standing(session.generation);
+  switch (standing) {
+    case "current":
+      return model.state.status === "draining" ? "draining" : "bound";
+    case "replaced":
+    case "unbound":
+      return standing;
     default:
       return unreachable(standing);
   }

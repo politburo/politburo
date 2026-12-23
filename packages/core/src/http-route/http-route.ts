@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
-import type { CallerName, CallerRule } from "../http-caller/http-caller.ts";
+import type { CallerName, CallerRule, DrainingSessionCall } from "../http-caller/http-caller.ts";
 import type { JsonObject } from "../json/json.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
@@ -83,6 +83,8 @@ export interface Route<E extends DomainError> {
     readonly request: Request;
     readonly host: Host;
     readonly context: CallContext;
+    /** What the route does with a draining session's token, as the table of routes classes it. */
+    readonly drainingSession: DrainingSessionCall;
   }): Promise<Result<RouteAnswer, E | RouteRefusal>>;
 }
 
@@ -115,8 +117,8 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
 }): Route<R | E> {
   return {
     caller: definition.caller.name,
-    async serve({ operation, request, host, context }) {
-      const caller = await definition.caller.resolve({ request, host, context });
+    async serve({ operation, request, host, context, drainingSession }) {
+      const caller = await definition.caller.resolve({ request, host, context, drainingSession });
       if (!caller.ok) return caller;
       const body = await readJson(request);
       if (!body.ok) return body;

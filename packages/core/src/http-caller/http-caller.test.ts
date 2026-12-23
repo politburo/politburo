@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { drainingWorker } from "../../test-support/http/draining-session.ts";
 import {
   DOCUMENT,
   type HttpWorld,
@@ -11,7 +12,7 @@ import {
 import { commandId } from "../event/event.ts";
 import type { JsonObject } from "../json/json.ts";
 import type { Result } from "../result/result.ts";
-import { storedCommandId } from "./http-caller.ts";
+import { type DrainingSessionCall, storedCommandId } from "./http-caller.ts";
 
 // Given a route of the test's own that answers with the caller its rule
 // worked out, when a request with or without credentials, then the caller or
@@ -24,24 +25,34 @@ beforeEach(() => {
 });
 afterEach(() => world.dispose());
 
-type Rule = "PERSON" | "SESSION" | "PERSON_OR_SESSION" | "CREDENTIAL_IN_BODY";
+type Rule = "PERSON" | "SESSION" | "PERSON_OR_SESSION" | "RECEIVER" | "CREDENTIAL_IN_BODY";
 
-/** A table with one route, `whoami`, taking callers by `rule` and answering with the caller. */
-function whoami(rule: Rule) {
+/**
+ * A table with one route, `whoami`, taking callers by `rule` and answering
+ * with the caller, classed for a draining session as `drainingSession`, or as
+ * its rule's routes are when absent: reading no token for the credential in
+ * the body, and allowed for the others.
+ */
+function whoami(rule: Rule, drainingSession?: DrainingSessionCall) {
   return ({ route, caller, result }: RouteModules) => ({
-    whoami: route.route({
-      caller: caller[rule],
-      input: z.strictObject({}),
-      run: (_host, call): Promise<Result<JsonObject, never>> =>
-        Promise.resolve(result.ok({ caller: call.caller ?? { kind: "nobody" } })),
-      answer: (value) => value,
-    }),
+    routes: {
+      whoami: route.route({
+        caller: caller[rule],
+        input: z.strictObject({}),
+        run: (_host, call): Promise<Result<JsonObject, never>> =>
+          Promise.resolve(result.ok({ caller: call.caller ?? { kind: "nobody" } })),
+        answer: (value) => value,
+      }),
+    },
+    drainingSession: {
+      whoami: drainingSession ?? (rule === "CREDENTIAL_IN_BODY" ? "reads_no_token" : "allowed"),
+    },
   });
 }
 
-function ask(rule: Rule, authorization?: string) {
+function ask(rule: Rule, authorization?: string, drainingSession?: DrainingSessionCall) {
   return world.serveRoutes(
-    whoami(rule),
+    whoami(rule, drainingSession),
     () =>
       new Request(`${ORIGIN}/v1/whoami`, {
         method: "POST",
@@ -155,6 +166,83 @@ describe("a route whose credential is in its body", () => {
       body: { result: { caller: { kind: "nobody" } } },
     });
     expect(world.host.identity.asked).toBe(0);
+  });
+});
+
+describe("a route a draining session's token reaches", () => {
+  // The worker's session drains, the lead's holds its position; only the
+  // route's class tells the rule whether to serve a draining session.
+  let sessions: Awaited<ReturnType<typeof drainingWorker>>;
+  beforeEach(async () => {
+    sessions = await drainingWorker(world);
+  });
+
+  it.each(["SESSION", "PERSON_OR_SESSION", "RECEIVER"] as const)(
+    "under %s, refuses the draining session as position_draining where refused, and serves it where allowed",
+    async (rule) => {
+      const bearer = `Bearer ${sessions.worker.token}`;
+
+      expect(await ask(rule, bearer, "refused")).toMatchObject({
+        status: 409,
+        body: { error: { code: "position_draining" } },
+      });
+      expect(await ask(rule, bearer, "allowed")).toMatchObject({
+        status: 200,
+        body: { result: { caller: { kind: "position", position: sessions.worker.position } } },
+      });
+    },
+  );
+
+  it("refuses the draining session as position_draining on a person's route, which refuses a bound one as caller_not_allowed", async () => {
+    expect(await ask("PERSON", `Bearer ${sessions.worker.token}`, "refused")).toMatchObject({
+      status: 409,
+      body: { error: { code: "position_draining" } },
+    });
+    expect(await ask("PERSON", `Bearer ${sessions.lead.token}`, "refused")).toMatchObject({
+      status: 403,
+      body: { error: { code: "caller_not_allowed" } },
+    });
+  });
+
+  it("refuses the draining session's listener as position_draining where refused, and serves it where allowed", async () => {
+    const bearer = `Bearer ${sessions.worker.mailboxToken}`;
+
+    expect(await ask("RECEIVER", bearer, "refused")).toMatchObject({
+      status: 409,
+      body: { error: { code: "position_draining" } },
+    });
+    expect(await ask("RECEIVER", bearer, "allowed")).toMatchObject({
+      status: 200,
+      body: { result: { caller: { kind: "mailbox_token", position: sessions.worker.position } } },
+    });
+  });
+
+  it("serves a session that holds its position on a route that refuses a draining one", async () => {
+    for (const rule of ["SESSION", "PERSON_OR_SESSION", "RECEIVER"] as const) {
+      expect(await ask(rule, `Bearer ${sessions.lead.token}`, "refused")).toMatchObject({
+        status: 200,
+        body: { result: { caller: { kind: "position", position: sessions.lead.position } } },
+      });
+    }
+    expect(await ask("RECEIVER", `Bearer ${sessions.lead.mailboxToken}`, "refused")).toMatchObject({
+      status: 200,
+      body: { result: { caller: { kind: "mailbox_token", position: sessions.lead.position } } },
+    });
+  });
+
+  it("serves a person on a route that refuses a draining session", async () => {
+    expect(await ask("PERSON_OR_SESSION", "Person ada-credential", "refused")).toMatchObject({
+      status: 200,
+      body: { result: { caller: { kind: "person", id: "ada" } } },
+    });
+  });
+
+  it("throws for a route classed as reading no token whose rule read one, as a bug in the table", async () => {
+    await expect(ask("SESSION", `Bearer ${sessions.lead.token}`, "reads_no_token")).rejects.toThrow(/reading no token/);
+  });
+
+  it("throws for a route whose credential is in its body but is classed as reading a token", async () => {
+    await expect(ask("CREDENTIAL_IN_BODY", undefined, "allowed")).rejects.toThrow(/classed allowed/);
   });
 });
 

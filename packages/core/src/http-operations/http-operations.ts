@@ -17,6 +17,7 @@ import type { Host } from "../host/host.ts";
 import {
   type CallerRefusal,
   CREDENTIAL_IN_BODY,
+  type DrainingSessionCall,
   heardFrom,
   type ListenerCaller,
   ownerOf,
@@ -1237,6 +1238,38 @@ export const OPERATIONS: Operations = {
   heartbeat: heartbeatRoute,
   fetch_charter: fetchCharterRoute,
   list_positions: listPositionsRoute,
+};
+
+/**
+ * What each route does with the token of a session whose position drains (23
+ * Dec 2026, #257). A draining session may only do what lets it hand over:
+ * receive, read and ack its own mail, under its session token or its
+ * listener's, and renew the listener's token, since receiving is all that
+ * token is good for; send its heartbeat; fetch its charter, at the version
+ * it keeps; list the positions it may inform; and send, which the send itself
+ * judges, an inform to a supervisor alone. Every other route a session's token
+ * can reach is refused as `position_draining` by its caller rule, before the
+ * operation runs, a person's routes included, whose rule refuses any other
+ * session as `caller_not_allowed`. Report-in reads no token. A new route must
+ * be classed here before it compiles.
+ */
+export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: DrainingSessionCall } = {
+  apply_topology: "refused",
+  plan_topology: "refused",
+  issue_enrolment_code: "refused",
+  issue_role_invite: "refused",
+  report_in: "reads_no_token",
+  bind_role: "refused",
+  unbind_role: "refused",
+  send: "allowed",
+  receive: "allowed",
+  fetch: "allowed",
+  ack_receipt: "allowed",
+  ack_processing: "allowed",
+  issue_mailbox_token: "allowed",
+  heartbeat: "allowed",
+  fetch_charter: "allowed",
+  list_positions: "allowed",
 };
 
 /** Every refusal any operation in the table can give, the route's own included. */

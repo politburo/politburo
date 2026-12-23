@@ -4,6 +4,7 @@ import type { StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
 import type { Host } from "../../src/host/host.ts";
 import type { RefusalCode, Served } from "../../src/http-boundary/http-boundary.ts";
+import type { DrainingSessionCall } from "../../src/http-caller/http-caller.ts";
 import {
   ackedAnswer,
   appliedTopologyAnswer,
@@ -83,10 +84,15 @@ export interface HttpWorld {
   ): Promise<Answer>;
   /** Sends the request `make` builds, made inside the call, at `now`, 10 000 when absent. */
   send(make: () => Request, now?: number): Promise<Answer>;
-  /** Serves a request through a table of routes of the test's own, which `routes` builds from freshly loaded modules. */
+  /**
+   * Serves a request through a table of routes of the test's own, with what
+   * each does with a draining session's token, which `table` builds from
+   * freshly loaded modules.
+   */
   serveRoutes(
-    routes: (loaded: RouteModules) => {
-      readonly [operation: string]: Route<DomainError & { readonly code: RefusalCode }>;
+    table: (loaded: RouteModules) => {
+      readonly routes: { readonly [operation: string]: Route<DomainError & { readonly code: RefusalCode }> };
+      readonly drainingSession: { readonly [operation: string]: DrainingSessionCall };
     },
     make: () => Request,
   ): Promise<Answer>;
@@ -203,7 +209,7 @@ export function httpWorld(): HttpWorld {
     },
     send,
     core: (run, now = 10_000) => call(core, (loaded, host) => run(loaded, host, at(now))),
-    serveRoutes: (routes, make) =>
+    serveRoutes: (table, make) =>
       call(
         async () => ({
           boundary: await import("../../src/http-boundary/http-boundary.ts"),
@@ -214,7 +220,7 @@ export function httpWorld(): HttpWorld {
           },
         }),
         async ({ boundary, modules }: { boundary: Boundary; modules: RouteModules }, host) =>
-          read(await boundary.serveRoutes(routes(modules), { request: make(), host, context: at(10_000) })),
+          read(await boundary.serveRoutes(table(modules), { request: make(), host, context: at(10_000) })),
       ),
     log: () =>
       call(core, (loaded, { storage }) =>

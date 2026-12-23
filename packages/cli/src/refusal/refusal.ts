@@ -98,7 +98,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   message_recipient_retired:
     "An apply has retired that position, so nothing is delivered to it again: run positions to find whom to send to now.",
   position_draining:
-    "A position of the send is draining, since an apply no longer holds it: a draining position's session may only inform the positions that may direct it and the owners, which `positions` lists for it, and only those may send to a draining position. The message was not sent.",
+    "A position the call names is draining, since an apply no longer holds it: this session's own, or the recipient of a send. A draining position's session may only receive, read and ack its mail, send its heartbeat, fetch its charter, run `positions`, and inform the positions that may direct it and the owners, which `positions` lists for it; only those may send to a draining position. Nothing was done, and no message was sent.",
   send_not_authorised:
     "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `charter` prints again. A message to the owners is always an inform. To another position, a directive needs a `may direct` mark in `positions`, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `positions` does not list.",
   message_body_empty: "The body is empty: give the message's text, at least one character.",
@@ -180,8 +180,10 @@ export type Caller = "session" | "person";
 /**
  * The codes a person is told in words of their own: those a person's mail
  * routes give of their own, as opposed to their callers' rules' and the
- * boundary's, which are said the same to a session and a person, and the
- * three only a session's or a listener's token can get. A session's words
+ * boundary's, which are said the same to a session and a person, the three
+ * only a session's or a listener's token can get, and `position_draining`,
+ * which a caller rule gives only a draining session's token but a person's
+ * send to a draining position meets too. A session's words
  * for them talk of its position, its enrol and its charter, which a person
  * has none of, and the compiler asks for a person's when the core adds a
  * code to those routes.
@@ -191,7 +193,7 @@ type PersonCode =
       RefusalOf<PersonMailOperation>["code"],
       RefusalOf<"issue_mailbox_token">["code"] | "mailbox_token_invalid" | BoundaryRefusal["code"]
     >
-  | Extract<RefusalCode, "session_token_invalid" | "session_replaced" | "mailbox_token_invalid">;
+  | Extract<RefusalCode, "session_token_invalid" | "session_replaced" | "mailbox_token_invalid" | "position_draining">;
 
 // A code that only a session's call can get, which a person's call getting
 // would be the server's fault, not the person's.

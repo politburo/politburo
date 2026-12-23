@@ -5,10 +5,12 @@ import type { Host } from "../host/host.ts";
 import { type Caller, isPersonId } from "../identity/identity.ts";
 import { type Contact, recordContact } from "../last-heard/last-heard.ts";
 import type { MailboxTokenCaller } from "../mailbox-caller/mailbox-caller.ts";
-import { checkMailboxToken, type MailboxTokenInvalid, mailboxTokenSubject } from "../mailbox-token/mailbox-token.ts";
+import { checkListenerToken, type MailboxTokenInvalid, mailboxTokenSubject } from "../mailbox-token/mailbox-token.ts";
 import {
-  authenticateSessionToken,
+  type CheckedSession,
+  checkSessionToken,
   type SessionCaller,
+  type SessionPositionDraining,
   type SessionToken,
   type SessionTokenError,
 } from "../position/session-token.ts";
@@ -33,6 +35,12 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // it; a receive under the session token, as `inbox` makes, is a contact alone.
 // So a session whose listener has gone shows as heard from and not asking. A
 // token refused records nothing.
+//
+// A draining session's token is narrowed here too, by the route's class, so
+// no operation a drain does not allow runs for it (23 Dec 2026, #257). Its
+// contact is recorded first, as for any token that checks: the session was
+// alive to call, and a supervisor or an owner judging whether it is still
+// there to hand over should see it.
 
 /** A person the host identified. */
 export type PersonCaller = Extract<Caller, { readonly kind: "person" }>;
@@ -43,7 +51,17 @@ export type CallerUnidentified = { readonly code: "caller_unidentified" };
 /** A caller was worked out, but of a kind the route does not take: an agent on a person's route, or the reverse. */
 export type CallerNotAllowed = { readonly code: "caller_not_allowed" };
 
-export type CallerRefusal = CallerUnidentified | CallerNotAllowed | SessionTokenError;
+export type CallerRefusal = CallerUnidentified | CallerNotAllowed | SessionTokenError | SessionPositionDraining;
+
+/**
+ * What a route does with the token of a session whose position drains:
+ * serves it, as the calls that let it hand over are; refuses it as
+ * `position_draining`, before the operation runs; or reads no token at all,
+ * as report-in, whose credential is in its body. The table of operations
+ * classes every route, and a rule that meets a class it cannot hold throws,
+ * as a bug in that table.
+ */
+export type DrainingSessionCall = "allowed" | "refused" | "reads_no_token";
 
 /** What the receive rule refuses: what any rule does, and a mailbox token that does not check. */
 export type ReceiverRefusal = CallerRefusal | MailboxTokenInvalid;
@@ -71,14 +89,18 @@ export interface CallerRule<C, R extends DomainError> {
     readonly request: Request;
     readonly host: Host;
     readonly context: CallContext;
+    readonly drainingSession: DrainingSessionCall;
   }): Promise<Result<C, R>>;
 }
+
+/** The parts of a call a caller rule reads. */
+type ResolveCall = Parameters<CallerRule<unknown, never>["resolve"]>[0];
 
 /** A person only. An agent's request, with a token that checks, is `caller_not_allowed`. */
 export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
   name: "person",
-  async resolve({ request, host, context }) {
-    const caller = await callerOf({ request, host, context });
+  async resolve(call) {
+    const caller = await callerOf(call);
     if (!caller.ok) return caller;
     return caller.value.kind === "person" ? ok(caller.value) : err({ code: "caller_not_allowed" });
   },
@@ -87,8 +109,8 @@ export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
 /** A position's session only. A person the host identified is `caller_not_allowed`. */
 export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
   name: "session",
-  async resolve({ request, host, context }) {
-    const caller = await callerOf({ request, host, context });
+  async resolve(call) {
+    const caller = await callerOf(call);
     if (!caller.ok) return caller;
     return caller.value.kind === "position" ? ok(caller.value) : err({ code: "caller_not_allowed" });
   },
@@ -97,7 +119,7 @@ export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
 /** A person or a position's session, whichever the request carries. */
 export const PERSON_OR_SESSION: CallerRule<PersonCaller | SessionCaller, CallerRefusal> = {
   name: "person_or_session",
-  resolve: ({ request, host, context }) => callerOf({ request, host, context }),
+  resolve: (call) => callerOf(call),
 };
 
 /**
@@ -110,19 +132,20 @@ export const PERSON_OR_SESSION: CallerRule<PersonCaller | SessionCaller, CallerR
  */
 export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller, ReceiverRefusal> = {
   name: "receiver",
-  async resolve({ request, host, context }) {
+  async resolve({ request, host, context, drainingSession }) {
     const token = bearerToken(request);
     if (token === undefined) return personOf(request, host);
     const claimed = mailboxTokenSubject(claimedSubject(token) ?? "");
     // A receive under the session token, as `inbox` makes, is no ask: only a
     // listener holds the mailbox token, and an ask says a listener is there.
-    if (!claimed.ok) return sessionOf({ host, token, context, kind: "other" });
-    const listener = await checkMailboxToken(host, { token, now: context.now });
+    if (!claimed.ok) return sessionOf({ host, token, context, kind: "other", drainingSession });
+    const listener = await checkListenerToken(host, { token, now: context.now });
     if (!listener.ok) return listener;
-    await heardFrom(host, { session: listener.value, now: context.now, kind: "receive" });
+    await heardFrom(host, { session: listener.value.caller, now: context.now, kind: "receive" });
+    const narrowed = narrowedFor(listener.value, drainingSession);
     // The token checked, and its kind's reader accepts one text per value, so
     // the subject the text claims is the one its code covers.
-    return ok({ ...listener.value, validUntil: claimed.value.validUntil });
+    return narrowed.ok ? ok({ ...narrowed.value, validUntil: claimed.value.validUntil }) : narrowed;
   },
 };
 
@@ -132,7 +155,12 @@ export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller,
  */
 export const CREDENTIAL_IN_BODY: CallerRule<undefined, never> = {
   name: "credential_in_body",
-  resolve: () => Promise.resolve(ok(undefined)),
+  resolve: ({ drainingSession }) => {
+    if (drainingSession !== "reads_no_token") {
+      throw new Error(`A route whose credential is in its body is classed ${drainingSession} for a draining session`);
+    }
+    return Promise.resolve(ok(undefined));
+  },
 };
 
 // "Bearer", in any case, then the credential. A request whose Authorization
@@ -146,27 +174,55 @@ function bearerToken(request: Request): Secret<string> | undefined {
   return authorization === null || scheme === null ? undefined : new Secret(authorization.slice(scheme[0].length));
 }
 
-async function callerOf(call: {
-  readonly request: Request;
-  readonly host: Host;
-  readonly context: CallContext;
-}): Promise<Result<PersonCaller | SessionCaller, CallerUnidentified | SessionTokenError>> {
-  const { request, host, context } = call;
+async function callerOf(
+  call: ResolveCall,
+): Promise<Result<PersonCaller | SessionCaller, CallerUnidentified | SessionTokenError | SessionPositionDraining>> {
+  const { request, host, context, drainingSession } = call;
   const token = bearerToken(request);
-  return token === undefined ? personOf(request, host) : sessionOf({ host, token, context, kind: "other" });
+  return token === undefined
+    ? personOf(request, host)
+    : sessionOf({ host, token, context, kind: "other", drainingSession });
 }
 
-/** The session a bearer token speaks for, with the contact, of the kind the route makes, recorded when it checks. */
+/**
+ * The session a bearer token speaks for, with the contact, of the kind the
+ * route makes, recorded when it checks, and then narrowed by the route's
+ * class when its position drains.
+ */
 async function sessionOf(checked: {
   readonly host: Host;
   readonly token: Secret<string>;
   readonly context: CallContext;
   readonly kind: Contact["kind"];
-}): Promise<Result<SessionCaller, SessionTokenError>> {
-  const { host, token, context, kind } = checked;
-  const session = await authenticateSessionToken(host, token);
-  if (session.ok) await heardFrom(host, { session: session.value, now: context.now, kind });
-  return session;
+  readonly drainingSession: DrainingSessionCall;
+}): Promise<Result<SessionCaller, SessionTokenError | SessionPositionDraining>> {
+  const { host, token, context, kind, drainingSession } = checked;
+  const session = await checkSessionToken(host, token);
+  if (!session.ok) return session;
+  await heardFrom(host, { session: session.value.caller, now: context.now, kind });
+  return narrowedFor(session.value, drainingSession);
+}
+
+/**
+ * The caller a token that checked makes on a route of the class given: a
+ * session that holds its position is served on every route; a draining one
+ * only on a route the drain allows, and on any other is `position_draining`.
+ * Throws for a route classed as reading no token, since its rule read one.
+ */
+function narrowedFor<C>(
+  checked: { readonly caller: C; readonly hold: CheckedSession["hold"] },
+  drainingSession: DrainingSessionCall,
+): Result<C, SessionPositionDraining> {
+  switch (drainingSession) {
+    case "allowed":
+      return ok(checked.caller);
+    case "refused":
+      return checked.hold === "draining" ? err({ code: "position_draining" }) : ok(checked.caller);
+    case "reads_no_token":
+      throw new Error("A route classed as reading no token read a token");
+    default:
+      return unreachable(drainingSession);
+  }
 }
 
 /**
