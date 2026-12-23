@@ -207,7 +207,8 @@ class Listener {
     } else if (this.#io.interrupt.reason === STARTER_GONE) {
       // Kept even by a run that had kept none yet, its starter gone while it
       // loaded: with no file, the hooks would never tell the session. Another
-      // run's promise is left, since it may be a later run's (#264).
+      // run's promise read just before the write is left, since it may be a
+      // later run's; the check is no lock (#264).
       await this.#promise(CALL_TIMEOUT_DEFAULT, { state: "listening", others: "kept" });
     } else {
       await this.#promise(LISTENER_REARM_MS - LISTENER_GRACE_MS, { state: "ended", others: "replaced" });
