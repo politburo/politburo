@@ -1,9 +1,10 @@
 import { ackedAnswer, deliveryId, type ProcessingOutcome } from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
-import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
+import { printAnswer } from "../output/output.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
 // `politburo ack <delivery>`: acks receipt of a delivery, saying this session,
@@ -23,7 +24,7 @@ export const ACK_OPTIONS: Options = OPTIONS;
 
 const OUTCOMES: readonly ProcessingOutcome[] = ["finished", "declined", "blocked"];
 
-export async function ack(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function ack(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptionsAndOne({ args, options: OPTIONS, what: "a delivery id" });
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
@@ -51,12 +52,22 @@ export async function ack(io: Io, args: readonly string[]): Promise<ExitCode> {
     io.sleep,
   );
   if (result.kind !== "ok") return failMailCall(io, mailbox.value, { json, failure: result });
-  io.stdout(
-    json
+  return printAnswer(io, {
+    text: json
       ? `${JSON.stringify(outcome === undefined ? { delivery: delivery.value, acked: "receipt" } : { delivery: delivery.value, acked: "processing", outcome })}\n`
       : outcome === undefined
         ? `Acked receipt of ${delivery.value}.\n`
         : `Acked processing of ${delivery.value}: ${outcome}.\n`,
-  );
-  return EXIT.ok;
+    json,
+    taken: {
+      said:
+        outcome === undefined
+          ? `the receipt of ${delivery.value} was acked. Acking its receipt again is refused, with 1; acking its processing with --finished, --declined or --blocked is still due and goes through.`
+          : `the processing of ${delivery.value} was acked. Acking its processing again is refused, with 1.`,
+      fields:
+        outcome === undefined
+          ? { delivery: delivery.value, acked: "receipt" }
+          : { delivery: delivery.value, acked: "processing", outcome },
+    },
+  });
 }

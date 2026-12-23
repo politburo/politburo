@@ -23,7 +23,7 @@ import { PLAN_OPTIONS } from "../person/plan.ts";
 import { ROLE_OPTIONS } from "../person/role.ts";
 import { POSITIONS_OPTIONS } from "../positions/positions.ts";
 import { STATUS_OPTIONS } from "../status/status.ts";
-import { commandNames, describesPosition, personCommandNames, run, sessionCommandNames } from "./run.ts";
+import { type Command, commandNames, describesPosition, personCommandNames, run, sessionCommandNames } from "./run.ts";
 
 // The dispatch's own answers: help, for every command and for one, before
 // any command reads its options. Nothing here calls a server: no server is
@@ -274,5 +274,34 @@ describe("help", () => {
 
     expect(ran.exit).toBe(EXIT.usage);
     expect(`${ran.stdout}${ran.stderr}`).not.toContain("sekrit");
+  });
+});
+
+describe("the mark of a command that calls the server", () => {
+  // Type tests: the compiler refuses a plain stdout to a command marked as
+  // calling the server, so a closed output after the server took its command
+  // ends with the fault code, not Node's 1 (#285).
+  it("gives such a command no plain stdout, and every other one its own", () => {
+    const server: Command = {
+      calls: "server",
+      run: (io) => {
+        // @ts-expect-error A command that calls the server prints through `print`.
+        io.stdout("printed\n");
+        return Promise.resolve(EXIT.ok);
+      },
+      options: {},
+      caller: "session",
+    };
+    const nothing: Command = {
+      calls: "nothing",
+      run: (io) => {
+        io.stdout("printed\n");
+        return Promise.resolve(EXIT.ok);
+      },
+      options: {},
+      caller: "session",
+    };
+
+    expect([server.calls, nothing.calls]).toEqual(["server", "nothing"]);
   });
 });

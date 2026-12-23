@@ -3,7 +3,7 @@ import { type Credential, call, callRetrying } from "../client/client.ts";
 import type { Server } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { CallFailure } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import {
   CHARTER_FORMAT,
@@ -62,7 +62,7 @@ export type ObtainedCharter =
  * uses it when it is told the charter changed, and prints a line of its own.
  */
 export async function obtainCharter(
-  io: Io,
+  io: PrintingIo,
   given: {
     readonly session: ChartedSession;
     readonly json: boolean;

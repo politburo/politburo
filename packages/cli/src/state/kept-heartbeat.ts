@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
 import { errorCode, keepFile, readKeptJson, readStateAt, type SessionState, workspaceFolder } from "./state.ts";
 
 // What the session kit keeps beside a session's state between hooks: when
@@ -289,7 +289,7 @@ export async function keepStop(given: {
  * is no lock.
  */
 export async function keepStopTold(
-  io: Pick<Io, "stderr">,
+  io: Pick<PrintingIo, "stderr">,
   given: { readonly home: string; readonly session: Session; readonly code: string; readonly json: boolean },
 ): Promise<void> {
   const { home, session, code, json } = given;

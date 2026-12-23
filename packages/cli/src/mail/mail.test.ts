@@ -75,6 +75,8 @@ type Given = {
   readonly stdin?: string | Uint8Array;
   readonly stdinIsTerminal?: boolean;
   readonly stdoutIsTerminal?: boolean;
+  /** Standard output takes nothing written with `print`, its reader gone or its disk full. */
+  readonly outputClosed?: true;
 };
 
 /** Runs the CLI in-process with the state folder, arguments, environment and standard input given. */
@@ -109,6 +111,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
       return Promise.resolve();
     },
     print: (text) => {
+      if (given.outputClosed === true) return Promise.resolve({ unwritten: "EPIPE" });
       io.stdout(text);
       return Promise.resolve("written");
     },
@@ -1138,6 +1141,117 @@ describe("a session's commands", () => {
   });
 });
 
+describe("a closed output (#285)", () => {
+  // Node ends a process whose output went away with 1, a refusal's code, so
+  // a script would run a send again that the server had taken.
+  it("ends a send with the fault code, names the message sent and says not to send it again", async () => {
+    const { world, enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+
+    const plain = await lead.as(["send", "--to", worker.position, "--body", "One."], { outputClosed: true });
+    const json = await lead.as(["send", "--to", worker.position, "--body", "Two.", "--json"], { outputClosed: true });
+
+    const sentIds = (await world.log())
+      .filter((event) => event.type === "MessageStored")
+      .map((event) => event.stream.id);
+    const [one = "", two = ""] = [...new Set(sentIds)];
+    expect([plain.exit, plain.stdout, plain.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the message ${one} was sent. Do not send it again: running send again sends a second message. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect([json.exit, json.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "output_closed", reason: "EPIPE", message: two } });
+    expect(await inboxOf(worker)).toHaveLength(2);
+    printedIds.add(one);
+    printedIds.add(two);
+  });
+
+  it("ends an ack with the fault code, and names what was acked", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    await sent(lead, ["--to", worker.position, "--body", "Two."]);
+    const [delivery = "", other = ""] = await inboxOf(worker);
+
+    // Each ending once, the plain and the JSON of each kind, since a delivery takes each kind of ack once.
+    const receipt = await worker.as(["ack", delivery], { outputClosed: true });
+    const receiptJson = await worker.as(["ack", other, "--json"], { outputClosed: true });
+    const processing = await worker.as(["ack", delivery, "--finished", "--json"], { outputClosed: true });
+    const processingPlain = await worker.as(["ack", other, "--finished"], { outputClosed: true });
+
+    expect([receipt.exit, receipt.stdout, receipt.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the receipt of ${delivery} was acked. Acking its receipt again is refused, with 1; acking its processing with --finished, --declined or --blocked is still due and goes through. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect([processing.exit, processing.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(receiptJson.stderr)).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", delivery: other, acked: "receipt" },
+    });
+    expect(JSON.parse(processing.stderr)).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", delivery, acked: "processing", outcome: "finished" },
+    });
+    expect([processingPlain.exit, processingPlain.stdout, processingPlain.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the processing of ${other} was acked. Acking its processing again is refused, with 1. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect(callsTo("ack_processing")).toHaveLength(2);
+    // As the lines say: each kind of ack, run again, is refused.
+    expect((await worker.as(["ack", delivery])).exit).toBe(EXIT.refused);
+    expect((await worker.as(["ack", other, "--finished"])).exit).toBe(EXIT.refused);
+  });
+
+  it("ends a read with the fault code, and says reading again reads it again", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+
+    const plain = await worker.as(["read", delivery], { outputClosed: true });
+    const json = await worker.as(["read", delivery, "--json"], { outputClosed: true });
+
+    expect([plain.exit, plain.stdout, plain.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: the answer could not be written to standard output (EPIPE). Run the command again to print it.\n",
+    ]);
+    expect([json.exit, json.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "output_closed", reason: "EPIPE" } });
+  });
+
+  it("ends an inbox with the fault code and keeps no cursor past notices no one saw, even with --advance", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const before = stateIn(worker.file).cursor;
+
+    const ran = await worker.as(["inbox", "--advance"], { outputClosed: true });
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: the answer could not be written to standard output (EPIPE). Run the command again to print it.\n",
+    ]);
+    expect(stateIn(worker.file).cursor).toBe(before);
+    expect(await inboxOf(worker)).toHaveLength(1);
+  });
+
+  it("ends an empty inbox as before, since it printed nothing", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+
+    const ran = await worker.as(["inbox"], { outputClosed: true });
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, ""]);
+  });
+});
+
 describe("refusals", () => {
   it.each(Object.entries(REFUSAL_SENTENCES))(
     "prints %s as its code with one plain sentence",
@@ -1241,6 +1355,32 @@ describe("refusals", () => {
     ]);
     // The escapes are JSON's own, so a reader of --json gets the server's text back.
     expect(JSON.parse(json.stderr)).toEqual({ error: { path: [HOSTILE], current: HOSTILE, code: "request_invalid" } });
+    for (const control of CONTROLS) expect(plain.stderr + json.stderr).not.toContain(control);
+  });
+
+  it("writes the message id a send's lost answer names with every control character escaped (#285, second review)", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    interceptions.push((seen) =>
+      seen.path.endsWith("/send")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: { message: HOSTILE, deliveries: [] } }) }
+        : undefined,
+    );
+
+    const plain = await lead.as(["send", "--to-owners", "--body", "x"], { outputClosed: true });
+    const json = await lead.as(["send", "--to-owners", "--body", "y", "--json"], { outputClosed: true });
+
+    const escaped = "x\\u001b\\u009b\\u007f[2J";
+    expect([plain.exit, plain.stdout, plain.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the message x\\x1b\\u009b\\x7f[2J was sent. Do not send it again: running send again sends a second message. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect([json.exit, json.stdout, json.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `{"error":{"message":"${escaped}","code":"output_closed","reason":"EPIPE"}}\n`,
+    ]);
     for (const control of CONTROLS) expect(plain.stderr + json.stderr).not.toContain(control);
   });
 });

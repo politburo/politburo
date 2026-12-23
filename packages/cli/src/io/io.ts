@@ -11,6 +11,16 @@ export type Printed = "written" | { readonly unwritten: string };
 export const STARTER_GONE = "starter_gone";
 
 /**
+ * What a command that calls the server is given: everything but the plain
+ * `stdout`, so it prints through `print` and learns when its output closed
+ * after the server took the command, which it then tells on standard error
+ * and ends with its own code instead of Node's 1, the code of a refusal
+ * (#285). `run` gives it to every command its list marks as calling the
+ * server, so the compiler refuses a plain `stdout` in any of them.
+ */
+export type PrintingIo = Omit<Io, "stdout">;
+
+/**
  * What a command reads and writes outside itself, given by the entry point
  * from the process and by a test from its own values, so the commands run
  * in-process in tests with no global touched.

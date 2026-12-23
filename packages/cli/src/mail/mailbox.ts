@@ -3,7 +3,7 @@ import type { Credential } from "../client/client.ts";
 import { ENV, type Server, type UsageError, usage } from "../configuration/configuration.ts";
 import type { ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, failCall, type Rerun } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
 import { openOwner, topologyFrom } from "../person/owner.ts";
 import type { Caller } from "../refusal/refusal.ts";
 import { keepStopTold } from "../state/kept-heartbeat.ts";
@@ -57,7 +57,7 @@ export function callerOf(given: Acting): Caller {
  * send's body then cannot: the two would run together. A terminal never
  * gives the token, which `openOwner` refuses to wait for there.
  */
-export function ownerTokenOnStdin(io: Io, given: Acting): boolean {
+export function ownerTokenOnStdin(io: PrintingIo, given: Acting): boolean {
   const set = io.env[ENV.ownerToken];
   return callerOf(given) === "person" && (set === undefined || set === "") && !io.stdinIsTerminal;
 }
@@ -70,7 +70,7 @@ export function ownerTokenOnStdin(io: Io, given: Acting): boolean {
  * `--position` is a usage error there, since a person holds no position.
  * Both are found before the token is read.
  */
-export async function openMailbox(io: Io, given: Acting): Promise<Result<Mailbox, UsageError>> {
+export async function openMailbox(io: PrintingIo, given: Acting): Promise<Result<Mailbox, UsageError>> {
   if (callerOf(given) === "session") {
     if (given.topology !== undefined) {
       return usage("--topology is for --as-person: a session acts in the topology it enrolled in.");
@@ -102,7 +102,7 @@ export async function openMailbox(io: Io, given: Acting): Promise<Result<Mailbox
  * whichever command learned it.
  */
 export async function failMailCall(
-  io: Io,
+  io: PrintingIo,
   mailbox: Mailbox,
   given: { readonly json: boolean; readonly failure: CallFailure; readonly rerun?: Rerun },
 ): Promise<ExitCode> {

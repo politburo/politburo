@@ -15,7 +15,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { shellWord } from "../hook/shell-word.ts";
 import { inviteText } from "../invite/invite.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
 import { ISSUE_CODE_SENTENCES } from "../refusal/refusal.ts";
 import { visibleJson } from "../visible/visible.ts";
 import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
@@ -124,7 +124,7 @@ function targetFrom(given: {
  * same `--command-id`, it prints the same code, with the same expiry, as the
  * server gives back for a retry.
  */
-export async function issueCode(io: Io, args: readonly string[], version: string): Promise<ExitCode> {
+export async function issueCode(io: PrintingIo, args: readonly string[], version: string): Promise<ExitCode> {
   const options = parseOptionsAndMaybeOne({ args, options: OPTIONS, what: "a position id" });
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
@@ -175,7 +175,7 @@ export async function issueCode(io: Io, args: readonly string[], version: string
 
 /** What a call to issue needs, whichever it issues. */
 type Call = {
-  readonly io: Io;
+  readonly io: PrintingIo;
   readonly json: boolean;
   readonly server: Server;
   readonly credential: Parameters<typeof callRetrying>[0]["credential"];

@@ -8,7 +8,7 @@ import { HAND_OVER_OPTIONS, handOver } from "../hand-over/hand-over.ts";
 import { HEARTBEAT_OPTIONS, heartbeat } from "../heartbeat/heartbeat.ts";
 import { HOOK_OPTIONS, hook } from "../hook/hook.ts";
 import { INIT_OPTIONS, init } from "../init/init.ts";
-import type { Io } from "../io/io.ts";
+import type { Io, PrintingIo } from "../io/io.ts";
 import { JOIN_OPTIONS, join } from "../join/join.ts";
 import { ACK_OPTIONS, ack } from "../mail/ack.ts";
 import { INBOX_OPTIONS, inbox } from "../mail/inbox.ts";
@@ -398,10 +398,11 @@ Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
 send, which may then send the message twice, and apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
-applied). 4 also ends fetch-charter, issue-code and listen when a call that
-succeeded could not be written to standard output; issue-code has then
-issued a code no one saw, which lapses unused unless it is run again with
-the same --command-id. listen ends with 0 when interrupted or when the
+applied). 4 also ends every command that calls the server when a call that
+succeeded could not be written to standard output, and standard error then
+says what the call did, and what running it again does where that
+matters; issue-code has then issued a code no one saw, which lapses unused unless it is run again
+with the same --command-id. listen ends with 0 when interrupted or when the
 process that started it again for a proxy ends, its cursor kept, and waits
 out faults and network failures instead of ending. status ends with 1 when
 no session is kept, and with 3 when the one kept was told to stop, as a
@@ -473,29 +474,10 @@ function asksForHelp(args: readonly string[]): boolean {
   return false;
 }
 
-const SERVER_COMMANDS: ReadonlySet<string> = new Set([
-  "join",
-  "enrol",
-  "send",
-  "inbox",
-  "read",
-  "ack",
-  "listen",
-  "apply",
-  "plan",
-  "issue-code",
-  "bind-role",
-  "unbind-role",
-  "heartbeat",
-  "positions",
-  "fetch-charter",
-  "hand-over",
-  "end-drain",
-]);
-
 /** Whether the command calls the server, and so needs the network as the environment names it. */
 export function callsServer(command: string | undefined): boolean {
-  return command !== undefined && SERVER_COMMANDS.has(command);
+  const named = command === undefined ? undefined : commandNamed(command);
+  return named?.calls === "server";
 }
 
 /** Whether the command runs until it is stopped, and so ends by itself on a signal, keeping its state first. */
@@ -510,36 +492,51 @@ export function endsOnSignal(command: string | undefined): boolean {
  */
 type Caller = "session" | "person" | "harness";
 
-/** A command: what runs it, the options it parses, from which its help is made, and who runs it. */
-type Command = {
-  readonly run: (io: Io, args: readonly string[], version: string) => Promise<ExitCode>;
-  readonly options: Options;
-  readonly caller: Caller;
-};
+/**
+ * A command: what runs it, the options it parses, from which its help is
+ * made, and who runs it. One that calls the server is given no plain
+ * `stdout`, so it prints through `print` and can tell an output that closed
+ * after the server took the command (#285); the mark is the one list of which commands call the
+ * server, which the entry point also reads to look for a proxy.
+ */
+export type Command =
+  | {
+      readonly calls: "server";
+      readonly run: (io: PrintingIo, args: readonly string[], version: string) => Promise<ExitCode>;
+      readonly options: Options;
+      readonly caller: Caller;
+    }
+  | {
+      readonly calls: "nothing";
+      readonly run: (io: Io, args: readonly string[], version: string) => Promise<ExitCode>;
+      readonly options: Options;
+      readonly caller: Caller;
+    };
 
 const COMMANDS: { readonly [command: string]: Command } = {
-  join: { run: join, options: JOIN_OPTIONS, caller: "session" },
-  enrol: { run: enrol, options: ENROL_OPTIONS, caller: "session" },
-  send: { run: send, options: SEND_OPTIONS, caller: "session" },
-  inbox: { run: inbox, options: INBOX_OPTIONS, caller: "session" },
-  read: { run: read, options: READ_OPTIONS, caller: "session" },
-  ack: { run: ack, options: ACK_OPTIONS, caller: "session" },
-  listen: { run: listen, options: LISTEN_OPTIONS, caller: "session" },
-  apply: { run: apply, options: APPLY_OPTIONS, caller: "person" },
-  plan: { run: plan, options: PLAN_OPTIONS, caller: "person" },
-  "issue-code": { run: issueCode, options: ISSUE_CODE_OPTIONS, caller: "person" },
-  "bind-role": { run: bindRole, options: ROLE_OPTIONS, caller: "person" },
-  "unbind-role": { run: unbindRole, options: ROLE_OPTIONS, caller: "person" },
-  heartbeat: { run: heartbeat, options: HEARTBEAT_OPTIONS, caller: "session" },
-  charter: { run: charter, options: CHARTER_OPTIONS, caller: "session" },
-  "fetch-charter": { run: fetchCharter, options: FETCH_CHARTER_OPTIONS, caller: "session" },
-  status: { run: status, options: STATUS_OPTIONS, caller: "session" },
-  positions: { run: positions, options: POSITIONS_OPTIONS, caller: "session" },
-  "hand-over": { run: handOver, options: HAND_OVER_OPTIONS, caller: "session" },
-  "end-drain": { run: endDrain, options: END_DRAIN_OPTIONS, caller: "person" },
-  hook: { run: hook, options: HOOK_OPTIONS, caller: "harness" },
+  join: { calls: "server", run: join, options: JOIN_OPTIONS, caller: "session" },
+  enrol: { calls: "server", run: enrol, options: ENROL_OPTIONS, caller: "session" },
+  send: { calls: "server", run: send, options: SEND_OPTIONS, caller: "session" },
+  inbox: { calls: "server", run: inbox, options: INBOX_OPTIONS, caller: "session" },
+  read: { calls: "server", run: read, options: READ_OPTIONS, caller: "session" },
+  ack: { calls: "server", run: ack, options: ACK_OPTIONS, caller: "session" },
+  listen: { calls: "server", run: listen, options: LISTEN_OPTIONS, caller: "session" },
+  apply: { calls: "server", run: apply, options: APPLY_OPTIONS, caller: "person" },
+  plan: { calls: "server", run: plan, options: PLAN_OPTIONS, caller: "person" },
+  "issue-code": { calls: "server", run: issueCode, options: ISSUE_CODE_OPTIONS, caller: "person" },
+  "bind-role": { calls: "server", run: bindRole, options: ROLE_OPTIONS, caller: "person" },
+  "unbind-role": { calls: "server", run: unbindRole, options: ROLE_OPTIONS, caller: "person" },
+  heartbeat: { calls: "server", run: heartbeat, options: HEARTBEAT_OPTIONS, caller: "session" },
+  charter: { calls: "nothing", run: charter, options: CHARTER_OPTIONS, caller: "session" },
+  "fetch-charter": { calls: "server", run: fetchCharter, options: FETCH_CHARTER_OPTIONS, caller: "session" },
+  status: { calls: "nothing", run: status, options: STATUS_OPTIONS, caller: "session" },
+  positions: { calls: "server", run: positions, options: POSITIONS_OPTIONS, caller: "session" },
+  "hand-over": { calls: "server", run: handOver, options: HAND_OVER_OPTIONS, caller: "session" },
+  "end-drain": { calls: "server", run: endDrain, options: END_DRAIN_OPTIONS, caller: "person" },
+  hook: { calls: "nothing", run: hook, options: HOOK_OPTIONS, caller: "harness" },
   // init writes an allow rule for each session command, and names the person's it never allows, so it is given both from this table.
   init: {
+    calls: "nothing",
     run: (io, args, version) =>
       init(io, args, version, { session: sessionCommandNames(), person: personCommandNames() }),
     options: INIT_OPTIONS,

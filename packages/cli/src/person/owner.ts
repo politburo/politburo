@@ -1,7 +1,7 @@
 import { commandId, ok, type Result, Secret, type TopologyName, topologyName } from "@politburo/core";
 import type { Credential } from "../client/client.ts";
 import { ENV, type Server, serverFrom, type UsageError, usage } from "../configuration/configuration.ts";
-import { type Io, utf8Text } from "../io/io.ts";
+import { type PrintingIo, utf8Text } from "../io/io.ts";
 
 // What every command a person runs starts with: the server from the flags or
 // the environment, and the owner token, which the deployed host takes as
@@ -22,7 +22,7 @@ const TOKEN = /^[\x21-\x7e]+$/;
  * person would have to end it by hand, and the token would show as typed.
  */
 export async function openOwner(
-  io: Io,
+  io: PrintingIo,
   given: { readonly url?: string | undefined; readonly workspace?: string | undefined },
 ): Promise<Result<Owner, UsageError>> {
   const server = serverFrom({ env: io.env, url: given.url, workspace: given.workspace });
@@ -41,7 +41,7 @@ export async function openOwner(
 }
 
 /** The topology a command names, from `--topology`, else `POLITBURO_TOPOLOGY`. */
-export function topologyFrom(io: Io, given: string | undefined): Result<TopologyName, UsageError> {
+export function topologyFrom(io: PrintingIo, given: string | undefined): Result<TopologyName, UsageError> {
   const text = given ?? io.env[ENV.topology];
   if (text === undefined || text === "") return usage(`No topology: set ${ENV.topology} or pass --topology.`);
   const name = topologyName(text);

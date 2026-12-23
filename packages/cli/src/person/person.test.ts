@@ -1532,6 +1532,125 @@ afterAll(() => {
   }
 });
 
+describe("a closed output (#285)", () => {
+  // Node ends a process whose output went away with 1, a refusal's code, so a
+  // script would apply again a file the server had taken.
+  it("ends an apply with the fault code, names the version made, and says a run again with the same file and options gives it back", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+
+    const plain = await cli(["apply", path], { stdoutClosed: true });
+    const again = await cli(["apply", path, "--json"], { stdoutClosed: true });
+
+    expect([plain.exit, plain.stdout, plain.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: topology build was applied at version 1. Running apply again with the same file and options gives this answer back and applies nothing more. Its answer could not be written to standard output (EPIPE).\n",
+    ]);
+    expect([again.exit, again.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(again.stderr)).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", topology: "build", version: 1 },
+    });
+    expect((await server.world("acme").log()).filter((event) => event.type === "TopologyApplied")).toHaveLength(1);
+  });
+
+  it("says an apply --fresh is not to be run again, since a run again is a new command", async () => {
+    const ran = await cli(["apply", file("team.yaml", YAML_TEAM), "--fresh"], { stdoutClosed: true });
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: topology build was applied at version 1. Do not run apply --fresh again: a run again is a new command, refused as a version conflict now that this version is applied. Its answer could not be written to standard output (EPIPE).\n",
+    ]);
+  });
+
+  it("ends a plan with the fault code, and says running it again reads it again", async () => {
+    await applied();
+
+    const ran = await cli(["plan", file("team.yaml", YAML_TEAM)], { stdoutClosed: true });
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: the answer could not be written to standard output (EPIPE). Run the command again to print it.\n",
+    ]);
+  });
+
+  it("ends a bind-role or unbind-role with the fault code, names what was bound, and says running it again is refused", async () => {
+    await applied();
+
+    const bound = await cli(["bind-role", "--topology", "build", "--person", "bea"], { stdoutClosed: true });
+    const unbound = await cli(["unbind-role", "--topology", "build", "--person", "bea", "--role", "owner", "--json"], {
+      stdoutClosed: true,
+    });
+
+    expect([bound.exit, bound.stdout, bound.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: bound bea to role owner in topology build. Running bind-role again is refused, with 1, since the change is made. Its answer could not be written to standard output (EPIPE).\n",
+    ]);
+    expect([unbound.exit, unbound.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(unbound.stderr)).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", person: "bea", role: "owner", topology: "build", bound: false },
+    });
+  });
+
+  it("says an unbind-role run again is refused, with a reason true of an owner who unbound themselves (#285, second review)", async () => {
+    await applied();
+    await cli(["bind-role", "--topology", "build", "--person", "bea"]);
+
+    const unbound = await cli(["unbind-role", "--topology", "build", "--person", "ada"], { stdoutClosed: true });
+    const again = await cli(["unbind-role", "--topology", "build", "--person", "ada"]);
+
+    expect([unbound.exit, unbound.stdout, unbound.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: unbound ada from role owner in topology build. Running unbind-role again is refused, with 1, since the change is made. Its answer could not be written to standard output (EPIPE).\n",
+    ]);
+    expect([again.exit, again.stderr]).toEqual([
+      EXIT.refused,
+      expect.stringContaining("Only an owner of the topology"),
+    ]);
+  });
+
+  it("is refused with 1 when run again after a lost answer, as its line says", async () => {
+    await applied();
+
+    await cli(["bind-role", "--topology", "build", "--person", "bea"], { stdoutClosed: true });
+    const bindAgain = await cli(["bind-role", "--topology", "build", "--person", "bea"]);
+    await cli(["unbind-role", "--topology", "build", "--person", "bea"], { stdoutClosed: true });
+    const unbindAgain = await cli(["unbind-role", "--topology", "build", "--person", "bea"]);
+
+    expect([bindAgain.exit, bindAgain.stderr]).toEqual([
+      EXIT.refused,
+      expect.stringContaining("already holds that role"),
+    ]);
+    expect([unbindAgain.exit, unbindAgain.stderr]).toEqual([
+      EXIT.refused,
+      expect.stringContaining("does not hold that role"),
+    ]);
+  });
+
+  it("escapes the server's text in the line it writes to standard error, as on standard output (#285, local review)", async () => {
+    await applied();
+    const person = "bea\u001b\u009b\u007f";
+
+    const bound = await cli(["bind-role", "--topology", "build", "--person", person, "--json"], { stdoutClosed: true });
+    const plain = await cli(["unbind-role", "--topology", "build", "--person", person, "--role", "owner"], {
+      stdoutClosed: true,
+    });
+
+    expect([bound.exit, bound.stdout]).toEqual([EXIT.fault, ""]);
+    expect(bound.stderr).toBe(
+      '{"error":{"person":"bea\\u001b\\u009b\\u007f","role":"owner","topology":"build","bound":true,"code":"output_closed","reason":"EPIPE"}}\n',
+    );
+    expect(JSON.parse(bound.stderr)).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", person, role: "owner", topology: "build", bound: true },
+    });
+    expect([plain.exit, plain.stdout]).toEqual([EXIT.fault, ""]);
+    expect(plain.stderr).not.toMatch(/[^\P{Cc}\n]/u);
+  });
+});
+
 describe("issue-code for a role", () => {
   const YAML_BUILDERS = `topology: build
 teams:

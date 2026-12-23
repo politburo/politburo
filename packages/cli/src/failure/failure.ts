@@ -1,7 +1,7 @@
 import { unreachable } from "@politburo/core";
 import type { CallResult } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
 import { type Caller, refusalSentence } from "../refusal/refusal.ts";
 import { visibleJson } from "../visible/visible.ts";
 
@@ -50,7 +50,7 @@ function wholeSeconds(milliseconds: number): number {
 }
 
 /** Writes a usage error and gives its exit code. */
-export function failUsage(io: Io, given: { readonly json: boolean; readonly message: string }): ExitCode {
+export function failUsage(io: PrintingIo, given: { readonly json: boolean; readonly message: string }): ExitCode {
   const { json, message } = given;
   io.stderr(json ? `${JSON.stringify({ error: { code: "usage", message } })}\n` : `politburo: ${message}\n`);
   return EXIT.usage;
@@ -76,7 +76,7 @@ export type Rerun = "safe" | "may_repeat" | "fresh_apply";
  * written as the refusal it is, with a person's sentence that says to report it.
  */
 export function failCall(
-  io: Io,
+  io: PrintingIo,
   given: {
     readonly json: boolean;
     readonly failure: CallFailure;

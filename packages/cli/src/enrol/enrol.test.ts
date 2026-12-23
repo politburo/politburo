@@ -102,6 +102,8 @@ async function cli(
     readonly env?: Readonly<Record<string, string>>;
     readonly stdin?: string;
     readonly stdinIsTerminal?: boolean;
+    /** Standard output takes nothing written with `print`, its reader gone or its disk full. */
+    readonly outputClosed?: true;
   } = {},
 ): Promise<Ran> {
   let stdout = "";
@@ -132,6 +134,7 @@ async function cli(
       return Promise.resolve();
     },
     print: (text) => {
+      if (given.outputClosed === true) return Promise.resolve({ unwritten: "EPIPE" });
       io.stdout(text);
       return Promise.resolve("written");
     },
@@ -172,6 +175,54 @@ const enrolWith = (code: string, ...argv: string[]) =>
   cli(["enrol", ...argv], { env: { POLITBURO_ENROLMENT_CODE: code } });
 
 describe("enrol", () => {
+  it("ends with the fault code when its output is closed, keeps the state, takes away the claim its lost line carried, and says to enrol again with the same code (#285)", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const code = await issue("payments/lead");
+
+    const claimFile = join(home, "sessions", "acme", `${lead}.binding-claim.json`);
+
+    const ran = await cli(["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code }, outputClosed: true });
+    const claimAfterPlain = existsSync(claimFile);
+    const json = await cli(["enrol", "--json"], { env: { POLITBURO_ENROLMENT_CODE: code }, outputClosed: true });
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the session reported in as position ${lead}, and its state was kept: run politburo enrol again with the same code and options to print what it says, which gives this session back with a new binding claim. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect(stateOf("acme", lead)).toMatchObject({ position: lead, generation: 1 });
+    expect(claimAfterPlain).toBe(false);
+    expect([json.exit, json.stdout]).toEqual([EXIT.fault, ""]);
+    const lines = json.stderr.trimEnd().split("\n");
+    expect(JSON.parse(lines.at(-1) ?? "")).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", position: lead },
+    });
+    // On standard error, which the tool-use hook may still read.
+    expect(existsSync(claimFile)).toBe(true);
+    // The second run, with the same code, gave the same session back.
+    expect(stateOf("acme", lead)).toMatchObject({ position: lead, generation: 1 });
+  });
+
+  it("given its server by --url and --workspace alone, a closed output's advice to enrol again with the same code works, and prints a new claim (#285)", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const code = await issue("payments/lead");
+    const env = { POLITBURO_URL: "", POLITBURO_WORKSPACE: "", POLITBURO_ENROLMENT_CODE: code };
+    const flags = ["--url", server.url, "--workspace", "acme"];
+
+    const lost = await cli(["enrol", ...flags], { env, outputClosed: true });
+    const again = await cli(["enrol", ...flags], { env });
+
+    expect([lost.exit, lost.stderr]).toEqual([
+      EXIT.fault,
+      `politburo: the session reported in as position ${lead}, and its state was kept: run politburo enrol again with the same code and options to print what it says, which gives this session back with a new binding claim. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32},/m);
+    expect(stateOf("acme", lead)).toMatchObject({ position: lead, generation: 1 });
+  });
+
   it("reports in with the code from the environment, keeps the state and prints the position, the charter and the mail", async () => {
     const { positionOf, issue } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");

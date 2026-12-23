@@ -1,11 +1,12 @@
 import { handedOverAnswer } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
-import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { POSITION_RETIRED } from "../hook/standing-instructions.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
+import { printAnswer } from "../output/output.ts";
 import { keepStopTold } from "../state/kept-heartbeat.ts";
 
 const OPTIONS = SESSION_OPTIONS;
@@ -31,7 +32,7 @@ export const HAND_OVER_OPTIONS: Options = OPTIONS;
 // keeps one, so the hooks tell the session to stop rather than to arm its
 // listener again.
 
-export async function handOver(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function handOver(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
@@ -47,21 +48,29 @@ export async function handOver(io: Io, args: readonly string[]): Promise<ExitCod
   );
   if (result.kind === "stop") await keepStopTold(io, { home, session: state, code: result.code, json });
   if (result.kind === "stop" && result.code === POSITION_RETIRED) {
-    io.stdout(
-      json
+    return printAnswer(io, {
+      text: json
         ? `${JSON.stringify({ position: state.position, retired: true, handedOver: "earlier" })}\n`
         : `Position ${state.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over; stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
-    );
-    return EXIT.ok;
+      json,
+      taken: {
+        said: `position ${state.position} is retired. Stop working as it: send and ack nothing more as it, and do not arm its listener.`,
+        fields: { position: state.position, retired: true, handedOver: "earlier" },
+      },
+    });
   }
   if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "session" });
   // What the next call would be told: kept now, so the hooks need no call to learn the position is retired.
   await keepStopTold(io, { home, session: state, code: POSITION_RETIRED, json });
   const { retiredIn } = result.value;
-  io.stdout(
-    json
+  return printAnswer(io, {
+    text: json
       ? `${JSON.stringify({ position: state.position, retired: true, handedOver: "now", retiredIn })}\n`
       : `Handed over position ${state.position}, which is retired at topology version ${retiredIn}. Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
-  );
-  return EXIT.ok;
+    json,
+    taken: {
+      said: `position ${state.position} was handed over and is retired at topology version ${retiredIn}. Stop working as it: send and ack nothing more as it, and do not arm its listener.`,
+      fields: { position: state.position, retired: true, handedOver: "now", retiredIn },
+    },
+  });
 }

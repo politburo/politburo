@@ -1,9 +1,10 @@
 import { type TopologyPlanAnswer, topologyPlanAnswer } from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
-import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
+import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
-import type { Io } from "../io/io.ts";
+import type { PrintingIo } from "../io/io.ts";
+import { printAnswer } from "../output/output.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { topologyDocumentFrom } from "./apply.ts";
 import { when } from "./issue-code.ts";
@@ -25,7 +26,7 @@ const OPTIONS = {
 /** The options the command parses, which its help is made from. */
 export const PLAN_OPTIONS: Options = OPTIONS;
 
-export async function plan(io: Io, args: readonly string[]): Promise<ExitCode> {
+export async function plan(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptionsAndOne({ args, options: OPTIONS, what: "the topology file's path" });
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
@@ -47,8 +48,7 @@ export async function plan(io: Io, args: readonly string[]): Promise<ExitCode> {
     io.sleep,
   );
   if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
-  io.stdout(json ? `${visibleJson(result.value)}\n` : describe(result.value));
-  return EXIT.ok;
+  return printAnswer(io, { text: json ? `${visibleJson(result.value)}\n` : describe(result.value), json });
 }
 
 /** How each change reads, after the key it names when it names one. */
