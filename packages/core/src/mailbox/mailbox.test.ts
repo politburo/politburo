@@ -494,6 +494,81 @@ describe("who may receive", () => {
     expect((await handovers()).map((each) => each.stream.id)).toEqual(["id-2"]);
   });
 
+  describe("with a return between its deliveries", () => {
+    /**
+     * The lead's mail to the worker at GIVEN + 2, sent before each test, and
+     * at GIVEN + 6, and a return
+     * of the worker's own mail to the lead at GIVEN + 4, written as the inbox
+     * would key it: the worker's mail came back to its mailbox.
+     */
+    async function returnBetween(): Promise<void> {
+      await sent(
+        send({
+          commandId: command("r"),
+          sender: { kind: "position", position: WORKER, generation: 1 },
+          to: { kind: "position", position: LEAD },
+          kind: "inform",
+        }),
+        "r",
+      );
+      await sent(send({ commandId: command("b") }), "b");
+      await world.exec(
+        `INSERT INTO inbox_returns (sequence, delivery_id, mailbox, message_id, recipient, sender, kind, reason, returned_at)
+         SELECT sequence, delivery_id, ?, message_id, ?, sender, kind, 'no_session', 5000 FROM inbox WHERE delivery_id = 'r-2'`,
+        [JSON.stringify(["position", WORKER]), LEAD],
+      );
+    }
+
+    const receiveAsReplacedAt = (before: number, returns: ReceiveMail["returns"]) =>
+      world.unopened(async (core, host) => {
+        await core.openWorkspace(host.storage, { at: made(core.instant(6_000)) });
+        let transactions = 0;
+        const storage: Storage = {
+          transaction: async (work) => {
+            transactions += 1;
+            if (transactions === before) {
+              await host.storage.transaction(async (tx) => {
+                const appended = await core.appendEvents(tx, {
+                  stream: bound(WORKER, 2).stream,
+                  expectedVersion: 2,
+                  recordedAt: made(core.instant(6_000)),
+                  events: [bound(WORKER, 2)],
+                });
+                if (!appended.ok) throw new Error(appended.error.code);
+              });
+            }
+            return host.storage.transaction(work);
+          },
+        };
+        return core.receiveMail(
+          { storage },
+          { request: { ...receiving(THE_WORKER), returns }, context: sendingAt(6_000, "receive") },
+        );
+      });
+
+    it("gives the return before the handover refused, with the cursor after it", async () => {
+      await returnBetween();
+
+      expect(await receiveAsReplacedAt(3, "given")).toEqual({
+        ok: true,
+        value: {
+          notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }],
+          returns: [{ delivery: "r-2", message: "r-1", cursor: GIVEN + 4 }],
+          next: GIVEN + 4,
+        },
+      });
+    });
+
+    it("passing over returns, keeps the cursor at the last delivery handed over, short of the return", async () => {
+      await returnBetween();
+
+      expect(await receiveAsReplacedAt(3, "passed_over")).toEqual({
+        ok: true,
+        value: { notices: [{ delivery: "id-2", message: "id-1", cursor: GIVEN + 2 }], returns: [], next: GIVEN + 2 },
+      });
+    });
+  });
+
   it("is refused when a later session is bound before its first handover", async () => {
     const answer = await receiveReplacedAt(2);
 

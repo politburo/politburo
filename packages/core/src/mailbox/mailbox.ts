@@ -109,7 +109,9 @@ export type ReturnNotice = {
  * What a receive returns: a notice of each delivery after the cursor and,
  * when it gives returns, each return, together at most
  * {@link INBOX_PAGE_MAX} in cursor order; and the cursor to receive from
- * next, which is the cursor given when there is nothing after it.
+ * next, which is the cursor given when there is nothing after it, but for a
+ * receive that passes over returns, whose `next` also passes them once no
+ * delivery before them is left.
  */
 export type ReceivedMail = {
   readonly notices: readonly MailNotice[];
