@@ -76,6 +76,27 @@ function appliedAgain(): TopologyApplied {
   };
 }
 
+/** Version 2 of `build`, which no longer holds the lead's key, `payments/lead`, and lists it as dropped. */
+function appliedWithoutLead(): TopologyApplied {
+  const first = topologyApplied();
+  const document = normaliseTopology({ topology: "build", teams: { payments: { worker: { role: "worker" } } } });
+  if (!document.ok) throw new Error("The given topology does not normalise");
+  return {
+    ...first,
+    commandId: command("apply-2"),
+    payload: {
+      ...first.payload,
+      version: 2,
+      document: document.value,
+      grants: grantSet(document.value),
+      positions: [{ key: made(parsePositionKey("payments/worker")), id: made(positionId("position-2")) }],
+      added: [made(parsePositionKey("payments/worker"))],
+      kept: [],
+      retired: [{ key: made(parsePositionKey("payments/lead")), id: POSITION }],
+    },
+  };
+}
+
 function movedTo(topologyVersion: number): PositionVersionApplied {
   return {
     type: "PositionVersionApplied",
@@ -138,7 +159,15 @@ describe("a session fetching its charter", () => {
   });
 
   it("is handed the charter of its position's own version while the position drains, not the drain's", async () => {
-    await world.given(topologyApplied(), positionCreated("position-1"), bound(1, 1), drained(2, 1));
+    await world.given(
+      topologyApplied(),
+      positionCreated("position-1"),
+      bound(1, 1),
+      appliedWithoutLead(),
+      drained(2, 1),
+    );
+    const { model: topology } = await world.loadTopology();
+    expect(topology.state.status === "applied" && topology.state.version).toBe(2);
 
     const fetched = await fetch(1);
 
@@ -147,6 +176,28 @@ describe("a session fetching its charter", () => {
       value: { version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
     });
     expect((await world.loadPosition(POSITION)).model.lastCharterVersion()).toBe(1);
+  });
+
+  it("is refused as charter_session_not_current for a session earlier than the one the drain narrowed, by the rule a bound position answers by", async () => {
+    await world.given(
+      topologyApplied(),
+      positionCreated("position-1"),
+      bound(1, 1),
+      bound(2, 1),
+      appliedWithoutLead(),
+      drained(2, 2),
+    );
+    const before = await world.log();
+
+    const earlier = await fetch(1);
+    const narrowed = await fetch(2, "charter-2");
+
+    expect(earlier).toEqual({ ok: false, error: { code: "charter_session_not_current" } });
+    expect(narrowed).toEqual({
+      ok: true,
+      value: { version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
+    });
+    expect((await world.log()).slice(before.length).map((event) => event.type)).toEqual(["CharterHandedOver"]);
   });
 
   it("is handed the same charter again on a retry, after a later version applied, and records nothing more", async () => {

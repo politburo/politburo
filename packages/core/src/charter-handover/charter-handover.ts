@@ -45,8 +45,11 @@ export type HandedOverCharter = { readonly version: number; readonly charters: r
 
 // Thin: declare the position's one stream, load it and ask it to decide; a
 // refusal keeps the session it was judged for. The other refusals a position
-// gives cannot meet a session whose token checked, which names a position
-// created and bound, so they are bugs here.
+// gives, `position_unknown` and `position_retired`, cannot meet a session
+// whose token checked, which names a position bound or draining (the session
+// token's check refuses a retired one first), so they are bugs here. A
+// draining position is answered by the rule a bound one is: its own session
+// is handed its charter, and an earlier one is refused as not current.
 const handOverCharterHandler: Handler<FetchCharter, StoredCharterRefusal> = {
   name: "HandOverCharter",
   error: charterRefusal,
