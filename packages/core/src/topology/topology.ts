@@ -20,12 +20,12 @@ import {
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import { type PlanHash, storedPlanHash } from "./plan-hash.ts";
-import { upcastTopologyAppliedV1 } from "./topology-upcasters.ts";
+import { upcastTopologyAppliedV1, upcastTopologyAppliedV2 } from "./topology-upcasters.ts";
 
 // The structure of one topology, as applied versions in its own stream. Each
 // apply records what it decided and what it computed: the normalised
 // document, the grant set worked out from it, the id of every position key
-// and which keys the apply added and which it kept. Replay reads them all from
+// and which keys the apply added, kept and retired. Replay reads them all from
 // the event and never works them out again. It keeps every version it
 // applied, not only the latest, since a session bound at one version is given
 // that version's charter after another applies.
@@ -47,11 +47,18 @@ export type TopologyAppliedPayload = {
   readonly added: readonly PositionKey[];
   /** The keys this apply gave the id the version before gave them, in the document's order of keys. */
   readonly kept: readonly PositionKey[];
+  /**
+   * The keys of the version before that this apply took away, each with the
+   * id that version gave it, in its order of keys. A key retired is in no
+   * list above, since the document no longer holds it, so its id is kept
+   * here. Empty until an apply may remove a key.
+   */
+  readonly retired: readonly PositionIdEntry[];
   readonly appliedBy: Applier;
 };
 
 /** Asserted by the control plane: applying is its own decision about its own records. */
-export type TopologyApplied = NewEvent<"TopologyApplied", 2, TopologyAppliedPayload>;
+export type TopologyApplied = NewEvent<"TopologyApplied", 3, TopologyAppliedPayload>;
 export type TopologyEvent = TopologyApplied;
 
 const storedPositionIdEntries = z.array(
@@ -66,7 +73,8 @@ const storedPositionIdEntries = z.array(
   }),
 );
 
-const SPLIT_REFUSED = "added and kept are not exactly the map's keys, each once, in its order";
+const SPLIT_REFUSED =
+  "added and kept are not exactly the map's keys, each once, in its order, or retired repeats a key or holds one of the map's";
 
 const storedApplier = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("person"), id: z.string().min(1) }),
@@ -86,13 +94,33 @@ const topologyEvents = z.discriminatedUnion("type", [
           appliedBy: storedApplier,
         }),
       })
-      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastTopologyAppliedV1(body.payload) }))
-      // The upcast event is held to the split a version 2 event must make,
-      // so a version 1 map that repeats a key is refused as version 2's is.
+      .transform((body) => ({
+        type: body.type,
+        v: 3 as const,
+        payload: upcastTopologyAppliedV2(upcastTopologyAppliedV1(body.payload)),
+      }))
+      // The upcast event is held to the split a version 3 event must make,
+      // so a version 1 map that repeats a key is refused as version 3's is.
+      .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
+    z
+      .strictObject({
+        type: z.literal("TopologyApplied"),
+        v: z.literal(2),
+        payload: z.strictObject({
+          version: z.int().min(1),
+          document: storedNormalisedTopology,
+          grants: storedGrantSet,
+          positions: storedPositionIdEntries,
+          added: z.array(storedPositionKey),
+          kept: z.array(storedPositionKey),
+          appliedBy: storedApplier,
+        }),
+      })
+      .transform((body) => ({ type: body.type, v: 3 as const, payload: upcastTopologyAppliedV2(body.payload) }))
       .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
     z.strictObject({
       type: z.literal("TopologyApplied"),
-      v: z.literal(2),
+      v: z.literal(3),
       payload: z
         .strictObject({
           version: z.int().min(1),
@@ -101,6 +129,7 @@ const topologyEvents = z.discriminatedUnion("type", [
           positions: storedPositionIdEntries,
           added: z.array(storedPositionKey),
           kept: z.array(storedPositionKey),
+          retired: storedPositionIdEntries,
           appliedBy: storedApplier,
         })
         .refine(splitsTheMap, { message: SPLIT_REFUSED }),
@@ -109,17 +138,23 @@ const topologyEvents = z.discriminatedUnion("type", [
 ]);
 
 /**
- * Whether `added` and `kept` split the map's keys: every key of the map in
- * exactly one of them, nothing else in either, each in the map's order.
+ * Whether `added` and `kept` split the map's keys, and `retired` stands apart
+ * from both: every key of the map in exactly one of `added` and `kept`,
+ * nothing else in either, each in the map's order, and each key retired once
+ * and not in the map. Whether a key retired was the version before's, under
+ * its id and in its order, needs that version, so the fold checks it.
  */
 function splitsTheMap(payload: {
   readonly positions: readonly { readonly key: string }[];
   readonly added: readonly string[];
   readonly kept: readonly string[];
+  readonly retired: readonly { readonly key: string }[];
 }): boolean {
   const keys = payload.positions.map((entry) => entry.key);
   const added = new Set(payload.added);
   const kept = new Set(payload.kept);
+  const mapped = new Set(keys);
+  const retired = new Set(payload.retired.map((entry) => entry.key));
   const inOrder = (list: readonly string[], set: ReadonlySet<string>) => {
     const expected = keys.filter((key) => set.has(key));
     return list.length === expected.length && list.every((key, index) => key === expected[index]);
@@ -129,7 +164,9 @@ function splitsTheMap(payload: {
     added.size + kept.size === keys.length &&
     keys.every((key) => added.has(key) !== kept.has(key)) &&
     inOrder(payload.added, added) &&
-    inOrder(payload.kept, kept)
+    inOrder(payload.kept, kept) &&
+    retired.size === payload.retired.length &&
+    payload.retired.every(({ key }) => !mapped.has(key))
   );
 }
 
@@ -353,20 +390,22 @@ export class Topology {
       // document and the grant set, and a charter is made from those alone.
       added: positions.filter(({ key }) => !held.has(key)).map(({ key }) => key),
       kept: positions.filter(({ key }) => held.has(key)).map(({ key }) => key),
+      // Nothing is retired: a re-apply that removes a key is refused above.
+      retired: [],
       // Copied field by field: the event's schema is strict, and a key the
       // caller's object happened to carry would make the stream unloadable.
       appliedBy: { kind: "person", id: command.appliedBy.id },
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 2, payload });
+    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 3, payload });
     if (!readBack.success) {
       throw new Error(`ApplyTopology decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "TopologyApplied",
-        v: 2,
+        v: 3,
         stream: Topology.stream(command.topology),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,
@@ -401,6 +440,34 @@ export class Topology {
           throw new Error(
             `TopologyApplied in ${at} keeps ${strayKept}, which the version before does not hold under the same id`,
           );
+        }
+        // A key added is new to the version before: one that version held is
+        // kept under its id or retired, or its id would leave the event
+        // unrecorded behind a new one, or the event would call it added.
+        const strayAdded = payload.added.find((key) => before.has(key));
+        if (strayAdded !== undefined) {
+          throw new Error(`TopologyApplied in ${at} adds ${strayAdded}, which the version before holds`);
+        }
+        // A key retired is the version before's, under the id it had there,
+        // in that version's order of keys, so a first apply can retire none.
+        // The schema has already held it out of the new map.
+        const retiredKeys = new Set(payload.retired.map((entry) => entry.key));
+        const expected = [...before].filter(([key]) => retiredKeys.has(key));
+        // The schema holds each key retired once, so `expected` is no longer
+        // than `retired`, and a key it lacks leaves an index with no entry.
+        const fromBefore = payload.retired.every(
+          ({ key, id }, index) => expected[index]?.[0] === key && expected[index]?.[1] === id,
+        );
+        if (!fromBefore) {
+          throw new Error(
+            `TopologyApplied in ${at} retires keys that are not the version before's, under their ids, in its order`,
+          );
+        }
+        // Every key of the version before is in the new map or retired, so no
+        // key's id leaves the event unrecorded.
+        const lost = [...before.keys()].find((key) => !ids.has(key) && !retiredKeys.has(key));
+        if (lost !== undefined) {
+          throw new Error(`TopologyApplied in ${at} drops ${lost}, which it neither keeps in its map nor retires`);
         }
         if (this.state.status === "not_applied") return new Topology({ status: "applied", ...payload, earlier: [] });
         const { status: _status, earlier, ...latest } = this.state;

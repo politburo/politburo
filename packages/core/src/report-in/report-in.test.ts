@@ -191,8 +191,21 @@ describe("the charter a report-in returns", () => {
       const applied = topologyApplied();
       await later.given(
         applied,
-        { ...applied, commandId: command("again"), payload: { ...applied.payload, version: 2 } },
-        { ...positionCreated("position-1"), payload: { ...positionCreated("position-1").payload, topologyVersion: 2 } },
+        {
+          ...applied,
+          commandId: command("again"),
+          payload: { ...applied.payload, version: 2, added: [], kept: applied.payload.added },
+        },
+        positionCreated("position-1"),
+        {
+          type: "PositionVersionApplied",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: made(instant(5_500)),
+          commandId: command("again"),
+          payload: { topologyVersion: 2 },
+        },
         firstOwnerBound("ada"),
       );
       const code = await issue("issue", later);
@@ -230,13 +243,13 @@ describe("the charter a report-in returns", () => {
 
   it("is the charter it was first given when retried after the topology applied another version", async () => {
     const first = await reportIn(text, 6_000);
-    // Re-apply is not built, so the second version is a given event, with a
-    // grant set that would make another charter, to show which one is built.
+    // The second version is given with an empty grant set, so it would make
+    // another charter, to show which one is built.
     const applied = topologyApplied();
     await world.given({
       ...applied,
       commandId: command("again"),
-      payload: { ...applied.payload, version: 2, grants: [] },
+      payload: { ...applied.payload, version: 2, grants: [], added: [], kept: applied.payload.added },
     });
 
     const again = await reportIn(text, 7_000);
@@ -254,7 +267,11 @@ describe("the charter a report-in returns", () => {
   async function secondVersion(): Promise<void> {
     const applied = topologyApplied();
     await world.given(
-      { ...applied, commandId: command("again"), payload: { ...applied.payload, version: 2, grants: [] } },
+      {
+        ...applied,
+        commandId: command("again"),
+        payload: { ...applied.payload, version: 2, grants: [], added: [], kept: applied.payload.added },
+      },
       {
         type: "PositionVersionApplied",
         v: 1,

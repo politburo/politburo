@@ -16,6 +16,7 @@ import { positionId } from "../position-id/position-id.ts";
 import { instant } from "../time/time.ts";
 import type { TopologyApplied } from "../topology/topology.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
+import { parsePositionKey } from "../topology-document/topology-names.ts";
 
 // Given a topology ada applied with every position bound, and a document
 // planned over it, when the planned version is given as applied and each kept
@@ -102,7 +103,7 @@ async function givenApplied(world: HttpWorld, document: object): Promise<void> {
   const keys = normalised.value.positions.map((position) => position.key);
   const applied: TopologyApplied = {
     type: "TopologyApplied",
-    v: 2,
+    v: 3,
     stream: { kind: "topology", id: "build" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(30_000)),
@@ -114,6 +115,10 @@ async function givenApplied(world: HttpWorld, document: object): Promise<void> {
       positions: keys.map((key) => ({ key, id: made(positionId(ids.get(key) ?? `new-${key.replace("/", "-")}`)) })),
       added: keys.filter((key) => !ids.has(key)),
       kept: keys.filter((key) => ids.has(key)),
+      // A key the document no longer holds is retired, as the version before held it.
+      retired: before.positions
+        .filter(({ key }) => !keys.some((each) => each === key))
+        .map(({ key, id }) => ({ key: made(parsePositionKey(key)), id: made(positionId(id)) })),
       appliedBy: before.appliedBy,
     },
   };
