@@ -401,7 +401,6 @@ describe("deciding an issue", () => {
   });
 
   describe("for a retired position", () => {
-    // No apply retires a position before #247, so these pin what #246 replaces.
     const RETIRED = Position.fromEvents([
       { ...positionCreated("position-1"), streamVersion: 1, sequence: 1, recordedAt: made(instant(500)) },
       {
@@ -421,6 +420,8 @@ describe("deciding an issue", () => {
       { ...firstOwnerBound("ada"), streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
     ]);
 
+    // No apply retires a position before #247, so this pins the throw #246
+    // replaces; another topology's case below holds after it.
     it("throws for one of the topology named, since no read answers a retired position yet", () => {
       const decide = () =>
         EnrolmentCode.fromEvents([]).issue(

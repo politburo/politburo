@@ -590,7 +590,6 @@ describe("a refused send", () => {
 });
 
 describe("a send naming a retired position", () => {
-  // No apply retires a position before #247, so these pin what #246 replaces.
   beforeEach(async () => {
     await world.given({
       type: "PositionRetired",
@@ -603,6 +602,8 @@ describe("a send naming a retired position", () => {
     });
   });
 
+  // No apply retires a position before #247, so this pins the throw #246
+  // replaces; another topology's case below holds after it.
   it("throws for one of the topology named, since no read answers a retired position yet", async () => {
     await expect(world.send(send(), sendingAt(5_000))).rejects.toThrow(
       /A send named retired position payments\/worker of topology build/,

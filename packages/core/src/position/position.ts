@@ -251,7 +251,11 @@ export type PositionError =
    * is decided for it again. A key that comes back is a new position. Only a
    * re-apply's policy retires a position, and only a policy binds, carries or
    * retires one, so this is a bug where it is seen; a route that meets a
-   * retired position answers with its own code (#246).
+   * retired position answers with its own code (#246). A charter's handover,
+   * which a session's own fetch asks for, returns it too: a bug there today,
+   * since only a position that never had a session is retired, but once step
+   * 8 drains and retires one that had, a retirement can come between the
+   * token's check and the handover, as a binding can.
    */
   | { readonly code: "position_retired" }
   /**
