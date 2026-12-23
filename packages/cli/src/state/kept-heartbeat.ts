@@ -210,6 +210,11 @@ export async function withFileClaim<T>(given: {
 /** What a file system that makes no hard links answers `link` with. */
 const NO_LINKS = ["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"] as const;
 
+/** Whether `link` failed because the file system makes no hard links. */
+export function makesNoLinks(error: unknown): boolean {
+  return NO_LINKS.some((code) => isCode(error, code));
+}
+
 /**
  * The time a claim holds: `undefined` when it holds none, cannot be read or
  * is not a plain file, or `gone` when its holder removed it.

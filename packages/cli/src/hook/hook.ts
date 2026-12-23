@@ -40,6 +40,7 @@ import {
   LISTENER_SEEN_LAPSE_MS,
   LISTENER_TELL_AGAIN_MS,
   type ListenerTold,
+  listenerConfirmMs,
   listenerToldClaimFile,
   readListener,
   readListenerTold,
@@ -881,10 +882,12 @@ function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "l
  * only once it has made that wait, though the ten minutes since a telling end
  * between its readings of the clock. A lapsed promise is first only seen, and
  * told once a later hook finds the same one, unchanged,
- * {@link LISTENER_CONFIRM_MS} or more after: a listener the agent has just
- * armed has not yet written its own, and the old one it replaces is lapsed,
- * so telling at once would tell an agent that had just done what the line
- * asks. After a tool call, a sighting {@link LISTENER_SEEN_LAPSE_MS} or more
+ * {@link listenerConfirmMs} or more after, a minute and a half but for a
+ * running listener that promised to write within longer: a listener the
+ * agent has just armed has not yet written its own, and the old one it
+ * replaces is lapsed, so telling at once would tell an agent that had just
+ * done what the line asks, and a listener woken from sleep writes again only
+ * once its held receive ends. After a tool call, a sighting {@link LISTENER_SEEN_LAPSE_MS} or more
  * old, or a telling that long past its own ten minutes, is seen afresh, as
  * after a machine's sleep, and the time of the first look is kept beside the
  * new one; a prompt comes before the agent arms anything in its turn, so it
@@ -898,7 +901,9 @@ function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "l
  * claim, so two hooks at once tell once. What it saw or told that cannot be
  * kept is told at once, and again at the next hook, with a line that says so
  * after a tool call, but for a tool call's look at a promise already sighted,
- * which tells nothing when it cannot be kept, as the hook had decided. A listener from a CLI before #255 keeps no file, so its
+ * kept when the sighting is younger than {@link listenerConfirmMs} and the
+ * claim has been taken, which tells nothing when it cannot be kept, as the
+ * hook had decided. A listener from a CLI before #255 keeps no file, so its
  * end is never told.
  */
 async function tellListenerGone(
@@ -999,7 +1004,7 @@ async function tellListenerGone(
           });
           return { kind: "none" };
         }
-        if (now - look.at < (look.kind === "seen" ? LISTENER_CONFIRM_MS : LISTENER_TELL_AGAIN_MS)) {
+        if (now - look.at < (look.kind === "seen" ? listenerConfirmMs(listener) : LISTENER_TELL_AGAIN_MS)) {
           // The call that arms a listener may be this one, which keeps no sighting of its own: it keeps the time
           // of its look for the prompt's hold-back alone, leaving the first look and the sighting as they were. The
           // hook has decided to tell nothing, so a look it cannot keep, as when the disk fills after the claim

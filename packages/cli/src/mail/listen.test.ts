@@ -1520,6 +1520,27 @@ describe("listen", () => {
         machine: thisMachine().name,
         process: process.pid,
         state: "listening",
+        // What a hook waits on before it tells the promise lapsed, beyond the least it waits (#263).
+        within: LISTEN_WAIT_DEFAULT + CALL_TIMEOUT_DEFAULT,
+      });
+      expect(listenerIn(worker)).toMatchObject({ state: "ended", within: LISTENER_REARM_MS - LISTENER_GRACE_MS });
+    });
+
+    it("promises, before a receive asked to wait the longest, to write again within that wait and the call's own time", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      let during: Record<string, unknown> | undefined;
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) during = listenerIn(worker);
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen", "--once", "--wait", `${LISTEN_WAIT_MAX}`]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(during).toMatchObject({
+        until: START + LISTEN_WAIT_MAX + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS,
+        within: LISTEN_WAIT_MAX + CALL_TIMEOUT_DEFAULT,
       });
     });
 
@@ -1556,7 +1577,10 @@ describe("listen", () => {
 
       expect(heard.exit).toBe(EXIT.ok);
       expect(callsTo("issue_mailbox_token")).toHaveLength(1);
-      expect(during).toMatchObject({ until: renewingAt + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS });
+      expect(during).toMatchObject({
+        until: renewingAt + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS,
+        within: CALL_TIMEOUT_DEFAULT,
+      });
     });
 
     it("promises, before it fetches a charter left due, to write again within the call's own time and the grace", async () => {

@@ -1,7 +1,9 @@
-import { rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { link, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { keepFile, readKeptJson, readStateAt, type SessionState, workspaceFolder } from "./state.ts";
+import { makesNoLinks } from "./kept-heartbeat.ts";
+import { isAbsent, keepFile, readKeptJson, readStateAt, type SessionState, workspaceFolder } from "./state.ts";
 
 // What the session kit keeps beside a session's state so the tool-use hook can
 // tell an agent its listener is gone (#255): `listen` keeps the time by which
@@ -44,6 +46,17 @@ export const LISTENER_TELL_AGAIN_MS = 600_000;
  * promise is taken to be a listener's that is gone (23 Dec 2026, #255).
  */
 export const LISTENER_CONFIRM_MS = 90_000;
+
+/**
+ * How much longer than the time it promised to write within a running
+ * listener's lapsed promise must stay the same before a hook tells the agent:
+ * the slack {@link LISTENER_CONFIRM_MS} leaves over the default wait and the
+ * call's own time (15 of its 90 seconds). A listener asked to wait up to five
+ * minutes, woken from sleep, writes again only once that wait ends, so 90
+ * seconds would tell it gone while it runs (23 Dec 2026, #263). See
+ * {@link listenerConfirmMs}.
+ */
+export const LISTENER_CONFIRM_SLACK_MS = 15_000;
 
 /**
  * How long a look at a lapsed promise stands for the tool-use hook. After a
@@ -118,6 +131,12 @@ export type KeptListener = Kept & {
   readonly machine: string;
   readonly process: number;
   readonly state: "listening" | "ended";
+  /**
+   * The time it promised to write again within, before the grace: the wait
+   * and the call's own time for a receive. A listener from a CLI before #263
+   * keeps none, and is confirmed in {@link LISTENER_CONFIRM_MS}.
+   */
+  readonly within?: number;
 };
 
 /**
@@ -158,6 +177,7 @@ const listenerSchema: z.ZodType<KeptListener> = z.strictObject({
   machine: z.string(),
   process: z.int().min(1),
   state: z.enum(["listening", "ended"]),
+  within: z.int().min(0).exactOptional(),
 });
 const toldSchema: z.ZodType<ListenerTold> = z.strictObject({
   ...kept,
@@ -190,6 +210,20 @@ export function listenerToldClaimFile(home: string, at: At): string {
   return join(workspaceFolder(home, at.workspace), `${at.position}.listener-told.claim`);
 }
 
+/**
+ * How long a lapsed promise of this listener must stay the same before a hook
+ * tells the agent it is gone: {@link LISTENER_CONFIRM_MS}, or, for a running
+ * listener that promised to write within longer than the default, the time
+ * it promised and {@link LISTENER_CONFIRM_SLACK_MS}, since a listener woken
+ * from sleep writes again only once its wait ends (23 Dec 2026, #263). A
+ * listener that said it ended waits for no receive, so its promise is
+ * confirmed in the least time whatever it promised.
+ */
+export function listenerConfirmMs(listener: Pick<KeptListener, "state" | "within">): number {
+  if (listener.state === "ended" || listener.within === undefined) return LISTENER_CONFIRM_MS;
+  return Math.max(LISTENER_CONFIRM_MS, listener.within + LISTENER_CONFIRM_SLACK_MS);
+}
+
 /** The listener kept for this session, if any: one absent, unreadable or kept for another session is none. */
 export async function readListener(home: string, session: Session): Promise<KeptListener | undefined> {
   const read = await readKeptJson(listenerFile(home, session), listenerSchema);
@@ -216,8 +250,9 @@ export async function keepListener(given: {
   readonly machine: string;
   readonly process: number;
   readonly state: KeptListener["state"];
+  readonly within: number;
 }): Promise<void> {
-  const { home, session, id, until, machine, process, state } = given;
+  const { home, session, id, until, machine, process, state, within } = given;
   const current = await readStateAt(home, session);
   if (!current.ok || current.value.server !== session.server || current.value.generation !== session.generation) {
     return;
@@ -225,7 +260,7 @@ export async function keepListener(given: {
   const file = listenerFile(home, session);
   const before = await readKeptJson(file, listenerSchema);
   if (before !== undefined && laterOfSamePosition(before, session)) return;
-  const value: KeptListener = { ...keptOf(session), id, until, machine, process, state };
+  const value: KeptListener = { ...keptOf(session), id, until, machine, process, state, within };
   if (!listenerSchema.safeParse(value).success) throw new Error("The value does not read as what the file keeps");
   await keepFile({ home, workspace: session.workspace, file, text: `${JSON.stringify(value, null, 2)}\n` });
 }
@@ -234,12 +269,50 @@ export async function keepListener(given: {
  * Takes away the listener's file if it is still this run's own, after a stop.
  * A file another run kept, or one that cannot be read, is left: it is that
  * run's to take away, and one that does not read tells no one.
+ *
+ * A later run, armed as this one stops, keeps its file with no claim, so a
+ * file read as this run's and then taken away by name could be the later
+ * run's first promise, written between the two, and its end would never be
+ * told (23 Dec 2026, #263). So the file is first moved aside, and the file
+ * read is the one taken away. One that is not this run's is linked back,
+ * unless a later write has taken its place, which is newer still; where the
+ * file system makes no links it is renamed back, which a write in that moment
+ * would lose, as two hooks there may both decide. A hook in that moment finds
+ * no listener and tells nothing. `afterRead` and `link` are for tests alone:
+ * a step run once the file has been read, and the link that puts it back.
  */
-export async function removeListener(home: string, session: Session, id: string): Promise<void> {
+export async function removeListener(given: {
+  readonly home: string;
+  readonly session: Session;
+  readonly id: string;
+  readonly afterRead?: () => Promise<void>;
+  readonly link?: (existing: string, name: string) => Promise<void>;
+}): Promise<void> {
+  const { home, session, id, afterRead } = given;
   const file = listenerFile(home, session);
-  const read = await readKeptJson(file, listenerSchema);
-  if (read === undefined || !sameSession(read, session) || read.id !== id) return;
-  await rm(file, { force: true });
+  const aside = `${file}.${randomUUID()}.removing`;
+  try {
+    await rename(file, aside);
+  } catch (error) {
+    if (isAbsent(error)) return;
+    throw error;
+  }
+  const read = await readKeptJson(aside, listenerSchema);
+  await afterRead?.();
+  if (read !== undefined && sameSession(read, session) && read.id === id) {
+    await rm(aside, { force: true });
+    return;
+  }
+  try {
+    await (given.link ?? link)(aside, file);
+  } catch (error) {
+    if (makesNoLinks(error)) {
+      await rename(aside, file);
+      return;
+    }
+    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+  }
+  await rm(aside, { force: true });
 }
 
 /** What the hooks made, for this session, of a lapsed promise. */
@@ -278,13 +351,24 @@ export async function keepListenerTold(given: {
 }
 
 /**
- * Takes away the file of when the agent was told, if there is one: the hook
- * does so under its claim when it finds the listener keeping its promise, or
- * no listener kept, so the file goes away on its own once a listener runs
- * again.
+ * Takes away the file of what the hooks made of a lapsed promise, if there is
+ * one and it is not a later session's: the hook does so under its claim when
+ * it finds the listener keeping its promise, or no listener kept, so the file
+ * goes away on its own once a listener runs again. A record kept for a later
+ * generation of the position, by its own hooks while a hook of this one that
+ * read the state before the position was reported in again decided, is left
+ * (23 Dec 2026, #263), as `keepListener` leaves a later generation's
+ * promise: taking it away would tell the later session's agent of its
+ * listener's end again early. One that does not read, or is an earlier
+ * session's, is no one's to keep. Every writer of the file holds the claim,
+ * where the file system makes links, so nothing is written between the read
+ * and the removal.
  */
-export async function removeListenerTold(home: string, at: At): Promise<void> {
-  await rm(listenerToldFile(home, at), { force: true });
+export async function removeListenerTold(home: string, session: Session): Promise<void> {
+  const file = listenerToldFile(home, session);
+  const read = await readKeptJson(file, toldSchema);
+  if (read !== undefined && laterOfSamePosition(read, session)) return;
+  await rm(file, { force: true });
 }
 
 function keptOf(session: Session): Kept {
