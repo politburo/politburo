@@ -1523,7 +1523,7 @@ describe("the hooks' command lines", () => {
       expect(await inSecond((now) => `${now + 1} ${now + 61}\n`)).toBe(true);
       expect(await inSecond((now) => `${now - 59} ${now + 1}\n`)).toBe(false);
       expect(await inSecond((now) => `${now - 60} ${now}\n`)).toBe(true);
-    }, 15_000);
+    });
 
     it("starts the CLI when the state was written after the window, as a later report-in writes it", async () => {
       const folder = keep({ position: "p-lead", window: fresh() });
