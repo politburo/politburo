@@ -78,7 +78,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   session_token_invalid: `The server did not take the session token: check POLITBURO_URL and the workspace are the ones the session reported in at, or ${REPORT_IN_AGAIN}.`,
   session_replaced: "A later session has reported in for this position, so this one must stop working as it.",
   session_position_retired:
-    "An apply has retired this session's position, which the topology no longer holds, so this session must stop working as it.",
+    "This session's position is retired, by an apply that no longer holds it or by the end of its drain, so this session must stop working as it.",
   mailbox_token_invalid: "The mailbox token has expired or does not check: get a new one with the session token.",
   enrolment_code_invalid:
     "The code or invite is not one this workspace issued: check the server, the workspace and the invite, which must be copied whole.",
@@ -180,7 +180,7 @@ export type Caller = "session" | "person";
 /**
  * The codes a person is told in words of their own: those a person's mail
  * routes give of their own, as opposed to their callers' rules' and the
- * boundary's, which are said the same to a session and a person, the three
+ * boundary's, which are said the same to a session and a person, the four
  * only a session's or a listener's token can get, and `position_draining`,
  * which a caller rule gives only a draining session's token but a person's
  * send to a draining position meets too. A session's words

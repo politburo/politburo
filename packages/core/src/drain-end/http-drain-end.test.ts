@@ -160,6 +160,15 @@ describe("an owner's end of a drain", () => {
     expect(await world.post("end_drain", ending(worker.position), ADA)).toEqual(first);
   });
 
+  it("under one command id for another topology, is a command of its own, judged again", async () => {
+    await world.post("end_drain", { commandId: "end", topology: "other", position: worker.position }, ADA);
+
+    expect(await world.post("end_drain", ending(worker.position), ADA)).toMatchObject({
+      status: 200,
+      body: { result: { position: worker.position, retiredIn: 2 } },
+    });
+  });
+
   it("under one command id for another position, is a command of its own", async () => {
     await world.post("end_drain", ending(worker.position), ADA);
 

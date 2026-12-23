@@ -378,7 +378,7 @@ async function chooseAmong(given: {
   // stop kept there is lost to each that was told it (22 Dec 2026, #210). Each is told to stop, and the
   // session acts as the one that remains.
   const lost: SessionState[] = [];
-  // A lost position whose kept stop says an apply retired it is told so, not that it was replaced.
+  // A lost position whose kept stop says it was retired, by an apply or its drain's end, is told so, not that it was replaced.
   const retired: string[] = [];
   for (const { state, bound } of states) {
     const stop = await readStop(home, state);
@@ -734,7 +734,7 @@ function lostLines(lost: Lost): string {
   return lost.positions
     .map(({ position }) => {
       const why = lost.retired.includes(position)
-        ? "an apply retired it, and no session holds it again"
+        ? "it is retired, by an apply or the end of its drain, and no session holds it again"
         : "it was replaced there, or the position is now bound to another session";
       const head = `politburo: position ${position} in this home is no longer this session's: ${why}.`;
       return carryOn === undefined

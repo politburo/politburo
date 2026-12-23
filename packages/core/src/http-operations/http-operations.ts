@@ -1293,8 +1293,14 @@ const endDrainRoute: Route<CallerRefusal | EndDrainRefusal> = route({
   input: endDrainRequest,
   run: async (host, { operation, caller, input, context }) => {
     const { commandId: given, ...named } = input;
-    // The person and the position: `endDrain` throws when a stored outcome is for another.
-    const stored = await storedCommandId({ operation, owner: ownerOf(caller), given, about: [named.position] });
+    // The person and the position: `endDrain` throws when a stored outcome is for another. The topology too, since
+    // the owner is judged against it, so an id reused for another topology is judged again, not replayed.
+    const stored = await storedCommandId({
+      operation,
+      owner: ownerOf(caller),
+      given,
+      about: [named.topology, named.position],
+    });
     return endDrain(host, { command: { commandId: stored, ...named, endedBy: caller }, context });
   },
   answer: (ended: DrainEnded) => ({ position: ended.position, retiredIn: ended.retiredIn }),

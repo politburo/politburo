@@ -1002,13 +1002,13 @@ describe("hook tool-use", () => {
     expect(told).toEqual({
       exit: HOOK_TELLS_AGENT,
       stdout: "",
-      stderr: `politburo: this session must stop (session_position_retired): an apply retired position ${position}, which no session holds again. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener.\n`,
+      stderr: `politburo: this session must stop (session_position_retired): position ${position} is retired, by an apply or the end of its drain, and no session holds it again. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener.\n`,
       calls: 0,
       started: [],
     });
     expect(started).toEqual({
       exit: EXIT.ok,
-      stdout: `Politburo: this session must stop (session_position_retired): an apply retired position ${position}, which no session holds again.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. No session can take it again: ask an owner of the topology which position to staff instead.\n`,
+      stdout: `Politburo: this session must stop (session_position_retired): position ${position} is retired, by an apply or the end of its drain, and no session holds it again.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. No session can take it again: ask an owner of the topology which position to staff instead.\n`,
       stderr: "",
       calls: 0,
       started: [],
@@ -3510,7 +3510,7 @@ describe("a home that keeps several positions, none named", () => {
   const retiredLine = (position: string, ...held: readonly string[]): string =>
     lostLine(position, ...held).replace(
       "it was replaced there, or the position is now bound to another session",
-      "an apply retired it, and no session holds it again",
+      "it is retired, by an apply or the end of its drain, and no session holds it again",
     );
   /** No route answers session_position_retired to a session yet, so a kept stop is given that code here. */
   const retireKept = (home: string, position: string): void => {

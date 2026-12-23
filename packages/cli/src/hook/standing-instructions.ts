@@ -132,12 +132,13 @@ export function replacedLines(code: string, position: string): readonly [string,
   ];
 }
 
-// The one stop that no later session caused: an apply took the position away, and no code or invite reaches it again.
+// The one stop that no later session caused: an apply took the position away, or its drain ended by hand-over or an
+// owner's command, and no code or invite reaches it again.
 export const POSITION_RETIRED = "session_position_retired";
 
 /** Why a session was told to stop, from the stop's code, kept beside the state. */
 export function stopReason(code: string, position: string): string {
   return code === POSITION_RETIRED
-    ? `an apply retired position ${position}, which no session holds again`
+    ? `position ${position} is retired, by an apply or the end of its drain, and no session holds it again`
     : `a later session holds position ${position}`;
 }
