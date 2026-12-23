@@ -961,7 +961,7 @@ describe("ack", () => {
     [["--blocked"], "processing of {d}: blocked"],
     [["--done", "--blocked"], "{d} as done"],
     [["--finished", "--declined"], "{d} as done"],
-  ])("acks as done with %j, which help no longer names, sending no outcome", async (options, said) => {
+  ])("acks with %j, which help no longer names, sending no outcome", async (options, said) => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
@@ -1239,6 +1239,32 @@ describe("a closed output (#285)", () => {
     // As the lines say: each kind of ack, run again, is refused.
     expect((await worker.as(["ack", delivery])).exit).toBe(EXIT.refused);
     expect((await worker.as(["ack", other, "--done"])).exit).toBe(EXIT.refused);
+  });
+
+  // As main had it before #296: an older kit's option alone says what it said then.
+  it("ends an ack given an old option alone with the fault code, and names it as before #296", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    await sent(lead, ["--to", worker.position, "--body", "Two."]);
+    const [delivery = "", other = ""] = await inboxOf(worker);
+    await worker.as(["ack", delivery]);
+    await worker.as(["ack", other]);
+
+    const processing = await worker.as(["ack", delivery, "--finished", "--json"], { outputClosed: true });
+    const processingPlain = await worker.as(["ack", other, "--declined"], { outputClosed: true });
+
+    expect([processing.exit, processing.stdout]).toEqual([EXIT.fault, ""]);
+    expect(JSON.parse(processing.stderr)).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", delivery, acked: "processing", outcome: "finished" },
+    });
+    expect([processingPlain.exit, processingPlain.stdout, processingPlain.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the processing of ${other} was acked. Acking its processing again is refused, with 1. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect(callsTo("ack_processing").map((call) => Object.hasOwn(bodyOf(call), "outcome"))).toEqual([false, false]);
   });
 
   it("ends a read with the fault code, and says reading again reads it again", async () => {
