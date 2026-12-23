@@ -4,7 +4,7 @@ import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/htt
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import type { DeliveryState } from "../delivery/delivery.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
-import { sentAnswer } from "../http-operations/http-operations.ts";
+import { receivedAnswer, sentAnswer } from "../http-operations/http-operations.ts";
 import { INBOX_PAGE_MAX } from "../inbox/inbox.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Storage } from "../storage/storage.ts";
@@ -157,6 +157,58 @@ describe("the end of a drain", () => {
 
     expect(await world.log()).toEqual(log);
     expect((await returned(mail)).untouched).toBe("returned: hand_over");
+  });
+});
+
+// The owners' condition on part 2 of #259, which lands before anything shows
+// a return: the senders' mailboxes answer a receive, and the inbox, which
+// receives from 0, as they did before the returns, and the returns hold no
+// cursor back, so mail that comes after them is received from the cursor
+// the last receive gave.
+describe("the senders' mailboxes, while nothing shows a return", () => {
+  async function sendToLead(id: string): Promise<string> {
+    const sent = sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          {
+            commandId: id,
+            topology: "build",
+            to: { kind: "position", position: lead.position },
+            kind: "direct",
+            body: id,
+          },
+          ADA,
+        ),
+      ),
+    );
+    const [delivery] = sent.deliveries;
+    if (delivery === undefined) throw new Error("The send made no delivery");
+    return delivery;
+  }
+
+  const receive = (caller: Readonly<Record<string, string>>, after: number) =>
+    world.post("receive", { topology: "build", after }, caller);
+
+  it("answer a receive and an inbox as before the returns, and hold no cursor back", async () => {
+    const earlier = await sendToLead("to-lead");
+    await mailToWorker();
+    const inboxBefore = await receive(asSession(lead), 0);
+    const { next } = receivedAnswer.parse(resultOf(inboxBefore));
+    const fromNextBefore = await receive(asSession(lead), next);
+    const ownersBefore = await receive(ADA, 0);
+    expect(inboxBefore).toMatchObject({ status: 200, body: { result: { notices: [{ delivery: earlier }] } } });
+
+    expect(await endDrain()).toMatchObject({ status: 200 });
+    expect(await outstandingOfWorker()).toHaveLength(1);
+
+    expect(await receive(asSession(lead), 0)).toEqual(inboxBefore);
+    expect(await receive(asSession(lead), next)).toEqual(fromNextBefore);
+    expect(await receive(ADA, 0)).toEqual(ownersBefore);
+    const later = await sendToLead("to-lead-later");
+    expect(receivedAnswer.parse(resultOf(await receive(asSession(lead), next))).notices).toMatchObject([
+      { delivery: later },
+    ]);
   });
 });
 
