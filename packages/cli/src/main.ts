@@ -44,9 +44,14 @@ switch (launch.kind) {
         interrupt.abort();
       };
       for (const signal of signals) process.on(signal, first);
-      // A reader that went away is told to `print`'s caller; without a listener the stream's error would end the process.
-      process.stdout.on("error", () => {});
     }
+    // A reader that went away is told to `print`'s caller, which ends with its
+    // own exit code; without a listener the stream's error would end the
+    // process first (#239). Only a command that prints this way is given one,
+    // so output lost by a command that writes only through a plain `stdout`
+    // still ends the process loudly. Once added it stays, so a command that
+    // prints this way writes nothing to standard output any other way.
+    let printing = false;
     process.exitCode = await run(
       {
         argv: process.argv.slice(2),
@@ -54,10 +59,15 @@ switch (launch.kind) {
         stdin: async () => new Uint8Array(await buffer(process.stdin)),
         stdinIsTerminal: process.stdin.isTTY === true,
         stdout: (written) => process.stdout.write(written),
-        print: (written) =>
-          new Promise((resolve) => {
+        print: (written) => {
+          if (!printing) {
+            printing = true;
+            process.stdout.on("error", () => {});
+          }
+          return new Promise((resolve) => {
             process.stdout.write(written, (error) => resolve(error ? "closed" : "written"));
-          }),
+          });
+        },
         stdoutIsTerminal: process.stdout.isTTY === true,
         stderr: (written) => process.stderr.write(written),
         home: homedir(),

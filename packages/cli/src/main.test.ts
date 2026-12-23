@@ -85,6 +85,28 @@ function politburo(
   });
 }
 
+/** Runs `node main.ts` as `politburo` does, but with its standard output closed before it writes anything. */
+function politburoOutputClosed(
+  argv: readonly string[],
+  env: Readonly<Record<string, string>>,
+  input?: { readonly stdin: string },
+): Promise<Exited> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      process.execPath,
+      [MAIN, ...argv],
+      { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 30_000 },
+      (error, stdout, stderr) => {
+        const exit = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+        resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
+      },
+    );
+    // The reader goes away at once: the child's first write meets a closed pipe.
+    child.stdout?.destroy();
+    child.stdin?.end(input === undefined ? "" : input.stdin);
+  });
+}
+
 describe("the entry point", () => {
   it("runs from the checkout with no build step", async () => {
     const version = await politburo(["--version"], {});
@@ -172,6 +194,47 @@ describe("the entry point", () => {
     expect(issued.stdout).toMatch(/ pb1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[0-9a-f]{64}\b/);
     expect(issued.stderr).toMatch(/^The code for position \S+ expires at \S+\. It is used once\.\n$/);
     expect(`${applied.stdout}${applied.stderr}${issued.stdout}${issued.stderr}`).not.toContain(token);
+  }, 30_000);
+
+  it("ends fetch-charter with its own exit code when standard output closes early, not an unhandled error (#239)", async () => {
+    const server = await serve();
+    const code = await codeFor(server);
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(folder, "state") };
+    expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+
+    const fetched = await politburoOutputClosed(["fetch-charter"], env);
+
+    expect(fetched).toEqual({
+      exit: EXIT.fault,
+      stdout: "",
+      stderr:
+        "politburo: standard output closed before the charter was written; it is still due. Run fetch-charter again.\n",
+    });
+    expect(server.seen.at(-1)?.path.endsWith("/fetch_charter")).toBe(true);
+    // Two processes, each starting Node and stripping the types: seconds under a full run's load.
+  }, 30_000);
+
+  it("ends issue-code with its own exit code when standard output closes early, not an unhandled error (#239)", async () => {
+    const server = await serve();
+    const token = "owner-token-for-the-spawned-test-7c41d0b9";
+    server.world("acme").host.identity.signIn(token, "ada");
+    const file = join(folder, "build.yaml");
+    writeFileSync(file, "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_TOPOLOGY: "build" };
+    const applied = await politburo(["apply", file], env, { stdin: `${token}\n` });
+    const lead = applied.stdout.split("\n")[1]?.split(" ")[0] ?? "";
+
+    const issued = await politburoOutputClosed(["issue-code", lead, "--cli-version", "1.2.3"], env, {
+      stdin: `${token}\n`,
+    });
+
+    expect(issued).toEqual({
+      exit: EXIT.fault,
+      stdout: "",
+      stderr:
+        "politburo: the code was issued but could not be written to standard output. Run issue-code again for a new code.\n",
+    });
+    expect(server.seen.at(-1)?.path.endsWith("/issue_enrolment_code")).toBe(true);
   }, 30_000);
 
   it("ends listen cleanly, with exit 0, on an interrupt during a held receive", async () => {
