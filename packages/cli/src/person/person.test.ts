@@ -353,6 +353,52 @@ describe("apply", () => {
     ]);
   });
 
+  it("says what ends the refusal of a key added back while its earlier position drains, in the plan and the apply's sentence (#257)", async () => {
+    await applied();
+    const back = file("back.yaml", `${YAML_TEAM}    reviewer: { role: worker }\n`);
+    // Nothing writes a drain yet over HTTP, so the server's own answers are taken and the drain's mark given.
+    const real = JSON.parse((await cli(["plan", back, "--json"])).stdout);
+    const result = {
+      ...real,
+      changes: real.changes.map((change: { readonly change: string }) =>
+        change.change === "position_added" ? { ...change, mark: "refused" } : change,
+      ),
+    };
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result }) }
+        : seen.path.endsWith("/apply_topology")
+          ? {
+              kind: "answer",
+              status: 409,
+              body: JSON.stringify({
+                error: {
+                  code: "topology_reapply_not_supported",
+                  detail: { change: "position_added", key: "payments/reviewer", heldBy: "drain" },
+                },
+              }),
+            }
+          : undefined,
+    );
+
+    const planned = await cli(["plan", back]);
+    const ran = await cli(["apply", back, "--base-version", "1"]);
+
+    expect(planned.stdout).toContain(
+      "  payments/reviewer added: refused, the position it had before is still draining: once its drain ends, apply with --fresh\n",
+    );
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.refused,
+      "",
+      `politburo: refused: topology_reapply_not_supported {"detail":{"change":"position_added","key":"payments/reviewer","heldBy":"drain"}}\n${REFUSAL_SENTENCES.topology_reapply_not_supported}\n`,
+    ]);
+    const sentence = REFUSAL_SENTENCES.topology_reapply_not_supported;
+    const drain = sentence.slice(sentence.indexOf("heldBy drain"));
+    expect(drain).toContain("the refusal lasts until the drain ends");
+    expect(drain).toContain("the same file then goes through, applied with --fresh");
+    expect(drain.slice(0, drain.indexOf(". Shown as a removal"))).not.toContain("not built yet");
+  });
+
   it("names mail as what holds a position no session was bound to, in the plan", async () => {
     const positions = await applied();
     const sent = await server.world("acme").post(

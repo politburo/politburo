@@ -395,10 +395,17 @@ describe("deciding a redeem", () => {
     expect(ISSUED.redeem(redeem(ONE), { position: POSITION_ONE }, issuingAt(5_000)).ok).toBe(true);
   });
 
-  it("throws for a code whose position drains, since step 8a does not answer it yet", () => {
-    expect(() =>
-      ISSUED.redeem(redeem(ONE), { position: Position.fromEvents(drainingEvents()) }, issuingAt(5_000)),
-    ).toThrow(/^ReportIn met position position-1 draining, which step 8a does not answer yet$/);
+  it("refuses a code whose position drains as position_draining, since its session is handing over", () => {
+    expect(ISSUED.redeem(redeem(ONE), { position: Position.fromEvents(drainingEvents()) }, issuingAt(5_000))).toEqual({
+      ok: false,
+      error: { code: "position_draining", enrolmentCode: "code-1" },
+    });
+  });
+
+  it("refuses a code whose position drains as position_draining past its expiry too, since a new code would not help", () => {
+    expect(
+      ISSUED.redeem(redeem(ONE), { position: Position.fromEvents(drainingEvents()) }, issuingAt(800 + HOUR)),
+    ).toEqual({ ok: false, error: { code: "position_draining", enrolmentCode: "code-1" } });
   });
 
   it("throws when the command names another position than the code was issued for", () => {
@@ -512,14 +519,24 @@ describe("deciding an issue", () => {
       { ...firstOwnerBound("ada"), streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
     ]);
 
-    it("throws for one of the topology named, since step 8a does not answer it yet", () => {
-      expect(() =>
+    it("refuses one of the topology named as position_draining, since a code would bind a second session", () => {
+      expect(
         EnrolmentCode.fromEvents([]).issue(
           { ...issue(), code: CODE },
           { position: DRAINING, bindings: OWNED },
           issuingAt(5_000),
         ),
-      ).toThrow(/^IssueEnrolmentCode met position position-1 draining, which step 8a does not answer yet$/);
+      ).toEqual({ ok: false, error: { code: "position_draining", issuer: "ada" } });
+    });
+
+    it("refuses a person who is not an owner as not an owner first, so they learn nothing of the drain", () => {
+      expect(
+        EnrolmentCode.fromEvents([]).issue(
+          { ...issue({ issuedBy: { kind: "person", id: "bob" } }), code: CODE },
+          { position: DRAINING, bindings: OWNED },
+          issuingAt(5_000),
+        ),
+      ).toEqual({ ok: false, error: { code: "enrolment_code_not_owner", issuer: "bob" } });
     });
 
     it("refuses one of another topology as unknown, as it does a retired one, so no fault tells the owner of it", () => {

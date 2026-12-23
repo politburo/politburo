@@ -141,6 +141,12 @@ export type RedeemRoleInviteError =
    * role is not the role it was issued for.
    */
   | { readonly code: "role_invite_outdated" }
+  /**
+   * No position of the invite is free, none was retired, and an apply removed
+   * one while a session was bound to it: until its drain ends, no other
+   * session takes it.
+   */
+  | { readonly code: "position_draining" }
   /** Each of the invite's positions is bound now, by a session of this invite or any other. */
   | { readonly code: "role_invite_no_position" };
 
@@ -158,6 +164,7 @@ export const redeemRoleInviteRefusal: z.ZodType<RedeemRoleInviteRefusal> = z.dis
   z.strictObject({ code: z.literal("role_invite_used"), invite: refusedInvite }),
   z.strictObject({ code: z.literal("role_invite_expired"), invite: refusedInvite }),
   z.strictObject({ code: z.literal("role_invite_outdated"), invite: refusedInvite }),
+  z.strictObject({ code: z.literal("position_draining"), invite: refusedInvite }),
   z.strictObject({ code: z.literal("role_invite_no_position"), invite: refusedInvite }),
 ]);
 
@@ -280,10 +287,11 @@ export class RoleInvite {
    * position the topology no longer has is `role_invite_outdated`, since the
    * role it was issued for is not the role as it stands. Otherwise it takes
    * the first position with no session bound now that is not retired, and
-   * never a retired one. With none such it is `role_invite_outdated` when an
-   * apply retired one of its positions, since the role has changed since it
-   * was issued, and `role_invite_no_position` when every one is bound, by
-   * any session.
+   * never a retired or a draining one. With none such it is
+   * `role_invite_outdated` when an apply retired one of its positions, since
+   * the role has changed since it was issued, `position_draining` when none
+   * was retired and one drains, and `role_invite_no_position` when every one
+   * is bound, by any session.
    */
   redeem(
     command: RedeemRoleInvite,
@@ -314,6 +322,7 @@ export class RoleInvite {
     if (context.now >= this.state.expiresAt) return err({ code: "role_invite_expired", invite });
     let free: PositionId | undefined;
     let anyRetired = false;
+    let anyDraining = false;
     for (const [index, position] of positions.entries()) {
       switch (position.state.status) {
         case "absent":
@@ -328,17 +337,19 @@ export class RoleInvite {
         case "retired":
           anyRetired = true;
           break;
-        // Nothing writes a drain yet: step 8a's later pull requests define how an invite passes over one.
+        // Never taken: its session is handing over, and a second session must not take the position from it.
         case "draining":
-          throw new Error(
-            `RedeemRoleInvite met position ${recorded[index]} draining, which step 8a does not answer yet`,
-          );
+          anyDraining = true;
+          break;
         default:
           return unreachable(position.state);
       }
     }
     if (free === undefined)
-      return err({ code: anyRetired ? "role_invite_outdated" : "role_invite_no_position", invite });
+      return err({
+        code: anyRetired ? "role_invite_outdated" : anyDraining ? "position_draining" : "role_invite_no_position",
+        invite,
+      });
     const payload: RoleInviteRedeemedPayload = { position: free };
     const readBack = RoleInvite.events.safeParse({ type: "RoleInviteRedeemed", v: 1, payload });
     if (!readBack.success) {

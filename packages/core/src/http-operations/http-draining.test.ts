@@ -186,3 +186,45 @@ describe("a draining session handing over", () => {
     ).toMatchObject({ status: 200 });
   });
 });
+
+describe("an owner applying the worker's key back while its position drains (#257)", () => {
+  // Version 2 retired the worker's key from the topology and left its
+  // position draining; the document of version 1 brings the key back.
+  const ADA = { person: "ada-credential" } as const;
+  const BOTH = {
+    topology: "build",
+    teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } },
+  };
+  const REFUSED = {
+    code: "topology_reapply_not_supported",
+    detail: { change: "position_added", key: "payments/worker", heldBy: "drain" },
+  };
+
+  it("is refused, naming the drain, and appends nothing", async () => {
+    const before = await world.log();
+    const answer = await world.post(
+      "apply_topology",
+      { commandId: "back", topology: "build", baseVersion: 2, document: BOTH },
+      ADA,
+    );
+    expect(answer.status).toBe(409);
+    expect(answer.body).toEqual({ error: REFUSED });
+    expect(await world.log()).toEqual(before);
+  });
+
+  it("is stored under its command id, so the same id gets the refusal back however often it is sent", async () => {
+    const body = { commandId: "back", topology: "build", baseVersion: 2, document: BOTH };
+    await world.post("apply_topology", body, ADA);
+    expect((await world.post("apply_topology", body, ADA)).body).toEqual({ error: REFUSED });
+  });
+
+  it("is marked refused in a plan, by the rule the apply refuses by", async () => {
+    const answer = await world.post("plan_topology", { topology: "build", document: BOTH }, ADA);
+    const planned = z
+      .object({ changes: z.array(z.object({ change: z.string(), key: z.string().optional(), mark: z.string() })) })
+      .parse(resultOf(answer));
+    expect(planned.changes.filter(({ change }) => change === "position_added")).toEqual([
+      { change: "position_added", key: "payments/worker", mark: "refused" },
+    ]);
+  });
+});

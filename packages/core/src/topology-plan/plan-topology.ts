@@ -7,7 +7,7 @@ import { readOutstandingDirectives } from "../inbox/inbox.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import type { MessageSender } from "../message-party/message-party.ts";
 import { load } from "../model/model.ts";
-import { readHoldings } from "../position-holdings/position-holdings.ts";
+import { readDrains, readHoldings } from "../position-holdings/position-holdings.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
@@ -168,7 +168,8 @@ export function planTopology(
     const keyOf = new Map(before.positions.map(({ key, id }) => [id, key]));
     const grants = grantSet(document.value);
     const holdings = await readHoldings(tx, before.positions);
-    const holds = removalHolds(holdings);
+    // A key added back is refused while its earlier position drains, as the apply refuses it.
+    const holds = removalHolds(holdings, await readDrains(tx, applied.addedBackBy({ document: given })));
     const positions: PlannedPosition[] = [];
     const standingDirectives: StandingDirective[] = [];
     const olderCharters: OlderCharter[] = [];

@@ -534,27 +534,62 @@ describe("an invite some of whose positions an apply retired", () => {
 });
 
 describe("an invite one of whose positions drains", () => {
-  it("throws, since step 8a does not answer it yet, and appends nothing, never passing over it to a free one", async () => {
-    const [first] = WORKERS;
-    if (first === undefined) throw new Error("A worker");
-    // Nothing writes a drain yet, so the first worker's is given: bound by a code, then drained by an apply of
-    // version 2 that no longer holds its key. The two after it are free.
-    await world.given(boundByCode(first), {
-      type: "PositionDrainApplied",
-      v: 1,
-      stream: { kind: "position", id: first },
-      assertedBy: { kind: "control_plane" },
-      occurredAt: made(instant(5_500)),
-      commandId: command(`drain-${first}`),
-      payload: { topologyVersion: 2, generation: 1 },
+  // Nothing writes a drain yet, so a worker's is given: bound by a code, then drained by an apply of version 2 that
+  // no longer holds its key.
+  function drained(position: string) {
+    return [
+      boundByCode(position),
+      {
+        type: "PositionDrainApplied",
+        v: 1,
+        stream: { kind: "position", id: position },
+        assertedBy: { kind: "control_plane" },
+        occurredAt: made(instant(5_500)),
+        commandId: command(`drain-${position}`),
+        payload: { topologyVersion: 2, generation: 1 },
+      },
+    ] as const;
+  }
+
+  it("passes over it to a free one, since its session is handing over", async () => {
+    const [first, second] = WORKERS;
+    if (first === undefined || second === undefined) throw new Error("Two workers");
+    await world.given(...drained(first));
+    await issued();
+
+    expect(await redeem(command("redeem"))).toEqual({
+      ok: true,
+      value: { position: second, generation: 1, charterVersion: 1 },
     });
+  });
+
+  it("is refused as position_draining when the others are bound, and appends nothing", async () => {
+    const [first, second, third] = WORKERS;
+    if (first === undefined || second === undefined || third === undefined) throw new Error("Three workers");
+    await world.given(boundByCode(first), ...drained(second), boundByCode(third));
     await issued();
     const before = await world.log();
 
-    await expect(redeem(command("redeem"))).rejects.toThrow(
-      `RedeemRoleInvite met position ${first} draining, which step 8a does not answer yet`,
-    );
+    expect(await redeem(command("redeem"))).toEqual({ ok: false, error: { code: "position_draining" } });
     expect(await world.log()).toEqual(before);
+  });
+
+  it("is refused as outdated when another was retired, since the role has changed for good", async () => {
+    const [first, second, third] = WORKERS;
+    if (first === undefined || second === undefined || third === undefined) throw new Error("Three workers");
+    await world.given(...drained(first), boundByCode(third));
+    await issued();
+    await world.given({
+      type: "PositionRetired",
+      v: 1,
+      stream: { kind: "position", id: second },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(5_500)),
+      commandId: command(`retire-${second}`),
+      payload: { topologyVersion: 2 },
+    });
+
+    expect(await redeem(command("redeem"))).toEqual({ ok: false, error: { code: "role_invite_outdated" } });
   });
 });
 

@@ -90,6 +90,8 @@ export type EnrolmentCodeError =
   | { readonly code: "position_unknown" }
   /** The position named is a position of the topology the command names that an apply retired: no session works as it again. */
   | { readonly code: "position_retired" }
+  /** The position named is a position of the topology the command names that an apply removed while a session was bound to it: until its drain ends no other session takes it. */
+  | { readonly code: "position_draining" }
   /** The lifetime asked for is outside {@link ENROLMENT_CODE_LIFETIME_MIN} to {@link ENROLMENT_CODE_LIFETIME_MAX}. */
   | { readonly code: "enrolment_code_lifetime_out_of_range" };
 
@@ -108,6 +110,7 @@ export const issueRefusal: z.ZodType<IssueRefusal> = z.discriminatedUnion("code"
   z.strictObject({ code: z.literal("enrolment_code_not_owner"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("position_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("position_retired"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("position_draining"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("enrolment_code_lifetime_out_of_range"), issuer: refusedIssuer }),
 ]);
 
@@ -130,6 +133,8 @@ export type RedeemError =
   | { readonly code: "enrolment_code_used" }
   /** An apply retired the code's position after the code was issued: no session works as it again. */
   | { readonly code: "enrolment_code_position_retired" }
+  /** An apply removed the code's position while a session was bound to it: until its drain ends no other session takes it. */
+  | { readonly code: "position_draining" }
   /** The call's time is at or past the code's expiry. */
   | { readonly code: "enrolment_code_expired" };
 
@@ -152,6 +157,7 @@ export const redeemRefusal: z.ZodType<RedeemRefusal> = z.discriminatedUnion("cod
   z.strictObject({ code: z.literal("enrolment_code_invalid"), enrolmentCode: refusedCode }),
   z.strictObject({ code: z.literal("enrolment_code_used"), enrolmentCode: refusedCode }),
   z.strictObject({ code: z.literal("enrolment_code_position_retired"), enrolmentCode: refusedCode }),
+  z.strictObject({ code: z.literal("position_draining"), enrolmentCode: refusedCode }),
   z.strictObject({ code: z.literal("enrolment_code_expired"), enrolmentCode: refusedCode }),
 ]);
 
@@ -254,13 +260,11 @@ export class EnrolmentCode {
         // Another topology's position is unknown whatever its state, so an owner learns nothing of it.
         if (position.state.topology !== command.topology) return err({ code: "position_unknown", issuer });
         return err({ code: "position_retired", issuer });
-      // Nothing writes a drain yet: step 8a's later pull requests define how a code is refused for one. Another
-      // topology's draining position is unknown first, as a retired one is, so a fault tells no owner of it.
+      // A code would bind a session in place of the one handing over. Another topology's draining position is
+      // unknown first, as a retired one is, so an owner learns nothing of it.
       case "draining":
         if (position.state.topology !== command.topology) return err({ code: "position_unknown", issuer });
-        throw new Error(
-          `IssueEnrolmentCode met position ${command.position} draining, which step 8a does not answer yet`,
-        );
+        return err({ code: "position_draining", issuer });
       default:
         return unreachable(position.state);
     }
@@ -304,7 +308,8 @@ export class EnrolmentCode {
    * so a used code is never reported as merely expired. A code whose position
    * an apply retired since it was issued is `enrolment_code_position_retired`,
    * judged before its expiry, since a new code for that position cannot be
-   * had. A code whose expiry is at or before the call's time is
+   * had, and one whose position drains is `position_draining`, judged there
+   * too. A code whose expiry is at or before the call's time is
    * `enrolment_code_expired`.
    */
   redeem(
@@ -339,9 +344,10 @@ export class EnrolmentCode {
       // retry would meet the same fault.
       case "retired":
         return err({ code: "enrolment_code_position_retired", enrolmentCode: command.code });
-      // Nothing writes a drain yet: step 8a's later pull requests define how a code is refused for one.
+      // Refused here for the same reason, and before the expiry as a retired position is: a new code would not
+      // help until the drain ends.
       case "draining":
-        throw new Error(`ReportIn met position ${this.state.position} draining, which step 8a does not answer yet`);
+        return err({ code: "position_draining", enrolmentCode: command.code });
       default:
         return unreachable(position.state);
     }

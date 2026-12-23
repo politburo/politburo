@@ -33,7 +33,7 @@ export interface TopologyWorld {
   record(events: readonly NewEvent[], recordedAt: Instant): Promise<void>;
   /** Applies one `ApplyTopology` through the core's own operation, which names what it removes. */
   when(
-    command: Omit<ApplyTopology, "removing">,
+    command: Omit<ApplyTopology, "removing" | "addingBack">,
     context: CallContext,
   ): Promise<Result<readonly StoredEvent[], TopologyError>>;
   /** Handles one `BindRole` through the core's own handler. */

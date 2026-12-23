@@ -4,7 +4,7 @@ import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
-import { readHoldings } from "../position-holdings/position-holdings.ts";
+import { readDrains, readHoldings } from "../position-holdings/position-holdings.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
@@ -31,6 +31,7 @@ const applyTopologyHandler: Handler<ApplyTopology, TopologyError> = {
       Topology.stream(command.topology),
       RoleBindings.stream(command.topology),
       ...command.removing.map((id) => Position.stream(id)),
+      ...command.addingBack.map((id) => Position.stream(id)),
     ],
     writes: [Topology.stream(command.topology)],
   }),
@@ -40,11 +41,14 @@ const applyTopologyHandler: Handler<ApplyTopology, TopologyError> = {
     const removing = new Map<PositionId, Position>();
     // One after another: calls on one storage transaction are never made together.
     for (const id of command.removing) removing.set(id, (await models.load(Position, id)).model);
+    const addingBack = new Map<PositionId, Position>();
+    for (const id of command.addingBack) addingBack.set(id, (await models.load(Position, id)).model);
     const currentHash = await currentPlanHash(topology, command);
     return topology.apply(command, {
       bindings,
       context,
       removing,
+      addingBack,
       ...(currentHash === undefined ? {} : { currentHash }),
     });
   },
@@ -71,7 +75,10 @@ const applyTopologyHandler: Handler<ApplyTopology, TopologyError> = {
  */
 export async function applyTopology(
   storage: Storage,
-  call: { readonly command: Omit<ApplyTopology, "removing" | "mailUnjudged">; readonly context: CallContext },
+  call: {
+    readonly command: Omit<ApplyTopology, "removing" | "addingBack" | "mailUnjudged">;
+    readonly context: CallContext;
+  },
 ): Promise<Result<readonly StoredEvent[], TopologyError>> {
   const looked = await storage.transaction((tx) => look(tx, call.command));
   if (!looked.ok) return looked;
@@ -83,19 +90,24 @@ export async function applyTopology(
 }
 
 /** What the look names in the command, or a removal's refusal for the mail it holds. */
-type Looked = Pick<ApplyTopology, "removing" | "mailUnjudged">;
+type Looked = Pick<ApplyTopology, "removing" | "addingBack" | "mailUnjudged">;
 
 /** The ids the command removes and whether mail was left unjudged, or a removal's refusal for the mail it holds. */
 async function look(
   tx: StorageTransaction,
-  command: Omit<ApplyTopology, "removing" | "mailUnjudged">,
+  command: Omit<ApplyTopology, "removing" | "addingBack" | "mailUnjudged">,
 ): Promise<Result<Looked, TopologyError>> {
-  if ((await readOutcome(tx, command.commandId)) !== undefined) return ok({ removing: [] });
+  if ((await readOutcome(tx, command.commandId)) !== undefined) return ok({ removing: [], addingBack: [] });
   const { model: topology } = await load(tx, Topology, command.topology);
   const { model: bindings } = await load(tx, RoleBindings, command.topology);
   const removed = topology.removedBy(command);
-  const named: ApplyTopology = { ...command, removing: removed.map(({ id }) => id) };
-  const holds = removalHolds(await readHoldings(tx, removed));
+  const addedBack = topology.addedBackBy(command);
+  const named: ApplyTopology = {
+    ...command,
+    removing: removed.map(({ id }) => id),
+    addingBack: addedBack.map(({ id }) => id),
+  };
+  const holds = removalHolds(await readHoldings(tx, removed), await readDrains(tx, addedBack));
   const currentHash = await currentPlanHash(topology, named);
   const refusal = topology.refusal(named, {
     bindings,
@@ -111,7 +123,8 @@ async function look(
   // decision, which is given no mail, must not retire on it should that
   // refusal be gone by the command.
   const unjudged = [...holds.values()].includes("mail");
-  return ok(unjudged ? { removing: named.removing, mailUnjudged: true } : { removing: named.removing });
+  const { removing, addingBack } = named;
+  return ok(unjudged ? { removing, addingBack, mailUnjudged: true } : { removing, addingBack });
 }
 
 /**

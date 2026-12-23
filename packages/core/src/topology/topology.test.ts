@@ -60,7 +60,9 @@ const DOCUMENT = {
 const KEYS = ["payments/api/reviewer", "payments/lead", "payments/workers-1", "payments/workers-2"];
 const IDS = KEYS.map((key, index) => ({ key, id: `position-${index + 1}` }));
 
-function apply(overrides: Partial<Omit<ApplyTopology, "removing">> = {}): Omit<ApplyTopology, "removing"> {
+function apply(
+  overrides: Partial<Omit<ApplyTopology, "removing" | "addingBack">> = {},
+): Omit<ApplyTopology, "removing" | "addingBack"> {
   return {
     commandId: command("apply"),
     topology: BUILD,
@@ -734,6 +736,29 @@ describe("what a re-apply refuses, among other changes", () => {
     );
   });
 
+  it.each([
+    { change: "position_removed", key: "payments/api/reviewer", heldBy: "session" },
+    { change: "position_removed", key: "payments/api/reviewer", heldBy: "mail" },
+    { change: "position_role_changed", key: "payments/lead" },
+  ])("replays a refusal of each shape stored before keys added back were judged (#257): %o", async (detail) => {
+    await world.when(apply(), at(5_000));
+    const document = {
+      topology: "build",
+      teams: { payments: { workers: { role: "worker", count: 2 }, lead: { role: "lead" } } },
+    };
+    const error = { code: "topology_reapply_not_supported", detail };
+    await world.recordRefusal({ commandId: "refused-before", commandName: "ApplyTopology", error });
+    const before = await world.log();
+
+    const result = await world.when(
+      apply({ commandId: command("refused-before"), baseVersion: 1, document }),
+      noNewIds(6_000),
+    );
+
+    expect(result).toEqual(err(error));
+    expect(await world.log()).toEqual(before);
+  });
+
   it("replays a refusal stored before #247 that named a key removed with nothing of what held it, though the apply would now retire it", async () => {
     await world.when(apply(), at(5_000));
     const document = {
@@ -848,7 +873,7 @@ describe("a re-apply that removes keys no session was bound to and that hold no 
   });
 });
 
-describe("a key removed whose position is retired or draining already", () => {
+describe("a key removed whose position is retired or drains already", () => {
   const bindingAndDrain = [
     {
       type: "SessionBound",
@@ -886,63 +911,78 @@ describe("a key removed whose position is retired or draining already", () => {
   ] as const;
 
   it.each([
-    ["retired", retirement],
-    ["draining", bindingAndDrain],
-  ] as const)(
-    "throws and rolls the apply back for one %s, since the apply retires only a position it may",
-    async (status, ended) => {
-      // A position retired or draining already, as a bug elsewhere could leave
-      // it while the version applied still holds its key: the look before the
-      // command, which reads each removed key's position, throws first, as the
-      // decision and the policy's retirement would. The positions the apply
-      // keeps are created.
-      const kept = [
-        ["earlier-2", "payments/lead", "lead"],
-        ["earlier-3", "payments/workers-1", "worker"],
-      ].map(([id = "", key = "", role = ""]) => ({
-        type: "PositionCreated" as const,
-        v: 1 as const,
-        stream: { kind: "position", id },
-        assertedBy: { kind: "control_plane" as const },
+    ["retired", retirement, "throws"],
+    ["draining", bindingAndDrain, "refuses"],
+  ] as const)("for one %s, the apply %s and appends nothing", async (status, ended, outcome) => {
+    // A position retired or draining already while the version applied
+    // still holds its key, as a bug elsewhere could leave a retired one and
+    // given events leave a drain: the look before the command reads each
+    // removed key's position. A retired one throws, as the decision and the
+    // policy's retirement would; a draining one's session is still bound,
+    // so the look answers it as held by that session and the decision
+    // refuses the removal, as for any bound position. The other positions of
+    // the version are created.
+    const kept = [
+      ["earlier-2", "payments/lead", "lead"],
+      ["earlier-3", "payments/workers-1", "worker"],
+      // Removed too, and never bound: the look reads it after the reviewer's.
+      ["earlier-4", "payments/workers-2", "worker"],
+    ].map(([id = "", key = "", role = ""]) => ({
+      type: "PositionCreated" as const,
+      v: 1 as const,
+      stream: { kind: "position", id },
+      assertedBy: { kind: "control_plane" as const },
+      occurredAt: made(instant(500)),
+      commandId: command("earlier"),
+      payload: {
+        topology: BUILD,
+        topologyVersion: 1,
+        key: made(parsePositionKey(key)),
+        team: made(parseTeamPath("payments")),
+        role: made(roleName(role)),
+      },
+    }));
+    await world.given(
+      applied(),
+      ...kept,
+      {
+        type: "PositionCreated",
+        v: 1,
+        stream: { kind: "position", id: "earlier-1" },
+        assertedBy: { kind: "control_plane" },
         occurredAt: made(instant(500)),
         commandId: command("earlier"),
         payload: {
           topology: BUILD,
           topologyVersion: 1,
-          key: made(parsePositionKey(key)),
-          team: made(parseTeamPath("payments")),
-          role: made(roleName(role)),
+          key: made(parsePositionKey("payments/api/reviewer")),
+          team: made(parseTeamPath("payments/api")),
+          role: made(roleName("worker")),
         },
-      }));
-      await world.given(
-        applied(),
-        ...kept,
-        {
-          type: "PositionCreated",
-          v: 1,
-          stream: { kind: "position", id: "earlier-1" },
-          assertedBy: { kind: "control_plane" },
-          occurredAt: made(instant(500)),
-          commandId: command("earlier"),
-          payload: {
-            topology: BUILD,
-            topologyVersion: 1,
-            key: made(parsePositionKey("payments/api/reviewer")),
-            team: made(parseTeamPath("payments/api")),
-            role: made(roleName("worker")),
-          },
-        },
-        ...ended,
-        firstOwnerBound("ada"),
-      );
-      const before = await world.log();
+      },
+      ...ended,
+      firstOwnerBound("ada"),
+    );
+    const before = await world.log();
 
-      await expect(
-        world.when(apply({ commandId: command("again"), baseVersion: 1, document: SHRUNK }), noNewIds(6_000)),
-      ).rejects.toThrow(`The version applied holds payments/api/reviewer, whose position is ${status}`);
-      expect(await world.log()).toEqual(before);
-    },
-  );
+    const applying = world.when(
+      apply({ commandId: command("again"), baseVersion: 1, document: SHRUNK }),
+      noNewIds(6_000),
+    );
+    if (outcome === "throws") {
+      await expect(applying).rejects.toThrow(
+        `The version applied holds payments/api/reviewer, whose position is ${status}`,
+      );
+    } else {
+      expect(await applying).toEqual(
+        err({
+          code: "topology_reapply_not_supported",
+          detail: { change: "position_removed", key: "payments/api/reviewer", heldBy: "session" },
+        }),
+      );
+    }
+    expect(await world.log()).toEqual(before);
+  });
 });
 
 describe("the ids a re-apply gives the keys it adds", () => {
@@ -1776,18 +1816,61 @@ describe("re-applies that drop and bring back keys, as a property", () => {
     return session ? [created, bound] : [created];
   }
 
+  /** A position of `key` an apply at version 2 retired, with no session. */
+  function retiredOf(id: string, key: string): Position {
+    const [created] = positionEvents(id, key, false);
+    if (created === undefined) throw new Error("A position with no creation");
+    return Position.fromEvents([
+      created,
+      {
+        ...created,
+        type: "PositionRetired",
+        v: 1,
+        streamVersion: 2,
+        sequence: 2,
+        commandId: command("retire"),
+        payload: { topologyVersion: 2 },
+      },
+    ]);
+  }
+
+  /** A position of `key` whose session an apply at version 2 left draining. */
+  function drainingOf(id: string, key: string): Position {
+    const events = positionEvents(id, key, true);
+    const [created] = events;
+    if (created === undefined) throw new Error("A position with no creation");
+    return Position.fromEvents([
+      ...events,
+      {
+        ...created,
+        type: "PositionDrainApplied",
+        v: 1,
+        streamVersion: 3,
+        sequence: 3,
+        commandId: command("drain"),
+        payload: { topologyVersion: 2, generation: 1 },
+      },
+    ]);
+  }
+
   /** The version 1 of DOCUMENT, decided and stored. */
   function first(): Topology {
     const [event] = made(
-      Topology.fromEvents([]).apply(firstApply(), { bindings: owner, context: at(5_000), removing: new Map() }),
+      Topology.fromEvents([]).apply(firstApply(), {
+        bindings: owner,
+        context: at(5_000),
+        removing: new Map(),
+        addingBack: new Map(),
+      }),
     );
     if (event === undefined) throw new Error("A first apply that decided no event");
     return Topology.fromEvents([{ ...event, streamVersion: 1, sequence: 1, recordedAt: made(instant(5_000)) }]);
   }
-  const firstApply = (): ApplyTopology => ({ ...apply(), removing: [] });
+  const firstApply = (): ApplyTopology => ({ ...apply(), removing: [], addingBack: [] });
   const shrink = (removing: readonly string[]): ApplyTopology => ({
     ...apply({ commandId: command("again"), baseVersion: 1, document: SHRUNK }),
     removing: removing.map((id) => made(positionId(id))),
+    addingBack: [],
   });
 
   it("throws when a key removed is judged without its position, since the handler loads each one named", () => {
@@ -1796,11 +1879,12 @@ describe("re-applies that drop and bring back keys, as a property", () => {
         bindings: owner,
         context: noNewIds(6_000),
         removing: new Map(),
+        addingBack: new Map(),
       }),
     ).toThrow("ApplyTopology removes payments/api/reviewer, whose position position-1 is not loaded");
   });
 
-  it("throws when a key removed is judged with its position absent, retired or draining already", () => {
+  it("throws when a key removed is judged with its position absent or retired already, and holds a draining one by its session", () => {
     const created = positionOf("position-1", "payments/api/reviewer", false);
     const [createdEvent] = made(
       created.retire(
@@ -1832,16 +1916,38 @@ describe("re-applies that drop and bring back keys, as a property", () => {
     for (const [position, status] of [
       [Position.fromEvents([]), "absent"],
       [retired, "retired"],
-      [draining, "draining"],
     ] as const) {
       const removing = new Map([
         [made(positionId("position-1")), position],
         [made(positionId("position-4")), positionOf("position-4", "payments/workers-2", false)],
       ]);
       expect(() =>
-        first().apply(shrink(["position-1", "position-4"]), { bindings: owner, context: noNewIds(6_000), removing }),
+        first().apply(shrink(["position-1", "position-4"]), {
+          bindings: owner,
+          context: noNewIds(6_000),
+          removing,
+          addingBack: new Map(),
+        }),
       ).toThrow(`ApplyTopology removes payments/api/reviewer, whose position position-1 is ${status}`);
     }
+    // A draining position's session is still bound, handing over, so its key is held by that session.
+    const removing = new Map([
+      [made(positionId("position-1")), draining],
+      [made(positionId("position-4")), positionOf("position-4", "payments/workers-2", false)],
+    ]);
+    expect(
+      first().apply(shrink(["position-1", "position-4"]), {
+        bindings: owner,
+        context: noNewIds(6_000),
+        removing,
+        addingBack: new Map(),
+      }),
+    ).toEqual(
+      err({
+        code: "topology_reapply_not_supported",
+        detail: { change: "position_removed", key: "payments/api/reviewer", heldBy: "session" },
+      }),
+    );
   });
 
   it("throws when a key removed is judged with nothing said of what holds it, since every removal is told", () => {
@@ -1864,12 +1970,17 @@ describe("re-applies that drop and bring back keys, as a property", () => {
       ["position-1", "position-4", "position-2"],
       ["position-1", "position-3"],
     ]) {
-      expect(first().apply(shrink(named), { bindings: owner, context: noNewIds(6_000), removing })).toEqual(
-        err({ code: "topology_version_moved" }),
-      );
+      expect(
+        first().apply(shrink(named), { bindings: owner, context: noNewIds(6_000), removing, addingBack: new Map() }),
+      ).toEqual(err({ code: "topology_version_moved" }));
     }
     expect(
-      first().apply(shrink(["position-1", "position-4"]), { bindings: owner, context: noNewIds(6_000), removing }).ok,
+      first().apply(shrink(["position-1", "position-4"]), {
+        bindings: owner,
+        context: noNewIds(6_000),
+        removing,
+        addingBack: new Map(),
+      }).ok,
     ).toBe(true);
   });
 
@@ -1879,15 +1990,17 @@ describe("re-applies that drop and bring back keys, as a property", () => {
       [made(positionId("position-4")), positionOf("position-4", "payments/workers-2", false)],
     ]);
     const unjudged: ApplyTopology = { ...shrink(["position-1", "position-4"]), mailUnjudged: true };
-    expect(first().apply(unjudged, { bindings: owner, context: noNewIds(6_000), removing })).toEqual(
-      err({ code: "topology_version_moved" }),
-    );
+    expect(
+      first().apply(unjudged, { bindings: owner, context: noNewIds(6_000), removing, addingBack: new Map() }),
+    ).toEqual(err({ code: "topology_version_moved" }));
     // A session's hold is judged first, since the decision knows it.
     const held = new Map([
       ...removing,
       [made(positionId("position-4")), positionOf("position-4", "payments/workers-2", true)],
     ]);
-    expect(first().apply(unjudged, { bindings: owner, context: noNewIds(6_000), removing: held })).toEqual(
+    expect(
+      first().apply(unjudged, { bindings: owner, context: noNewIds(6_000), removing: held, addingBack: new Map() }),
+    ).toEqual(
       err({
         code: "topology_reapply_not_supported",
         detail: { change: "position_removed", key: "payments/workers-2", heldBy: "session" },
@@ -1903,7 +2016,12 @@ describe("re-applies that drop and bring back keys, as a property", () => {
       [made(positionId("position-4")), positionOf("position-4", "payments/workers-2", true)],
     ]);
     expect(
-      first().apply(shrink(["position-1", "position-4"]), { bindings: owner, context: noNewIds(6_000), removing }),
+      first().apply(shrink(["position-1", "position-4"]), {
+        bindings: owner,
+        context: noNewIds(6_000),
+        removing,
+        addingBack: new Map(),
+      }),
     ).toEqual(
       err({
         code: "topology_reapply_not_supported",
@@ -1935,12 +2053,16 @@ describe("re-applies that drop and bring back keys, as a property", () => {
             (before?.positions ?? []).filter((_position, at) => held[at] === true).map(({ key }) => key),
           );
           const removing = new Map(removed.map(({ key, id }) => [id, positionOf(id, key, sessions.has(key))]));
+          // A key brought back had its earlier position retired, as one removed with no session is.
+          const addedBack = topology.addedBackBy({ document });
+          const addingBack = new Map(addedBack.map(({ key, id }) => [id, retiredOf(id, key)]));
           const decided = topology.apply(
             {
               ...apply({ commandId: command(`apply-${index}`), baseVersion: topology.version, document }),
               removing: removed.map(({ id }) => id),
+              addingBack: addedBack.map(({ id }) => id),
             },
-            { bindings: owner, context, removing },
+            { bindings: owner, context, removing, addingBack },
           );
           const firstHeld = removed.find(({ key }) => sessions.has(key));
           if (firstHeld !== undefined) {
@@ -1975,5 +2097,193 @@ describe("re-applies that drop and bring back keys, as a property", () => {
         }
       }),
     );
+  });
+
+  describe("a key added back while its earlier position drains (#257)", () => {
+    // Version 2 removes the reviewer and the second worker, neither held, and
+    // retires both; the document applied again brings both keys back.
+    function second(): Topology {
+      return Topology.fromEvents(secondEvents());
+    }
+    function secondEvents(): readonly StoredEvent<TopologyApplied>[] {
+      const v1 = first();
+      const removing = new Map([
+        [made(positionId("position-1")), positionOf("position-1", "payments/api/reviewer", false)],
+        [made(positionId("position-4")), positionOf("position-4", "payments/workers-2", false)],
+      ]);
+      const [event] = made(
+        v1.apply(shrink(["position-1", "position-4"]), {
+          bindings: owner,
+          context: noNewIds(6_000),
+          removing,
+          addingBack: new Map(),
+        }),
+      );
+      if (event === undefined) throw new Error("A re-apply that decided no event");
+      const [firstEvent] = made(
+        Topology.fromEvents([]).apply(firstApply(), {
+          bindings: owner,
+          context: at(5_000),
+          removing: new Map(),
+          addingBack: new Map(),
+        }),
+      );
+      if (firstEvent === undefined) throw new Error("A first apply that decided no event");
+      return [
+        { ...firstEvent, streamVersion: 1, sequence: 1, recordedAt: made(instant(5_000)) },
+        { ...event, streamVersion: 2, sequence: 2, recordedAt: made(instant(6_000)) },
+      ];
+    }
+    const back = (addingBack: readonly string[]): ApplyTopology => ({
+      ...apply({ commandId: command("back"), baseVersion: 2 }),
+      removing: [],
+      addingBack: addingBack.map((id) => made(positionId(id))),
+    });
+    const earlier = (reviewer: Position, worker: Position) =>
+      new Map([
+        [made(positionId("position-1")), reviewer],
+        [made(positionId("position-4")), worker],
+      ]);
+
+    it("names the latest earlier position of each key the document adds back, in the document's order", () => {
+      expect(second().addedBackBy({ document: apply().document })).toEqual([
+        { key: "payments/api/reviewer", id: "position-1" },
+        { key: "payments/workers-2", id: "position-4" },
+      ]);
+      // A key no version held is added, not added back; one the version holds is kept.
+      expect(first().addedBackBy({ document: apply().document })).toEqual([]);
+      expect(Topology.fromEvents([]).addedBackBy({ document: apply().document })).toEqual([]);
+    });
+
+    it("refuses a key added back while its earlier position drains, naming the drain, and appends nothing", () => {
+      const refused = second().apply(back(["position-1", "position-4"]), {
+        bindings: owner,
+        context: at(7_000),
+        removing: new Map(),
+        addingBack: earlier(
+          retiredOf("position-1", "payments/api/reviewer"),
+          drainingOf("position-4", "payments/workers-2"),
+        ),
+      });
+      expect(refused).toEqual(
+        err({
+          code: "topology_reapply_not_supported",
+          detail: { change: "position_added", key: "payments/workers-2", heldBy: "drain" },
+        }),
+      );
+    });
+
+    it("takes the keys added back once no earlier position drains, as after a drain ends, under new ids", () => {
+      let given = 0;
+      const taken = second().apply(back(["position-1", "position-4"]), {
+        bindings: owner,
+        context: {
+          now: made(instant(7_000)),
+          newId: () => {
+            given += 1;
+            return `new-${given}`;
+          },
+        },
+        removing: new Map(),
+        addingBack: earlier(
+          retiredOf("position-1", "payments/api/reviewer"),
+          retiredOf("position-4", "payments/workers-2"),
+        ),
+      });
+      const [event] = made(taken);
+      if (event?.type !== "TopologyApplied") throw new Error("A re-apply that decided no TopologyApplied");
+      const ids = new Map(event.payload.positions.map(({ key, id }) => [key, id]));
+      expect(ids.get(made(parsePositionKey("payments/api/reviewer")))).toBe("new-1");
+      expect(ids.get(made(parsePositionKey("payments/workers-2")))).toBe("new-2");
+
+      // Removed again at version 4, each key's latest earlier position is the
+      // one version 3 gave it, never the one version 2 retired.
+      const thirdEvents = [
+        ...secondEvents(),
+        { ...event, streamVersion: 3, sequence: 3, recordedAt: made(instant(7_000)) },
+      ];
+      const third = Topology.fromEvents(thirdEvents);
+      // Held again at version 3, neither key is added back by a document that keeps it.
+      expect(third.addedBackBy({ document: apply().document })).toEqual([]);
+      const removing = new Map([
+        [made(positionId("new-1")), positionOf("new-1", "payments/api/reviewer", false)],
+        [made(positionId("new-2")), positionOf("new-2", "payments/workers-2", false)],
+      ]);
+      const [fourth] = made(
+        third.apply(
+          { ...shrink(["new-1", "new-2"]), commandId: command("again-4"), baseVersion: 3 },
+          { bindings: owner, context: noNewIds(8_000), removing, addingBack: new Map() },
+        ),
+      );
+      if (fourth === undefined) throw new Error("A re-apply that decided no event");
+      const latest = Topology.fromEvents([
+        ...thirdEvents,
+        { ...fourth, streamVersion: 4, sequence: 4, recordedAt: made(instant(8_000)) },
+      ]);
+      expect(latest.addedBackBy({ document: apply().document })).toEqual([
+        { key: "payments/api/reviewer", id: "new-1" },
+        { key: "payments/workers-2", id: "new-2" },
+      ]);
+    });
+
+    it("refuses ids added back that differ from the loaded version's as moved", () => {
+      for (const named of [
+        [],
+        ["position-1"],
+        ["position-4", "position-1"],
+        ["position-1", "position-4", "position-2"],
+      ]) {
+        expect(
+          second().apply(back(named), {
+            bindings: owner,
+            context: at(7_000),
+            removing: new Map(),
+            addingBack: earlier(
+              retiredOf("position-1", "payments/api/reviewer"),
+              drainingOf("position-4", "payments/workers-2"),
+            ),
+          }),
+        ).toEqual(err({ code: "topology_version_moved" }));
+      }
+    });
+
+    it("throws for an earlier position not loaded, or neither retired nor draining", () => {
+      const judge = (worker: Position | undefined) =>
+        second().apply(back(["position-1", "position-4"]), {
+          bindings: owner,
+          context: at(7_000),
+          removing: new Map(),
+          addingBack:
+            worker === undefined
+              ? new Map([[made(positionId("position-1")), retiredOf("position-1", "payments/api/reviewer")]])
+              : earlier(retiredOf("position-1", "payments/api/reviewer"), worker),
+        });
+      expect(() => judge(undefined)).toThrow(
+        "ApplyTopology adds back payments/workers-2, whose earlier position position-4 was not loaded",
+      );
+      for (const [worker, status] of [
+        [Position.fromEvents([]), "absent"],
+        [positionOf("position-4", "payments/workers-2", false), "created"],
+        [positionOf("position-4", "payments/workers-2", true), "bound"],
+      ] as const) {
+        expect(() => judge(worker)).toThrow(
+          `ApplyTopology adds back payments/workers-2, whose earlier position position-4 is ${status}`,
+        );
+      }
+    });
+
+    it("marks a key added back refused by the same rule while its earlier position drains, and taken otherwise", () => {
+      const key = made(parsePositionKey("payments/workers-2"));
+      expect(reapplyRefusal({ change: "position_added", key }, new Map([[key, "drain"]]))).toEqual({
+        change: "position_added",
+        key,
+        heldBy: "drain",
+      });
+      expect(reapplyRefusal({ change: "position_added", key }, new Map([[key, "none"]]))).toBeUndefined();
+      expect(reapplyRefusal({ change: "position_added", key }, new Map())).toBeUndefined();
+      expect(() => reapplyRefusal({ change: "position_removed", key }, new Map([[key, "drain"]]))).toThrow(
+        "A re-apply removes payments/workers-2 and was told it drains, which only a key added back can",
+      );
+    });
   });
 });
