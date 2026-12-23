@@ -102,6 +102,10 @@ let sleepMovesClock: boolean;
 // How far a wait moves the clock, when not by its own length: a loaded machine, on which each short wait takes far longer.
 // It moves every wait of the hook's run, not only the told list's: a test that keeps a listener moves that wait too.
 let sleepStep: number | undefined;
+// The steps the waits move the clock by in turn, instead of one step for every wait.
+let sleepSteps: readonly number[] | undefined;
+// How many waits have moved the clock by `sleepSteps`.
+let sleepsTaken: number;
 // The machine the hooks run on: this one, unless a test names another.
 let machine: Machine;
 
@@ -116,6 +120,8 @@ beforeEach(async () => {
   sleepAwaits = undefined;
   sleepMovesClock = true;
   sleepStep = undefined;
+  sleepSteps = undefined;
+  sleepsTaken = 0;
   machine = thisMachine();
   server = await loopbackServer({ now: () => now });
   server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
@@ -182,7 +188,8 @@ async function cli(
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
     sleep: (milliseconds) => {
-      if (sleepMovesClock) now += sleepStep ?? milliseconds;
+      const turn = sleepSteps?.[sleepsTaken++ % sleepSteps.length];
+      if (sleepMovesClock) now += turn ?? sleepStep ?? milliseconds;
       const act = atSleep;
       atSleep = undefined;
       act?.();
@@ -1511,6 +1518,11 @@ describe("binding a session to its position", () => {
     expect([...told].sort()).toEqual(sessions);
   });
 
+  // A step a loaded machine's wait takes, under the step that ends the wait as a jump, which a limit is a whole number
+  // of. Each wait is a try at the claim on disk, so the test's clock moving 20 ms at a time to a 15-second limit made
+  // 750 of them, which took most of a second on a fast machine and past Vitest's five seconds on a slow one (#268).
+  const LOADED_STEP_MS = 1_000;
+
   /**
    * A hook holding the told list's claim, played by the test: it read the list
    * before the hook under test started, and writes back what it read, with its
@@ -1520,11 +1532,6 @@ describe("binding a session to its position", () => {
    * A hook that wrote without the claim meanwhile loses its id to that write, as
    * one did on a slow machine.
    */
-  // A step a loaded machine's wait takes, under the step that ends the wait as a jump, which a limit is a whole number
-  // of. Each wait is a try at the claim on disk, so the test's clock moving 20 ms at a time to a 15-second limit made
-  // 750 of them, which took most of a second on a fast machine and past Vitest's five seconds on a slow one (#268).
-  const LOADED_STEP_MS = 1_000;
-
   async function toldWhileHeld(
     hook: "session-start" | "tool-use",
     releaseAt: number,
@@ -1547,7 +1554,10 @@ describe("binding a session to its position", () => {
       rmSync(`${told}.claim`);
     };
     atSleep = release;
-    sleepStep = step;
+    // A step falls short of a whole one by one of the hook's own waits and the next wait makes it up, so a reading
+    // lands that much before each limit and the next on it: a limit cut by as little as one wait stops at the first,
+    // with the claim still held, as main's tests caught when every wait moved the clock by its own length.
+    sleepSteps = step === undefined ? undefined : [step - NOTE_TOLD_WAIT_MS, NOTE_TOLD_WAIT_MS];
     const started = now;
 
     const ran =
