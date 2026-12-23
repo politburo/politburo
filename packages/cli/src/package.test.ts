@@ -218,7 +218,7 @@ it("runs a person's mail both ways with the CLI alone: the owner to a position, 
     printed: [toWorker, toOwner],
     secrets: [OWNER_TOKEN, code, ...tokensIn("worker", worker)],
   });
-}, 20_000);
+});
 
 it("runs a lead's path with the CLI alone: it finds the worker's id with positions and directs it, and the worker informs it back", async () => {
   const owner = { POLITBURO_OWNER_TOKEN: OWNER_TOKEN, POLITBURO_TOPOLOGY: "build" };
@@ -279,7 +279,7 @@ it("runs a lead's path with the CLI alone: it finds the worker's id with positio
     printed: [worker, delivery, toLead],
     secrets: [OWNER_TOKEN, code, workerCode, ...tokensIn("lead", lead), ...tokensIn("worker", worker)],
   });
-}, 20_000);
+});
 
 /**
  * Searches everything every run wrote, but issue-code's standard output, for
