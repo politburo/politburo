@@ -43,10 +43,14 @@ const TEAMS = { payments: { lead: { role: "lead" }, worker: { role: "worker" } }
  * Applies `build` and reports a session in to its lead and to its worker, as
  * ada, whom the caller signs in as `ada-credential`; then gives version 2,
  * under which the worker drains and the lead holds its position as before.
+ * With `workerSessions: 2`, a second session reports in to the worker before
+ * the drain, so the worker returned is the second, the one that drains, and
+ * `replaced` is the first.
  */
 export async function drainingWorker(
   world: HttpWorld,
-): Promise<{ readonly lead: ReportedSession; readonly worker: ReportedSession }> {
+  options: { readonly workerSessions: 1 | 2 } = { workerSessions: 1 },
+): Promise<{ readonly lead: ReportedSession; readonly worker: ReportedSession; readonly replaced?: ReportedSession }> {
   const applied = appliedTopologyAnswer.parse(
     resultOf(
       await world.post(
@@ -62,10 +66,15 @@ export async function drainingWorker(
     return found.id;
   };
   const lead = await reportIn(world, idOf("payments/lead"));
-  const worker = await reportIn(world, idOf("payments/worker"));
+  const first = await reportIn(world, idOf("payments/worker"));
+  const worker = options.workerSessions === 2 ? await reportIn(world, first.position, "again") : first;
   await world.core((core, host) =>
     host.storage.transaction(async (tx) => {
-      for (const event of drainEvents({ lead: lead.position, worker: worker.position })) {
+      for (const event of drainEvents({
+        lead: lead.position,
+        worker: worker.position,
+        generation: options.workerSessions,
+      })) {
         const version = (await core.readStream(tx, event.stream)).length;
         const appended = await core.appendEvents(tx, {
           stream: event.stream,
@@ -84,21 +93,29 @@ export async function drainingWorker(
   if (loaded.model.state.status !== "applied" || loaded.model.state.version !== 2) {
     throw new Error("The given topology does not load at version 2");
   }
-  return { lead, worker };
+  return options.workerSessions === 2 ? { lead, worker, replaced: first } : { lead, worker };
 }
 
-async function reportIn(world: HttpWorld, position: string): Promise<ReportedSession> {
+async function reportIn(world: HttpWorld, position: string, prefix = "first"): Promise<ReportedSession> {
   const issued = issuedEnrolmentCodeAnswer.parse(
     resultOf(
-      await world.post("issue_enrolment_code", { commandId: `issue-${position}`, topology: "build", position }, ADA),
+      await world.post(
+        "issue_enrolment_code",
+        { commandId: `issue-${prefix}-${position}`, topology: "build", position },
+        ADA,
+      ),
     ),
   );
-  const reportIn = { commandId: `report-${position}`, code: issued.code };
+  const reportIn = { commandId: `report-${prefix}-${position}`, code: issued.code };
   const reported = reportedInAnswer.parse(resultOf(await world.post("report_in", reportIn)));
   return { position, token: reported.token, mailboxToken: reported.mailboxToken.text, reportIn };
 }
 
-function drainEvents(ids: { readonly lead: string; readonly worker: string }): readonly NewEvent[] {
+function drainEvents(ids: {
+  readonly lead: string;
+  readonly worker: string;
+  readonly generation: number;
+}): readonly NewEvent[] {
   const document = normaliseTopology({ topology: "build", teams: { payments: { lead: { role: "lead" } } } });
   if (!document.ok) throw new Error("The given topology does not normalise");
   const lead = made(parsePositionKey("payments/lead"));
@@ -140,7 +157,7 @@ function drainEvents(ids: { readonly lead: string; readonly worker: string }): r
       assertedBy: control,
       occurredAt: at,
       commandId: command("reapply"),
-      payload: { topologyVersion: 2, generation: 1 },
+      payload: { topologyVersion: 2, generation: ids.generation },
     },
   ];
 }

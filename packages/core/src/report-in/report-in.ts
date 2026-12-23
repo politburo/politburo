@@ -18,7 +18,7 @@ import { handOverWaiting, type WaitingMail } from "../mailbox/mailbox.ts";
 import { type MailboxToken, signMailboxToken } from "../mailbox-token/mailbox-token.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
-import type { SessionPositionRetired } from "../position/session-token.ts";
+import type { SessionPositionRetired, SessionReplaced } from "../position/session-token.ts";
 import { signSessionToken } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
@@ -54,12 +54,14 @@ export type ReportIn = Command & { readonly code: Secret<string> };
 export type ReportInWithRoleInvite = Command & { readonly invite: Secret<string> };
 
 /**
- * A report-in's own refusals, and `session_position_retired` for one run
- * again once its position's drain ended: the stored outcome is the binding
- * it made, but no session works as a retired position, so it is told what
- * its tokens would tell it (#258).
+ * A report-in's own refusals, and the stop for one run again once its
+ * position's drain ended: the stored outcome is the binding it made, but no
+ * session works as a retired position, so it is told what its tokens would
+ * tell it (#258), `session_position_retired` for the position's last session
+ * and `session_replaced` for one a later binding replaced before the drain
+ * ended.
  */
-export type ReportInError = RedeemError | RedeemRoleInviteError | SessionPositionRetired;
+export type ReportInError = RedeemError | RedeemRoleInviteError | SessionReplaced | SessionPositionRetired;
 
 /** The credential a report-in's text is, told by which kind it checks as under the host's key. */
 export type PresentedCredential =
@@ -272,14 +274,17 @@ async function sessionFor(
     };
     readonly context: CallContext;
   },
-): Promise<Result<ReportedIn, SessionPositionRetired>> {
+): Promise<Result<ReportedIn, SessionReplaced | SessionPositionRetired>> {
   const { position, generation, charterVersion } = binding;
   const read = await host.storage.transaction(async (tx) => {
     const { model } = await load(tx, Position, position);
     // This binding, or a later one: either way the position was created and is bound, or bound and draining, which
     // keeps all a bound one holds, as a report-in retried after a drain finds it (issue #257), or retired once its
-    // drain ended, when no session works as it and the retry is told so as its tokens would tell it (#258).
-    if (model.state.status === "retired") return undefined;
+    // drain ended, when no session works as it and the retry is told so as its tokens would tell it (#258): the last
+    // session that it is retired, and one a later binding replaced before the drain ended that it was replaced.
+    if (model.state.status === "retired") {
+      return model.standing(generation) === "replaced" ? ("replaced" as const) : ("retired" as const);
+    }
     if (model.state.status !== "bound" && model.state.status !== "draining") {
       throw new Error(`Position ${position} is ${model.state.status} after a session was bound to it`);
     }
@@ -294,7 +299,8 @@ async function sessionFor(
       version: current ? model.lastCharterVersion() : charterVersion,
     };
   });
-  if (read === undefined) return err({ code: "session_position_retired" });
+  if (read === "retired") return err({ code: "session_position_retired" });
+  if (read === "replaced") return err({ code: "session_replaced" });
   const { state, topology, version } = read;
   const membership = { team: state.team, role: state.role };
   const charters = version === undefined ? [] : [charterAt(topology, membership, version)];
