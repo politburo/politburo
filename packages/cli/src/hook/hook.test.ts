@@ -41,7 +41,9 @@ import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import {
   LISTENER_ARMING_LOOK_MS,
   LISTENER_ARMING_WAIT_MS,
+  LISTENER_CONFIRM_MAX_MS,
   LISTENER_CONFIRM_MS,
+  LISTENER_CONFIRM_SLACK_MS,
   LISTENER_PROMPT_SETTLE_MS,
   LISTENER_SEEN_LAPSE_MS,
   LISTENER_TELL_AGAIN_MS,
@@ -2195,6 +2197,7 @@ describe("telling a session its listener is gone (#255)", () => {
       readonly machine?: string;
       readonly process?: number;
       readonly state?: "listening" | "ended";
+      readonly within?: number;
     } = {},
   ): void => {
     const state = z
@@ -2202,7 +2205,7 @@ describe("telling a session its listener is gone (#255)", () => {
       .parse(JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.json`), "utf8")));
     writeFileSync(
       listenerFile(home, position),
-      `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position, generation: generation ?? state.generation, id: of.id ?? "run", until, machine: of.machine ?? thisMachine().name, process: of.process ?? process.pid, state: of.state ?? "listening" }, null, 2)}\n`,
+      `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position, generation: generation ?? state.generation, id: of.id ?? "run", until, machine: of.machine ?? thisMachine().name, process: of.process ?? process.pid, state: of.state ?? "listening", ...(of.within === undefined ? {} : { within: of.within }) }, null, 2)}\n`,
     );
   };
   /**
@@ -2607,6 +2610,114 @@ describe("telling a session its listener is gone (#255)", () => {
     expect([held.exit, held.stderr, whileHeld]).toEqual([EXIT.ok, "", true]);
     expect([free.exit, free.stderr, existsSync(toldFile(home, position))]).toEqual([EXIT.ok, "", false]);
   });
+
+  it("leaves, when it tidies under the claim, what a later generation of the position kept meanwhile", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    keepSeen(home, position, now);
+    const claim = join(home, "sessions", "acme", `${position}.listener-told.claim`);
+    const generation = generationIn(home, position);
+    let later = "";
+    // Under the claim, the position has been reported in again in this home: its listener keeps its promise, and
+    // its own hooks have kept a record of their own, which this hook, holding the earlier state, must not take away.
+    atReading = () => {
+      if (later !== "" || !existsSync(claim)) return;
+      keepListener(home, position, now + LISTENER_CONFIRM_MS);
+      later = readFileSync(toldFile(home, position), "utf8").replace(
+        `"generation": ${generation}`,
+        `"generation": ${generation + 1}`,
+      );
+      writeFileSync(toldFile(home, position), later);
+    };
+
+    const ran = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([EXIT.ok, "", ""]);
+    expect(later).toContain(`"generation": ${generation + 1}`);
+    expect(readFileSync(toldFile(home, position), "utf8")).toBe(later);
+  });
+
+  it("confirms the lapsed promise of a listener asked to wait five minutes only once that wait, the call's time and the slack have passed", async () => {
+    const { home, position } = await bound();
+    // A listener woken from sleep writes again only once its held receive ends, up to the whole wait and the call.
+    const within = 300_000 + 30_000;
+    keepListener(home, position, now - 1, undefined, { within });
+    keepSeen(home, position, now - within - LISTENER_CONFIRM_SLACK_MS + 1);
+
+    const early = await toolUseAs(home, bashCall("session-a", "ls"));
+    keepSeen(home, position, now - within - LISTENER_CONFIRM_SLACK_MS);
+    const told = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([early.exit, early.stderr]).toEqual([EXIT.ok, ""]);
+    expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+  });
+
+  it("confirms the lapsed promise of a listener that promised to write within longer than the cap only once the cap has passed", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1, undefined, { within: LISTENER_SEEN_LAPSE_MS * 2 });
+    keepSeen(home, position, now - LISTENER_CONFIRM_MAX_MS + 1);
+
+    const early = await toolUseAs(home, bashCall("session-a", "ls"));
+    keepSeen(home, position, now - LISTENER_CONFIRM_MAX_MS);
+    const told = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([early.exit, early.stderr]).toEqual([EXIT.ok, ""]);
+    expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+  });
+
+  it("sees afresh a five-minute listener's sighting only once its confirmation and eight and a half minutes have passed", async () => {
+    const { home, position } = await bound();
+    const within = 300_000 + 30_000;
+    const lapse = within + LISTENER_CONFIRM_SLACK_MS - LISTENER_CONFIRM_MS + LISTENER_SEEN_LAPSE_MS;
+    keepListener(home, position, now - 1, undefined, { within });
+    keepSeen(home, position, now - lapse + 1);
+
+    const told = await toolUseAs(home, bashCall("session-a", "ls"));
+    rmSync(toldFile(home, position));
+    keepSeen(home, position, now - lapse);
+    const afresh = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+    expect([afresh.exit, afresh.stderr]).toEqual([EXIT.ok, ""]);
+  });
+
+  for (const pace of [300_000, 320_000, 344_000]) {
+    it(`tells a five-minute listener's lapse to tool calls ${pace / 1000} seconds apart, which a fixed lapse never told`, async () => {
+      const { home, position } = await bound();
+      // On another machine, so the hook cannot see it gone and judges it by its promise and a second look.
+      keepListener(home, position, now - 1, undefined, {
+        within: 300_000 + 30_000,
+        machine: `${thisMachine().name}-elsewhere`,
+      });
+      const exits: number[] = [];
+      for (let call = 0; call < 4; call += 1) {
+        exits.push((await toolUseAs(home, bashCall("session-a", "ls"))).exit);
+        now += pace;
+      }
+
+      // The first call sees it, the second comes before the confirmation, and the third tells.
+      expect(exits).toEqual([EXIT.ok, EXIT.ok, HOOK_TELLS_AGENT, EXIT.ok]);
+    });
+  }
+
+  for (const [what, of] of [
+    ["to write within less than the default", { within: 1_000 }],
+    // On another machine, so the hook cannot see it gone at once and confirms its lapsed promise as for any other.
+    ["that said it ended", { within: 600_000, state: "ended", machine: `${thisMachine().name}-elsewhere` }],
+  ] as const) {
+    it(`confirms in the least time the lapsed promise of a listener ${what}`, async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now - 1, undefined, of);
+      keepSeen(home, position, now - LISTENER_CONFIRM_MS + 1);
+
+      const early = await toolUseAs(home, bashCall("session-a", "ls"));
+      keepSeen(home, position, now - LISTENER_CONFIRM_MS);
+      const told = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect([early.exit, early.stderr]).toEqual([EXIT.ok, ""]);
+      expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+    });
+  }
 
   it("tells once, then again only ten minutes later, while the listener stays gone", async () => {
     const { home, position } = await bound();

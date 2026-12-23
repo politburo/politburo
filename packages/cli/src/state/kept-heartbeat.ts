@@ -190,7 +190,7 @@ export async function withFileClaim<T>(given: {
     try {
       await link(made, claim);
     } catch (error) {
-      if (NO_LINKS.some((code) => isCode(error, code))) return { kind: "decided", decision: await decide() };
+      if (makesNoLinks(error)) return { kind: "decided", decision: await decide() };
       if (!isCode(error, "EEXIST")) throw error;
       const since = await claimedAt(claim);
       if (since === "gone") return { kind: "held" };
@@ -209,6 +209,11 @@ export async function withFileClaim<T>(given: {
 
 /** What a file system that makes no hard links answers `link` with. */
 const NO_LINKS = ["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"] as const;
+
+/** Whether `link` failed because the file system makes no hard links. */
+export function makesNoLinks(error: unknown): boolean {
+  return NO_LINKS.some((code) => isCode(error, code));
+}
 
 /**
  * The time a claim holds: `undefined` when it holds none, cannot be read or

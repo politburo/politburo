@@ -193,7 +193,7 @@ class Listener {
     const exit = await this.#listen();
     if (exit === EXIT.stop) {
       try {
-        await removeListener(this.#session.home, this.#state, this.#id);
+        await removeListener({ home: this.#session.home, session: this.#state, id: this.#id });
       } catch (error) {
         if (!isFileSystemError(error)) throw error;
         this.#promiseNotKept(error);
@@ -218,6 +218,7 @@ class Listener {
         machine: this.#io.machine.name,
         process: this.#io.machine.process,
         state,
+        within: milliseconds,
       });
     } catch (error) {
       if (!isFileSystemError(error)) throw error;

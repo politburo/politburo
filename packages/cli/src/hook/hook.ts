@@ -40,6 +40,7 @@ import {
   LISTENER_SEEN_LAPSE_MS,
   LISTENER_TELL_AGAIN_MS,
   type ListenerTold,
+  listenerConfirmMs,
   listenerToldClaimFile,
   readListener,
   readListenerTold,
@@ -881,11 +882,13 @@ function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "l
  * only once it has made that wait, though the ten minutes since a telling end
  * between its readings of the clock. A lapsed promise is first only seen, and
  * told once a later hook finds the same one, unchanged,
- * {@link LISTENER_CONFIRM_MS} or more after: a listener the agent has just
- * armed has not yet written its own, and the old one it replaces is lapsed,
- * so telling at once would tell an agent that had just done what the line
- * asks. After a tool call, a sighting {@link LISTENER_SEEN_LAPSE_MS} or more
- * old, or a telling that long past its own ten minutes, is seen afresh, as
+ * {@link listenerConfirmMs} or more after, a minute and a half but for a
+ * running listener that promised to write within longer: a listener the
+ * agent has just armed has not yet written its own, and the old one it
+ * replaces is lapsed, so telling at once would tell an agent that had just
+ * done what the line asks, and a listener woken from sleep writes again only
+ * once its held receive ends. After a tool call, a sighting {@link LISTENER_SEEN_LAPSE_MS} or more
+ * old, that much more for a listener confirmed in longer, or a telling that long past its own ten minutes, is seen afresh, as
  * after a machine's sleep, and the time of the first look is kept beside the
  * new one; a prompt comes before the agent arms anything in its turn, so it
  * judges by the first look at the same promise however old, whatever tool
@@ -898,7 +901,9 @@ function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "l
  * claim, so two hooks at once tell once. What it saw or told that cannot be
  * kept is told at once, and again at the next hook, with a line that says so
  * after a tool call, but for a tool call's look at a promise already sighted,
- * which tells nothing when it cannot be kept, as the hook had decided. A listener from a CLI before #255 keeps no file, so its
+ * kept when the sighting is younger than {@link listenerConfirmMs} and the
+ * claim has been taken, which tells nothing when it cannot be kept, as the
+ * hook had decided. A listener from a CLI before #255 keeps no file, so its
  * end is never told.
  */
 async function tellListenerGone(
@@ -986,7 +991,7 @@ async function tellListenerGone(
         // turn, and a listener that wrote since has a record of another promise, so there the first look at the
         // same one counts however old, and a person who prompts seldom is still told, whatever tool calls made
         // between. The look a hook judges by, kept from the clock's future, is no look at all.
-        const look = same ? lookJudged(hook, told, now) : undefined;
+        const look = same ? lookJudged({ hook, told, listener, now }) : undefined;
         if (look === undefined) {
           const first = same ? firstLook(told, now) : undefined;
           await keepListenerTold({
@@ -999,7 +1004,7 @@ async function tellListenerGone(
           });
           return { kind: "none" };
         }
-        if (now - look.at < (look.kind === "seen" ? LISTENER_CONFIRM_MS : LISTENER_TELL_AGAIN_MS)) {
+        if (now - look.at < (look.kind === "seen" ? listenerConfirmMs(listener) : LISTENER_TELL_AGAIN_MS)) {
           // The call that arms a listener may be this one, which keeps no sighting of its own: it keeps the time
           // of its look for the prompt's hold-back alone, leaving the first look and the sighting as they were. The
           // hook has decided to tell nothing, so a look it cannot keep, as when the disk fills after the claim
@@ -1068,7 +1073,8 @@ async function tellListenerGone(
  * The look at a lapsed promise a hook judges by, or none when it sees the
  * promise afresh. After a tool call that is the latest look, unless it is from
  * before a break in the hooks: a sighting {@link LISTENER_SEEN_LAPSE_MS} or more
- * ago, or a telling that long past the ten minutes after which it is told
+ * ago, or that much more for a listener confirmed in longer than the least,
+ * or a telling that long past the ten minutes after which it is told
  * again. At a prompt it is the first look, which a tool call's fresh look keeps,
  * however old, or the latest when none is kept. When the look a hook judges by
  * is a sighting from the clock's future, after the clock went back, it is none,
@@ -1077,15 +1083,23 @@ async function tellListenerGone(
  * future and whose first is not judges by the first. A telling kept from the
  * future is told again at once, as one long ago.
  */
-function lookJudged(
-  hook: "tool-use" | "prompt-submit",
-  told: ListenerTold,
-  now: number,
-): { readonly kind: ListenerTold["kind"]; readonly at: number } | undefined {
+function lookJudged(given: {
+  readonly hook: "tool-use" | "prompt-submit";
+  readonly told: ListenerTold;
+  readonly listener: KeptListener;
+  readonly now: number;
+}): { readonly kind: ListenerTold["kind"]; readonly at: number } | undefined {
+  const { hook, told, listener, now } = given;
   const at = hook === "tool-use" ? told.at : (told.first ?? told.at);
   if (now < at) return told.kind === "seen" ? undefined : { kind: "told", at: Number.NEGATIVE_INFINITY };
   if (hook === "tool-use") {
-    const lapse = (told.kind === "seen" ? 0 : LISTENER_TELL_AGAIN_MS) + LISTENER_SEEN_LAPSE_MS;
+    // A sighting lapses later by as much as its confirmation is longer than the least, so a call has the same
+    // time after the confirmation to tell in: with a fixed lapse, a five-minute listener's calls 300 to 344
+    // seconds apart each came too early or saw the sighting afresh, and were never told.
+    const lapse =
+      told.kind === "seen"
+        ? listenerConfirmMs(listener) - LISTENER_CONFIRM_MS + LISTENER_SEEN_LAPSE_MS
+        : LISTENER_TELL_AGAIN_MS + LISTENER_SEEN_LAPSE_MS;
     if (now - at >= lapse) return undefined;
   }
   return { kind: told.kind, at };
