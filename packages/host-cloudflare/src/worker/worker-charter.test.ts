@@ -162,7 +162,7 @@ function drained(workspace: string, position: string): Promise<void> {
         stream: { kind: "position", id: position },
         assertedBy: { kind: "control_plane" },
         occurredAt: first.occurredAt,
-        commandId: "drain",
+        commandId: first.commandId,
         payload: { topologyVersion: 2, generation: 1 },
       };
       const appended = await appendEvents(tx, {
