@@ -98,7 +98,8 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         return;
       case "PositionRetired":
         // A retired position is in no one's list, so its row goes. Before this case the projector threw on a
-        // retirement, so no workspace's list was built from a log that holds one, and the version stays.
+        // retirement, so no workspace's list was built from a log that holds one, and that change needed no new
+        // version.
         await tx.exec("DELETE FROM position_list WHERE position_id = ?", [event.stream.id]);
         return;
       case "PositionDrainApplied":

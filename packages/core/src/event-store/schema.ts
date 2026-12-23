@@ -68,6 +68,13 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * inbox's projector moved to version 3 with this step, so the open that runs
  * it rebuilds the inbox with every receipt's generation (second review of
  * #256). See `inbox`.
+ *
+ * Step 12 adds to each position list row the topology version the position
+ * is at, which a draining row is judged at, and when a draining one began to
+ * drain, NULL for one that does not: the position list's projector moved to
+ * version 2 with this step, so the open that runs it rebuilds the list with
+ * every row's version, and the list's reader refuses a row without one
+ * (#257). See `position-list`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
