@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type GrantSet, type RoleInTeam, reaches, sameRoleInTeam } from "../grant-set/grant-set.ts";
+import { type GrantSet, type RoleInTeam, reaches, reachesByPath, sameRoleInTeam } from "../grant-set/grant-set.ts";
 import { isPersonId } from "../identity/identity.ts";
 import type { MessageKind } from "../message-kind/message-kind.ts";
 import { PEOPLE_OVER_POSITIONS, POSITIONS_OVER_PEOPLE } from "../person-grants/person-grants.ts";
@@ -204,6 +204,42 @@ export function supervises(
   }
   const targets = holdings(position);
   return holdingsOf(supervisor).some((holding) => granted(source.grants, { grantKind: "direct", holding, targets }));
+}
+
+/**
+ * Whether `supervisor` may direct `position` by the grants `document` gives,
+ * each of the position's memberships read as a team path and a role whether
+ * or not `document` declares them: what {@link supervises} asks, for a
+ * position an apply took out of the document. A position supervises by the
+ * grants its own roles are given there, read through `reachesByPath`, and a
+ * person by the built-in grants of their roles, which reach every position.
+ * A grant the document no longer gives reaches nothing, so a grant taken
+ * away is gone; one kept still reaches a team the document removed.
+ */
+export function supervisesByPath(
+  document: Pick<NormalisedTopology, "topology" | "roles">,
+  asked: { readonly supervisor: Sender; readonly position: PositionParty },
+): boolean {
+  const { supervisor, position } = asked;
+  const offDocument = [position, supervisor].find((party) => party.topology !== document.topology);
+  if (offDocument !== undefined) {
+    throw new Error(
+      `The supervision check by path was given topology ${document.topology} for a party in ${offDocument.topology}`,
+    );
+  }
+  switch (supervisor.kind) {
+    case "position":
+      return supervisor.memberships.some((holder) =>
+        position.memberships.some((target) => reachesByPath(document, { kind: "direct", holder, target })),
+      );
+    case "person":
+      // No recorded grant is held by a person, so the built-in grants alone, read by the one rule, decide.
+      return holdingsOf(supervisor).some((holding) =>
+        granted([], { grantKind: "direct", holding, targets: holdings(position) }),
+      );
+    default:
+      return unreachable(supervisor);
+  }
 }
 
 /** What any party holds, as grants see it: a position's memberships, a person's roles or the person role addressed. */

@@ -87,6 +87,50 @@ export function reaches(grant: Grant, target: RoleInTeam): boolean {
   return teams.includes(target.team) && (roles === undefined || roles.includes(target.role));
 }
 
+/**
+ * Whether a grant of `kind` that the role `holder` names is given in
+ * `topology` reaches `target`, read from the role's grants as the document
+ * states them and with `target`'s team compared as a path, whether or not
+ * `topology` declares a team there. A grant set holds only the teams a
+ * version declares, so it cannot say this of a position whose team or role
+ * an apply removed; a draining position's supervisors are judged by it at
+ * the current version (see `supervisesByPath` in the authority check). A role
+ * `topology` does not declare gives no grant, and a grant that names roles
+ * names only roles it declares, so a role it no longer declares is reached
+ * only by a grant that names none.
+ */
+export function reachesByPath(
+  topology: Pick<NormalisedTopology, "roles">,
+  asked: { readonly kind: GrantKind; readonly holder: RoleInTeam; readonly target: RoleInTeam },
+): boolean {
+  const { kind, holder, target } = asked;
+  const role = topology.roles.find((declared) => declared.name === holder.role);
+  if (role === undefined) return false;
+  return role.grants.some(
+    (grant) =>
+      grant.may === kind &&
+      pathReached({ from: holder.team, over: grant.over, path: target.team }) &&
+      (grant.to === undefined || grant.to.includes(target.role)),
+  );
+}
+
+/** Whether a scope of `over` held in the team `from` reaches the team path `path`, by the paths alone. */
+function pathReached(asked: { readonly from: TeamPath; readonly over: GrantScope; readonly path: TeamPath }): boolean {
+  const { from, over, path } = asked;
+  switch (over) {
+    case "team":
+      return path === from;
+    case "subtree":
+      return path === from || path.startsWith(`${from}/`);
+    case "parent":
+      return from.startsWith(`${path}/`) && !from.slice(path.length + 1).includes("/");
+    case "topology":
+      return true;
+    default:
+      return unreachable(over);
+  }
+}
+
 /** Whether two roles in teams are the same role in the same team. */
 export function sameRoleInTeam(a: RoleInTeam, b: RoleInTeam): boolean {
   return a.team === b.team && a.role === b.role;

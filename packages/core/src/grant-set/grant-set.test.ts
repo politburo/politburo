@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { asFile, roles, trees } from "../../test-support/topology/arbitrary-topology.ts";
+import { asFile, heldRoles, ROLE_NAMES, roles, trees } from "../../test-support/topology/arbitrary-topology.ts";
 import { made } from "../../test-support/topology/topology-world.ts";
 import type { JsonArray } from "../json/json.ts";
 import { parsePlainJson } from "../json/plain-json.ts";
@@ -10,7 +10,16 @@ import {
   storedNormalisedTopology,
 } from "../topology-document/topology-document.ts";
 import { parseTeamPath, roleName } from "../topology-document/topology-names.ts";
-import { type Grant, type GrantSet, grantSet, reaches, sameRoleInTeam, storedGrantSet } from "./grant-set.ts";
+import {
+  type Grant,
+  type GrantSet,
+  grantSet,
+  type RoleInTeam,
+  reaches,
+  reachesByPath,
+  sameRoleInTeam,
+  storedGrantSet,
+} from "./grant-set.ts";
 
 // Given a topology file, when it is normalised and its grant set worked out,
 // then the grants an apply would record.
@@ -305,6 +314,92 @@ describe("the grant set of any valid topology", () => {
       }),
     );
   });
+});
+
+describe("whether a role's grants reach a team path and role, read from the document", () => {
+  // A chief in `pay/cards` holds one grant of each scope; `pay/cards/old` and
+  // `pay/gone` are paths the document does not declare, as after an apply
+  // removed them.
+  const topology = normalised({
+    topology: "build",
+    teams: {
+      pay: {
+        lead: { role: "lead" },
+        teams: { cards: { chief: { role: "chief" } }, cardsx: { w: { role: "worker" } } },
+      },
+    },
+    roles: {
+      chief: {
+        grants: [
+          { may: "direct", over: "subtree" },
+          { may: "message", over: "parent", to: ["lead"] },
+          { may: "read_threads", over: "team" },
+        ],
+      },
+      auditor: { grants: [{ may: "direct", over: "topology" }] },
+    },
+  });
+  const at = (role: string, team: string): RoleInTeam => ({
+    role: made(roleName(role)),
+    team: made(parseTeamPath(team)),
+  });
+  const chief = at("chief", "pay/cards");
+  const ask = (kind: Grant["kind"], holder: RoleInTeam, target: RoleInTeam) =>
+    reachesByPath(topology, { kind, holder, target });
+
+  it("reaches by a subtree its own team and a path below it the document no longer declares, and not a team beside it whose path begins with its own", () => {
+    expect(ask("direct", chief, at("worker", "pay/cards"))).toBe(true);
+    expect(ask("direct", chief, at("worker", "pay/cards/old"))).toBe(true);
+    expect(ask("direct", chief, at("worker", "pay/cardsx"))).toBe(false);
+    expect(ask("direct", chief, at("worker", "pay"))).toBe(false);
+  });
+
+  it("reaches by its parent the team above alone, not its own team or one further up", () => {
+    expect(ask("message", chief, at("lead", "pay"))).toBe(true);
+    expect(ask("message", chief, at("lead", "pay/cards"))).toBe(false);
+    expect(ask("message", at("chief", "pay/cards/old"), at("lead", "pay"))).toBe(false);
+  });
+
+  it("reaches by its team its own path alone, not a path below it", () => {
+    expect(ask("read_threads", chief, at("worker", "pay/cards"))).toBe(true);
+    expect(ask("read_threads", chief, at("worker", "pay/cards/old"))).toBe(false);
+  });
+
+  it("reaches by the topology a path the document does not declare", () => {
+    expect(ask("direct", at("auditor", "pay"), at("worker", "pay/gone"))).toBe(true);
+  });
+
+  it("reaches only the roles a grant names, when it names any", () => {
+    expect(ask("message", chief, at("lead", "pay"))).toBe(true);
+    expect(ask("message", chief, at("worker", "pay"))).toBe(false);
+  });
+
+  it("reaches nothing by a grant of another kind, or for a role the document does not declare", () => {
+    expect(ask("message", chief, at("worker", "pay/cards"))).toBe(false);
+    expect(ask("direct", at("gone", "pay/cards"), at("worker", "pay/cards"))).toBe(false);
+  });
+
+  it("agrees with the grant set for every role held and every role in a team any valid topology declares", () => {
+    fc.assert(
+      fc.property(trees, roles, (teams, declared) => {
+        const document = normalised({ topology: "build", teams: asFile(teams), roles: declared });
+        const grants = grantSet(document);
+        for (const holder of heldRoles(document)) {
+          for (const team of document.teams) {
+            for (const role of ROLE_NAMES) {
+              const target = at(role, team.path);
+              for (const kind of ["direct", "message", "read_threads"] as const) {
+                const recorded = grants.some(
+                  (grant) => grant.kind === kind && sameRoleInTeam(grant.holder, holder) && reaches(grant, target),
+                );
+                expect(reachesByPath(document, { kind, holder, target })).toBe(recorded);
+              }
+            }
+          }
+        }
+      }),
+    );
+  }, 30_000);
 });
 
 describe("what an apply records, read back from storage", () => {

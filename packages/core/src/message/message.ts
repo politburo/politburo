@@ -12,6 +12,7 @@ import {
   type SendParty,
   storedAuthorityStamp,
   supervises,
+  supervisesByPath,
 } from "../authority/authority.ts";
 import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
@@ -35,7 +36,7 @@ import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
-import type { Topology } from "../topology/topology.ts";
+import type { Topology, TopologyAppliedPayload } from "../topology/topology.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { GRANT_KINDS } from "../topology-document/topology-roles.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -490,28 +491,36 @@ function judgedSend(
  * `drained` both at the version that position last held and at the
  * topology's current version: a grant taken away is gone at once, and a
  * grant given after the drain began never reached the position as it was.
- * The current version no longer holds the drained key, so the position is
- * judged there by the membership it last held, which the grants reach by
- * team and role alone. `supervisorAt` places the supervisor at a version, as
- * the check asks of every party it is given; a draining supervisor is placed
- * at the current version by the membership it last held too, and an owner
+ * The current version no longer holds the drained key, and may no longer
+ * declare its team or its role, so the position is judged there by the team
+ * path and role it last held, taken as if they still stood (see
+ * {@link supervisesByPath}): an apply that removes the drained position's
+ * whole team or its role leaves a supervisor whose own grant it kept able to
+ * send to it. `supervisorAt` places the supervisor at a version, as the
+ * check asks of every party it is given; a draining supervisor is placed at
+ * the current version by the membership it last held too, and an owner
  * supervises at both through its built-in grant.
  */
 function supervisesDrained(
   topology: Topology,
-  asked: { readonly supervisorAt: (version: number) => SendParty; readonly drained: PositionParty },
+  asked: { readonly supervisorAt: (version: number) => Sender; readonly drained: PositionParty },
 ): boolean {
   const { supervisorAt, drained } = asked;
-  return [drained.topologyVersion, topology.version].every((version) =>
-    supervises(sourceAt(topology, version), {
-      supervisor: supervisorAt(version),
-      position: positionAt(topology, { side: { kind: "draining", party: drained }, version }),
-    }),
+  const last = sourceAt(topology, drained.topologyVersion);
+  const current = sourceAt(topology, topology.version);
+  const position = (version: number): PositionParty =>
+    positionAt(topology, { side: { kind: "draining", party: drained }, version });
+  return (
+    supervises(last, { supervisor: supervisorAt(last.version), position: position(last.version) }) &&
+    supervisesByPath(current.document, {
+      supervisor: supervisorAt(current.version),
+      position: position(current.version),
+    })
   );
 }
 
 /** The version `version` of `topology`, as the authority check reads it. */
-function sourceAt(topology: Topology, version: number): AuthoritySource {
+function sourceAt(topology: Topology, version: number): TopologyAppliedPayload {
   const applied = topology.at(version);
   if (applied === undefined) {
     throw new Error(`A send is judged at version ${version} of a topology that never applied it`);
