@@ -224,7 +224,7 @@ describe("hand-over", () => {
     for (const each of [ran, again]) {
       expect(each).toEqual({
         exit: EXIT.ok,
-        stdout: `Position ${worker.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over. If that end was cut off before its returns, any mail it left uncollected waits until an owner runs \`end-drain\` for the position, which returns it: tell your person so. Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
+        stdout: `Position ${worker.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over. If the hand-over or the owner's end of the drain was cut off before it returned the uncollected mail, that mail waits until an owner runs \`end-drain\` for the position: tell your person so. Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
         stderr: "",
       });
     }
@@ -243,8 +243,7 @@ describe("hand-over", () => {
       position: worker.position,
       retired: true,
       handedOver: "earlier",
-      uncollected:
-        "If that end was cut off before its returns, any mail it left uncollected waits until an owner runs `end-drain` for the position, which returns it: tell your person so.",
+      uncollected: "unknown",
     });
   });
 
@@ -291,14 +290,13 @@ describe("a closed output (#285)", () => {
         position: worker.position,
         retired: true,
         handedOver: "earlier",
-        uncollected:
-          "If that end was cut off before its returns, any mail it left uncollected waits until an owner runs `end-drain` for the position, which returns it: tell your person so.",
+        uncollected: "unknown",
       },
     });
     expect(againPlain).toEqual({
       exit: EXIT.fault,
       stdout: "",
-      stderr: `politburo: position ${worker.position} is retired. If that end was cut off before its returns, any mail it left uncollected waits until an owner runs \`end-drain\` for the position, which returns it: tell your person so. Stop working as it: send and ack nothing more as it, and do not arm its listener. Its answer could not be written to standard output (EPIPE).\n`,
+      stderr: `politburo: position ${worker.position} is retired. If the hand-over or the owner's end of the drain was cut off before it returned the uncollected mail, that mail waits until an owner runs \`end-drain\` for the position: tell your person so. Stop working as it: send and ack nothing more as it, and do not arm its listener. Its answer could not be written to standard output (EPIPE).\n`,
     });
     expect(stopKept(worker)).toMatchObject({ code: "session_position_retired" });
   });

@@ -34,10 +34,11 @@ export const HAND_OVER_OPTIONS: Options = OPTIONS;
 // listener again.
 
 // What a session meets here cannot tell whether that end returned the mail it left: a hand-over cut off
-// before its returns leaves the rest to an owner's `end-drain`. Every form of the answer says so, the
-// JSON's `uncollected` too, so a session that reads any of them can tell its person.
+// before its returns leaves the rest to an owner's `end-drain`. The sentence stands alone, so the text and
+// the line for an answer that could not be written both carry it; the JSON carries the fact instead, as the
+// CLI's other answers do, with `uncollected: "unknown"`, never a count or a flag a script would read as mail left.
 const UNCOLLECTED =
-  "If that end was cut off before its returns, any mail it left uncollected waits until an owner runs `end-drain` for the position, which returns it: tell your person so.";
+  "If the hand-over or the owner's end of the drain was cut off before it returned the uncollected mail, that mail waits until an owner runs `end-drain` for the position: tell your person so.";
 
 export async function handOver(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
@@ -55,7 +56,7 @@ export async function handOver(io: PrintingIo, args: readonly string[]): Promise
   );
   if (result.kind === "stop") await keepStopTold(io, { home, session: state, code: result.code, json });
   if (result.kind === "stop" && result.code === POSITION_RETIRED) {
-    const answer = { position: state.position, retired: true, handedOver: "earlier", uncollected: UNCOLLECTED };
+    const answer = { position: state.position, retired: true, handedOver: "earlier", uncollected: "unknown" };
     return printAnswer(io, {
       text: json
         ? `${JSON.stringify(answer)}\n`
