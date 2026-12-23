@@ -997,17 +997,25 @@ async function tellListenerGone(
           return { kind: "none" };
         }
         if (now - look.at < (look.kind === "seen" ? LISTENER_CONFIRM_MS : LISTENER_TELL_AGAIN_MS)) {
+          // The call that arms a listener may be this one, which keeps no sighting of its own: it keeps the time
+          // of its look for the prompt's hold-back alone, leaving the first look and the sighting as they were.
+          if (hook === "tool-use" && look.kind === "seen" && told !== undefined) {
+            await keepListenerTold({
+              home,
+              session: state,
+              kind: "seen",
+              listener,
+              at: told.at,
+              ...(told.first === undefined ? {} : { first: told.first }),
+              looked: now,
+            });
+          }
           return { kind: "none" };
         }
-        // A prompt just after the tool call that saw the promise afresh may come before the listener that call
-        // armed has written: it holds back, keeping nothing, until the bound has passed since that latest look.
-        // A latest look from the clock's future is no look, and holds nothing back.
-        if (
-          hook === "prompt-submit" &&
-          told !== undefined &&
-          told.at <= now &&
-          now - told.at < LISTENER_PROMPT_SETTLE_MS
-        ) {
+        // A prompt just after a tool call's look may come before the listener that call armed has written: it
+        // holds back, keeping nothing, until the bound has passed since the latest look, the sighting or a tool
+        // call's look since. A look from the clock's future is no look, and holds nothing back.
+        if (hook === "prompt-submit" && told !== undefined && holdsBack(told, now)) {
           return { kind: "none" };
         }
         // Kept before it is told, so a hook just after tells nothing more.
@@ -1074,6 +1082,11 @@ function lookJudged(
     if (now - at >= lapse) return undefined;
   }
   return { kind: told.kind, at };
+}
+
+/** Whether a prompt is inside the hold-back after the latest look at the promise, a sighting or a tool call's look. */
+function holdsBack(told: ListenerTold, now: number): boolean {
+  return [told.at, told.looked].some((at) => at !== undefined && at <= now && now - at < LISTENER_PROMPT_SETTLE_MS);
 }
 
 /** The time of the first look at a promise seen afresh, when one was kept and is not from the clock's future. */

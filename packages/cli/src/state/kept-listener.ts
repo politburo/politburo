@@ -126,8 +126,11 @@ export type KeptListener = Kept & {
  * another, and seen afresh. A sighting a tool call made afresh of a look
  * {@link LISTENER_SEEN_LAPSE_MS} old keeps that look's time as `first`, which
  * a prompt judges by once {@link LISTENER_PROMPT_SETTLE_MS} has passed since
- * the tool call's look, so that look takes nothing from a prompt but those
- * few seconds.
+ * the tool call's latest look, so that look takes nothing from a prompt but
+ * those few seconds. A tool call that finds the promise already sighted and
+ * tells nothing keeps the time of its look as `looked`, for that hold-back
+ * alone (23 Dec 2026, #273, the owners' ruling): the call that arms a listener
+ * may be such a one, and keeps no sighting of its own.
  */
 export type ListenerTold = Kept & {
   readonly kind: "seen" | "told";
@@ -135,6 +138,7 @@ export type ListenerTold = Kept & {
   readonly until: number;
   readonly at: number;
   readonly first?: number;
+  readonly looked?: number;
 };
 
 const kept = {
@@ -161,6 +165,7 @@ const toldSchema: z.ZodType<ListenerTold> = z.strictObject({
   until: z.int(),
   at: z.int(),
   first: z.int().exactOptional(),
+  looked: z.int().exactOptional(),
 });
 
 type At = Pick<SessionState, "workspace" | "position">;
@@ -250,8 +255,9 @@ export async function keepListenerTold(given: {
   readonly listener: Pick<KeptListener, "id" | "until">;
   readonly at: number;
   readonly first?: number;
+  readonly looked?: number;
 }): Promise<void> {
-  const { home, session, kind, listener, at, first } = given;
+  const { home, session, kind, listener, at, first, looked } = given;
   const value: ListenerTold = {
     ...keptOf(session),
     kind,
@@ -259,6 +265,7 @@ export async function keepListenerTold(given: {
     until: listener.until,
     at,
     ...(first === undefined ? {} : { first }),
+    ...(looked === undefined ? {} : { looked }),
   };
   if (!toldSchema.safeParse(value).success) throw new Error("The value does not read as what the file keeps");
   await keepFile({

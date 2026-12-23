@@ -2425,6 +2425,42 @@ describe("telling a session its listener is gone (#255)", () => {
     expect([atPrompt.exit, atPrompt.stdout, atPrompt.stderr]).toEqual([EXIT.ok, promptLine(position), ""]);
   });
 
+  it("holds back at a prompt just after a tool call that kept no sighting of its own, from the time of its look", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+
+    const firstPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+    now += 15 * 60_000;
+    const seesAfresh = await toolUseAs(home, bashCall("session-a", "ls"));
+    now += 62_000;
+    const arms = await toolUseAs(home, bashCall("session-a", "ls"));
+    const afterArming = JSON.parse(readFileSync(toldFile(home, position), "utf8"));
+    now += 2_000;
+    const soonAfter = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+    now += LISTENER_PROMPT_SETTLE_MS - 2_000;
+    const pastBound = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+    expect([firstPrompt.stdout, seesAfresh.stderr, arms.stderr]).toEqual(["", "", ""]);
+    // The sighting and the first look stay as they were; only the time of the look is kept.
+    expect(afterArming).toMatchObject({ kind: "seen", at: now - LISTENER_PROMPT_SETTLE_MS - 62_000 });
+    expect(afterArming.looked).toBe(now - LISTENER_PROMPT_SETTLE_MS);
+    expect([soonAfter.exit, soonAfter.stdout, soonAfter.stderr]).toEqual([EXIT.ok, "", ""]);
+    expect([pastBound.exit, pastBound.stdout, pastBound.stderr]).toEqual([EXIT.ok, promptLine(position), ""]);
+  });
+
+  it("holds back at a prompt only from a tool call's look that is not in the clock's future", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    const at = now - 5 * 60_000;
+    keepSeen(home, position, at);
+    const told = JSON.parse(readFileSync(toldFile(home, position), "utf8"));
+    writeFileSync(toldFile(home, position), `${JSON.stringify({ ...told, looked: now + 60_000 }, null, 2)}\n`);
+
+    const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+    expect([atPrompt.exit, atPrompt.stdout, atPrompt.stderr]).toEqual([EXIT.ok, promptLine(position), ""]);
+  });
+
   it("tells at the next prompt past the settling bound after one that held back", async () => {
     const { home, position } = await bound();
     keepListener(home, position, now - 1);
