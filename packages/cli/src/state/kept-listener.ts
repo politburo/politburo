@@ -59,6 +59,16 @@ export const LISTENER_CONFIRM_MS = 90_000;
 export const LISTENER_CONFIRM_SLACK_MS = 15_000;
 
 /**
+ * The longest {@link listenerConfirmMs} waits, whatever a listener promised:
+ * a confirmation as long as {@link LISTENER_SEEN_LAPSE_MS} would see every
+ * sighting a tool call judges by afresh before it could confirm it, so a
+ * session whose hooks are all tool calls would never be told. It leaves a
+ * minute and a half below that lapse, and is above the longest wait a
+ * listener takes, five minutes, and the call's own time and the slack.
+ */
+export const LISTENER_CONFIRM_MAX_MS = 510_000;
+
+/**
  * How long a look at a lapsed promise stands for the tool-use hook. After a
  * tool call, a sighting this old or older, or a telling this long past the ten
  * minutes after which it is told again, as after a machine's sleep or a
@@ -221,7 +231,7 @@ export function listenerToldClaimFile(home: string, at: At): string {
  */
 export function listenerConfirmMs(listener: Pick<KeptListener, "state" | "within">): number {
   if (listener.state === "ended" || listener.within === undefined) return LISTENER_CONFIRM_MS;
-  return Math.max(LISTENER_CONFIRM_MS, listener.within + LISTENER_CONFIRM_SLACK_MS);
+  return Math.min(LISTENER_CONFIRM_MAX_MS, Math.max(LISTENER_CONFIRM_MS, listener.within + LISTENER_CONFIRM_SLACK_MS));
 }
 
 /** The listener kept for this session, if any: one absent, unreadable or kept for another session is none. */
@@ -277,8 +287,12 @@ export async function keepListener(given: {
  * read is the one taken away. One that is not this run's is linked back,
  * unless a later write has taken its place, which is newer still; where the
  * file system makes no links it is renamed back, which a write in that moment
- * would lose, as two hooks there may both decide. A hook in that moment finds
- * no listener and tells nothing. `afterRead` and `link` are for tests alone:
+ * would lose, as two hooks there may both decide, and so is one whose link
+ * fails for any other reason, before the failure is thrown. A hook in that
+ * moment finds no listener and tells nothing, and one that tidies under its
+ * claim takes away what was kept of that run's lapsed promise, which is then
+ * seen afresh: a notice later by one confirmation's time, at most, in a
+ * window as short as a rename. `afterRead` and `link` are for tests alone:
  * a step run once the file has been read, and the link that puts it back.
  */
 export async function removeListener(given: {
@@ -306,11 +320,15 @@ export async function removeListener(given: {
   try {
     await (given.link ?? link)(aside, file);
   } catch (error) {
-    if (makesNoLinks(error)) {
-      await rename(aside, file);
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+      await rm(aside, { force: true });
       return;
     }
-    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+    // Put back what the link could not: a file left aside would never be read again, and the run that kept it
+    // would never be told gone.
+    await rename(aside, file);
+    if (makesNoLinks(error)) return;
+    throw error;
   }
   await rm(aside, { force: true });
 }

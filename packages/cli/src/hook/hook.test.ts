@@ -41,6 +41,7 @@ import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
 import {
   LISTENER_ARMING_LOOK_MS,
   LISTENER_ARMING_WAIT_MS,
+  LISTENER_CONFIRM_MAX_MS,
   LISTENER_CONFIRM_MS,
   LISTENER_CONFIRM_SLACK_MS,
   LISTENER_PROMPT_SETTLE_MS,
@@ -2649,6 +2650,21 @@ describe("telling a session its listener is gone (#255)", () => {
 
     expect([early.exit, early.stderr]).toEqual([EXIT.ok, ""]);
     expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+  });
+
+  it("confirms the lapsed promise of a listener that promised to write within longer than the cap only once the cap has passed", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1, undefined, { within: LISTENER_SEEN_LAPSE_MS * 2 });
+    keepSeen(home, position, now - LISTENER_CONFIRM_MAX_MS + 1);
+
+    const early = await toolUseAs(home, bashCall("session-a", "ls"));
+    keepSeen(home, position, now - LISTENER_CONFIRM_MAX_MS);
+    const told = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([early.exit, early.stderr]).toEqual([EXIT.ok, ""]);
+    expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+    // A tool call sees a sighting afresh only past the lapse, so the cap leaves a confirmation's room under it.
+    expect(LISTENER_CONFIRM_MAX_MS).toBe(LISTENER_SEEN_LAPSE_MS - LISTENER_CONFIRM_MS);
   });
 
   for (const [what, of] of [

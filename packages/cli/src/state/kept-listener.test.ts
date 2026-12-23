@@ -119,6 +119,25 @@ describe("taking a stopped listener's file away (#263)", () => {
     expect(strays()).toEqual([]);
   });
 
+  it("puts back another run's file when the link fails otherwise, and throws the failure", async () => {
+    const other = listenerText("another-run");
+    keep(other);
+    const refused = Object.assign(new Error("too many links"), { code: "EMLINK", syscall: "link" });
+
+    const removing = removeListener({
+      home,
+      session: SESSION,
+      id: "run",
+      link: async () => {
+        throw refused;
+      },
+    });
+
+    await expect(removing).rejects.toBe(refused);
+    expect(readFileSync(listenerFile(home, SESSION), "utf8")).toBe(other);
+    expect(strays()).toEqual([]);
+  });
+
   it("does nothing when there is no file", async () => {
     await removeListener({ home, session: SESSION, id: "run" });
 

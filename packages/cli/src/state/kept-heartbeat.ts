@@ -190,7 +190,7 @@ export async function withFileClaim<T>(given: {
     try {
       await link(made, claim);
     } catch (error) {
-      if (NO_LINKS.some((code) => isCode(error, code))) return { kind: "decided", decision: await decide() };
+      if (makesNoLinks(error)) return { kind: "decided", decision: await decide() };
       if (!isCode(error, "EEXIST")) throw error;
       const since = await claimedAt(claim);
       if (since === "gone") return { kind: "held" };
