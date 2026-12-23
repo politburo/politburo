@@ -24,13 +24,16 @@ export type HandOver = Command & { readonly position: PositionId; readonly gener
 
 /**
  * Why a hand-over is refused. A session that holds its position and is not
- * draining has nothing to hand over: `position_not_draining`. One whose drain
- * has ended since its token was checked is told it is retired, the stop its
- * token's next check gives; a session that runs its hand-over again after the
+ * draining has nothing to hand over: `position_not_draining`. The last
+ * session of a position whose drain has ended since its token was checked is
+ * told it is retired, the stop its token's next check gives, and one a later
+ * binding replaced before then is `hand_over_session_not_current`, since it
+ * made no hand-over; a session that runs its hand-over again after the
  * answer to the first was lost meets that stop at the token's check, and its
  * client reads it as done (23 Dec 2026, #258). A session that is not the one
- * draining, which only a binding between the token's check and the command can
- * make, is `hand_over_session_not_current`.
+ * draining while the position drains, which only a binding between the
+ * token's check and the command can make, is `hand_over_session_not_current`
+ * too.
  */
 export type HandOverRefusal =
   | { readonly code: "position_not_draining" }
