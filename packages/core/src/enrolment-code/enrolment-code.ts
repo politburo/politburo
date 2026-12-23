@@ -305,9 +305,10 @@ export class EnrolmentCode {
    */
   redeem(
     command: RedeemEnrolmentCode,
-    position: Position | undefined,
+    reading: { readonly position: Position | undefined },
     context: CallContext,
   ): Decision<RedeemRefusal> {
+    const { position } = reading;
     switch (this.state.status) {
       case "absent":
         if (command.position !== undefined || position !== undefined) {

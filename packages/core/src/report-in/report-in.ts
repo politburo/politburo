@@ -129,7 +129,7 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
   async decide(models, command, context) {
     const { model: code } = await models.load(EnrolmentCode, command.code);
     const position = command.position === undefined ? undefined : (await models.load(Position, command.position)).model;
-    return code.redeem(command, position, context);
+    return code.redeem(command, { position }, context);
   },
   policies: [bindSession],
 };
