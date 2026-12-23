@@ -231,7 +231,7 @@ Events are permanent, so these rules matter more than the rest.
 
 ## Design habits
 
-- **Mail and topology, never the state of work** (23 Dec 2026, #295). Who has a piece of work, whether it is started, blocked or done, and where it stands are kept in the system of record, such as an issue tracker. A message may name a piece of work by its reference; no model, event or table records a fact about the work, and no decision reads one. A processing ack says only that the recipient is done with one delivery's message, which closes the delivery; since #296 its event keeps no outcome, `finished`, `declined` or `blocked`, which was a claim about the work. [docs/design.md](docs/design.md#out-of-scope) has the rule.
+- **Mail and topology, never the state of work** (23 Dec 2026, #295). Who has a piece of work, whether it is started, blocked or done, and where it stands are kept in the system of record, such as an issue tracker. A message may name a piece of work by its reference; no model, event or table records a fact about the work, and no decision reads one. A processing ack says only that the recipient is done with one delivery's message, which closes the delivery; since #296 its event keeps no outcome, `finished`, `declined` or `blocked`, which was a claim about the work, and the CLI's `ack --done` sends none. [docs/design.md](docs/design.md#out-of-scope) has the rule.
 - **Make illegal states unrepresentable.** Each variant of a state carries only the data that exists in that state.
 - **Parse, don't validate.** A check returns a narrower type, and later functions demand that type.
 - **Pure decisions, I/O at the edges.** A decision is a function of state, command and time that returns events or an error. Only handlers touch storage or the network.
