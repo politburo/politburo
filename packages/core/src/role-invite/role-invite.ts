@@ -328,6 +328,11 @@ export class RoleInvite {
         case "retired":
           anyRetired = true;
           break;
+        // Nothing writes a drain yet: step 8a's later pull requests define how an invite passes over one.
+        case "draining":
+          throw new Error(
+            `RedeemRoleInvite met position ${recorded[index]} draining, which step 8a does not answer yet`,
+          );
         default:
           return unreachable(position.state);
       }

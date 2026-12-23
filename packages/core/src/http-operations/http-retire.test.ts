@@ -263,12 +263,20 @@ describe("the topology moving between the apply's look and its command", () => {
   type Host = Parameters<Parameters<HttpWorld["core"]>[0]>[1];
   type Between = (core: Core, host: Host, context: CallContext) => Promise<void>;
 
-  const applying = (core: Core, commandId: string, baseVersion: number, document: object, by = "ada") => ({
-    commandId: command(commandId),
+  const applying = (
+    core: Core,
+    apply: {
+      readonly commandId: string;
+      readonly baseVersion: number;
+      readonly document: object;
+      readonly by?: string;
+    },
+  ) => ({
+    commandId: command(apply.commandId),
     topology: made(core.topologyName("build")),
-    baseVersion,
-    document,
-    appliedBy: { kind: "person", id: by } as const,
+    baseVersion: apply.baseVersion,
+    document: apply.document,
+    appliedBy: { kind: "person", id: apply.by ?? "ada" } as const,
   });
 
   /** Applies `document` at `baseVersion` between the look and the command, refusing nothing. */
@@ -276,7 +284,7 @@ describe("the topology moving between the apply's look and its command", () => {
     (baseVersion: number, document: object): Between =>
     async (core, host, context) => {
       const between = await core.applyTopology(host.storage, {
-        command: applying(core, "between", baseVersion, document),
+        command: applying(core, { commandId: "between", baseVersion, document }),
         context,
       });
       if (!between.ok) throw new Error(`The apply between refused: ${between.error.code}`);
@@ -327,7 +335,7 @@ describe("the topology moving between the apply's look and its command", () => {
         },
       };
       const answer = await core.applyTopology(storage, {
-        command: applying(core, "raced", raced.baseVersion, raced.document, raced.by),
+        command: applying(core, { ...raced, commandId: "raced" }),
         context,
       });
       return { answer, transactions };

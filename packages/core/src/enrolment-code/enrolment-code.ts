@@ -254,6 +254,11 @@ export class EnrolmentCode {
         // Another topology's position is unknown whatever its state, so an owner learns nothing of it.
         if (position.state.topology !== command.topology) return err({ code: "position_unknown", issuer });
         return err({ code: "position_retired", issuer });
+      // Nothing writes a drain yet: step 8a's later pull requests define how a code is refused for one.
+      case "draining":
+        throw new Error(
+          `IssueEnrolmentCode met position ${command.position} draining, which step 8a does not answer yet`,
+        );
       default:
         return unreachable(position.state);
     }
@@ -332,6 +337,9 @@ export class EnrolmentCode {
       // retry would meet the same fault.
       case "retired":
         return err({ code: "enrolment_code_position_retired", enrolmentCode: command.code });
+      // Nothing writes a drain yet: step 8a's later pull requests define how a code is refused for one.
+      case "draining":
+        throw new Error(`ReportIn met position ${this.state.position} draining, which step 8a does not answer yet`);
       default:
         return unreachable(position.state);
     }

@@ -87,6 +87,12 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         // retirement, so no workspace's list was built from a log that holds one, and the version stays.
         await tx.exec("DELETE FROM position_list WHERE position_id = ?", [event.stream.id]);
         return;
+      // Nothing writes a drain yet, so no log holds one: step 8a's later pull requests show a draining position in
+      // the list, and since when, and the projector throws until then rather than list it as bound.
+      case "PositionDrainApplied":
+        throw new Error(
+          `The position list met a drain of position ${event.stream.id}, which step 8a does not show yet`,
+        );
       default:
         return unreachable(event);
     }
