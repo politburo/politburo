@@ -224,9 +224,9 @@ describe("a home that holds two positions, each joined by its own session", () =
     expect((await first.heartbeat(leadBeat)).exit).toBe(EXIT.stop);
     const leadStopped = await first.toolUse("ok");
     expect([leadStopped.exit, leadStopped.started]).toEqual([EXIT.usage, []]);
-    expect(leadStopped.stderr).toContain("Stop working as this position");
+    expect(leadStopped.stderr).toContain(`a later session holds position ${lead}.`);
     const leadResumed = await first.start("resume");
-    expect(leadResumed.stdout).toContain("Stop working as this position");
+    expect(leadResumed.stdout).toContain(`Stop working as position ${lead}:`);
     expect(leadResumed.stdout).not.toContain(charterOf("worker"));
 
     // The worker carries on as itself.

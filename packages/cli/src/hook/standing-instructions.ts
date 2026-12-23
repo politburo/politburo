@@ -116,9 +116,10 @@ export function standingInstructions(cli: string, position?: string): string {
  * is the server's, kept beside the state, and is shown with its control
  * characters escaped.
  */
-export function replacedLines(code: string): readonly [string, string] {
+export function replacedLines(code: string, position: string): readonly [string, string] {
+  // The position is named, since lines for the session's other positions can come before these (#250).
   return [
-    `Politburo: this session was replaced (${visibleLine(code)}): a later session holds its position.`,
-    "Stop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.",
+    `Politburo: this session was replaced (${visibleLine(code)}): a later session holds position ${position}.`,
+    `Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.`,
   ];
 }

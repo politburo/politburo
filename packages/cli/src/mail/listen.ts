@@ -17,6 +17,7 @@ import {
   charterChangedLine,
   charterNotKeptLine,
   charterStandingLine,
+  charterUnreadLine,
   type Notice,
   noticeLine,
 } from "../notice/notice.ts";
@@ -316,7 +317,9 @@ class Listener {
             ? charterChangedLine(version)
             : printed === "standing"
               ? charterStandingLine(version)
-              : charterNotKeptLine(version);
+              : obtained.state === "unread"
+                ? charterUnreadLine(version)
+                : charterNotKeptLine(version);
         if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
         if (!kept) return { kind: "end", exit: obtained.exit };
         await clearCharterDue(home, this.#state);

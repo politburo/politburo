@@ -35,6 +35,16 @@ export function charterNotKeptLine(version: number): string {
 }
 
 /**
+ * The line the listener prints when the server handed the new charter over
+ * but the session's state could no longer be read, so it was not kept: no
+ * command runs as the session without its state, `fetch-charter` among
+ * them, so the line says to report in before fetching it (#250).
+ */
+export function charterUnreadLine(version: number): string {
+  return `charter changed: the charter at topology version ${version} was fetched but not kept, since this session's state can no longer be read, and mail waits until it reports in again; ${REPORT_IN_AGAIN}, then read the charter with the charter command`;
+}
+
+/**
  * The line the listener prints when the server handed a charter over while
  * a later version of this session's was already kept, and the session's
  * state could no longer be read: the later one stands and the `charter`

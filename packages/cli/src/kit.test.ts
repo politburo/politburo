@@ -553,9 +553,14 @@ describe("fetch-charter", () => {
       const ran = await lead.as(["fetch-charter"]);
 
       expect(replaced).toBe(true);
-      expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
-      expect(ran.stderr).toContain("this session's state was replaced while the call ran, so it was not kept");
+      // Another session holds the state, as listen's own check of it would find, so this one stops (#250).
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
+      expect(ran.stderr).toContain(
+        `this session's state was replaced while the call ran, so a later session holds position ${lead.position} and the charter was not kept: stop working as this position`,
+      );
       expect(readFileSync(lead.charterFile, "utf8")).toBe(kept);
+      // The state is another session's, so no stop of this one is kept beside it.
+      expect(existsSync(join(lead.home, "sessions", "acme", `${lead.position}.stop.json`))).toBe(false);
     },
   );
 
@@ -601,7 +606,7 @@ describe("fetch-charter", () => {
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
   });
 
-  it("leaves a later session's charter that an enrol kept before its state, and says the state was replaced", async () => {
+  it("leaves a later session's charter kept beside this session's state, and stops, keeping the stop for the hooks", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     // Enrol writes the charter first: between its two writes the state still names generation 1.
@@ -611,9 +616,14 @@ describe("fetch-charter", () => {
     const ran = await lead.as(["fetch-charter"]);
 
     expect(change.changed()).toBe(true);
-    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
-    expect(ran.stderr).toContain("this session's state was replaced while the call ran, so it was not kept");
+    // A later session holds the position, as a later report-in that could not write its state leaves it (#251, #250).
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
+    expect(ran.stderr).toContain(
+      `a later session's charter is kept beside this session's state, so a later session holds position ${lead.position} and the charter was not kept: stop working as this position`,
+    );
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
+    // The state is still this session's, so the stop is kept beside it for the hooks to tell.
+    expect((await lead.as(["status"])).exit).toBe(EXIT.stop);
   });
 
   it.each([
@@ -780,23 +790,24 @@ describe("fetch-charter", () => {
     expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
     // A later session holds the position: reporting in again with this session's credential would bring it back.
     expect(ran.stderr).toBe(
-      "politburo: the charter was fetched, but a later session's charter is kept, so a later session holds this position, and this session's state can no longer be read (state_absent), so it was not kept: stop working as this position, and to take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n",
+      `politburo: the charter was fetched, but a later session's charter is kept and this session's state can no longer be read (state_absent), so a later session holds position ${lead.position} and the charter was not kept: stop working as this position, and to take it again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
     );
     expect(ran.stderr).not.toContain("again with the");
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
   });
 
   it.each([
-    ["the state names a later session", "state_later", EXIT.fault],
-    ["a later session's charter is kept beside this session's state", "charter_later", EXIT.fault],
-    ["a later session's charter is kept and the state is gone", "state_absent", EXIT.stop],
-  ] as const)("says with --json why the session was replaced when %s", async (_name, reason, exit) => {
+    ["the state names a later session", "state_other_session"],
+    ["a later session's charter is kept beside this session's state", "charter_later"],
+    ["a later session's charter is kept and the state is gone", "state_absent"],
+  ] as const)("says with --json why the session was replaced when %s, and that it must stop", async (_name, reason) => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const state = readFileSync(lead.file, "utf8");
     const later = readFileSync(lead.charterFile, "utf8").replace('"generation": 1', '"generation": 2');
     const change = whileFetching(() => {
-      if (reason === "state_later") writeFileSync(lead.file, JSON.stringify({ ...JSON.parse(state), generation: 2 }));
+      if (reason === "state_other_session")
+        writeFileSync(lead.file, JSON.stringify({ ...JSON.parse(state), generation: 2 }));
       else writeFileSync(lead.charterFile, later);
       if (reason === "state_absent") unlinkSync(lead.file);
     });
@@ -804,8 +815,8 @@ describe("fetch-charter", () => {
     const ran = await lead.as(["fetch-charter", "--json"]);
 
     expect(change.changed()).toBe(true);
-    expect([ran.exit, ran.stdout]).toEqual([exit, ""]);
-    expect(JSON.parse(ran.stderr)).toEqual({ error: { code: "state_replaced", reason } });
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
+    expect(JSON.parse(ran.stderr)).toEqual({ error: { code: "state_replaced", reason, stop: true } });
   });
 
   it("is a usage error, with no call, for a home with no session", async () => {
@@ -918,8 +929,8 @@ describe("status", () => {
     expect([ran.exit, ran.stderr, json.exit, server.seen.length]).toEqual([EXIT.stop, "", EXIT.stop, calls]);
     expect(ran.stdout).toBe(
       [
-        "Politburo: this session was replaced (session_replaced): a later session holds its position.",
-        "Stop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.",
+        `Politburo: this session was replaced (session_replaced): a later session holds position ${first.position}.`,
+        `Stop working as position ${first.position}: send and ack nothing more as it, and do not arm its listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.`,
         `Enrolled as position ${first.position} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.`,
         "",
       ].join("\n"),

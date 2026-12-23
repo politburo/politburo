@@ -564,7 +564,7 @@ describe("hook session-start", () => {
   it("after a heartbeat learned the session was replaced, says to stop instead of arming the listener", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
-    await enrol("payments/lead", home);
+    const { position } = await enrol("payments/lead", home);
     await enrol("payments/lead", join(root, "later"));
     expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.stop);
 
@@ -572,8 +572,7 @@ describe("hook session-start", () => {
 
     expect(ran).toEqual({
       exit: EXIT.ok,
-      stdout:
-        "Politburo: this session was replaced (session_replaced): a later session holds its position.\nStop working as this position: send and ack nothing more, and do not arm the listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.\n",
+      stdout: `Politburo: this session was replaced (session_replaced): a later session holds position ${position}.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take the position again, ask an owner of the topology for a fresh invite or a new enrolment code.\n`,
       stderr: "",
       calls: 0,
       started: [],

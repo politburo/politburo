@@ -232,7 +232,7 @@ async function joinedText(
   const again = `After a compaction or a restart, run \`${command("join --again")}\` to print all of this again.\n`;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
-    return [...replacedLines(stop.code), ""].join("\n");
+    return [...replacedLines(stop.code, state.position), ""].join("\n");
   }
   const before = [
     visibleLine(

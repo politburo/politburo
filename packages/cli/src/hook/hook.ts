@@ -538,7 +538,7 @@ async function keptText(
   // so the lines for the lost say so, as the tool-use hook's do, and do not contradict the stop that follows.
   const lost = lostLines(stop === undefined ? found.lost : stoppedAs(found.lost, state.position));
   if (stop !== undefined) {
-    return [...(lost === "" ? [] : [lost.slice(0, -1)]), ...replacedLines(stop.code), ""].join("\n");
+    return [...(lost === "" ? [] : [lost.slice(0, -1)]), ...replacedLines(stop.code, state.position), ""].join("\n");
   }
   const charters = await readCharters(home, state);
   // What the agent must see whatever the charter's length comes first, after the positions it lost.
