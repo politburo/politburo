@@ -225,22 +225,41 @@ export type KitHooks = {
 /** The hooks a released `init` wrote, before the prompt-submit hook (#255): two events. */
 type ReleasedHooks = Pick<KitHooks, "SessionStart" | "PostToolUse">;
 
-/** The first release whose CLI has `hook prompt-submit` (#255), as major, minor and patch. */
-const PROMPT_SUBMIT_SINCE = [0, 7, 0] as const;
+/** A release, as major, minor and patch. */
+type Release = readonly [number, number, number];
+
+/** The first release whose CLI has `hook prompt-submit` (#255). */
+const PROMPT_SUBMIT_SINCE: Release = [0, 7, 0];
 
 /**
- * Whether the CLI at an exact version has `hook prompt-submit`: 0.7.0 or
- * later, a pre-release counting before its release, as SemVer orders them,
- * so 0.7.0-rc.1 has none.
+ * The first release whose CLI takes `--hook-input` (#163), which every line
+ * `init` writes passes: a CLI before it refuses the option, so under such
+ * lines the kit does not run.
  */
-export function hasPromptHook(version: string): boolean {
+const HOOK_INPUT_SINCE: Release = [0, 3, 0];
+
+/** A release as it is written, such as 0.3.0. */
+function releaseText(release: Release): string {
+  return release.join(".");
+}
+
+/**
+ * Whether an exact version is a release or later: a pre-release counts
+ * before its release, as SemVer orders them, so 0.7.0-rc.1 is before 0.7.0.
+ */
+function atLeast(version: string, release: Release): boolean {
   const [numbers = "", pre] = version.split(/-(.*)/s);
   const parts = numbers.split(".").map(Number);
-  for (const [index, since] of PROMPT_SUBMIT_SINCE.entries()) {
+  for (const [index, since] of release.entries()) {
     const part = parts[index] ?? 0;
     if (part !== since) return part > since;
   }
   return pre === undefined;
+}
+
+/** Whether the CLI at an exact version has `hook prompt-submit`: 0.7.0 or later, so 0.7.0-rc.1 has none. */
+export function hasPromptHook(version: string): boolean {
+  return atLeast(version, PROMPT_SUBMIT_SINCE);
 }
 
 /** The hooks `init` writes for a version: the prompt-submit hook only for a CLI that has it. */
@@ -404,6 +423,14 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   // The version given is not repeated: it may be a secret pasted in the wrong place.
   if (!exactVersion(named)) {
     return failUsage(io, { json: false, message: "--cli-version takes an exact published version, such as 1.2.3." });
+  }
+  // Refused whatever else is asked, previewed or written, new or in place of hooks there: the lines would not run.
+  if (!atLeast(named, HOOK_INPUT_SINCE)) {
+    const since = releaseText(HOOK_INPUT_SINCE);
+    return failUsage(io, {
+      json: false,
+      message: `init writes hooks that pass the harness's input to the CLI with --hook-input, which a CLI before ${since} refuses, so under them the kit would not run: give --cli-version ${since} or later.`,
+    });
   }
 
   const here = options.value.here === true;

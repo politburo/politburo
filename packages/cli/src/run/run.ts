@@ -196,7 +196,9 @@ const SESSION_SECTIONS: readonly Section[] = [
                                    for the sessions that run in it: any
                                    folder that is no repository's top,
                                    a subfolder of one included.
-              --cli-version <v>    The CLI version the hooks run.
+              --cli-version <v>    The CLI version the hooks run, 0.3.0
+                                   or later, since an older CLI refuses
+                                   the --hook-input the lines pass.
                                    Default: this CLI's own, which run
                                    from source is none: then give it.
 `,
