@@ -408,8 +408,9 @@ async function startedBy(parent: ChildProcess): Promise<number> {
     let listed = "";
     try {
       listed = execFileSync("pgrep", ["-P", String(parent.pid)], { encoding: "utf8" });
-    } catch {
-      // pgrep ends with 1 when it finds none yet.
+    } catch (error) {
+      // pgrep ends with 1 when it finds none yet; any other failure, a missing pgrep among them, is the test's to report.
+      if (!(typeof error === "object" && error !== null && "status" in error && error.status === 1)) throw error;
     }
     const [pid] = listed.split("\n").filter((line) => line !== "");
     if (pid !== undefined) {
@@ -432,6 +433,7 @@ async function heldSession(): Promise<{
   readonly server: LoopbackServer;
   readonly env: Readonly<Record<string, string>>;
   readonly held: Promise<void>;
+  readonly enrolled: string;
 }> {
   let receiving: () => void = () => {};
   const held = new Promise<void>((resolve) => {
@@ -442,8 +444,9 @@ async function heldSession(): Promise<{
   });
   const code = await codeFor(server);
   const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(folder, "state") };
-  expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
-  return { server, env, held };
+  const enrolled = await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code });
+  expect(enrolled.exit).toBe(EXIT.ok);
+  return { server, env, held, enrolled: enrolled.stdout };
 }
 
 const receives = (server: LoopbackServer): number =>
@@ -465,6 +468,43 @@ describe("the CLI started again for a proxy", () => {
     expect(await outer.ended).toBe("SIGKILL");
     expect(Date.now() - began).toBeLessThan(20_000);
     expect(receives(server)).toBe(1);
+  }, 30_000);
+
+  it("leaves the hooks to tell the session at its next prompt that a listen its starter's end ended is gone (#264)", async () => {
+    const { env, held, enrolled } = await heldSession();
+    // The session's own call of enrol, followed by its tool-use hook, binds the position to it.
+    const call = JSON.stringify({
+      session_id: "session-a",
+      hook_event_name: "PostToolUse",
+      tool_response: { stdout: enrolled },
+    });
+    expect((await politburo(["hook", "tool-use", "--hook-input"], env, { stdin: call })).exit).toBe(EXIT.ok);
+
+    const outer = start({ args: [MAIN, "listen"], env: { ...env, ...RESTART } });
+    await held;
+    const inner = await startedBy(outer.child);
+    outer.child.kill("SIGKILL");
+    expect(await outer.closed).toEqual({ exit: -1, stdout: "", stderr: "" });
+    // Left to PID 1, which reaps it in its own time: until then the operating system still lists it, as a zombie.
+    const until = Date.now() + 10_000;
+    const listed = (): boolean => {
+      try {
+        process.kill(inner, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    while (listed() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(listed()).toBe(false);
+
+    // Nobody asked it to end, so it promised no time to be armed again, which an interrupt's end does and the hook would wait out.
+    const prompt = JSON.stringify({ session_id: "session-a", hook_event_name: "UserPromptSubmit", prompt: "carry on" });
+    const next = await politburo(["hook", "prompt-submit", "--hook-input"], env, { stdin: prompt });
+    expect([next.exit, next.stderr]).toEqual([EXIT.ok, ""]);
+    expect(next.stdout).toMatch(
+      /^politburo: your listener stopped\. Run `.+ listen --once --position \S+` under Monitor\.\n$/,
+    );
   }, 30_000);
 
   it("ends listen at once when the process that started it again went before it could listen", async () => {
@@ -528,10 +568,12 @@ describe("the CLI started again for a proxy", () => {
       stdin: input,
     }).closed;
     expect(hooked.exit).toBe(EXIT.ok);
+    // The file is made before its line is written: wait for the line, by the clock.
     const until = Date.now() + 10_000;
-    while (!existsSync(seen) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+    const line = (): string => (existsSync(seen) ? readFileSync(seen, "utf8") : "");
+    while (!line().endsWith("\n") && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
 
-    expect(readFileSync(seen, "utf8")).toBe("none\n");
+    expect(line()).toBe("none\n");
   }, 30_000);
 
   // Every other command does as it did, the channel open or its other end gone: one that prints, one that sends.

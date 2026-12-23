@@ -87,7 +87,9 @@ const SESSION_SECTIONS: readonly Section[] = [
     commands: ["listen"],
     text: `  listen    Wait for mail and print a line for each notice as it arrives:
             delivery, message, cursor. Keeps the cursor after each line,
-            so run again it carries on from there. Runs until interrupted.
+            so run again it carries on from there. Runs until interrupted,
+            or, started again by the CLI to use a proxy, until the process
+            that started it ends.
               --once          Exit after the first notices.
               --wait <ms>     How long each receive may be held, from
                               ${LISTEN_WAIT_MIN} to ${LISTEN_WAIT_MAX}. Default: POLITBURO_LISTEN_WAIT,
@@ -350,8 +352,9 @@ Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
 send, which may then send the message twice, and apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
-applied). listen ends with 0 when interrupted, its cursor kept, and waits
-out faults and network failures instead of ending. status ends with 1 when
+applied). listen ends with 0 when interrupted or when the process that
+started it again for a proxy ends, its cursor kept, and waits out faults
+and network failures instead of ending. status ends with 1 when
 no session is kept, and with 3 when the one kept was told to stop, as a
 heartbeat that is told to stop does.
 `;
