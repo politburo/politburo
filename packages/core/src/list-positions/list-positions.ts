@@ -271,6 +271,7 @@ async function chooserFor(
       // it names. A retired position has no session, so its own code says why, where the generation's check would
       // say a later session holds it.
       if (state.status === "retired") return err({ code: "session_position_retired" });
+      // A draining session passes here on purpose until step 8a's narrowed token decides what it may call (issue #257).
       if (!position.admits(caller.generation)) return err({ code: "session_replaced" });
       if (state.topology !== topology) return err({ code: "position_list_session_unknown" });
       const { model: applied } = await load(tx, Topology, topology);

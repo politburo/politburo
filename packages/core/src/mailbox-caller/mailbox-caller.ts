@@ -105,6 +105,7 @@ export function judgeCaller(judged: {
       // A retired position has no session, so its own code tells the caller why, where the generation's check would
       // tell it a later session holds the position.
       if (state.status === "retired") return err({ code: "session_position_retired" });
+      // A draining session passes here on purpose until step 8a's narrowed token decides what it may call (issue #257).
       if (!reading.position.admits(caller.generation)) return err({ code: "mailbox_session_not_current" });
       return ok(undefined);
     }

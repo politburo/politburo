@@ -624,6 +624,34 @@ describe("retrying a report-in", () => {
     expect(await world.log()).toHaveLength(6);
   });
 
+  it("gives the same answer and token once the position drains, binding nothing again", async () => {
+    const first = await reportIn(text, 6_000);
+    // The fold reads only the drain's version number, so no later topology needs to apply for the position to drain.
+    await world.given({
+      type: "PositionDrainApplied",
+      v: 1,
+      stream: { kind: "position", id: "position-1" },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(6_500)),
+      commandId: command("drain"),
+      payload: { topologyVersion: 2, generation: 1 },
+    });
+    const before = (await world.log()).length;
+
+    const again = await reportIn(text, 7_000);
+
+    if (!first.ok || !again.ok) throw new Error("Expected both to give an answer");
+    // A Secret's value is private, so toEqual alone would call two different
+    // tokens equal. The mailbox token is computed from each call's time.
+    const { mailboxToken: _firstMailbox, ...firstRest } = first.value;
+    const { mailboxToken: _againMailbox, ...againRest } = again.value;
+    expect({ ...againRest, token: again.value.token.reveal() }).toEqual({
+      ...firstRest,
+      token: first.value.token.reveal(),
+    });
+    expect(await world.log()).toHaveLength(before);
+  });
+
   it("gives the same refusal with the same command id and code, even once the refusal no longer holds", async () => {
     const first = await reportIn(text, EXPIRES_AT, "late");
 

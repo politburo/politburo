@@ -9,7 +9,7 @@ import { command, made, noNewIds } from "../../test-support/topology/topology-wo
 import { buildCharter } from "../charter/charter.ts";
 import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import { grantSet } from "../grant-set/grant-set.ts";
-import type { PositionVersionApplied, SessionBound } from "../position/position.ts";
+import type { PositionDrainApplied, PositionVersionApplied, SessionBound } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { instant } from "../time/time.ts";
 import type { TopologyApplied } from "../topology/topology.ts";
@@ -88,6 +88,19 @@ function movedTo(topologyVersion: number): PositionVersionApplied {
   };
 }
 
+/** The drain of session `generation`'s position by an apply of `topologyVersion`, which no longer holds its key. */
+function drained(topologyVersion: number, generation: number): PositionDrainApplied {
+  return {
+    type: "PositionDrainApplied",
+    v: 1,
+    stream: { kind: "position", id: "position-1" },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(2_000)),
+    commandId: command(`drain-${topologyVersion}`),
+    payload: { topologyVersion, generation },
+  };
+}
+
 function fetch(generation: number, commandId = "charter", milliseconds = 6_000) {
   return world.fetchCharter({ commandId: command(commandId), position: POSITION, generation }, noNewIds(milliseconds));
 }
@@ -122,6 +135,18 @@ describe("a session fetching its charter", () => {
     expect(later.text).not.toEqual(buildCharter(topologyApplied().payload, MEMBERSHIP).text);
     expect(fetched).toEqual({ ok: true, value: { version: 2, charters: [later] } });
     expect((await world.loadPosition(POSITION)).model.lastCharterVersion()).toBe(2);
+  });
+
+  it("is handed the charter of its position's own version while the position drains, not the drain's", async () => {
+    await world.given(topologyApplied(), positionCreated("position-1"), bound(1, 1), drained(2, 1));
+
+    const fetched = await fetch(1);
+
+    expect(fetched).toEqual({
+      ok: true,
+      value: { version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
+    });
+    expect((await world.loadPosition(POSITION)).model.lastCharterVersion()).toBe(1);
   });
 
   it("is handed the same charter again on a retry, after a later version applied, and records nothing more", async () => {
