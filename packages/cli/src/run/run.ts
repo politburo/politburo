@@ -352,11 +352,11 @@ send, which may then send the message twice, and apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
 applied). 4 also ends fetch-charter, issue-code and listen when a call that
 succeeded could not be written to standard output; issue-code has then
-issued a code no one saw, which lapses unused. listen ends with 0 when
-interrupted, its cursor kept, and waits out faults and network failures
-instead of ending. status ends with 1 when
-no session is kept, and with 3 when the one kept was told to stop, as a
-heartbeat that is told to stop does.
+issued a code no one saw, which lapses unused unless it is run again with
+the same --command-id. listen ends with 0 when interrupted, its cursor
+kept, and waits out faults and network failures instead of ending. status
+ends with 1 when no session is kept, and with 3 when the one kept was told
+to stop, as a heartbeat that is told to stop does.
 `;
 
 const texts = (sections: readonly Section[]): string => sections.map((section) => section.text).join("");
