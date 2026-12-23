@@ -1,5 +1,6 @@
-import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { type ChildProcess, execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -348,5 +349,291 @@ describe("a proxy named in the environment", () => {
     expect(enrolled.exit).toBe(EXIT.fault);
     expect(JSON.parse(enrolled.stderr)).toEqual({ error: { code: "network", reason: expect.any(String) } });
     expect(server.seen).toEqual([]);
+  }, 30_000);
+});
+
+// A proxy named but never used: the CLI starts itself again for it, and its calls still go straight to the loopback.
+const RESTART = { HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1" } as const;
+
+type Started = {
+  readonly child: ChildProcess;
+  /** Settles once every process holding its streams has closed them: the CLI it started again, too. */
+  readonly closed: Promise<Exited>;
+  /** How the process itself ended. */
+  readonly ended: Promise<NodeJS.Signals | number | null>;
+};
+
+/**
+ * Starts `node` with these arguments, as `politburo` does, without waiting for it; with `fifo`, its standard input is
+ * that FIFO, which a test writes to whenever it likes: Node ends the pipe it gives a child when the child ends, which
+ * would end the input of the CLI started again with it.
+ */
+function start(given: {
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  readonly fifo?: string;
+  readonly stdin?: string;
+}): Started {
+  const { args, env, fifo, stdin } = given;
+  let ended: (how: NodeJS.Signals | number | null) => void = () => {};
+  const endedPromise = new Promise<NodeJS.Signals | number | null>((resolve) => {
+    ended = resolve;
+  });
+  let child: ChildProcess | undefined;
+  const closed = new Promise<Exited>((resolve) => {
+    const [file, argv] =
+      fifo === undefined
+        ? [process.execPath, args]
+        : ["/bin/sh", ["-c", 'input=$1; shift; exec "$@" < "$input"', "sh", fifo, process.execPath, ...args]];
+    child = execFile(
+      file,
+      argv,
+      { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 30_000 },
+      (error, stdout, stderr) => {
+        const exit = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+        resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
+      },
+    );
+  });
+  if (child === undefined) throw new Error("execFile started nothing");
+  if (stdin !== undefined) child.stdin?.end(stdin);
+  child.on("exit", (code, signal) => ended(signal ?? code));
+  return { child, closed, ended: endedPromise };
+}
+
+/** The process `parent` started, once it has, which the test ends at the latest when it is over. */
+async function startedBy(parent: ChildProcess): Promise<number> {
+  const until = Date.now() + 10_000;
+  while (Date.now() < until) {
+    let listed = "";
+    try {
+      listed = execFileSync("pgrep", ["-P", String(parent.pid)], { encoding: "utf8" });
+    } catch {
+      // pgrep ends with 1 when it finds none yet.
+    }
+    const [pid] = listed.split("\n").filter((line) => line !== "");
+    if (pid !== undefined) {
+      closers.push(async () => {
+        try {
+          process.kill(Number(pid), "SIGKILL");
+        } catch {
+          // Gone already, as it should be.
+        }
+      });
+      return Number(pid);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("The process started nothing");
+}
+
+/** A server that holds a receive for 20 seconds, and a promise of the first hold, with a session enrolled at it. */
+async function heldSession(): Promise<{
+  readonly server: LoopbackServer;
+  readonly env: Readonly<Record<string, string>>;
+  readonly held: Promise<void>;
+}> {
+  let receiving: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    receiving = resolve;
+  });
+  const server = await serve({
+    hold: { limit: () => new Promise((resolve) => setTimeout(resolve, 20_000)), held: () => receiving() },
+  });
+  const code = await codeFor(server);
+  const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(folder, "state") };
+  expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+  return { server, env, held };
+}
+
+const receives = (server: LoopbackServer): number =>
+  server.seen.filter((seen) => seen.path.endsWith("/receive")).length;
+
+// Each test starts Node two or three times, and some wait out a hold: their own timeouts.
+describe("the CLI started again for a proxy", () => {
+  it("ends listen when the process that started it again is killed with no handler run (#264)", async () => {
+    const { server, env, held } = await heldSession();
+
+    const began = Date.now();
+    const outer = start({ args: [MAIN, "listen"], env: { ...env, ...RESTART } });
+    await held;
+    await startedBy(outer.child);
+    outer.child.kill("SIGKILL");
+
+    // The streams close only once the listen started again has ended too.
+    expect(await outer.closed).toEqual({ exit: -1, stdout: "", stderr: "" });
+    expect(await outer.ended).toBe("SIGKILL");
+    expect(Date.now() - began).toBeLessThan(20_000);
+    expect(receives(server)).toBe(1);
+  }, 30_000);
+
+  it("ends listen at once when the process that started it again went before it could listen", async () => {
+    const { server, env } = await heldSession();
+
+    // Told it was started again, with no channel: the process that started it is already gone.
+    const began = Date.now();
+    const listened = await politburo(["listen"], { ...env, POLITBURO_RESTARTED: "1" });
+
+    expect(listened).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
+    expect(Date.now() - began).toBeLessThan(20_000);
+    expect(receives(server)).toBe(0);
+  }, 30_000);
+
+  it("leaves a listen whose channel another program opened running when that program is killed", async () => {
+    const { server, env, held } = await heldSession();
+    const program =
+      'import { spawn } from "node:child_process";' +
+      'spawn(process.execPath, [process.argv[1], "listen"], { stdio: ["inherit", "inherit", "inherit", "ipc"] });';
+
+    const outer = start({ args: ["--input-type=module", "-e", program, MAIN], env: env });
+    await held;
+    const listen = await startedBy(outer.child);
+    outer.child.kill("SIGKILL");
+    let closed = false;
+    void outer.closed.then(() => {
+      closed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+
+    expect(closed).toBe(false);
+    process.kill(listen, "SIGINT");
+    expect(await outer.closed).toEqual({ exit: -1, stdout: "", stderr: "" });
+    expect(receives(server)).toBe(1);
+  }, 30_000);
+
+  it("passes on no mark that it was started again to a process it starts", async () => {
+    const server = await serve();
+    const code = await codeFor(server);
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(folder, "state") };
+    const enrolled = await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code });
+    expect(enrolled.exit).toBe(EXIT.ok);
+    // Run before the CLI in every process the hook's own `execArgv` reaches, the heartbeat it starts among them.
+    const probe = join(folder, "probe.mjs");
+    const seen = join(folder, "seen");
+    writeFileSync(
+      probe,
+      'import { appendFileSync } from "node:fs";\n' +
+        'if (process.argv.includes("heartbeat")) appendFileSync(process.env.PROBE_SEEN, (process.env.POLITBURO_RESTARTED ?? "none") + "\\n");\n',
+    );
+    const input = JSON.stringify({
+      session_id: "session-a",
+      hook_event_name: "PostToolUse",
+      tool_response: { stdout: enrolled.stdout },
+    });
+
+    // As a process started again would be, with the mark and no channel; a hook is never started so, but what it starts shows.
+    const hooked = await start({
+      args: ["--import", probe, MAIN, "hook", "tool-use", "--hook-input"],
+      env: { ...env, POLITBURO_RESTARTED: "1", PROBE_SEEN: seen },
+      stdin: input,
+    }).closed;
+    expect(hooked.exit).toBe(EXIT.ok);
+    const until = Date.now() + 10_000;
+    while (!existsSync(seen) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(readFileSync(seen, "utf8")).toBe("none\n");
+  }, 30_000);
+
+  // Every other command does as it did, the channel open or its other end gone: one that prints, one that sends.
+  for (const parent of ["open", "gone"] as const) {
+    it(`sends and prints as before, with the process that started it again ${parent === "open" ? "there" : "killed"}`, async () => {
+      const server = await serve();
+      const code = await codeFor(server);
+      const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(folder, "state") };
+      expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+
+      // It waits for its body on standard input, so the process that started it can go first.
+      const input = join(folder, "input");
+      execFileSync("mkfifo", [input]);
+      // Opening its end for writing lets the shell open its own, and start the CLI.
+      const writing = open(input, "w");
+      const outer = start({
+        args: [MAIN, "send", "--to-owners", "--kind", "inform"],
+        env: { ...env, ...RESTART },
+        fifo: input,
+      });
+      await startedBy(outer.child);
+      if (parent === "gone") {
+        outer.child.kill("SIGKILL");
+        expect(await outer.ended).toBe("SIGKILL");
+      }
+      const writer = await writing;
+      await writer.writeFile("Blocked: needs a person.");
+      await writer.close();
+      const sent = await outer.closed;
+
+      expect([sent.exit, sent.stderr]).toEqual([parent === "open" ? EXIT.ok : -1, ""]);
+      expect(sent.stdout).toMatch(/^\S+\n$/);
+      expect(server.seen.map((seen) => seen.path.split("/").at(-1))).toEqual(["report_in", "send"]);
+    }, 30_000);
+
+    it(`applies and prints as before, with the process that started it again ${parent === "open" ? "there" : "killed"}`, async () => {
+      const server = await serve();
+      const token = "owner-token-for-the-spawned-test-5e2a91c7";
+      server.world("acme").host.identity.signIn(token, "ada");
+      const file = join(folder, "build.yaml");
+      writeFileSync(file, "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+      const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_TOPOLOGY: "build" };
+
+      // It waits for the owner token on standard input, so the process that started it can go first.
+      const input = join(folder, "input");
+      execFileSync("mkfifo", [input]);
+      // Opening its end for writing lets the shell open its own, and start the CLI.
+      const writing = open(input, "w");
+      const outer = start({ args: [MAIN, "apply", file], env: { ...env, ...RESTART }, fifo: input });
+      await startedBy(outer.child);
+      if (parent === "gone") {
+        outer.child.kill("SIGKILL");
+        expect(await outer.ended).toBe("SIGKILL");
+      }
+      const writer = await writing;
+      await writer.writeFile(`${token}\n`);
+      await writer.close();
+      const applied = await outer.closed;
+
+      expect([applied.exit, applied.stderr]).toEqual([parent === "open" ? EXIT.ok : -1, ""]);
+      expect(applied.stdout).toMatch(/^Applied topology build at version 1\.\n\S+ payments\/lead\n$/);
+    }, 30_000);
+  }
+
+  it("ends as listen does, with no line of its own, when listen ends first", async () => {
+    const server = await serve();
+    const code = await codeFor(server);
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(folder, "state") };
+    expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+    const world = server.world("acme");
+    const lead = appliedTopologyAnswer.parse(
+      bodyResult(
+        (
+          await world.post(
+            "apply_topology",
+            { commandId: "apply", topology: "build", baseVersion: 0, document: DOCUMENT },
+            ADA,
+          )
+        ).body,
+      ),
+    ).positions[0]?.id;
+    const direct = { commandId: "direct", topology: "build", to: { kind: "position", position: lead }, kind: "direct" };
+    expect((await world.post("send", { ...direct, body: "Ship it." }, ADA)).status).toBe(200);
+
+    // It ends by itself after the receive that brings the notice, the channel's other end still there.
+    const listened = await start({ args: [MAIN, "listen", "--once"], env: { ...env, ...RESTART } }).closed;
+
+    expect([listened.exit, listened.stderr]).toEqual([EXIT.ok, ""]);
+    expect(listened.stdout).toMatch(/^\S+ \S+ \S+\n$/);
+  }, 30_000);
+
+  it("ends with the code listen ends with, and says only what listen says", async () => {
+    const env = {
+      POLITBURO_URL: "http://127.0.0.1:9",
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: join(folder, "state"),
+    };
+
+    const direct = await politburo(["listen", "--no-such-option"], env);
+    const restarted = await politburo(["listen", "--no-such-option"], { ...env, ...RESTART });
+
+    expect(direct.exit).toBe(EXIT.usage);
+    expect(restarted).toEqual(direct);
   }, 30_000);
 });
