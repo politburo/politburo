@@ -1,7 +1,13 @@
 import type { StoredEvent } from "../event/event.ts";
 import type { DeclaredStreams, Policy } from "../handler/handler.ts";
 import type { EventBody } from "../model/model.ts";
-import { type ApplyPositionVersion, type CreatePosition, Position, type PositionEvent } from "../position/position.ts";
+import {
+  type ApplyPositionVersion,
+  type CreatePosition,
+  Position,
+  type PositionEvent,
+  type RetirePosition,
+} from "../position/position.ts";
 import { ok } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -117,6 +123,57 @@ export const applyPositionVersions: Policy<EventBody<TopologyEvent>> = {
     }
   },
 };
+
+/**
+ * Retires the position of each key an apply retires, with one PositionRetired
+ * each, in the order the apply records them, the version before's order of
+ * keys. A retired position is not carried to the apply's version: its
+ * retirement records the version that no longer holds its key. It follows the
+ * other policies, so the sequence of no event they write moves. The apply
+ * retires only a key whose position no session was ever bound to and that
+ * holds no mail, so a refusal here is a bug, and throws.
+ */
+export const retirePositions: Policy<EventBody<TopologyEvent>> = {
+  name: "RetirePositions",
+  source: Topology,
+  streams(event) {
+    switch (event.type) {
+      case "TopologyApplied": {
+        const streams = retirements(event).map(({ position }) => Position.stream(position));
+        return { reads: streams, writes: streams } satisfies DeclaredStreams;
+      }
+      default:
+        return unreachable(event.type);
+    }
+  },
+  async decide(models, event, context) {
+    switch (event.type) {
+      case "TopologyApplied": {
+        const retired: PositionEvent[] = [];
+        // One after another: calls on one storage transaction are never made together.
+        for (const command of retirements(event)) {
+          const { model: position } = await models.load(Position, command.position);
+          const decided = position.retire(command, context);
+          if (!decided.ok) return decided;
+          retired.push(...decided.value);
+        }
+        return ok(retired);
+      }
+      default:
+        return unreachable(event.type);
+    }
+  },
+};
+
+/** One RetirePosition per key the apply retires, in its order, under the apply's command id. */
+function retirements(event: StoredEvent<TopologyApplied>): readonly RetirePosition[] {
+  const { payload } = event;
+  return payload.retired.map(({ id }) => ({
+    commandId: event.commandId,
+    position: id,
+    topologyVersion: payload.version,
+  }));
+}
 
 /** One ApplyPositionVersion per key the apply keeps, in its order of keys, under the apply's command id. */
 function versionsApplied(event: StoredEvent<TopologyApplied>): readonly ApplyPositionVersion[] {

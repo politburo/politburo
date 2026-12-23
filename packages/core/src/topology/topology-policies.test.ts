@@ -7,7 +7,7 @@ import { positionId } from "../position-id/position-id.ts";
 import { instant } from "../time/time.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
 import type { TopologyApplied } from "./topology.ts";
-import { bindFirstOwner, createPositions } from "./topology-policies.ts";
+import { bindFirstOwner, createPositions, retirePositions } from "./topology-policies.ts";
 
 // The policy on its own, for what an apply through `handle` cannot reach: an
 // event whose ids do not follow its document's positions. The topology's fold
@@ -81,5 +81,28 @@ describe("the BindFirstOwner policy", () => {
 
     expect(bindFirstOwner.streams(later)).toEqual({ reads: [], writes: [] });
     expect(await bindFirstOwner.decide(NO_LOADS, later, at(5_000))).toEqual({ ok: true, value: [] });
+  });
+});
+
+describe("the RetirePositions policy", () => {
+  /** A version 2 that retires the lead, keeping the workers' position, as `appliedWith` records ids. */
+  function retiring(): StoredEvent<TopologyApplied> {
+    const first = appliedWith([0, 1]);
+    const [lead, workers] = first.payload.positions;
+    if (lead === undefined || workers === undefined) throw new Error("The document has fewer than two positions");
+    return {
+      ...first,
+      streamVersion: 2,
+      sequence: 2,
+      payload: { ...first.payload, version: 2, positions: [workers], added: [], kept: [workers.key], retired: [lead] },
+    };
+  }
+
+  it("declares each retired position's stream, to read and to write, and none for an apply that retires none", () => {
+    expect(retirePositions.streams(retiring())).toEqual({
+      reads: [{ kind: "position", id: "position-1" }],
+      writes: [{ kind: "position", id: "position-1" }],
+    });
+    expect(retirePositions.streams(appliedWith([0, 1]))).toEqual({ reads: [], writes: [] });
   });
 });
