@@ -4,7 +4,12 @@ import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/htt
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import type { DeliveryState } from "../delivery/delivery.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
-import { receivedAnswer, sentAnswer } from "../http-operations/http-operations.ts";
+import {
+  issuedEnrolmentCodeAnswer,
+  receivedAnswer,
+  reportedInAnswer,
+  sentAnswer,
+} from "../http-operations/http-operations.ts";
 import { INBOX_PAGE_MAX } from "../inbox/inbox.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Storage } from "../storage/storage.ts";
@@ -256,6 +261,57 @@ describe("the senders' mailboxes after a return", () => {
     });
     const later = await sendToLead("to-lead-later");
     expect(deliveries((await answerOf(receive(asSession(lead), { after: next }))).notices)).toEqual([later]);
+  });
+
+  describe("given to a session of the sender that reports in after them", () => {
+    async function reportInAgain(reads: Reads, prefix: string) {
+      const issued = issuedEnrolmentCodeAnswer.parse(
+        resultOf(
+          await world.post(
+            "issue_enrolment_code",
+            { commandId: `issue-${prefix}`, topology: "build", position: lead.position },
+            ADA,
+          ),
+        ),
+      );
+      const reported = await world.post(
+        "report_in",
+        { commandId: `report-${prefix}`, code: issued.code },
+        reads === "reads returns" ? { headers: READS_RETURNS } : {},
+      );
+      const answer = reportedInAnswer.parse(resultOf(reported));
+      return { mail: answer.mail, session: { authorization: `Bearer ${answer.token}` } };
+    }
+
+    async function returnsThenLaterMail() {
+      const earlier = await sendToLead("to-lead");
+      const mail = await mailToWorker();
+      expect(await endDrain()).toMatchObject({ status: 200 });
+      const later = await sendToLead("to-lead-later");
+      return { earlier, later, returned: [mail.untouched, mail.fetched] };
+    }
+
+    it("are given by a receive from the cursor its report-in gave, when it reads them", async () => {
+      const { earlier, later, returned } = await returnsThenLaterMail();
+
+      const { mail, session } = await reportInAgain("reads returns", "again");
+      const received = await answerOf(receive(session, { after: mail.next }, "reads returns"));
+
+      expect(deliveries(mail.notices)).toEqual([earlier, later]);
+      expect(mail.more).toBe(true);
+      expect(deliveries(received.returns)).toEqual(returned);
+      // The later delivery follows the returns, so it is given again after them.
+      expect(deliveries(received.notices)).toEqual([later]);
+    });
+
+    it("are passed over by a report-in that does not read them, as before them", async () => {
+      const { earlier, later } = await returnsThenLaterMail();
+
+      const { mail } = await reportInAgain("does not", "again");
+
+      expect(deliveries(mail.notices)).toEqual([earlier, later]);
+      expect(mail).toMatchObject({ next: mail.notices.at(-1)?.cursor, more: false });
+    });
   });
 
   it("answers at once a receive that finds only returns, and holds one that does not read them", async () => {

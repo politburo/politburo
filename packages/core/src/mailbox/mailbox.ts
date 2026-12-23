@@ -472,12 +472,20 @@ async function readReceivePage(
  * position) stops it as it stops a receive: the answer holds the notices
  * handed over before, with the cursor after the last, or 0 when none, and
  * `more` is true. The session learns it was replaced at its next call.
+ *
+ * Returns share the deliveries' cursor, and report-in gives none, so for a
+ * request that reads returns `next` stops short of the mailbox's first
+ * return, and `more` is true when it does: the receive from it gives every
+ * return, and gives again the deliveries after the first return that this
+ * hands over. One that passes over returns, as a released client's does, is
+ * answered as before (23 Dec 2026, #259).
  */
 export async function handOverWaiting(
   host: MailboxHost,
   call: {
     readonly request: { readonly topology: TopologyName; readonly caller: MailboxCaller };
     readonly context: CallContext;
+    readonly returns: ReturnsRead;
   },
 ): Promise<WaitingMail> {
   const { request, context } = call;
@@ -485,8 +493,17 @@ export async function handOverWaiting(
   const read = await host.storage.transaction(async (tx) => {
     const page = await readOutstanding(tx, { mailbox, after: 0, limit: INBOX_PAGE_MAX });
     const beyond = await readOutstanding(tx, { mailbox, after: page.next, limit: 1 });
-    return { page, more: beyond.entries.length > 0, last: await lastCursor(tx, mailbox) };
+    const first =
+      call.returns === "given" ? (await readReturns(tx, { mailbox, after: 0, limit: 1 })).entries.at(0) : undefined;
+    return {
+      page,
+      more: beyond.entries.length > 0,
+      last: await lastCursor(tx, mailbox),
+      shortOf: first === undefined ? undefined : first.cursor - 1,
+    };
   });
+  const waiting = (mail: WaitingMail): WaitingMail =>
+    read.shortOf === undefined || mail.next <= read.shortOf ? mail : { ...mail, next: read.shortOf, more: true };
   const notices: MailNotice[] = [];
   for (const { delivery, message, cursor } of read.page.entries) {
     const handed = await handOver(host, { request, delivery, route: "report_in", context });
@@ -495,11 +512,11 @@ export async function handOverWaiting(
       if (handed.error.code === "delivery_unknown") {
         throw new Error(`Delivery ${delivery} is in the inbox of a caller its delivery does not name`);
       }
-      return { notices, next: notices.at(-1)?.cursor ?? 0, more: true };
+      return waiting({ notices, next: notices.at(-1)?.cursor ?? 0, more: true });
     }
     notices.push({ delivery, message, cursor });
   }
-  return read.more ? { notices, next: read.page.next, more: true } : { notices, next: read.last, more: false };
+  return waiting(read.more ? { notices, next: read.page.next, more: true } : { notices, next: read.last, more: false });
 }
 
 /**

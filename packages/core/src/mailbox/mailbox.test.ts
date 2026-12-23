@@ -559,6 +559,18 @@ describe("who may receive", () => {
       });
     });
 
+    it("is refused when a later session is bound before its first handover, a return before it or not", async () => {
+      await returnBetween();
+      // The return moved before the first delivery, as one written before the lead's mail would be keyed.
+      await world.exec("UPDATE inbox_returns SET sequence = ? WHERE delivery_id = 'r-2'", [GIVEN + 1]);
+
+      expect(await receiveAsReplacedAt(2, "given")).toEqual({
+        ok: false,
+        error: { code: "mailbox_session_not_current" },
+      });
+      expect(await handovers()).toEqual([]);
+    });
+
     it("passing over returns, keeps the cursor at the last delivery handed over, short of the return", async () => {
       await returnBetween();
 

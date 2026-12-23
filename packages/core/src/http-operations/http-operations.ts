@@ -439,7 +439,7 @@ export const reportedInAnswer: z.ZodType<ReportedInAnswer> = answerObject({
 const reportInRoute: Route<ReportInError> = route({
   caller: CREDENTIAL_IN_BODY,
   input: reportInRequest,
-  run: async (host, { operation, input, context }): Promise<Result<ReportedIn, ReportInError>> => {
+  run: async (host, { operation, input, context, readsReturns }): Promise<Result<ReportedIn, ReportInError>> => {
     // The text is an enrolment code or a role invite, told by which kind it
     // checks as. A text that checks as neither stores nothing, and is
     // refused as a code, as it was before invites came.
@@ -451,10 +451,12 @@ const reportInRoute: Route<ReportInError> = route({
     // several sessions, each under the command id its client gives.
     const owner = { kind: presented.kind, id: presented.id };
     const stored = await storedCommandId({ operation, owner, given: input.commandId });
+    // Report-in gives no returns, so a client that reads them is given a cursor short of them.
+    const returns = readsReturns ? "given" : "passed_over";
     const reported =
       presented.kind === "enrolment_code"
-        ? await reportIn(host, { command: { commandId: stored, code: input.code }, context })
-        : await reportInWithRoleInvite(host, { command: { commandId: stored, invite: input.code }, context });
+        ? await reportIn(host, { command: { commandId: stored, code: input.code }, context, returns })
+        : await reportInWithRoleInvite(host, { command: { commandId: stored, invite: input.code }, context, returns });
     // A contact of the session it bound, the first of its generation, which
     // starts that generation's record. A retry records it again, at its own
     // time; for a binding a later one replaced, it writes nothing.
