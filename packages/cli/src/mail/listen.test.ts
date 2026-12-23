@@ -598,6 +598,53 @@ describe("listen", () => {
     expect(existsSync(dueFile(worker))).toBe(true);
   });
 
+  /** A later charter of this session, written beside its state while the server hands the fetched one over. */
+  function laterCharter(worker: { readonly home: string; readonly position: string }): {
+    readonly file: string;
+    readonly text: string;
+  } {
+    const file = join(worker.home, "sessions", "acme", `${worker.position}.charter.json`);
+    const text = JSON.stringify({
+      ...JSON.parse(readFileSync(file, "utf8")),
+      charters: [{ topology: "build", version: 2, text: "The later charter." }],
+    });
+    return { file, text };
+  }
+
+  it("says a drain the charter's fetch told before a later charter already kept that stands (#258)", async () => {
+    const { worker } = await team();
+    const later = laterCharter(worker);
+    interceptions.push(toldOnce());
+    await fetchTellsDrain(worker, () => writeFileSync(later.file, later.text));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout).toBe(
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
+        "charter changed: the charter at topology version 2 is kept; read it with the charter command\n",
+    );
+    expect(readFileSync(later.file, "utf8")).toBe(later.text);
+  });
+
+  it("says a drain the charter's fetch told before a later charter that stands when the state no longer reads (#258)", async () => {
+    const { worker } = await team();
+    const later = laterCharter(worker);
+    interceptions.push(toldOnce());
+    await fetchTellsDrain(worker, () => {
+      writeFileSync(later.file, later.text);
+      unlinkSync(worker.file);
+    });
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(heard.stdout).toBe(
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
+        `charter changed: a later charter, at topology version 2, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; ${REPORT_IN_AGAIN}, then read the charter with the charter command\n`,
+    );
+  });
+
   it("prints a line for a notice as mail arrives, with a held receive and the mailbox token", async () => {
     const { lead, worker } = await team();
     holding = true;
@@ -1315,6 +1362,28 @@ describe("listen", () => {
       expect(heard.stdout).toBe(
         "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n",
       );
+      expect(callsTo("receive")).toEqual([]);
+    });
+
+    it("ends when standard output closes on a drain its renewal told, keeping no token and receiving nothing (#258)", async () => {
+      const { worker } = await team();
+      clock = stateIn(worker.file).mailboxToken.validUntil;
+      const before = stateIn(worker.file).mailboxToken;
+      interceptions.push((seen) =>
+        seen.path.endsWith("/issue_mailbox_token")
+          ? {
+              kind: "answer",
+              status: 200,
+              body: JSON.stringify({ result: { text: "a-token-never-kept", validUntil: clock + HOUR } }),
+              headers: { [DRAIN_HEADER]: DRAIN_TOLD },
+            }
+          : undefined,
+      );
+
+      const heard = await worker.as(["listen"], { printsBeforeClosing: 0 });
+
+      expect([heard.exit, heard.stdout]).toEqual([EXIT.fault, ""]);
+      expect(stateIn(worker.file).mailboxToken).toEqual(before);
       expect(callsTo("receive")).toEqual([]);
     });
 

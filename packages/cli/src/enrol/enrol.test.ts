@@ -211,7 +211,7 @@ describe("enrol", () => {
   });
 
   it("sends the call to the workspace's route with no credential, the code in the body", async () => {
-    const { issue } = await workspaceWithTopology();
+    const { positionOf, issue } = await workspaceWithTopology();
     const code = await issue("payments/lead");
 
     await enrolWith(code);
@@ -221,7 +221,8 @@ describe("enrol", () => {
     expect(call?.path).toBe("/w/acme/v1/report_in");
     expect(call?.headers.authorization).toBeUndefined();
     expect(call?.headers["content-type"]).toBe("application/json");
-    // Under the id made for this code and kept in the home, keyed by the code's id, which is not secret.
+    // Under the id made for this code and kept in the home, keyed by the code's id, which is not secret,
+    // with the position its report-in kept, so a later retired answer is tied to its state.
     const kept = JSON.parse(readFileSync(join(home, "report-in.json"), "utf8"));
     expect(kept).toEqual({
       format: 1,
@@ -231,6 +232,7 @@ describe("enrol", () => {
           workspace: "acme",
           credential: code.slice(0, code.lastIndexOf(".")),
           commandId: expect.stringMatching(/^cli-/),
+          position: positionOf("payments/lead"),
         },
       ],
     });

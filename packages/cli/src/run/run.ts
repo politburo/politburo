@@ -310,7 +310,9 @@ const PERSON_SECTIONS: readonly Section[] = [
             session now bound has not acked receipt of, when its
             listener last asked (up to five minutes behind), whether it
             listens, and "mail waiting, no listener" when mail has
-            waited past the window with no listener asking.
+            waited past the window with no listener asking. A
+            position retired is listed until its key is held again, and
+            one draining with no session to hand over names end-drain.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },

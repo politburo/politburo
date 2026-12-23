@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -337,11 +337,15 @@ describe("enrol again after a hand-over", () => {
     expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
 
     const again = await cli(home, ["enrol"], code);
+    const third = await cli(home, ["enrol"], code);
 
-    expect(server.seen.filter((seen) => seen.path === "/w/acme/v1/report_in")).toHaveLength(3);
-    expect(again.exit).toBe(EXIT.stop);
-    expect(again.stderr).toContain("session_position_retired");
-    expect(again.stderr).not.toContain(REFUSAL_SENTENCES.enrolment_code_used);
+    // The first enrol, the retired replay and the code sent afresh, then that id's stored refusal.
+    expect(server.seen.filter((seen) => seen.path === "/w/acme/v1/report_in")).toHaveLength(4);
+    for (const ran of [again, third]) {
+      expect(ran.exit).toBe(EXIT.stop);
+      expect(ran.stderr).toContain("session_position_retired");
+      expect(ran.stderr).not.toContain(REFUSAL_SENTENCES.enrolment_code_used);
+    }
   });
 });
 
@@ -352,7 +356,15 @@ describe("join again after a hand-over, to a position the topology has again", (
     teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" }, workerb: { role: "worker" } } },
   };
 
-  it("takes the free position and takes away the retired session's state and stop", async () => {
+  // A home that joined with a role invite, its session's position draining, and the worker the drain keeps.
+  async function joinedAndDraining(): Promise<{
+    readonly world: ReturnType<typeof server.world>;
+    readonly home: string;
+    readonly invite: string;
+    readonly worker: string;
+    readonly free: string;
+    readonly lead: string;
+  }> {
     const world = server.world("acme");
     const applied = appliedTopologyAnswer.parse(
       resultOf(
@@ -392,11 +404,15 @@ describe("join again after a hand-over, to a position the topology has again", (
       { lead: idOf("payments/lead"), worker, generation: 1, kept: [{ name: "workerb", role: "worker", id: free }] },
       NOW,
     );
+    return { world, home, invite, worker, free, lead: idOf("payments/lead") };
+  }
+
+  it("takes the free position and takes away the retired session's state and stop", async () => {
+    const { world, home, invite, worker, free, lead } = await joinedAndDraining();
     expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
     const folder = join(home, "sessions", "acme");
     expect(readdirSync(folder)).toContain(`${worker}.stop.json`);
     // A session the home keeps for a position that is not retired stays.
-    const lead = idOf("payments/lead");
     const code = issuedEnrolmentCodeAnswer.parse(
       resultOf(
         await world.post(
@@ -416,6 +432,60 @@ describe("join again after a hand-over, to a position the topology has again", (
     expect(kept).toContain(`${free}.json`);
     expect(kept).toContain(`${lead}.json`);
     expect(kept.filter((name) => name.startsWith(worker))).toEqual([]);
+  });
+
+  it("takes away the retired session's state when an owner ended the drain, which the session never heard", async () => {
+    const { home, invite, worker, free } = await joinedAndDraining();
+    expect((await asAda(["end-drain", "--position", worker])).exit).toBe(EXIT.ok);
+
+    const again = await cli(home, ["join", invite]);
+    const heartbeat = await cli(home, ["heartbeat"]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.startsWith(worker))).toEqual([]);
+    // One state left, so a command with no --position finds it.
+    expect(heartbeat.exit).toBe(EXIT.ok);
+  });
+
+  it("leaves a state another server keeps for the position, which this server's answer says nothing of", async () => {
+    const { home, invite, worker } = await joinedAndDraining();
+    expect((await asAda(["end-drain", "--position", worker])).exit).toBe(EXIT.ok);
+    const file = join(home, "sessions", "acme", `${worker}.json`);
+    writeFileSync(
+      file,
+      JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), server: "http://elsewhere.invalid" }),
+    );
+
+    expect((await cli(home, ["join", invite])).exit).toBe(EXIT.ok);
+
+    const kept = readdirSync(join(home, "sessions", "acme"));
+    expect(kept).toContain(`${worker}.json`);
+    expect(kept).not.toContain(`${worker}.stop.json`);
+  });
+
+  it("takes away the retired session's state when the answer to the invite sent afresh was lost, at the next join", async () => {
+    const { home, invite, worker, free } = await joinedAndDraining();
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+    let reportIns = 0;
+    intercept = (path) => {
+      if (path !== "/w/acme/v1/report_in") return undefined;
+      reportIns += 1;
+      // The first is the retired replay; the second, under a new id, is served, and its answer and the
+      // client's every retry's are lost, so the run ends without one.
+      return reportIns >= 2 ? { kind: "lose" } : undefined;
+    };
+
+    const lost = await cli(home, ["join", invite]);
+    intercept = undefined;
+    const again = await cli(home, ["join", invite]);
+    const heartbeat = await cli(home, ["heartbeat"]);
+
+    expect(lost.exit).toBe(EXIT.fault);
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.startsWith(worker))).toEqual([]);
+    expect(heartbeat.exit).toBe(EXIT.ok);
   });
 });
 

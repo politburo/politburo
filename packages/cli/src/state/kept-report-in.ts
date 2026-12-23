@@ -16,11 +16,17 @@ import { isAbsent, replaceFile } from "./state.ts";
 // run again to keep a charter, gets the same session back rather than
 // burning a code or taking a second position. It is kept per server,
 // workspace and credential, so another invite or code from this home is a
-// command of its own. It is forgotten only when the server refuses, since a
+// command of its own. It is forgotten when the server refuses, since a
 // stored refusal would come back to every later report-in with that
-// credential from this home. So every session that reports in from one home
-// with one role invite is the same session: give each its own state folder.
-// It holds nothing secret: a credential's id is not.
+// credential from this home, and replaced when the server says the session
+// it gives back holds a retired position, which a role invite would
+// otherwise never leave (23 Dec 2026, #258). So every session that reports
+// in from one home with one role invite is the same session: give each its
+// own state folder. Beside each id is the position its report-in kept, so a
+// retired answer is tied to the state it belongs to, and whether the id was
+// made after a retired one, so a code, used once, is told as retired on
+// every run. It holds nothing secret: neither a credential's id nor a
+// position's is.
 
 /** The version of the file's shape. */
 export const REPORT_IN_FORMAT: 1 = 1;
@@ -33,11 +39,15 @@ const reportInSchema = z.strictObject({
       workspace: z.string(),
       credential: z.string(),
       commandId: z.string().min(1),
+      position: z.string().min(1).exactOptional(),
+      afterRetired: z.literal(true).exactOptional(),
     }),
   ),
 });
 
 type Kept = z.infer<typeof reportInSchema>["commands"][number];
+
+type Key = Pick<Kept, "server" | "workspace" | "credential">;
 
 /** The report-in a command id is kept for. */
 export type ReportInFor = { readonly server: Server; readonly code: Secret<string> };
@@ -47,8 +57,18 @@ export function reportInFile(home: string): string {
   return join(home, "report-in.json");
 }
 
-/** A report-in's command id, and whether this home had kept it from an earlier report-in with the same credential. */
-export type ReportInCommand = { readonly commandId: string; readonly earlier: boolean };
+/**
+ * A report-in's command id, whether this home had kept it from an earlier
+ * report-in with the same credential, the position that report-in kept, and
+ * whether the id was made after the server said the session an earlier id
+ * gave back holds a retired position.
+ */
+export type ReportInCommand = {
+  readonly commandId: string;
+  readonly earlier: boolean;
+  readonly position?: string;
+  readonly afterRetired?: true;
+};
 
 /**
  * The command id of a report-in from this home with this credential: the one kept, or `made` kept in its place. Throws when the file
@@ -62,9 +82,35 @@ export async function reportInCommandId(
   const kept = await readKept(home);
   const key = keyOf(given);
   const found = kept.find((entry) => sameKey(entry, key));
-  if (found !== undefined) return { commandId: found.commandId, earlier: true };
+  if (found !== undefined) {
+    const { commandId, position, afterRetired } = found;
+    return {
+      commandId,
+      earlier: true,
+      ...(position === undefined ? {} : { position }),
+      ...(afterRetired === undefined ? {} : { afterRetired }),
+    };
+  }
   await writeKept(home, [...kept, { ...key, commandId: given.made }]);
   return { commandId: given.made, earlier: false };
+}
+
+/**
+ * Keeps `commandId` as the report-in with this credential in place of any
+ * kept, with the position it kept or the mark that it was made after a
+ * retired one. Throws as {@link reportInCommandId} does.
+ */
+export async function keepReportIn(
+  home: string,
+  given: ReportInFor & {
+    readonly commandId: string;
+    readonly kept: { readonly position: string; readonly afterRetired?: true } | { readonly afterRetired: true };
+  },
+): Promise<void> {
+  const kept = await readKept(home);
+  const key = keyOf(given);
+  const entry: Kept = { ...key, commandId: given.commandId, ...given.kept };
+  await writeKept(home, [...kept.filter((other) => !sameKey(other, key)), entry]);
 }
 
 /** Forgets the report-in with this credential, which the server refused: the next is a new command. */
@@ -83,7 +129,7 @@ export async function forgetReportIn(home: string, given: ReportInFor): Promise<
 // The credential's id, the text before its last dot, as every credential the
 // server issues is written. The CLI checks no credential: a text with no dot
 // is keyed by nothing, and the server refuses it, which forgets it again.
-function keyOf(given: ReportInFor): Omit<Kept, "commandId"> {
+function keyOf(given: ReportInFor): Key {
   const text = given.code.reveal();
   const dot = text.lastIndexOf(".");
   return {
@@ -93,7 +139,7 @@ function keyOf(given: ReportInFor): Omit<Kept, "commandId"> {
   };
 }
 
-function sameKey(entry: Kept, key: Omit<Kept, "commandId">): boolean {
+function sameKey(entry: Kept, key: Key): boolean {
   return entry.server === key.server && entry.workspace === key.workspace && entry.credential === key.credential;
 }
 
