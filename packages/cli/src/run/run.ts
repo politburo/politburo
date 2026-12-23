@@ -145,11 +145,13 @@ const SESSION_SECTIONS: readonly Section[] = [
             session-start prints the charter kept, the standing
             instructions and the listener to arm, or how to report in;
             tool-use starts a heartbeat at most once a minute, detached,
-            and tells the agent once when one learned the session was
-            replaced or its position retired, and when its listener has
-            not written when it said it would; prompt-submit tells only
-            that the listener stopped, in one short line, and prints
-            nothing else. They do nothing when POLITBURO_URL is unset and
+            tells the agent after every tool call once one learned the
+            session was replaced or its position retired, and tells it,
+            once a hook a minute and a half after the first still finds
+            it so, then again each ten minutes, when its listener has
+            not written when it said it would; prompt-submit tells only that
+            the listener stopped, in one short line, and prints nothing
+            else. They do nothing when POLITBURO_URL is unset and
             no session joined here, and end with 0 whatever goes wrong,
             but tool-use telling the agent, with 2, as Claude Code reads
             a hook's exit; prompt-submit always ends with 0. Given
@@ -174,8 +176,10 @@ const SESSION_SECTIONS: readonly Section[] = [
             runs the hooks of the folder a session runs in, so a session
             in any other folder, a subfolder included, needs --here.
             Each hook starts nothing unless the state folder holds
-            sessions. A file with hooks for SessionStart or PostToolUse
-            is refused, never merged into; with --replace, hooks exactly
+            sessions. A file with a person's own hooks for SessionStart
+            or PostToolUse is refused, never merged into; a person's own
+            UserPromptSubmit hooks are left as they are, the prompt hook
+            to be joined to them by hand; with --replace, hooks exactly
             as an init wrote them are replaced. Its other settings are
             kept.
               --write              Write the file instead of printing it.

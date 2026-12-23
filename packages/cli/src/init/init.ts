@@ -20,8 +20,11 @@ import { visibleJson, visibleLine } from "../visible/visible.ts";
 // tool call. It prints the settings file it would write, and writes
 // `.claude/settings.json` at the repository's top only with `--write`, for a
 // person to review and commit. It never merges into hooks already there: a
-// file with hooks for either event is refused, and the person joins the two
-// by hand from what it prints. The one exception is hooks exactly as an
+// file with a person's own hooks for the session-start or tool-use event is
+// refused, and the person joins the two by hand from what it prints. A
+// person's own prompt-submit hooks are left as they are, and the other two
+// events written, since the prompt hook only tells a session its listener
+// stopped: what it prints says to join that one by hand (#255). The one exception is hooks exactly as an
 // `init` wrote them, for any version: with `--replace` it puts the given
 // version's lines in their place and keeps every other setting, so moving
 // the pinned version takes one command. It writes nothing else: not a person's own
@@ -337,13 +340,19 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     belowTop,
   });
   if (existing.kind === "refused") return failUsage(io, { json: false, message: existing.message });
-  const hooks = kitHooks(named);
+  const kit = kitHooks(named);
+  const promptKept = existing.kind !== "absent" && existing.promptKept;
+  const hooks = promptKept ? { SessionStart: kit.SessionStart, PostToolUse: kit.PostToolUse } : kit;
+  // Said by every ending that reports on the hooks, since none of them writes the prompt-submit hook beside a person's own.
+  const byHand = promptKept
+    ? ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are: for a session to be told when its listener stops, join init's prompt-submit hook to them by hand, from the hooks init${here ? " --here" : ""} --cli-version ${named} prints in a new folder${here ? "" : " after git init there"}.`
+    : "";
   // Every other setting is kept as it was, in its order, with the hooks after it.
   const settings =
     existing.kind === "absent" ? { hooks } : { ...existing.settings, hooks: { ...existing.hooks, ...hooks } };
   // A preview of hooks already in place prints the settings as they stand, as any preview prints what it would write; --write reports on standard output, as every write does.
   if (existing.kind === "current") {
-    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}. Nothing was written.${belowTop}\n`;
+    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}. Nothing was written.${byHand}${belowTop}\n`;
     if (options.value.write === true) {
       io.stdout(current);
     } else {
@@ -365,7 +374,9 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   const again = `init --write${flags} --cli-version ${named}`;
   if (options.value.write !== true) {
     io.stdout(text);
-    io.stderr(`politburo: this is what ${again} would write to ${where}${from}. Nothing was written.${belowTop}\n`);
+    io.stderr(
+      `politburo: this is what ${again} would write to ${where}${from}. Nothing was written.${byHand}${belowTop}\n`,
+    );
     return EXIT.ok;
   }
   const written = await writeSettings({
@@ -391,7 +402,7 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     ? "Review it: a harness runs the hooks of the folder a session runs in, so every session that runs in this folder runs them."
     : "Review it, and commit it so every session that runs at the repository's top runs them.";
   io.stdout(
-    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}. ${review}${belowTop}\n`,
+    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}. ${review}${byHand}${belowTop}\n`,
   );
   return EXIT.ok;
 }
@@ -426,6 +437,8 @@ type Existing =
   | { readonly kind: "absent" }
   | {
       readonly kind: "found";
+      /** Whether the file's UserPromptSubmit hooks are a person's own, which init leaves as they are. */
+      readonly promptKept: boolean;
       readonly settings: Readonly<Record<string, unknown>>;
       readonly hooks: Readonly<Record<string, unknown>>;
       readonly mode: number;
@@ -435,6 +448,7 @@ type Existing =
     }
   | {
       readonly kind: "current";
+      readonly promptKept: boolean;
       readonly settings: Readonly<Record<string, unknown>>;
       readonly hooks: Readonly<Record<string, unknown>>;
     }
@@ -490,7 +504,11 @@ async function readExisting(given: {
   if (!isObject(hooks)) {
     return { kind: "refused", message: `${where} has hooks that are not an object: put them right first.` };
   }
-  const taken = KIT_EVENTS.filter((event) => Object.hasOwn(hooks, event));
+  // A person's own prompt-submit hooks are left aside: the other two events are written, and that one joined by hand.
+  const promptKept =
+    Object.hasOwn(hooks, "UserPromptSubmit") && ownVersion("UserPromptSubmit", hooks.UserPromptSubmit) === undefined;
+  const events = KIT_EVENTS.filter((event) => !(promptKept && event === "UserPromptSubmit"));
+  const taken = events.filter((event) => Object.hasOwn(hooks, event));
   const own = taken.map((event) => ({ event, version: ownVersion(event, hooks[event]) }));
   const others = own.filter(({ version }) => version === undefined).map(({ event }) => event);
   const versions = [...new Set(own.flatMap(({ version }) => (version === undefined ? [] : [version])))];
@@ -508,8 +526,8 @@ async function readExisting(given: {
     };
   }
   // Every event already holds what this init would write: there is nothing to replace, with --replace or without.
-  if (KIT_EVENTS.every((event) => isDeepStrictEqual(hooks[event], kitHooks(named)[event])))
-    return { kind: "current", settings: value, hooks };
+  if (events.every((event) => isDeepStrictEqual(hooks[event], kitHooks(named)[event])))
+    return { kind: "current", promptKept, settings: value, hooks };
   if (taken.length > 0 && taking === "add") {
     return {
       kind: "refused",
@@ -524,7 +542,7 @@ async function readExisting(given: {
       ),
     ),
   ];
-  return { kind: "found", settings: value, hooks, mode, bytes, replaced };
+  return { kind: "found", promptKept, settings: value, hooks, mode, bytes, replaced };
 }
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {

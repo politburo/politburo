@@ -1662,8 +1662,38 @@ describe("listen", () => {
       expect(heard.exit).toBe(EXIT.ok);
       expect(lines(heard.stdout)).toHaveLength(1);
       expect(heard.stderr).toMatch(
-        /^politburo: that this listener is running could not be kept beside the session's state \([A-Z]+\), so the hooks will not tell the agent when it ends\.\n$/,
+        /^politburo: that this listener is running could not be kept beside the session's state \([A-Z]+\): it is tried again at each step, and until it is kept the hooks may tell the agent it ended, or not tell it when it does\.\n$/,
       );
+    });
+
+    it("tries the file again after a write that failed, so a passing fault leaves no promise to run out under it", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      mkdirSync(listenerFileOf(worker));
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) rmSync(listenerFileOf(worker), { recursive: true });
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(listenerIn(worker)).toMatchObject({ until: START + LISTENER_REARM_MS });
+      expect(heard.stderr.match(/could not be kept/g)).toHaveLength(1);
+    });
+
+    it("keeps no promise once the session's state is gone, so a home a person cleared stays cleared", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      const sessions = join(worker.home, "sessions");
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) rmSync(sessions, { recursive: true });
+        return undefined;
+      });
+
+      await worker.as(["listen", "--once"]);
+
+      expect(existsSync(sessions)).toBe(false);
     });
   });
 });

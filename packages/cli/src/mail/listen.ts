@@ -176,8 +176,10 @@ class Listener {
 
   // This run's own id, so it takes away only the file it kept (#255).
   readonly #id = randomUUID();
-  // Whether the file of this run's promise could not be kept: told once, and
-  // not tried again, since each try would fail the same way.
+  // Whether a file of this run's promise could not be kept: told once. Each
+  // later promise is still tried, since a passing fault such as a full disk
+  // would otherwise leave the last promise kept to run out under a listener
+  // that is running, and the hooks would tell the agent it had ended.
   #promiseFailed = false;
 
   /**
@@ -206,7 +208,6 @@ class Listener {
   // file the file system refuses is told once, and listening goes on: the
   // listener matters more than the hooks' word of its end.
   async #promise(milliseconds: number): Promise<void> {
-    if (this.#promiseFailed) return;
     try {
       await keepListener({
         home: this.#session.home,
@@ -221,11 +222,12 @@ class Listener {
   }
 
   #promiseNotKept(error: unknown): void {
+    if (this.#promiseFailed) return;
     this.#promiseFailed = true;
     this.#io.stderr(
       this.#json
         ? `${JSON.stringify({ warning: { code: "listener_not_kept", reason: errorCode(error) } })}\n`
-        : `politburo: that this listener is running could not be kept beside the session's state (${errorCode(error)}), so the hooks will not tell the agent when it ends.\n`,
+        : `politburo: that this listener is running could not be kept beside the session's state (${errorCode(error)}): it is tried again at each step, and until it is kept the hooks may tell the agent it ended, or not tell it when it does.\n`,
     );
   }
 

@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { keepFile, readKeptJson, type SessionState, workspaceFolder } from "./state.ts";
+import { keepFile, readKeptJson, readStateAt, type SessionState, workspaceFolder } from "./state.ts";
 
 // What the session kit keeps beside a session's state so the tool-use hook can
 // tell an agent its listener is gone (#255): `listen` keeps the time by which
@@ -35,6 +35,16 @@ export const LISTENER_REARM_MS = 600_000;
 /** How long the tool-use hook waits before telling an agent again that its listener is gone. */
 export const LISTENER_TELL_AGAIN_MS = 600_000;
 
+/**
+ * How long a promise first seen lapsed must stay the same before a hook tells
+ * the agent: a listener just armed has not yet written its first promise, and
+ * one on a machine woken from sleep writes again only once its held receive,
+ * whose timers stood still, ends, within the wait and the call's own time (45
+ * and 30 seconds by default). Seen again unchanged this long after, the
+ * promise is taken to be a listener's that is gone (23 Dec 2026, #255).
+ */
+export const LISTENER_CONFIRM_MS = 90_000;
+
 /** The session a kept file belongs to. */
 type Kept = {
   readonly format: typeof KEPT_LISTENER_FORMAT;
@@ -51,8 +61,18 @@ type Kept = {
  */
 export type KeptListener = Kept & { readonly id: string; readonly until: number };
 
-/** When the tool-use hook last told the agent its listener is gone. */
-export type ListenerTold = Kept & { readonly toldAt: number };
+/**
+ * What the hooks have made of one lapsed promise, the listener's `id` and
+ * `until`: first `seen` lapsed at `at`, and `told` to the agent at `at` once
+ * seen unchanged for {@link LISTENER_CONFIRM_MS}. A promise that changed is
+ * another, and seen afresh.
+ */
+export type ListenerTold = Kept & {
+  readonly kind: "seen" | "told";
+  readonly id: string;
+  readonly until: number;
+  readonly at: number;
+};
 
 const kept = {
   format: z.literal(KEPT_LISTENER_FORMAT),
@@ -63,7 +83,13 @@ const kept = {
 };
 
 const listenerSchema: z.ZodType<KeptListener> = z.strictObject({ ...kept, id: z.string().min(1), until: z.int() });
-const toldSchema: z.ZodType<ListenerTold> = z.strictObject({ ...kept, toldAt: z.int() });
+const toldSchema: z.ZodType<ListenerTold> = z.strictObject({
+  ...kept,
+  kind: z.enum(["seen", "told"]),
+  id: z.string().min(1),
+  until: z.int(),
+  at: z.int(),
+});
 
 type At = Pick<SessionState, "workspace" | "position">;
 type Session = Pick<SessionState, "server" | "workspace" | "position" | "generation">;
@@ -76,9 +102,14 @@ export function listenerFile(home: string, at: At): string {
   return join(workspaceFolder(home, at.workspace), `${at.position}.listener.json`);
 }
 
-/** The file of when the agent was last told its listener is gone, beside the state: `<position>.listener-told.json`. */
+/** The file of what the hooks made of a lapsed promise, beside the state: `<position>.listener-told.json`. */
 export function listenerToldFile(home: string, at: At): string {
   return join(workspaceFolder(home, at.workspace), `${at.position}.listener-told.json`);
+}
+
+/** The claim a hook holds while it decides whether to tell a listener's end, beside the state: `<position>.listener-told.claim`. */
+export function listenerToldClaimFile(home: string, at: At): string {
+  return join(workspaceFolder(home, at.workspace), `${at.position}.listener-told.claim`);
 }
 
 /** The listener kept for this session, if any: one absent, unreadable or kept for another session is none. */
@@ -89,11 +120,15 @@ export async function readListener(home: string, session: Session): Promise<Kept
 
 /**
  * Keeps a listener's promise to write again by `until`, in place of any kept,
- * but never over one kept for a later generation of the position: a listener
- * left running after its position was taken again would otherwise take the
- * later session's promise away, and the later session would not be told when
- * its own listener went. Like a cursor's, the check narrows the window to the
- * moment between reading and renaming, and is no lock.
+ * only while the session's state is still this session's, and never over one
+ * kept for a later generation of the position. A state gone, unreadable or
+ * another session's means the home was cleared or the position taken again:
+ * a promise kept then would make the folders again, and wake the hooks in a
+ * home a person cleared, or tell the later session of a listener not its own.
+ * A listener left running after its position was taken again would otherwise
+ * also take the later session's promise away, and the later session would not
+ * be told when its own listener went. Like a cursor's, the checks narrow the
+ * window to the moment between reading and renaming, and are no lock.
  */
 export async function keepListener(given: {
   readonly home: string;
@@ -102,6 +137,10 @@ export async function keepListener(given: {
   readonly until: number;
 }): Promise<void> {
   const { home, session, id, until } = given;
+  const current = await readStateAt(home, session);
+  if (!current.ok || current.value.server !== session.server || current.value.generation !== session.generation) {
+    return;
+  }
   const file = listenerFile(home, session);
   const before = await readKeptJson(file, listenerSchema);
   if (before !== undefined && laterOfSamePosition(before, session)) return;
@@ -122,15 +161,22 @@ export async function removeListener(home: string, session: Session, id: string)
   await rm(file, { force: true });
 }
 
-/** When the agent was last told, for this session, that its listener is gone. */
-export async function readListenerTold(home: string, session: Session): Promise<number | undefined> {
+/** What the hooks made, for this session, of a lapsed promise. */
+export async function readListenerTold(home: string, session: Session): Promise<ListenerTold | undefined> {
   const read = await readKeptJson(listenerToldFile(home, session), toldSchema);
-  return read !== undefined && sameSession(read, session) ? read.toldAt : undefined;
+  return read !== undefined && sameSession(read, session) ? read : undefined;
 }
 
-/** Keeps when the agent was told its listener is gone, in place of any kept. */
-export async function keepListenerTold(home: string, session: Session, toldAt: number): Promise<void> {
-  const value: ListenerTold = { ...keptOf(session), toldAt };
+/** Keeps what the hooks made of the lapsed promise of the listener given, in place of any kept. */
+export async function keepListenerTold(given: {
+  readonly home: string;
+  readonly session: Session;
+  readonly kind: ListenerTold["kind"];
+  readonly listener: Pick<KeptListener, "id" | "until">;
+  readonly at: number;
+}): Promise<void> {
+  const { home, session, kind, listener, at } = given;
+  const value: ListenerTold = { ...keptOf(session), kind, id: listener.id, until: listener.until, at };
   if (!toldSchema.safeParse(value).success) throw new Error("The value does not read as what the file keeps");
   await keepFile({
     home,

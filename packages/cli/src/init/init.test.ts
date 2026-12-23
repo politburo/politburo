@@ -217,6 +217,64 @@ describe("init", () => {
     }
   });
 
+  it("writes the other two events beside a person's own prompt-submit hooks, leaving those as they are, and says to join that one by hand (#255)", async () => {
+    mkdirSync(join(repository, ".claude"));
+    const own = [{ hooks: [{ type: "command", command: "echo mine" }] }];
+    writeFileSync(settingsFile(), JSON.stringify({ hooks: { UserPromptSubmit: own } }));
+    const byHand = ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are: for a session to be told when its listener stops, join init's prompt-submit hook to them by hand, from the hooks init --cli-version ${VERSION} prints in a new folder after git init there.`;
+    const expected = {
+      hooks: {
+        UserPromptSubmit: own,
+        SessionStart: kitHooks(VERSION).SessionStart,
+        PostToolUse: kitHooks(VERSION).PostToolUse,
+      },
+    };
+
+    const previewed = await cli(["init"]);
+
+    expect(previewed).toEqual({
+      exit: EXIT.ok,
+      stdout: `${JSON.stringify(expected, null, 2)}\n`,
+      stderr: `politburo: this is what init --write --cli-version ${VERSION} would write to ${settingsFile()}. Nothing was written.${byHand}\n`,
+    });
+
+    const written = await cli(["init", "--write"]);
+
+    expect(written).toEqual({
+      exit: EXIT.ok,
+      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session that runs at the repository's top runs them.${byHand}\n`,
+      stderr: "",
+    });
+    expect(JSON.parse(readFileSync(settingsFile(), "utf8"))).toEqual(expected);
+
+    for (const args of [
+      ["init", "--write"],
+      ["init", "--write", "--replace"],
+    ]) {
+      expect(await cli(args)).toEqual({
+        exit: EXIT.ok,
+        stdout: `politburo: ${settingsFile()} already has the hooks init writes to run @politburo/cli@${VERSION}. Nothing was written.${byHand}\n`,
+        stderr: "",
+      });
+    }
+  });
+
+  it("still refuses a person's own session-start or tool-use hooks beside a person's own prompt-submit hooks", async () => {
+    mkdirSync(join(repository, ".claude"));
+    const mine = [{ hooks: [{ type: "command", command: "true" }] }];
+    const text = JSON.stringify({ hooks: { SessionStart: mine, UserPromptSubmit: mine } });
+    writeFileSync(settingsFile(), text);
+
+    const ran = await cli(["init", "--write"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.usage,
+      stdout: "",
+      stderr: `politburo: ${settingsFile()} already has hooks for SessionStart, and init never merges into them. To join them by hand, see the hooks init would write by running init --cli-version ${VERSION} in a new folder after git init there; or remove them and run init --cli-version ${VERSION} again.\n`,
+    });
+    expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+  });
+
   it("refuses settings that are not a JSON object, or hooks that are not one", async () => {
     mkdirSync(join(repository, ".claude"));
     for (const [text, message] of [
@@ -605,6 +663,23 @@ describe("init --replace", () => {
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);
   });
 
+  it("replaces a released init's two events beside a person's own prompt-submit hooks, which it leaves as they are (#255)", async () => {
+    mkdirSync(join(repository, ".claude"));
+    const own = [{ hooks: [{ type: "command", command: "echo mine" }] }];
+    writeFileSync(settingsFile(), JSON.stringify({ hooks: { ...hooksIn(WRITTEN_BY_0_2_0), UserPromptSubmit: own } }));
+
+    const ran = await cli(["init", "--write", "--replace"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(replaced("0.2.0"));
+    expect(ran.stdout).toContain("Its UserPromptSubmit hooks are a person's own, so init leaves them as they are");
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual({
+      SessionStart: kitHooks(VERSION).SessionStart,
+      PostToolUse: kitHooks(VERSION).PostToolUse,
+      UserPromptSubmit: own,
+    });
+  });
+
   it("does not take one event's hooks for the other's", async () => {
     mkdirSync(join(repository, ".claude"));
     const own = hooksIn(WRITTEN_BY_0_2_0);
@@ -899,7 +974,8 @@ describe("the hooks' command lines", () => {
       // A folder in the window's place cannot be written as a file, whoever runs the test, root included.
       mkdirSync(window());
 
-      expect(await shell(prompt(), env())).toEqual({ exit: 0, stdout: "", stderr: expect.any(String) });
+      // Silent too: a line on either stream would join the conversation at the prompt.
+      expect(await shell(prompt(), env())).toEqual({ exit: 0, stdout: "", stderr: "" });
       expect(existsSync(record)).toBe(false);
     });
 

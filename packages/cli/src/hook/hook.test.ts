@@ -35,7 +35,7 @@ import {
 } from "../state/kept-binding.ts";
 import { isFileSystemError, keepStopTold, withHeartbeatClaim } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, writeJoined } from "../state/kept-join.ts";
-import { LISTENER_TELL_AGAIN_MS } from "../state/kept-listener.ts";
+import { LISTENER_CONFIRM_MS, LISTENER_TELL_AGAIN_MS } from "../state/kept-listener.ts";
 import { readState, type SessionState, stateFile } from "../state/state.ts";
 import { HEARTBEAT_INTERVAL, HOOK_KIND_MAX, HOOK_LINE_RESERVE, HOOK_OUTPUT_MAX, HOOK_TELLS_AGENT } from "./hook.ts";
 import {
@@ -2114,6 +2114,25 @@ describe("telling a session its listener is gone (#255)", () => {
       `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position, generation: generation ?? state.generation, id: "run", until }, null, 2)}\n`,
     );
   };
+  /**
+   * Keeps what a hook keeps on first seeing the kept listener's promise lapsed,
+   * at the time given, as the hook writes it.
+   */
+  const keepSeen = (home: string, position: string, at: number): void => {
+    const listener = z
+      .looseObject({ server: z.string(), generation: z.number(), id: z.string(), until: z.number() })
+      .parse(JSON.parse(readFileSync(listenerFile(home, position), "utf8")));
+    const { server, generation, id, until } = listener;
+    writeFileSync(
+      toldFile(home, position),
+      `${JSON.stringify({ format: 1, server, workspace: "acme", position, generation, kind: "seen", id, until, at }, null, 2)}\n`,
+    );
+  };
+  /** A listener's promise lapsed at `until` and seen so long ago that the next hook tells it. */
+  const keepGone = (home: string, position: string, until: number): void => {
+    keepListener(home, position, until);
+    keepSeen(home, position, now - LISTENER_CONFIRM_MS);
+  };
   /** A home whose position is bound to session-a, by its own call of enrol. */
   const bound = async (): Promise<{ readonly home: string; readonly position: string }> => {
     const { enrol } = await workspace();
@@ -2126,7 +2145,7 @@ describe("telling a session its listener is gone (#255)", () => {
   it("tells a bound session on standard error, with exit 2, once its listener's promise has passed, and keeps its heartbeat going", async () => {
     const { home, position } = await bound();
     now += HEARTBEAT_INTERVAL;
-    keepListener(home, position, now - 1);
+    keepGone(home, position, now - 1);
 
     const told = await toolUseAs(home, bashCall("session-a", "ls"));
 
@@ -2144,6 +2163,7 @@ describe("telling a session its listener is gone (#255)", () => {
     keepListener(home, position, now);
 
     const at = await toolUseAs(home, bashCall("session-a", "ls"));
+    keepSeen(home, position, now + 1 - LISTENER_CONFIRM_MS);
     now += 1;
     const past = await toolUseAs(home, bashCall("session-a", "ls"));
 
@@ -2153,7 +2173,7 @@ describe("telling a session its listener is gone (#255)", () => {
 
   it("tells once, then again only ten minutes later, while the listener stays gone", async () => {
     const { home, position } = await bound();
-    keepListener(home, position, now - 1);
+    keepGone(home, position, now - 1);
 
     const first = await toolUseAs(home, bashCall("session-a", "ls"));
     now += LISTENER_TELL_AGAIN_MS - 1;
@@ -2167,30 +2187,93 @@ describe("telling a session its listener is gone (#255)", () => {
 
   it("tells again when the time it told is later than the clock, which went back, instead of waiting for it", async () => {
     const { home, position } = await bound();
-    keepListener(home, position, now - 1);
-    await toolUseAs(home, bashCall("session-a", "ls"));
-    // The clock goes back a minute: the time kept is in its future.
+    keepGone(home, position, now - 120_000);
+    expect((await toolUseAs(home, bashCall("session-a", "ls"))).exit).toBe(HOOK_TELLS_AGENT);
+    // The clock goes back a minute: the time kept is in its future, and the promise still lapsed.
     now -= 60_000;
-    keepListener(home, position, now - 1);
 
     const told = await toolUseAs(home, bashCall("session-a", "ls"));
 
     expect(told.exit).toBe(HOOK_TELLS_AGENT);
   });
 
-  it("forgets that it told once the listener keeps a promise again, so its next end is told at once", async () => {
+  it("forgets that it told once the listener keeps a promise again, so its next end is seen afresh, not held off ten minutes", async () => {
     const { home, position } = await bound();
-    keepListener(home, position, now - 1);
-    await toolUseAs(home, bashCall("session-a", "ls"));
-    expect(existsSync(toldFile(home, position))).toBe(true);
+    keepGone(home, position, now - 1);
+    expect((await toolUseAs(home, bashCall("session-a", "ls"))).exit).toBe(HOOK_TELLS_AGENT);
 
     keepListener(home, position, now + 60_000);
     const running = await toolUseAs(home, bashCall("session-a", "ls"));
+    expect(existsSync(toldFile(home, position))).toBe(false);
     now += 60_001;
+    const seen = await toolUseAs(home, bashCall("session-a", "ls"));
+    now += LISTENER_CONFIRM_MS;
     const gone = await toolUseAs(home, bashCall("session-a", "ls"));
 
-    expect(running.exit).toBe(EXIT.ok);
-    expect(gone.exit).toBe(HOOK_TELLS_AGENT);
+    expect([running.exit, seen.exit, gone.exit]).toEqual([EXIT.ok, EXIT.ok, HOOK_TELLS_AGENT]);
+  });
+
+  it("only sees a promise lapsed at first, so a tool call while a listener just armed starts tells nothing, and tells it once seen unchanged for the confirm time", async () => {
+    const { home, position } = await bound();
+    // The listener that ended: its promise lapsed, never yet seen.
+    keepListener(home, position, now - 1);
+
+    const armed = await toolUseAs(home, bashCall("session-a", "ls"));
+    const seen = z
+      .looseObject({ kind: z.string(), at: z.number() })
+      .parse(JSON.parse(readFileSync(toldFile(home, position), "utf8")));
+    const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+    now += LISTENER_CONFIRM_MS - 1;
+    const before = await toolUseAs(home, bashCall("session-a", "ls"));
+    now += 1;
+    const confirmed = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([armed.exit, armed.stderr]).toEqual([EXIT.ok, ""]);
+    expect(seen).toEqual(expect.objectContaining({ kind: "seen", at: now - LISTENER_CONFIRM_MS }));
+    expect([atPrompt.exit, atPrompt.stdout]).toEqual([EXIT.ok, ""]);
+    expect([before.exit, before.stderr]).toEqual([EXIT.ok, ""]);
+    expect([confirmed.exit, confirmed.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+  });
+
+  it("sees a new promise that lapsed afresh, not as the one seen before, so a listener armed again and ended at once is not told at its first sight", async () => {
+    const { home, position } = await bound();
+    keepGone(home, position, now - 1);
+    // Another run's promise, lapsed too, in place of the one seen.
+    writeFileSync(
+      listenerFile(home, position),
+      readFileSync(listenerFile(home, position), "utf8").replace('"id": "run"', '"id": "later-run"'),
+    );
+
+    const ran = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+  });
+
+  it("tells nothing to a subagent's tool call and keeps nothing for it, so its parent is told at its own next call", async () => {
+    const { home, position } = await bound();
+    keepGone(home, position, now - 1);
+    const kept = readFileSync(toldFile(home, position), "utf8");
+
+    const subagent = await toolUseAs(home, { ...bashCall("session-a", "ls"), agent_id: "agent-1" });
+
+    expect([subagent.exit, subagent.stderr]).toEqual([EXIT.ok, ""]);
+    expect(readFileSync(toldFile(home, position), "utf8")).toBe(kept);
+    const parent = await toolUseAs(home, bashCall("session-a", "ls"));
+    expect([parent.exit, parent.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+  });
+
+  it("tells once between two hooks run at the same moment, which decide under one claim", async () => {
+    const { home, position } = await bound();
+    keepGone(home, position, now - 1);
+
+    const ran = await Promise.all([
+      toolUseAs(home, bashCall("session-a", "ls")),
+      promptSubmitAs(home, promptOf("session-a", "carry on")),
+      toolUseAs(home, bashCall("session-a", "pwd")),
+    ]);
+
+    const lines = ran.map((each) => each.stderr + each.stdout).filter((text) => text !== "");
+    expect(lines).toHaveLength(1);
   });
 
   it("tells nothing when no listener kept a file, as one from a CLI before #255 keeps none", async () => {
@@ -2215,7 +2298,7 @@ describe("telling a session its listener is gone (#255)", () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
     const { position, stdout } = await enrol("payments/lead", home);
-    keepListener(home, position, now - 1);
+    keepGone(home, position, now - 1);
 
     // Unbound: the state's binding claim is not yet taken by any session.
     const unbound = await toolUseAs(home, bashCall("session-b", "ls"));
@@ -2234,7 +2317,7 @@ describe("telling a session its listener is gone (#255)", () => {
 
   it("tells nothing to a session whose charter does not read, which the session-start line tells to fetch it", async () => {
     const { home, position } = await bound();
-    keepListener(home, position, now - 1);
+    keepGone(home, position, now - 1);
     writeFileSync(join(home, "sessions", "acme", `${position}.charter.json`), "not a charter");
 
     const tool = await toolUseAs(home, bashCall("session-a", "ls"));
@@ -2260,7 +2343,7 @@ describe("telling a session its listener is gone (#255)", () => {
   describe("at a prompt", () => {
     it("tells a bound session on standard output, with exit 0, which never refuses the prompt, and starts nothing", async () => {
       const { home, position } = await bound();
-      keepListener(home, position, now - 1);
+      keepGone(home, position, now - 1);
 
       const told = await promptSubmitAs(home, promptOf("session-a", "carry on"));
 
@@ -2281,7 +2364,7 @@ describe("telling a session its listener is gone (#255)", () => {
 
     it("tells once between itself and the tool-use hook, then again ten minutes later", async () => {
       const { home, position } = await bound();
-      keepListener(home, position, now - 1);
+      keepGone(home, position, now - 1);
 
       const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
       const afterTool = await toolUseAs(home, bashCall("session-a", "ls"));
@@ -2295,7 +2378,7 @@ describe("telling a session its listener is gone (#255)", () => {
 
     it("tells nothing to a session whose charter does not read", async () => {
       const { home, position } = await bound();
-      keepListener(home, position, now - 1);
+      keepGone(home, position, now - 1);
       writeFileSync(join(home, "sessions", "acme", `${position}.charter.json`), "not a charter");
 
       const ran = await promptSubmitAs(home, promptOf("session-a", "carry on"));
@@ -2310,7 +2393,7 @@ describe("telling a session its listener is gone (#255)", () => {
       await toolUseAs(home, bashCall("session-a", stdout));
       await enrol("payments/lead", join(root, "later"));
       expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.stop);
-      keepListener(home, position, now - 1);
+      keepGone(home, position, now - 1);
 
       const ran = await promptSubmitAs(home, promptOf("session-a", "carry on"));
 
@@ -2347,7 +2430,7 @@ describe("telling a session its listener is gone (#255)", () => {
       // A prompt that carries a binding claim, then the bound session's prompts with the listener gone and holding.
       const ran = [await promptSubmitAs(home, promptOf("session-a", `${stdout} ${secret}`))];
       expect((await toolUseAs(home, bashCall("session-a", stdout))).exit).toBe(EXIT.ok);
-      keepListener(home, position, now - 1);
+      keepGone(home, position, now - 1);
       ran.push(await promptSubmitAs(home, promptOf("session-a", secret)));
       keepListener(home, position, now + 1);
       ran.push(await promptSubmitAs(home, promptOf("session-a", secret)));
@@ -2418,7 +2501,7 @@ describe("telling a session its listener is gone (#255)", () => {
           "another session",
           () => {
             rmSync(toldFile(home, position), { recursive: true });
-            keepListener(home, position, now - 1);
+            keepGone(home, position, now - 1);
             return promptSubmitAs(home, promptOf("session-b", "carry on"));
           },
         ],
@@ -2439,6 +2522,7 @@ describe("telling a session its listener is gone (#255)", () => {
         ran.push([name, { exit, stdout, stderr }]);
       }
       // And the one case that prints: told once, then nothing until ten minutes have passed.
+      keepGone(home, position, now - 1);
       const told = await promptSubmitAs(home, carryOn);
       const toldAgain = await promptSubmitAs(home, carryOn);
       const stopped = await enrol("payments/lead", join(root, "later"));
@@ -2718,6 +2802,11 @@ describe("a home that keeps several positions, none named", () => {
     );
 
     now += HEARTBEAT_INTERVAL;
+    // Seen lapsed by a hook long enough ago that this call tells it.
+    writeFileSync(
+      join(home, "sessions", "acme", `${worker.position}.listener-told.json`),
+      `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position: worker.position, generation: state.generation, kind: "seen", id: "run", until: now - HEARTBEAT_INTERVAL - 1, at: now - LISTENER_CONFIRM_MS })}\n`,
+    );
     const call = await toolUseAs(home, bashCall("session-a", "ls"));
 
     expect([call.exit, call.stderr]).toEqual([

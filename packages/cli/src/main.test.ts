@@ -8,6 +8,7 @@ import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/cor
 import { type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "./exit-code/exit-code.ts";
+import { LISTENER_CONFIRM_MS } from "./state/kept-listener.ts";
 
 // The entry point run as its own process, from source, with Node stripping
 // the types: no build step. These tests start their own servers and give the
@@ -208,7 +209,7 @@ describe("the entry point", () => {
     expect(server.seen.filter((seen) => seen.path.endsWith("/receive"))).toHaveLength(1);
   }, 30_000);
 
-  it("leaves the promise of a listen killed without a word, which the next tool call past it tells the bound session (#255)", async () => {
+  it("leaves the promise of a listen killed without a word, which a tool call past it, once seen, tells the bound session (#255)", async () => {
     let receiving: () => void = () => {};
     const received = new Promise<void>((resolve) => {
       receiving = resolve;
@@ -252,6 +253,16 @@ describe("the entry point", () => {
 
     // The promise moved into the past, in place of waiting out the grace.
     writeFileSync(join(home, "sessions", "acme", file), JSON.stringify({ ...kept, until: Date.now() - 1 }));
+    // The first call past it only sees it, since a listener just armed has not yet written its own.
+    const seen = await politburo(["hook", "tool-use", "--hook-input"], env, { stdin: call("ls") });
+    expect([seen.exit, seen.stderr]).toEqual([EXIT.ok, ""]);
+    // The time it was seen moved back by the confirm time, in place of waiting it out.
+    const toldFile = join(home, "sessions", "acme", file.replace(/\.listener\.json$/, ".listener-told.json"));
+    const told: unknown = JSON.parse(readFileSync(toldFile, "utf8"));
+    if (typeof told !== "object" || told === null || !("at" in told) || typeof told.at !== "number") {
+      throw new Error("The hook kept no time it saw the promise");
+    }
+    writeFileSync(toldFile, JSON.stringify({ ...told, at: told.at - LISTENER_CONFIRM_MS }));
     const past = await politburo(["hook", "tool-use", "--hook-input"], env, { stdin: call("ls") });
 
     expect(past.exit).toBe(2);
