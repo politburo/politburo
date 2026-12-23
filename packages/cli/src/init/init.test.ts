@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -19,7 +19,7 @@ import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { run } from "../run/run.ts";
-import { hookCommands, kitHooks, SESSION_START_TIMEOUT, TOOL_USE_TIMEOUT } from "./init.ts";
+import { hookCommands, kitHooks, PROMPT_SUBMIT_TIMEOUT, SESSION_START_TIMEOUT, TOOL_USE_TIMEOUT } from "./init.ts";
 
 // `init` in-process, in a repository of a temporary folder, and the command
 // lines it writes run through a real shell with a fake `npx` on the PATH, so
@@ -133,12 +133,16 @@ describe("init", () => {
       PostToolUse: [
         { matcher: "*", hooks: [{ type: "command", command: hookCommands(VERSION).toolUse, timeout: 30 }] },
       ],
+      UserPromptSubmit: [{ hooks: [{ type: "command", command: hookCommands(VERSION).promptSubmit, timeout: 30 }] }],
     });
-    expect([SESSION_START_TIMEOUT, TOOL_USE_TIMEOUT]).toEqual([120, 30]);
+    expect([SESSION_START_TIMEOUT, TOOL_USE_TIMEOUT, PROMPT_SUBMIT_TIMEOUT]).toEqual([120, 30, 30]);
     expect(hookCommands(VERSION).sessionStart).toContain(
       "npx --prefer-offline -y @politburo/cli@1.4.2 hook session-start",
     );
     expect(hookCommands(VERSION).toolUse).toContain("npx --prefer-offline -y @politburo/cli@1.4.2 hook tool-use");
+    expect(hookCommands(VERSION).promptSubmit).toContain(
+      "npx --prefer-offline -y @politburo/cli@1.4.2 hook prompt-submit --hook-input",
+    );
   });
 
   it("adds the hooks to settings already there, keeping every other setting and other events' hooks", async () => {
@@ -506,8 +510,8 @@ describe("init --replace", () => {
 
     expect(ran).toEqual({
       exit: EXIT.ok,
-      // The file's order of events is kept, so PostToolUse stays first.
-      stdout: `${JSON.stringify({ hooks: { PostToolUse: kitHooks(VERSION).PostToolUse, SessionStart: kitHooks(VERSION).SessionStart } }, null, 2)}\n`,
+      // The file's order of events is kept, so PostToolUse stays first, and the event 0.2.0 did not write follows.
+      stdout: `${JSON.stringify({ hooks: { PostToolUse: kitHooks(VERSION).PostToolUse, SessionStart: kitHooks(VERSION).SessionStart, UserPromptSubmit: kitHooks(VERSION).UserPromptSubmit } }, null, 2)}\n`,
       stderr: `politburo: this is what init --write --replace --cli-version ${VERSION} would write to ${settingsFile()}, ${replaced("0.2.0")}. Nothing was written.\n`,
     });
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);
@@ -839,6 +843,112 @@ describe("the hooks' command lines", () => {
       });
       expect(await shell(hookCommands(VERSION).toolUse, env)).toEqual({ exit: 0, stdout: "npx started\n", stderr: "" });
     }
+  });
+
+  describe("the prompt-submit line (#255)", () => {
+    const prompt = (): string => hookCommands(VERSION).promptSubmit;
+    const acme = (): string => join(home, ".politburo", "sessions", "acme");
+    const window = (): string => join(home, ".politburo", "sessions", "prompt-submit.window");
+    const nowSeconds = (): number => Math.floor(Date.now() / 1000);
+    const env = (): Readonly<Record<string, string>> => ({ PATH: `${bin}:/usr/bin:/bin`, HOME: home });
+    const listening = (): void => {
+      mkdirSync(acme(), { recursive: true });
+      writeFileSync(join(acme(), "p-lead.listener.json"), "{}\n");
+    };
+    const startsNpx = async (): Promise<boolean> => {
+      rmSync(record, { force: true });
+      expect((await shell(prompt(), env())).exit).toBe(0);
+      return existsSync(record);
+    };
+
+    it("starts the CLI at most once a minute, for every session sharing the home, keeping the minute before it starts", async () => {
+      listening();
+      const before = nowSeconds();
+
+      expect(await startsNpx()).toBe(true);
+      const [from = "", until = ""] = readFileSync(window(), "utf8").trim().split(" ");
+      expect(Number(until) - Number(from)).toBe(60);
+      expect(Number(from)).toBeGreaterThanOrEqual(before);
+      expect(await startsNpx()).toBe(false);
+      expect(await startsNpx()).toBe(false);
+    });
+
+    it("starts the CLI once the minute is past, and when the clock is before it, as after the clock went back", async () => {
+      listening();
+      for (const [from, until] of [
+        [nowSeconds() - 120, nowSeconds() - 60],
+        [nowSeconds() + 600, nowSeconds() + 660],
+      ]) {
+        writeFileSync(window(), `${from} ${until}\n`);
+        expect(await startsNpx()).toBe(true);
+        expect(await startsNpx()).toBe(false);
+      }
+    });
+
+    it("takes a window that does not read as two numbers as due, and ends with 0, never the shell's 2", async () => {
+      listening();
+      for (const text of ["", "x y\n", "1\n", "$(touch nope) 9\n", "1e3 2e3\n"]) {
+        writeFileSync(window(), text);
+        expect(await startsNpx()).toBe(true);
+      }
+      expect(existsSync(join(root, "nope"))).toBe(false);
+    });
+
+    it("starts no CLI when it cannot keep the minute, so a folder it cannot write never starts Node at every prompt", async () => {
+      listening();
+      // A folder in the window's place cannot be written as a file, whoever runs the test, root included.
+      mkdirSync(window());
+
+      expect(await shell(prompt(), env())).toEqual({ exit: 0, stdout: "", stderr: expect.any(String) });
+      expect(existsSync(record)).toBe(false);
+    });
+
+    it("starts nothing and ends with 0 while no listener has kept a file, with sessions kept or none", async () => {
+      expect(await shell(prompt(), env())).toEqual({ exit: 0, stdout: "", stderr: "" });
+      mkdirSync(acme(), { recursive: true });
+      writeFileSync(join(acme(), "p-lead.json"), "{}\n");
+      // A listener from a CLI before #255 keeps no file, so its prompts wait on nothing.
+      expect(await shell(prompt(), env())).toEqual({ exit: 0, stdout: "", stderr: "" });
+      expect(existsSync(record)).toBe(false);
+    });
+
+    it("starts the pinned CLI with the hook's input once a listener has kept a file, in the home folder or POLITBURO_HOME", async () => {
+      const elsewhere = join(root, "state");
+      for (const [folder, given] of [
+        [acme(), env()],
+        [join(elsewhere, "sessions", "acme"), { ...env(), HOME: root, POLITBURO_HOME: elsewhere }],
+      ] as const) {
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, "p-lead.listener.json"), "{}\n");
+        rmSync(record, { force: true });
+
+        expect(await shell(prompt(), given)).toEqual({ exit: 0, stdout: "npx started\n", stderr: "" });
+        expect(readFileSync(record, "utf8")).toBe(
+          `--prefer-offline\n-y\n@politburo/cli@${VERSION}\nhook\nprompt-submit\n--hook-input\n`,
+        );
+      }
+    });
+
+    it("ends with 0 whatever npx ends with, 2 included, since 2 would refuse the person's prompt, and says nothing with no npx", async () => {
+      mkdirSync(acme(), { recursive: true });
+      writeFileSync(join(acme(), "p-lead.listener.json"), "{}\n");
+      for (const exit of [0, 1, 2, 3, 127]) {
+        fakeNpx(exit);
+        rmSync(window(), { force: true });
+        expect(await shell(prompt(), env())).toEqual({
+          exit: 0,
+          stdout: "npx started\n",
+          stderr: "",
+        });
+      }
+      // A PATH with the system's date and no npx.
+      const noNpx = join(root, "no-npx");
+      mkdirSync(noNpx);
+      symlinkSync(execFileSync("/bin/sh", ["-c", "command -v date"], { encoding: "utf8" }).trim(), join(noNpx, "date"));
+      rmSync(window(), { force: true });
+      expect(await shell(prompt(), { PATH: noNpx, HOME: home })).toEqual({ exit: 0, stdout: "", stderr: "" });
+      expect(existsSync(window())).toBe(true);
+    });
   });
 
   describe("the tool-use line's heartbeat test", () => {

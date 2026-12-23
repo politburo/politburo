@@ -7,6 +7,7 @@ import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { HEARTBEAT_SKIP_TEST } from "../hook/heartbeat-skip.ts";
+import { PROMPT_SUBMIT_SKIP_TEST } from "../hook/prompt-skip.ts";
 import { shellWord } from "../hook/shell-word.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { exactVersion, SOURCE_VERSION } from "../person/issue-code.ts";
@@ -49,6 +50,9 @@ export const SESSION_START_TIMEOUT = 120;
 /** The seconds Claude Code gives the tool-use hook, which starts a heartbeat and returns at once once the CLI is fetched. */
 export const TOOL_USE_TIMEOUT = 30;
 
+/** The seconds Claude Code gives the prompt-submit hook, which holds the person's prompt while it runs. */
+export const PROMPT_SUBMIT_TIMEOUT = 30;
+
 /** The folder, under the repository's top, that Claude Code reads a project's settings from. */
 const SETTINGS_FOLDER = ".claude";
 
@@ -74,7 +78,11 @@ const KEPT_TEST = `[ -d "$\{${ENV.home}:-$HOME/.politburo}/sessions" ] || exit 0
  * first runs the heartbeat's shell test, so a tool call inside the interval
  * starts no `npx`.
  */
-export function hookCommands(version: string): { readonly sessionStart: string; readonly toolUse: string } {
+export function hookCommands(version: string): {
+  readonly sessionStart: string;
+  readonly toolUse: string;
+  readonly promptSubmit: string;
+} {
   const { cli, passOn } = commandParts(version);
   return {
     sessionStart: [
@@ -93,6 +101,14 @@ export function hookCommands(version: string): { readonly sessionStart: string; 
       `${cli} hook tool-use --hook-input`,
       "s=$?",
       passOn,
+      "exit 0",
+    ].join("; "),
+    // Always 0, whatever the CLI or npx ended with: exit 2 from a prompt-submit hook refuses the person's prompt.
+    promptSubmit: [
+      KEPT_TEST,
+      PROMPT_SUBMIT_SKIP_TEST,
+      "command -v npx >/dev/null 2>&1 || exit 0",
+      `${cli} hook prompt-submit --hook-input`,
       "exit 0",
     ].join("; "),
   };
@@ -185,26 +201,33 @@ function hookCommandsOf010(version: string): { readonly sessionStart: string; re
 /** One hook as Claude Code's settings spell it: a command line run through a shell, with its timeout in seconds. */
 export type HookEntry = { readonly type: "command"; readonly command: string; readonly timeout: number };
 
-/** The two events' hooks `init` writes. */
+/** The three events' hooks `init` writes. */
 export type KitHooks = {
   readonly SessionStart: readonly [{ readonly hooks: readonly [HookEntry] }];
   readonly PostToolUse: readonly [{ readonly matcher: "*"; readonly hooks: readonly [HookEntry] }];
+  readonly UserPromptSubmit: readonly [{ readonly hooks: readonly [HookEntry] }];
 };
+
+/** The hooks a released `init` wrote, before the prompt-submit hook (#255): two events. */
+type ReleasedHooks = Pick<KitHooks, "SessionStart" | "PostToolUse">;
 
 /** The hooks `init` writes, as Claude Code's settings spell them. */
 export function kitHooks(version: string): KitHooks {
   return hooksOf(hookCommands(version));
 }
 
-function hooksOf(commands: { readonly sessionStart: string; readonly toolUse: string }): KitHooks {
+function hooksOf(commands: ReturnType<typeof hookCommands>): KitHooks {
   return {
     SessionStart: [{ hooks: [{ type: "command", command: commands.sessionStart, timeout: SESSION_START_TIMEOUT }] }],
     PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: commands.toolUse, timeout: TOOL_USE_TIMEOUT }] }],
+    UserPromptSubmit: [
+      { hooks: [{ type: "command", command: commands.promptSubmit, timeout: PROMPT_SUBMIT_TIMEOUT }] },
+    ],
   };
 }
 
-/** The two events, in the order `init` writes them. */
-const KIT_EVENTS = ["SessionStart", "PostToolUse"] as const;
+/** The three events, in the order `init` writes them. */
+const KIT_EVENTS = ["SessionStart", "PostToolUse", "UserPromptSubmit"] as const;
 type KitEvent = (typeof KIT_EVENTS)[number];
 
 /**
@@ -216,14 +239,14 @@ type KitEvent = (typeof KIT_EVENTS)[number];
  * knowing them. A failing fixture means a released set stopped being known:
  * never edit the fixture to match.
  */
-const WRITTEN_LINES: readonly ((version: string) => KitHooks)[] = [
+const WRITTEN_LINES: readonly ((version: string) => KitHooks | ReleasedHooks)[] = [
   kitHooks,
   (version) => releasedHooksOf(hookCommandsOf020(version)),
   (version) => releasedHooksOf(hookCommandsOf010(version)),
 ];
 
 /** The hooks around a released set of lines, with the timeouts 0.1.0 and 0.2.0 wrote. */
-function releasedHooksOf(commands: { readonly sessionStart: string; readonly toolUse: string }): KitHooks {
+function releasedHooksOf(commands: { readonly sessionStart: string; readonly toolUse: string }): ReleasedHooks {
   return {
     SessionStart: [{ hooks: [{ type: "command", command: commands.sessionStart, timeout: 120 }] }],
     PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: commands.toolUse, timeout: 30 }] }],
@@ -246,7 +269,12 @@ function ownVersion(event: KitEvent, value: unknown): string | undefined {
   const command = isObject(hook) && typeof hook.command === "string" ? hook.command : "";
   const version = /; npx --prefer-offline -y @politburo\/cli@(\S+) hook /.exec(command)?.[1];
   if (version === undefined || !exactVersion(version)) return undefined;
-  return WRITTEN_LINES.some((hooks) => isDeepStrictEqual(value, hooks(version)[event])) ? version : undefined;
+  return WRITTEN_LINES.some((hooks) => {
+    const written: Readonly<Partial<Record<KitEvent, unknown>>> = hooks(version);
+    return written[event] !== undefined && isDeepStrictEqual(value, written[event]);
+  })
+    ? version
+    : undefined;
 }
 
 export async function init(io: Io, args: readonly string[], version: string): Promise<ExitCode> {
