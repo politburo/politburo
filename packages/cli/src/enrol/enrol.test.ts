@@ -189,7 +189,7 @@ describe("enrol", () => {
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.fault,
       "",
-      `politburo: the session reported in as position ${lead}, and its state was kept: run politburo enrol again with the same code to print what it says, which gives this session back with a new binding claim. Its answer could not be written to standard output (EPIPE).\n`,
+      `politburo: the session reported in as position ${lead}, and its state was kept: run politburo enrol again with the same code and options to print what it says, which gives this session back with a new binding claim. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect(stateOf("acme", lead)).toMatchObject({ position: lead, generation: 1 });
     expect(claimAfterPlain).toBe(false);
@@ -216,7 +216,7 @@ describe("enrol", () => {
 
     expect([lost.exit, lost.stderr]).toEqual([
       EXIT.fault,
-      `politburo: the session reported in as position ${lead}, and its state was kept: run politburo enrol again with the same code to print what it says, which gives this session back with a new binding claim. Its answer could not be written to standard output (EPIPE).\n`,
+      `politburo: the session reported in as position ${lead}, and its state was kept: run politburo enrol again with the same code and options to print what it says, which gives this session back with a new binding claim. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(again.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32},/m);

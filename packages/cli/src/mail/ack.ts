@@ -60,7 +60,10 @@ export async function ack(io: PrintingIo, args: readonly string[]): Promise<Exit
         : `Acked processing of ${delivery.value}: ${outcome}.\n`,
     json,
     taken: {
-      said: `the ${outcome === undefined ? "receipt" : "processing"} of ${delivery.value} was acked.`,
+      said:
+        outcome === undefined
+          ? `the receipt of ${delivery.value} was acked. Running ack again is refused, with 1, since its receipt is acked.`
+          : `the processing of ${delivery.value} was acked. Running ack again is refused, with 1, since its processing is acked.`,
       fields:
         outcome === undefined
           ? { delivery: delivery.value, acked: "receipt" }

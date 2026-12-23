@@ -89,7 +89,7 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
     text: output,
     json,
     taken: {
-      said: `the session reported in as position ${state.position}, and its state was kept: run ${io.cli} enrol again with the same code to print what it says, which gives this session back with a new binding claim.`,
+      said: `the session reported in as position ${state.position}, and its state was kept: run ${io.cli} enrol again with the same code and options to print what it says, which gives this session back with a new binding claim.`,
       fields: { position: state.position },
     },
   });

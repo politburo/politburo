@@ -400,8 +400,9 @@ send, which may then send the message twice, and apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
 applied). 4 also ends every command that calls the server when a call that
 succeeded could not be written to standard output, and standard error then
-says what the call did; issue-code has then issued a code no one saw, which lapses unused unless it is run again with
-the same --command-id. listen ends with 0 when interrupted or when the
+says what the call did, and what running it again does; issue-code has
+then issued a code no one saw, which lapses unused unless it is run again
+with the same --command-id. listen ends with 0 when interrupted or when the
 process that started it again for a proxy ends, its cursor kept, and waits
 out faults and network failures instead of ending. status ends with 1 when
 no session is kept, and with 3 when the one kept was told to stop, as a
@@ -494,8 +495,8 @@ type Caller = "session" | "person" | "harness";
 /**
  * A command: what runs it, the options it parses, from which its help is
  * made, and who runs it. One that calls the server is given no plain
- * `stdout`, so it prints through `print` and can tell an output that closed after the server took
- * the command (#285); the mark is the one list of which commands call the
+ * `stdout`, so it prints through `print` and can tell an output that closed
+ * after the server took the command (#285); the mark is the one list of which commands call the
  * server, which the entry point also reads to look for a proxy.
  */
 export type Command =

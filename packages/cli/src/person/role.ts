@@ -35,10 +35,26 @@ type Change = {
   readonly operation: OperationName & ("bind_role" | "unbind_role");
   readonly done: string;
   readonly relation: string;
+  /** Whether the person holds the role once it is done, which a lost answer's `--json` line carries. */
+  readonly bound: boolean;
+  /** What running the command again does, which a lost answer's line says: it is refused, as nothing more is needed. */
+  readonly again: string;
 };
 
-const BIND: Change = { operation: "bind_role", done: "Bound", relation: "to" };
-const UNBIND: Change = { operation: "unbind_role", done: "Unbound", relation: "from" };
+const BIND: Change = {
+  operation: "bind_role",
+  done: "Bound",
+  relation: "to",
+  bound: true,
+  again: "Running bind-role again is refused, with 1, since the person holds the role.",
+};
+const UNBIND: Change = {
+  operation: "unbind_role",
+  done: "Unbound",
+  relation: "from",
+  bound: false,
+  again: "Running unbind-role again is refused, with 1, since the person no longer holds the role.",
+};
 
 export function bindRole(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   return changeRole(io, { args, change: BIND });
@@ -88,8 +104,8 @@ async function changeRole(
     text: json ? `${visibleJson(binding)}\n` : `${sentence}\n`,
     json,
     taken: {
-      said: `${sentence[0]?.toLowerCase() ?? ""}${sentence.slice(1)}`,
-      fields: { person: binding.person, role: binding.role, topology: binding.topology },
+      said: `${sentence[0]?.toLowerCase() ?? ""}${sentence.slice(1)} ${change.again}`,
+      fields: { person: binding.person, role: binding.role, topology: binding.topology, bound: change.bound },
     },
   });
 }

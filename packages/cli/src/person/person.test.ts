@@ -1575,7 +1575,7 @@ describe("a closed output (#285)", () => {
     ]);
   });
 
-  it("ends a bind-role or unbind-role with the fault code, and names what was bound", async () => {
+  it("ends a bind-role or unbind-role with the fault code, names what was bound, and says running it again is refused", async () => {
     await applied();
 
     const bound = await cli(["bind-role", "--topology", "build", "--person", "bea"], { stdoutClosed: true });
@@ -1586,12 +1586,30 @@ describe("a closed output (#285)", () => {
     expect([bound.exit, bound.stdout, bound.stderr]).toEqual([
       EXIT.fault,
       "",
-      "politburo: bound bea to role owner in topology build. Its answer could not be written to standard output (EPIPE).\n",
+      "politburo: bound bea to role owner in topology build. Running bind-role again is refused, with 1, since the person holds the role. Its answer could not be written to standard output (EPIPE).\n",
     ]);
     expect([unbound.exit, unbound.stdout]).toEqual([EXIT.fault, ""]);
     expect(JSON.parse(unbound.stderr)).toEqual({
-      error: { code: "output_closed", reason: "EPIPE", person: "bea", role: "owner", topology: "build" },
+      error: { code: "output_closed", reason: "EPIPE", person: "bea", role: "owner", topology: "build", bound: false },
     });
+  });
+
+  it("is refused with 1 when run again after a lost answer, as its line says", async () => {
+    await applied();
+
+    await cli(["bind-role", "--topology", "build", "--person", "bea"], { stdoutClosed: true });
+    const bindAgain = await cli(["bind-role", "--topology", "build", "--person", "bea"]);
+    await cli(["unbind-role", "--topology", "build", "--person", "bea"], { stdoutClosed: true });
+    const unbindAgain = await cli(["unbind-role", "--topology", "build", "--person", "bea"]);
+
+    expect([bindAgain.exit, bindAgain.stderr]).toEqual([
+      EXIT.refused,
+      expect.stringContaining("already holds that role"),
+    ]);
+    expect([unbindAgain.exit, unbindAgain.stderr]).toEqual([
+      EXIT.refused,
+      expect.stringContaining("does not hold that role"),
+    ]);
   });
 
   it("escapes the server's text in the line it writes to standard error, as on standard output (#285, local review)", async () => {
@@ -1605,10 +1623,10 @@ describe("a closed output (#285)", () => {
 
     expect([bound.exit, bound.stdout]).toEqual([EXIT.fault, ""]);
     expect(bound.stderr).toBe(
-      '{"error":{"person":"bea\\u001b\\u009b\\u007f","role":"owner","topology":"build","code":"output_closed","reason":"EPIPE"}}\n',
+      '{"error":{"person":"bea\\u001b\\u009b\\u007f","role":"owner","topology":"build","bound":true,"code":"output_closed","reason":"EPIPE"}}\n',
     );
     expect(JSON.parse(bound.stderr)).toEqual({
-      error: { code: "output_closed", reason: "EPIPE", person, role: "owner", topology: "build" },
+      error: { code: "output_closed", reason: "EPIPE", person, role: "owner", topology: "build", bound: true },
     });
     expect([plain.exit, plain.stdout]).toEqual([EXIT.fault, ""]);
     expect(plain.stderr).not.toMatch(/[^\P{Cc}\n]/u);

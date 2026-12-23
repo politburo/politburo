@@ -1185,7 +1185,7 @@ describe("a closed output (#285)", () => {
     expect([receipt.exit, receipt.stdout, receipt.stderr]).toEqual([
       EXIT.fault,
       "",
-      `politburo: the receipt of ${delivery} was acked. Its answer could not be written to standard output (EPIPE).\n`,
+      `politburo: the receipt of ${delivery} was acked. Running ack again is refused, with 1, since its receipt is acked. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect([processing.exit, processing.stdout]).toEqual([EXIT.fault, ""]);
     expect(JSON.parse(receiptJson.stderr)).toEqual({
@@ -1197,9 +1197,12 @@ describe("a closed output (#285)", () => {
     expect([processingPlain.exit, processingPlain.stdout, processingPlain.stderr]).toEqual([
       EXIT.fault,
       "",
-      `politburo: the processing of ${other} was acked. Its answer could not be written to standard output (EPIPE).\n`,
+      `politburo: the processing of ${other} was acked. Running ack again is refused, with 1, since its processing is acked. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect(callsTo("ack_processing")).toHaveLength(2);
+    // As the lines say: each kind of ack, run again, is refused.
+    expect((await worker.as(["ack", delivery])).exit).toBe(EXIT.refused);
+    expect((await worker.as(["ack", other, "--finished"])).exit).toBe(EXIT.refused);
   });
 
   it("ends a read with the fault code, and says reading again reads it again", async () => {
@@ -1352,6 +1355,32 @@ describe("refusals", () => {
     ]);
     // The escapes are JSON's own, so a reader of --json gets the server's text back.
     expect(JSON.parse(json.stderr)).toEqual({ error: { path: [HOSTILE], current: HOSTILE, code: "request_invalid" } });
+    for (const control of CONTROLS) expect(plain.stderr + json.stderr).not.toContain(control);
+  });
+
+  it("writes the message id a send's lost answer names with every control character escaped (#285, second review)", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    interceptions.push((seen) =>
+      seen.path.endsWith("/send")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: { message: HOSTILE, deliveries: [] } }) }
+        : undefined,
+    );
+
+    const plain = await lead.as(["send", "--to-owners", "--body", "x"], { outputClosed: true });
+    const json = await lead.as(["send", "--to-owners", "--body", "y", "--json"], { outputClosed: true });
+
+    const escaped = "x\\u001b\\u009b\\u007f[2J";
+    expect([plain.exit, plain.stdout, plain.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: the message x\\x1b\\u009b\\x7f[2J was sent. Do not send it again: running send again sends a second message. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect([json.exit, json.stdout, json.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `{"error":{"message":"${escaped}","code":"output_closed","reason":"EPIPE"}}\n`,
+    ]);
     for (const control of CONTROLS) expect(plain.stderr + json.stderr).not.toContain(control);
   });
 });
