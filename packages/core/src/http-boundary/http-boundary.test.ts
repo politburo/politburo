@@ -663,12 +663,16 @@ describe("refusals", () => {
       | "position_list_not_owner"
       | "position_list_session_unknown"
       | "charter_session_not_current"
+      | "position_not_draining"
+      | "hand_over_session_not_current"
+      | "drain_end_not_owner"
     >();
-    // The four codes that mean a later session holds the position, and the one that means an apply retired it, and
+    // The five codes that mean a later session holds the position, and the one that means its position retired, and
     // no others, tell a session to stop.
     expect(Object.entries(REFUSALS).flatMap(([code, { stop }]) => (stop === true ? [code] : []))).toEqual([
       "session_replaced",
       "session_position_retired",
+      "hand_over_session_not_current",
       "message_sender_not_current",
       "charter_session_not_current",
       "mailbox_session_not_current",

@@ -1,0 +1,158 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { drainingWorker, type ReportedSession } from "../../test-support/http/draining-session.ts";
+import { type HttpWorld, httpWorld } from "../../test-support/http/http-world.ts";
+import { positionId } from "../position-id/position-id.ts";
+
+// Given a worker whose position drains after an apply retired its key, and a
+// lead that holds its position, when the worker declares its hand-over or an
+// owner ends the drain, then the position retires at the version whose apply
+// began the drain, and the worker's tokens stop by that state at their next
+// call, as `session_position_retired` (#258).
+
+let world: HttpWorld;
+let lead: ReportedSession;
+let worker: ReportedSession;
+beforeEach(async () => {
+  world = httpWorld();
+  world.host.identity.signIn("ada-credential", "ada");
+  world.host.identity.signIn("bea-credential", "bea");
+  ({ lead, worker } = await drainingWorker(world));
+});
+afterEach(() => world.dispose());
+
+const ADA = { person: "ada-credential" } as const;
+const BEA = { person: "bea-credential" } as const;
+const RETIRED = { status: 409, body: { error: { code: "session_position_retired", stop: true } } };
+
+const asSession = (session: ReportedSession) => ({ authorization: `Bearer ${session.token}` });
+const asListener = (session: ReportedSession) => ({ authorization: `Bearer ${session.mailboxToken}` });
+
+async function statusOf(position: string): Promise<string> {
+  return world.core((core, host) =>
+    host.storage.transaction(async (tx) => {
+      const id = positionId(position);
+      if (!id.ok) throw new Error("A position id that does not parse");
+      return (await core.load(tx, core.Position, id.value)).model.state.status;
+    }),
+  );
+}
+
+describe("a draining session's hand-over", () => {
+  it("retires its position at the version whose apply began the drain", async () => {
+    expect(await world.post("hand_over", { commandId: "hand-over" }, asSession(worker))).toMatchObject({
+      status: 200,
+      body: { result: { retiredIn: 2 } },
+    });
+    expect(await statusOf(worker.position)).toBe("retired");
+  });
+
+  it("stops both its tokens by that state at their next call", async () => {
+    await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
+
+    expect(await world.post("heartbeat", {}, asSession(worker))).toMatchObject(RETIRED);
+    expect(await world.post("fetch_charter", { commandId: "charter" }, asSession(worker))).toMatchObject(RETIRED);
+    expect(await world.post("receive", { topology: "build", after: 0 }, asListener(worker))).toMatchObject(RETIRED);
+  });
+
+  it("run again after its answer was lost, meets the stop, which its client reads as done", async () => {
+    await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
+
+    expect(await world.post("hand_over", { commandId: "hand-over" }, asSession(worker))).toMatchObject(RETIRED);
+    expect(await statusOf(worker.position)).toBe("retired");
+  });
+
+  it("is refused to a session that holds its position, which has nothing to hand over", async () => {
+    expect(await world.post("hand_over", { commandId: "hand-over" }, asSession(lead))).toMatchObject({
+      status: 409,
+      body: { error: { code: "position_not_draining" } },
+    });
+    expect(await statusOf(lead.position)).toBe("bound");
+  });
+
+  it("is refused to a person, who holds no position", async () => {
+    expect(await world.post("hand_over", { commandId: "hand-over" }, ADA)).toMatchObject({
+      status: 403,
+      body: { error: { code: "caller_not_allowed" } },
+    });
+  });
+
+  it("leaves the session that holds its position served as before", async () => {
+    await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
+
+    expect(await world.post("heartbeat", {}, asSession(lead))).toMatchObject({ status: 200 });
+  });
+});
+
+describe("an owner's end of a drain", () => {
+  const ending = (position: string, commandId = "end") => ({ commandId, topology: "build", position });
+
+  it("retires the position, whatever its session has done, and stops its tokens", async () => {
+    expect(await world.post("end_drain", ending(worker.position), ADA)).toMatchObject({
+      status: 200,
+      body: { result: { position: worker.position, retiredIn: 2 } },
+    });
+    expect(await statusOf(worker.position)).toBe("retired");
+    expect(await world.post("heartbeat", {}, asSession(worker))).toMatchObject(RETIRED);
+    expect(await world.post("hand_over", { commandId: "hand-over" }, asSession(worker))).toMatchObject(RETIRED);
+  });
+
+  it("is refused to a person who is not an owner, before anything of the position is told", async () => {
+    expect([
+      await world.post("end_drain", ending(worker.position), BEA),
+      await world.post("end_drain", ending("no-such-position", "end-unknown"), BEA),
+    ]).toMatchObject([
+      { status: 403, body: { error: { code: "drain_end_not_owner" } } },
+      { status: 403, body: { error: { code: "drain_end_not_owner" } } },
+    ]);
+    expect(await statusOf(worker.position)).toBe("draining");
+  });
+
+  it("is refused to a session, the draining one as draining and any other as not a person", async () => {
+    expect([
+      await world.post("end_drain", ending(worker.position), asSession(worker)),
+      await world.post("end_drain", ending(worker.position), asSession(lead)),
+    ]).toMatchObject([
+      { status: 409, body: { error: { code: "position_draining" } } },
+      { status: 403, body: { error: { code: "caller_not_allowed" } } },
+    ]);
+    expect(await statusOf(worker.position)).toBe("draining");
+  });
+
+  it("is refused for a position never created, or of another topology, alike", async () => {
+    expect([
+      await world.post("end_drain", ending("no-such-position"), ADA),
+      await world.post("end_drain", { commandId: "other", topology: "other", position: worker.position }, ADA),
+    ]).toMatchObject([
+      { status: 404, body: { error: { code: "position_unknown" } } },
+      // ada owns no topology named other, which is judged first.
+      { status: 403, body: { error: { code: "drain_end_not_owner" } } },
+    ]);
+  });
+
+  it("is refused for a position that holds its key, and for one whose drain has ended", async () => {
+    await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
+
+    expect([
+      await world.post("end_drain", ending(lead.position, "end-lead"), ADA),
+      await world.post("end_drain", ending(worker.position, "end-worker"), ADA),
+    ]).toMatchObject([
+      { status: 409, body: { error: { code: "position_not_draining" } } },
+      { status: 409, body: { error: { code: "position_retired" } } },
+    ]);
+  });
+
+  it("run again under the same command id, gives the first answer", async () => {
+    const first = await world.post("end_drain", ending(worker.position), ADA);
+
+    expect(await world.post("end_drain", ending(worker.position), ADA)).toEqual(first);
+  });
+
+  it("under one command id for another position, is a command of its own", async () => {
+    await world.post("end_drain", ending(worker.position), ADA);
+
+    expect(await world.post("end_drain", ending(lead.position), ADA)).toMatchObject({
+      status: 409,
+      body: { error: { code: "position_not_draining" } },
+    });
+  });
+});

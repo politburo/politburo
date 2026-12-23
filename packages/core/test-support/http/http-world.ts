@@ -8,8 +8,10 @@ import type { DrainingSessionCall } from "../../src/http-caller/http-caller.ts";
 import {
   ackedAnswer,
   appliedTopologyAnswer,
+  drainEndedAnswer,
   fetchedAnswer,
   fetchedCharterAnswer,
+  handedOverAnswer,
   heartbeatAnswer,
   issuedEnrolmentCodeAnswer,
   issuedMailboxTokenAnswer,
@@ -275,6 +277,8 @@ const ANSWERS: { readonly [Name in OperationName]: z.ZodType } = {
   heartbeat: heartbeatAnswer,
   fetch_charter: fetchedCharterAnswer,
   list_positions: listedPositionsAnswer,
+  hand_over: handedOverAnswer,
+  end_drain: drainEndedAnswer,
 };
 
 /** Throws when a route's result holds what its answer's schema passes over. */

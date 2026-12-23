@@ -5,6 +5,7 @@ import {
   authenticateSessionToken,
   type CheckedSession,
   holdOf,
+  type SessionPositionRetired,
   type SessionReplaced,
   type SessionToken,
   type SessionTokenError,
@@ -42,7 +43,7 @@ export type MailboxToken = {
  */
 export type MailboxTokenInvalid = { readonly code: "mailbox_token_invalid" };
 
-export type MailboxTokenError = MailboxTokenInvalid | SessionReplaced;
+export type MailboxTokenError = MailboxTokenInvalid | SessionReplaced | SessionPositionRetired;
 
 /** What issuing or checking a mailbox token needs of the host: its storage, and the secrets that hold the credential key. */
 export type MailboxTokenHost = Pick<Host, "storage" | "secrets">;
@@ -176,8 +177,9 @@ export async function checkListenerToken(
       return ok({ caller: { kind: "mailbox_token", position, generation }, hold });
     case "replaced":
       return err({ code: "session_replaced" });
-    // As the session token's check: part 2 of #258 decides what a session whose drain ended is told.
+    // As the session token's check: the last session of a drain that ended stops by state.
     case "retired":
+      return err({ code: "session_position_retired" });
     case "unbound":
       return err({ code: "mailbox_token_invalid" });
     default:

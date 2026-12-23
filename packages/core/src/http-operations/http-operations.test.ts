@@ -53,6 +53,8 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   fetch_charter: "fetchCharter",
   list_positions: "listPositions",
   plan_topology: "planTopology",
+  hand_over: "handOver",
+  end_drain: "endDrain",
 };
 
 /**

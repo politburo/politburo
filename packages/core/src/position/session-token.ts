@@ -49,11 +49,11 @@ export type SessionReplaced = { readonly code: "session_replaced" };
  * The position the session's token speaks for is retired: an apply no
  * longer holds its key, so no session works as it again, and the session
  * stops. Judged after the token checked, from the position's state, by the
- * operations a session calls for its own position. None meets it today,
- * since no route yet writes the retirement that ends a drain, the one way a
- * position that had a session retires; once part 2 of #258 adds it, a
- * retirement can come between the token's check and the operation, as a
- * binding can.
+ * operations a session calls for its own position, and by both token
+ * checks for the last session of a position whose drain ended, the one way a
+ * position that had a session retires: that session stops by state, at its
+ * next call (#258). A retirement can also come between the token's check and
+ * the operation, as a binding can.
  */
 export type SessionPositionRetired = { readonly code: "session_position_retired" };
 
@@ -66,7 +66,7 @@ export type SessionPositionRetired = { readonly code: "session_position_retired"
  */
 export type SessionPositionDraining = { readonly code: "position_draining" };
 
-export type SessionTokenError = SessionTokenInvalid | SessionReplaced;
+export type SessionTokenError = SessionTokenInvalid | SessionReplaced | SessionPositionRetired;
 
 /**
  * Where a checked token's session stands: `bound` while it holds its
@@ -142,9 +142,10 @@ export async function checkSessionToken(
       return ok({ caller: { kind: "position", position, generation }, hold });
     case "replaced":
       return err({ code: "session_replaced" });
-    // A session whose drain ended is answered as one never bound until the
-    // hand-over route, in part 2 of #258, decides what it is told.
+    // The last session of a position whose drain ended stops by the state its
+    // token names, not by any hour: its position is retired (#258).
     case "retired":
+      return err({ code: "session_position_retired" });
     case "unbound":
       return err({ code: "session_token_invalid" });
     default:

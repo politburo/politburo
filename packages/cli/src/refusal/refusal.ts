@@ -193,7 +193,14 @@ type PersonCode =
       RefusalOf<PersonMailOperation>["code"],
       RefusalOf<"issue_mailbox_token">["code"] | "mailbox_token_invalid" | BoundaryRefusal["code"]
     >
-  | Extract<RefusalCode, "session_token_invalid" | "session_replaced" | "mailbox_token_invalid" | "position_draining">;
+  | Extract<
+      RefusalCode,
+      | "session_token_invalid"
+      | "session_replaced"
+      | "session_position_retired"
+      | "mailbox_token_invalid"
+      | "position_draining"
+    >;
 
 // A code that only a session's call can get, which a person's call getting
 // would be the server's fault, not the person's.
