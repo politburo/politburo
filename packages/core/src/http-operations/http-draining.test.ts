@@ -3,6 +3,7 @@ import { z } from "zod";
 import { drainingWorker, type ReportedSession } from "../../test-support/http/draining-session.ts";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import type { DrainingSessionCall } from "../http-caller/http-caller.ts";
+import { DRAIN_HEADER, DRAIN_READS, DRAIN_TOLD } from "../http-route/http-route.ts";
 import { lastHeardFrom } from "../last-heard/last-heard.ts";
 import { positionId } from "../position-id/position-id.ts";
 import {
@@ -119,6 +120,68 @@ describe("a draining session's token on each route", () => {
       }),
     );
     expect(heard).toMatchObject({ generation: 1, at });
+  });
+});
+
+describe("a draining session told to hand over (#257)", () => {
+  const reads = { [DRAIN_HEADER]: DRAIN_READS };
+  const ALLOWED = ROUTES.filter((name) => EXPECTED[name] === "allowed");
+
+  it.each(ALLOWED)("on %s, when its client reads the header, is answered with it", async (name) => {
+    const answer = await world.post(name, {}, { authorization: `Bearer ${worker.token}`, headers: reads });
+
+    // An answer to a body that does not parse is a refusal, and tells nothing.
+    expect(answer.headers.get(DRAIN_HEADER)).toBe(answer.status === 200 ? DRAIN_TOLD : null);
+  });
+
+  it("is told on an answer that serves it, a heartbeat's", async () => {
+    const beat = await world.post("heartbeat", {}, { authorization: `Bearer ${worker.token}`, headers: reads });
+
+    expect(beat.status).toBe(200);
+    expect(beat.headers.get(DRAIN_HEADER)).toBe(DRAIN_TOLD);
+  });
+
+  it("is told on a receive under its listener's mailbox token", async () => {
+    const issued = await world.post("issue_mailbox_token", {}, { authorization: `Bearer ${worker.token}` });
+    const token = z.object({ text: z.string() }).loose().parse(resultOf(issued)).text;
+
+    const received = await world.post(
+      "receive",
+      { topology: "build", after: 0 },
+      { authorization: `Bearer ${token}`, headers: reads },
+    );
+
+    expect(received.status).toBe(200);
+    expect(received.headers.get(DRAIN_HEADER)).toBe(DRAIN_TOLD);
+  });
+
+  it("is served as before, with no header, when its client does not say it reads it", async () => {
+    const plain = await world.post("heartbeat", {}, { authorization: `Bearer ${worker.token}` });
+    const otherValue = await world.post(
+      "heartbeat",
+      {},
+      {
+        authorization: `Bearer ${worker.token}`,
+        headers: { [DRAIN_HEADER]: "Reads" },
+      },
+    );
+
+    expect([plain.status, otherValue.status]).toEqual([200, 200]);
+    expect([plain.headers.get(DRAIN_HEADER), otherValue.headers.get(DRAIN_HEADER)]).toEqual([null, null]);
+  });
+
+  it("is never told to a session that holds its position, though its client reads the header", async () => {
+    const beat = await world.post("heartbeat", {}, { authorization: `Bearer ${lead.token}`, headers: reads });
+
+    expect(beat.status).toBe(200);
+    expect(beat.headers.get(DRAIN_HEADER)).toBeNull();
+  });
+
+  it("is not told on a refusal of a route the drain does not allow", async () => {
+    const refused = await world.post("bind_role", {}, { authorization: `Bearer ${worker.token}`, headers: reads });
+
+    expect(refused).toMatchObject({ status: 409, body: { error: { code: "position_draining" } } });
+    expect(refused.headers.get(DRAIN_HEADER)).toBeNull();
   });
 });
 

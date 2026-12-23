@@ -65,10 +65,31 @@ export const CHARTER_CHANGED = "changed";
 export const CHARTER_READS = "reads";
 
 /**
- * What a route answers: the `result` to send, the wait to hold first when
- * there is one, and whether the calling session is told its charter changed.
+ * The header that tells a session its position drains, so it is to hand
+ * over: on a request, with the value {@link DRAIN_READS}, it says the client
+ * reads it; on the answer, with the value {@link DRAIN_TOLD}. A request
+ * without it is served as before, with no such header, since a client that
+ * does not read it would be told nothing by it (23 Dec 2026, #257).
  */
-export type RouteAnswer = { readonly result: JsonObject; readonly wait?: MailWait; readonly charterChanged?: true };
+export const DRAIN_HEADER = "politburo-drain";
+
+/** The value of {@link DRAIN_HEADER} on a request whose client reads that header in the answer. */
+export const DRAIN_READS = "reads";
+
+/** The value of {@link DRAIN_HEADER} on an answer to a session whose position drains. */
+export const DRAIN_TOLD = "hand-over";
+
+/**
+ * What a route answers: the `result` to send, the wait to hold first when
+ * there is one, whether the calling session is told its charter changed,
+ * and whether it is told its position drains.
+ */
+export type RouteAnswer = {
+  readonly result: JsonObject;
+  readonly wait?: MailWait;
+  readonly charterChanged?: true;
+  readonly drainTold?: true;
+};
 
 /**
  * One operation, as the boundary serves it. Its refusals are the caller
@@ -125,13 +146,18 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       const input = definition.input.safeParse(body.value);
       if (!input.success) return err({ code: "request_invalid", path: firstPath(input.error) });
       const readsCharter = request.headers.get(CHARTER_HEADER) === CHARTER_READS;
-      const call = { operation, caller: caller.value, input: input.data, context, readsCharter };
+      const call = { operation, caller: caller.value.caller, input: input.data, context, readsCharter };
       const done = await definition.run(host, call);
       if (!done.ok) return done;
       const wait = definition.wait?.(done.value);
       const result = definition.answer(done.value);
       const told = definition.charterChanged?.(done.value) === true ? { charterChanged: true as const } : {};
-      return ok(wait === undefined ? { result, ...told } : { result, wait, ...told });
+      // Only a client that says it reads the header is told, by it alone.
+      const drain =
+        caller.value.draining === true && request.headers.get(DRAIN_HEADER) === DRAIN_READS
+          ? { drainTold: true as const }
+          : {};
+      return ok(wait === undefined ? { result, ...told, ...drain } : { result, wait, ...told, ...drain });
     },
   };
 }

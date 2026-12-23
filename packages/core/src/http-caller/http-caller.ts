@@ -90,8 +90,15 @@ export interface CallerRule<C, R extends DomainError> {
     readonly host: Host;
     readonly context: CallContext;
     readonly drainingSession: DrainingSessionCall;
-  }): Promise<Result<C, R>>;
+  }): Promise<Result<Resolved<C>, R>>;
 }
+
+/**
+ * The caller a rule worked out, and whether it is a session whose position
+ * drains, served because the route allows a drain. The route tells such a
+ * session to hand over when its client asks to hear it.
+ */
+export type Resolved<C> = { readonly caller: C; readonly draining?: true };
 
 /** The parts of a call a caller rule reads. */
 type ResolveCall = Parameters<CallerRule<unknown, never>["resolve"]>[0];
@@ -105,7 +112,8 @@ export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
   async resolve(call) {
     const caller = await callerOf(call);
     if (!caller.ok) return caller;
-    return caller.value.kind === "person" ? ok(caller.value) : err({ code: "caller_not_allowed" });
+    const { caller: found } = caller.value;
+    return found.kind === "person" ? ok({ caller: found }) : err({ code: "caller_not_allowed" });
   },
 };
 
@@ -115,7 +123,9 @@ export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
   async resolve(call) {
     const caller = await callerOf(call);
     if (!caller.ok) return caller;
-    return caller.value.kind === "position" ? ok(caller.value) : err({ code: "caller_not_allowed" });
+    const { caller: found, draining } = caller.value;
+    if (found.kind !== "position") return err({ code: "caller_not_allowed" });
+    return ok(draining === undefined ? { caller: found } : { caller: found, draining });
   },
 };
 
@@ -137,7 +147,7 @@ export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller,
   name: "receiver",
   async resolve({ request, host, context, drainingSession }) {
     const token = bearerToken(request);
-    if (token === undefined) return personOf(request, host);
+    if (token === undefined) return resolvedPerson(request, host);
     const claimed = mailboxTokenSubject(claimedSubject(token) ?? "");
     // A receive under the session token, as `inbox` makes, is no ask: only a
     // listener holds the mailbox token, and an ask says a listener is there.
@@ -148,7 +158,9 @@ export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller,
     const narrowed = narrowedFor(listener.value, drainingSession);
     // The token checked, and its kind's reader accepts one text per value, so
     // the subject the text claims is the one its code covers.
-    return narrowed.ok ? ok({ ...narrowed.value, validUntil: claimed.value.validUntil }) : narrowed;
+    if (!narrowed.ok) return narrowed;
+    const caller = { ...narrowed.value.caller, validUntil: claimed.value.validUntil };
+    return ok(narrowed.value.draining === undefined ? { caller } : { caller, draining: narrowed.value.draining });
   },
 };
 
@@ -162,7 +174,7 @@ export const CREDENTIAL_IN_BODY: CallerRule<undefined, never> = {
     if (drainingSession !== "reads_no_token") {
       throw new Error(`A route whose credential is in its body is classed ${drainingSession} for a draining session`);
     }
-    return Promise.resolve(ok(undefined));
+    return Promise.resolve(ok({ caller: undefined }));
   },
 };
 
@@ -179,11 +191,13 @@ function bearerToken(request: Request): Secret<string> | undefined {
 
 async function callerOf(
   call: ResolveCall,
-): Promise<Result<PersonCaller | SessionCaller, CallerUnidentified | SessionTokenError | SessionPositionDraining>> {
+): Promise<
+  Result<Resolved<PersonCaller | SessionCaller>, CallerUnidentified | SessionTokenError | SessionPositionDraining>
+> {
   const { request, host, context, drainingSession } = call;
   const token = bearerToken(request);
   return token === undefined
-    ? personOf(request, host)
+    ? resolvedPerson(request, host)
     : sessionOf({ host, token, context, kind: "other", drainingSession });
 }
 
@@ -198,7 +212,7 @@ async function sessionOf(checked: {
   readonly context: CallContext;
   readonly kind: Contact["kind"];
   readonly drainingSession: DrainingSessionCall;
-}): Promise<Result<SessionCaller, SessionTokenError | SessionPositionDraining>> {
+}): Promise<Result<Resolved<SessionCaller>, SessionTokenError | SessionPositionDraining>> {
   const { host, token, context, kind, drainingSession } = checked;
   const session = await checkSessionToken(host, token);
   if (!session.ok) return session;
@@ -215,12 +229,12 @@ async function sessionOf(checked: {
 function narrowedFor<C>(
   checked: { readonly caller: C; readonly hold: CheckedSession["hold"] },
   drainingSession: DrainingSessionCall,
-): Result<C, SessionPositionDraining> {
+): Result<Resolved<C>, SessionPositionDraining> {
   switch (drainingSession) {
     case "allowed":
-      return ok(checked.caller);
+      return ok(checked.hold === "draining" ? { caller: checked.caller, draining: true } : { caller: checked.caller });
     case "refused":
-      return checked.hold === "draining" ? err({ code: "position_draining" }) : ok(checked.caller);
+      return checked.hold === "draining" ? err({ code: "position_draining" }) : ok({ caller: checked.caller });
     case "reads_no_token":
       throw new Error("A route classed as reading no token read a token");
     default:
@@ -248,6 +262,15 @@ export async function heardFrom(
 }
 
 /** The person the host's identity names for a request that carries no bearer token. */
+/** The person the host identified, as a rule resolves one. */
+async function resolvedPerson(
+  request: Request,
+  host: Host,
+): Promise<Result<Resolved<PersonCaller>, CallerUnidentified>> {
+  const person = await personOf(request, host);
+  return person.ok ? ok({ caller: person.value }) : person;
+}
+
 async function personOf(request: Request, host: Host): Promise<Result<PersonCaller, CallerUnidentified>> {
   const caller = await host.identity.identify(request);
   switch (caller.kind) {
