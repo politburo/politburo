@@ -69,6 +69,17 @@ async function reportIn(position: string, name: string, now = REPORTED_AT): Prom
   return reportedInAnswer.parse(resultOf(answer)).token;
 }
 
+/** Reports in over HTTP as {@link reportIn} does; returns the session token and the listener's mailbox token. */
+async function reportInListening(
+  position: string,
+  name: string,
+): Promise<{ readonly token: string; readonly listener: string }> {
+  const code = await codeFor(position, `issue-${name}`);
+  const answer = await world.post("report_in", { commandId: `report-${name}`, code }, { now: REPORTED_AT });
+  const reported = reportedInAnswer.parse(resultOf(answer));
+  return { token: reported.token, listener: reported.mailboxToken.text };
+}
+
 /** Reports in through the core's own operation, past the boundary, so no contact is recorded: a binding never heard from. */
 async function boundUnheard(position: string, name: string): Promise<void> {
   const code = await codeFor(position, `issue-${name}`);
@@ -255,7 +266,7 @@ describe("an owner sees whether each position's mail is read", () => {
   type Staffed = { readonly lead: string; readonly worker: string; readonly idle: string; readonly token: string };
 
   /** The lead and the first worker reported in; the second worker has no session. Returns their ids and the lead's token. */
-  async function staffed(): Promise<Staffed & { readonly workerToken: string }> {
+  async function staffed(): Promise<Staffed & { readonly workerToken: string; readonly workerListener: string }> {
     const { positions } = await applied();
     const id = (key: string) => {
       const found = positions.find((position) => position.key === key);
@@ -263,7 +274,9 @@ describe("an owner sees whether each position's mail is read", () => {
       return found.id;
     };
     const [lead, worker, idle] = [id("payments/lead"), id("payments/worker-1"), id("payments/worker-2")];
-    return { lead, worker, idle, token: await reportIn(lead, "lead"), workerToken: await reportIn(worker, "worker") };
+    const token = await reportIn(lead, "lead");
+    const { token: workerToken, listener: workerListener } = await reportInListening(worker, "worker");
+    return { lead, worker, idle, token, workerToken, workerListener };
   }
 
   /** The lead directs `to`, at `now`, under a command id of its own; returns the delivery. */
@@ -278,12 +291,12 @@ describe("an owner sees whether each position's mail is read", () => {
     return delivery;
   }
 
-  /** The worker's session asks for its mail at `now`, which hands over what waits; returns the deliveries. */
-  async function receive(token: string, now: number): Promise<readonly string[]> {
+  /** The worker's listener asks for its mail at `now`, under its mailbox token, which hands over what waits; returns the deliveries. */
+  async function receive(listener: string, now: number): Promise<readonly string[]> {
     const answer = await world.post(
       "receive",
       { topology: "build", after: 0 },
-      { authorization: `Bearer ${token}`, now },
+      { authorization: `Bearer ${listener}`, now },
     );
     return receivedAnswer.parse(resultOf(answer)).notices.map((notice) => notice.delivery);
   }
@@ -318,11 +331,11 @@ describe("an owner sees whether each position's mail is read", () => {
   });
 
   it("counts mail handed over and never acknowledged as unread, from when it was sent", async () => {
-    const { worker, token, workerToken } = await staffed();
+    const { worker, token, workerListener } = await staffed();
     const delivery = await direct(token, worker, "send", SENT_AT);
     const askedAt = SENT_AT + 60_000;
 
-    expect(await receive(workerToken, askedAt)).toEqual([delivery]);
+    expect(await receive(workerListener, askedAt)).toEqual([delivery]);
 
     expect((await listedOne(worker, askedAt)).mail).toEqual({
       unread: 1,
@@ -334,10 +347,10 @@ describe("an owner sees whether each position's mail is read", () => {
   });
 
   it("does not mark mail waiting past the gap while the listener asks, and marks it a millisecond after the listener's gap", async () => {
-    const { worker, token, workerToken } = await staffed();
+    const { worker, token, workerListener } = await staffed();
     await direct(token, worker, "send", SENT_AT);
     const askedAt = SENT_AT + 60_000;
-    await receive(workerToken, askedAt);
+    await receive(workerListener, askedAt);
 
     expect((await listedOne(worker, askedAt + WINDOW)).mail).toEqual({
       unread: 1,
@@ -356,9 +369,9 @@ describe("an owner sees whether each position's mail is read", () => {
   });
 
   it("shows a listener gone, with no mail waiting, as not listening and not marked", async () => {
-    const { worker, workerToken } = await staffed();
+    const { worker, workerListener } = await staffed();
     const askedAt = SENT_AT;
-    await receive(workerToken, askedAt);
+    await receive(workerListener, askedAt);
 
     expect((await listedOne(worker, askedAt + WINDOW + 1)).mail).toEqual({
       unread: 0,
@@ -369,10 +382,10 @@ describe("an owner sees whether each position's mail is read", () => {
   });
 
   it("counts no delivery whose receipt was acknowledged, and gives the oldest of those left", async () => {
-    const { worker, token, workerToken } = await staffed();
+    const { worker, token, workerToken, workerListener } = await staffed();
     const first = await direct(token, worker, "first", SENT_AT);
     const second = await direct(token, worker, "second", SENT_AT + 1_000);
-    await receive(workerToken, SENT_AT + 60_000);
+    await receive(workerListener, SENT_AT + 60_000);
 
     resultOf(await ackReceipt(workerToken, first, SENT_AT + 61_000));
 
@@ -406,8 +419,9 @@ describe("an owner sees whether each position's mail is read", () => {
   });
 
   it("does not read an earlier session's ask as the current binding's", async () => {
-    const { worker, token, workerToken } = await staffed();
-    await receive(workerToken, SENT_AT);
+    const { worker, token, workerListener } = await staffed();
+    // Within the gap of the list's time, so the ask would read as listening were it the current binding's.
+    await receive(workerListener, SENT_AT + 60_000);
     await boundUnheard(worker, "second");
     await direct(token, worker, "send", SENT_AT);
 

@@ -112,7 +112,9 @@ export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller,
     const token = bearerToken(request);
     if (token === undefined) return personOf(request, host);
     const claimed = mailboxTokenSubject(claimedSubject(token) ?? "");
-    if (!claimed.ok) return sessionOf({ host, token, context, kind: "receive" });
+    // A receive under the session token, as `inbox` makes, is no ask: only a
+    // listener holds the mailbox token, and an ask says a listener is there.
+    if (!claimed.ok) return sessionOf({ host, token, context, kind: "other" });
     const listener = await checkMailboxToken(host, { token, now: context.now });
     if (!listener.ok) return listener;
     await heardFrom(host, { session: listener.value, now: context.now, kind: "receive" });

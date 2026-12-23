@@ -378,11 +378,10 @@ describe("a contact over HTTP", () => {
       const now = REPORTED_AT + (index + 1) * 60_000;
       await world.post(operation, body, { ...bearer(token), now });
 
-      // The receive, first, is the one ask; every later call leaves it.
-      expect({ operation, heard: await lastHeard(position) }).toEqual({
-        operation,
-        heard: heardAsked(1, now, REPORTED_AT + 60_000, made(positionId(position))),
-      });
+      // No call under the session token is an ask, the receive included.
+      const kept = await lastHeard(position);
+      expect({ operation, heard: kept }).toEqual({ operation, heard: heard(1, now, made(positionId(position))) });
+      expect(kept !== undefined && Object.hasOwn(kept, "askedAt")).toBe(false);
     }
   });
 
@@ -410,14 +409,19 @@ describe("a contact over HTTP", () => {
     expect(kept !== undefined && Object.hasOwn(kept, "askedAt")).toBe(false);
   });
 
-  it("is an ask for a receive under the session token, and a heartbeat after it moves the contact alone", async () => {
+  it("is no ask for a receive under the session token, as `inbox` makes, since only a listener holds the mailbox token", async () => {
     const position = await applied();
-    const { token } = await reportIn(position, "first");
+    const { token, mailboxToken } = await reportIn(position, "first");
 
     await world.post("receive", { topology: "build", after: 0 }, { ...bearer(token), now: 90_000 });
-    await world.post("heartbeat", {}, { ...bearer(token), now: 150_000 });
+    const afterInbox = await lastHeard(position);
+    await world.post("receive", { topology: "build", after: 0 }, { ...bearer(mailboxToken.text), now: 150_000 });
+    await world.post("heartbeat", {}, { ...bearer(token), now: 210_000 });
 
-    expect(await lastHeard(position)).toEqual(heardAsked(1, 150_000, 90_000, made(positionId(position))));
+    expect(afterInbox).toEqual(heard(1, 90_000, made(positionId(position))));
+    expect(afterInbox !== undefined && Object.hasOwn(afterInbox, "askedAt")).toBe(false);
+    // The listener's ask is kept, and a heartbeat after it moves the contact alone.
+    expect(await lastHeard(position)).toEqual(heardAsked(1, 210_000, 150_000, made(positionId(position))));
   });
 
   it("starts a new binding's record at its report-in, even at an earlier time than the last binding's", async () => {
@@ -436,7 +440,7 @@ describe("a contact over HTTP", () => {
 describe("a workspace written before the ask was kept", () => {
   it("opens with each contact kept and no ask, which the next receive records", async () => {
     const position = await applied();
-    const { token } = await reportIn(position, "first");
+    const { token, mailboxToken } = await reportIn(position, "first");
     // As a workspace stood before step 10: no column for the ask.
     await world.core((_core, host) =>
       host.storage.transaction(async (tx) => {
@@ -450,7 +454,7 @@ describe("a workspace written before the ask was kept", () => {
     expect(kept).toEqual(heard(1, 90_000, made(positionId(position))));
     expect(kept !== undefined && Object.hasOwn(kept, "askedAt")).toBe(false);
 
-    await world.post("receive", { topology: "build", after: 0 }, { ...bearer(token), now: 95_000 });
+    await world.post("receive", { topology: "build", after: 0 }, { ...bearer(mailboxToken.text), now: 95_000 });
     expect(await lastHeard(position)).toEqual(heardAsked(1, 90_000, 95_000, made(positionId(position))));
   });
 });
