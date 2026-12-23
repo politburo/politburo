@@ -111,6 +111,9 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
           event.stream.id,
         ]);
         return;
+      case "PositionHandOverDeclared":
+        // The retirement that follows it in the same command is what changes the list.
+        return;
       default:
         return unreachable(event);
     }

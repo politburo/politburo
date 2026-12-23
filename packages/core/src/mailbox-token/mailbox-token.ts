@@ -176,6 +176,8 @@ export async function checkListenerToken(
       return ok({ caller: { kind: "mailbox_token", position, generation }, hold });
     case "replaced":
       return err({ code: "session_replaced" });
+    // As the session token's check: part 2 of #258 decides what a session whose drain ended is told.
+    case "retired":
     case "unbound":
       return err({ code: "mailbox_token_invalid" });
     default:
