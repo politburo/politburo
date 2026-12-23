@@ -1329,8 +1329,8 @@ describe("a draining session", () => {
 
   describe("judged at the version each drained position last held", () => {
     // The lead may only message its team at version 1 and version 3, and directs it at 2 and 4. Version 3 drains
-    // w1, last held at 2, and version 4 drains w2, last held at 3, so each drained position's last version is
-    // neither the first, the current one nor the one before it.
+    // w1, last held at 2, and version 4 drains w2, last held at 3, so neither drained position's last version is
+    // the first or the current one, and w1's is not the one before the current one either.
     const crew = (grants: "message" | "direct", workers: readonly string[]) => ({
       topology: "build",
       ...(grants === "message" ? { roles: { lead: { grants: [{ may: "message", over: "team" }] } } } : {}),
@@ -1362,30 +1362,33 @@ describe("a draining session", () => {
       expect(sent).toEqual({ "payments/w1": "direct", "payments/w2": "refused", "payments/scribe": "direct" });
     });
 
-    it("gives a draining session a draining peer only when it directed it at the version that peer last held, as the send judges it", async () => {
-      // Peers direct each other at versions 1, 3 and 4 and only message each other at 2. Version 2 drains peer-2,
-      // last held at 1, and version 3 drains peer-1, last held at 2; version 4 changes nothing more, so peer-2's
-      // own last version, the first, the current one and the one before it each differ from the one peer-1 is
-      // judged at. peer-3, which every version keeps, holds the role at each, so a charter of any of them names it.
-      const peers = (grants: "message" | "direct", keys: readonly string[]) => ({
-        topology: "build",
-        roles: {
-          peer: {
-            grants: [
-              ...(grants === "direct" ? [{ may: "direct", over: "team" }] : []),
-              { may: "message", over: "team" },
-            ],
-          },
+    // Peers direct each other at versions 1, 3 and 4, and at 2 as well or only message each other there. Version 2
+    // drains peer-2, last held at 1, and version 3 drains peer-1, last held at 2; version 4 changes nothing more,
+    // so peer-2's own last version, the first, the current one and the one before it each differ from the one
+    // peer-1 is judged at. peer-3, which every version keeps, holds the role at each, so a charter of any of them
+    // names it.
+    const peers = (grants: "message" | "direct", keys: readonly string[]) => ({
+      topology: "build",
+      roles: {
+        peer: {
+          grants: [...(grants === "direct" ? [{ may: "direct", over: "team" }] : []), { may: "message", over: "team" }],
         },
-        teams: {
-          payments: {
-            lead: { role: "lead" },
-            ...Object.fromEntries(keys.map((key) => [key, { role: "peer" }])),
-          },
+      },
+      teams: {
+        payments: {
+          lead: { role: "lead" },
+          ...Object.fromEntries(keys.map((key) => [key, { role: "peer" }])),
         },
-      });
+      },
+    });
+
+    /** What peer-2's session, drained at version 2, is listed and let send, with peers' grants at version 2 given. */
+    async function peerDrainedLater(atVersion2: "message" | "direct"): Promise<{
+      readonly listed: Record<string, string>;
+      readonly sent: Record<string, string>;
+    }> {
       const v1 = peers("direct", ["peer-1", "peer-2", "peer-3"]);
-      const v2 = peers("message", ["peer-1", "peer-3"]);
+      const v2 = peers(atVersion2, ["peer-1", "peer-3"]);
       const v3 = peers("direct", ["peer-3"]);
       const v4 = peers("direct", ["peer-3"]);
       const ids = await appliedIds(v1);
@@ -1394,8 +1397,11 @@ describe("a draining session", () => {
       await reappliedAt(ids, { version: 2, before: v1, after: v2, drained: ["payments/peer-2"] });
       await reappliedAt(ids, { version: 3, before: v2, after: v3, drained: ["payments/peer-1"] });
       await reappliedAt(ids, { version: 4, before: v3, after: v4, drained: [] });
+      return listedAndSent(drainer, ids("payments/peer-2"));
+    }
 
-      const { listed, sent } = await listedAndSent(drainer, ids("payments/peer-2"));
+    it("passes over for a draining session a peer that drained later, when it did not direct it at the version that peer last held, as the send refuses it", async () => {
+      const { listed, sent } = await peerDrainedLater("message");
 
       expect(listed).toEqual({
         "payments/lead": "message",
@@ -1403,6 +1409,17 @@ describe("a draining session", () => {
         "payments/peer-3": "message",
       });
       expect(sent).toEqual({ "payments/lead": "message", "payments/peer-1": "refused", "payments/peer-3": "message" });
+    });
+
+    it("gives a draining session a peer that drained later, when it directed it at the version that peer last held, as the send reaches it", async () => {
+      const { listed, sent } = await peerDrainedLater("direct");
+
+      expect(listed).toEqual({
+        "payments/lead": "message",
+        "payments/peer-1": "message",
+        "payments/peer-3": "message",
+      });
+      expect(sent).toEqual(listed);
     });
   });
 
