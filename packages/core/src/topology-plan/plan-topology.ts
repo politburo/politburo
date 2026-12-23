@@ -3,18 +3,18 @@ import { sessionHoldingOlder } from "../charter-told/charter-told.ts";
 import { type GrantSet, grantSet } from "../grant-set/grant-set.ts";
 import type { Host } from "../host/host.ts";
 import type { Caller } from "../identity/identity.ts";
-import { countOutstanding, readOutstandingDirectives } from "../inbox/inbox.ts";
+import { readOutstandingDirectives } from "../inbox/inbox.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import type { MessageSender } from "../message-party/message-party.ts";
 import { load } from "../model/model.ts";
+import { readHoldings } from "../position-holdings/position-holdings.ts";
 import type { PositionId } from "../position-id/position-id.ts";
-import { POSITION_LIST_PAGE_MAX, readPositionList } from "../position-list/position-list.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
 import { type PlanHash, planHash } from "../topology/plan-hash.ts";
-import { reapplyRefuses, Topology, type TopologyChange, topologyDiff } from "../topology/topology.ts";
+import { reapplyRefusal, removalHolds, Topology, type TopologyChange, topologyDiff } from "../topology/topology.ts";
 import {
   type NormalisedPosition,
   normaliseTopology,
@@ -48,7 +48,7 @@ export type PlannedFate = "kept" | "removed";
 export type PlannedPosition = {
   readonly key: PositionKey;
   readonly fate: PlannedFate;
-  /** Whether a session is bound to the position. */
+  /** Whether a session is bound to the position, which, since nothing unbinds yet, is whether one ever was. */
   readonly bound: boolean;
   /** How many of its deliveries have no processing ack. */
   readonly outstanding: number;
@@ -87,7 +87,7 @@ export type StandingDirective = {
 /** Whether an apply over the plan's base would take a change or refuse it. */
 export type ChangeMark = "taken" | "refused";
 
-/** A change a plan lists, marked by the rule an apply refuses by (see `reapplyRefuses`). */
+/** A change a plan lists, marked by the rule an apply refuses by (see `reapplyRefusal`). */
 export type PlannedChange = TopologyChange & { readonly mark: ChangeMark };
 
 /** What applying a document would reach, read from current state. */
@@ -133,14 +133,15 @@ export type TopologyPlanError =
  * The changes are the diff an apply decides from (see `topologyDiff`), in
  * its order, so an apply that is refused names the first of them that is not
  * a key added. Each is marked taken or refused by the same function the
- * apply refuses by, so an apply on the plan's base by an owner, with the
- * plan's hash, goes through exactly when every change is marked taken: the
- * marks judge the changes alone, and an apply judges its caller an owner
- * before them.
+ * apply and its operation's look refuse by, from the holdings read by the
+ * function the look reads by, so an apply on the plan's base by an owner,
+ * with the plan's hash, goes through exactly when every change is marked
+ * taken, while nothing changes between: the marks judge the changes alone,
+ * and an apply judges its caller an owner before them.
  *
  * The consequences are read in the same transaction as the version: whether
- * each position of the version applied has a session bound, from the
- * position list; how much outstanding mail it holds, from its mailbox; and,
+ * a session was ever bound to each position of the version applied, from its
+ * own stream; how much outstanding mail it holds, from its mailbox; and,
  * for each position the document keeps, every directive to it with no
  * processing ack that no grant of the new version covers, judged by the rule
  * its send was authorised by (see `grantStands`). A directive from or to a
@@ -166,19 +167,17 @@ export function planTopology(
     const kept = new Map(document.value.positions.map((position) => [position.key, position]));
     const keyOf = new Map(before.positions.map(({ key, id }) => [id, key]));
     const grants = grantSet(document.value);
-    const bound = await boundPositions(tx, topology);
+    const holdings = await readHoldings(tx, before.positions);
+    const holds = removalHolds(holdings);
     const positions: PlannedPosition[] = [];
     const standingDirectives: StandingDirective[] = [];
     const olderCharters: OlderCharter[] = [];
     const planned = { version: applied.version + 1, document: document.value, grants };
     // One after another: calls on one storage transaction are never made together.
     for (const { key, id } of before.positions) {
-      positions.push({
-        key,
-        fate: kept.has(key) ? "kept" : "removed",
-        bound: bound.has(id),
-        outstanding: await countOutstanding(tx, { kind: "position", position: id }),
-      });
+      const holding = holdings.get(key);
+      if (holding === undefined) throw new Error(`The holdings of topology ${topology} leave out ${key}`);
+      positions.push({ key, fate: kept.has(key) ? "kept" : "removed", ...holding });
       const recipient = kept.get(key);
       if (recipient === undefined) continue;
       const older = await sessionHoldingOlder(tx, {
@@ -195,7 +194,7 @@ export function planTopology(
       hash: await planHash({ baseVersion: applied.version, applied: before.document, document: document.value }),
       changes: topologyDiff(before.document, document.value).map((change) => ({
         ...change,
-        mark: reapplyRefuses(change) ? "refused" : "taken",
+        mark: reapplyRefusal(change, holds) === undefined ? "taken" : "refused",
       })),
       consequences: { positions, olderCharters, standingDirectives },
     });
@@ -255,16 +254,5 @@ function keptSender(
       return undefined;
     default:
       return unreachable(sender);
-  }
-}
-
-/** The positions of `topology` with a session bound, read from the whole position list. */
-async function boundPositions(tx: StorageTransaction, topology: TopologyName): Promise<ReadonlySet<PositionId>> {
-  const bound = new Set<PositionId>();
-  for (let after = 0; ; ) {
-    const page = await readPositionList(tx, { topology, after, limit: POSITION_LIST_PAGE_MAX });
-    for (const entry of page.entries) if (entry.generation !== undefined) bound.add(entry.position);
-    if (!page.more) return bound;
-    after = page.next;
   }
 }

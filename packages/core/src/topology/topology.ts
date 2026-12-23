@@ -5,6 +5,8 @@ import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
 import type { Caller } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
+import type { Position } from "../position/position.ts";
+import type { PositionHolding } from "../position-holdings/position-holdings.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
@@ -51,7 +53,7 @@ export type TopologyAppliedPayload = {
    * The keys of the version before that this apply took away, each with the
    * id that version gave it, in its order of keys. A key retired is in no
    * list above, since the document no longer holds it, so its id is kept
-   * here. Empty until an apply may remove a key.
+   * here. Empty when the apply removes no key.
    */
   readonly retired: readonly PositionIdEntry[];
   readonly appliedBy: Applier;
@@ -189,13 +191,25 @@ export type TopologyError =
   /** The base the command names is not the topology's current version, which this carries. */
   | { readonly code: "topology_version_conflict"; readonly current: number }
   /**
+   * The topology moved while the operation read it before the command, so the
+   * apply was not judged as it now stands: another apply came between, so
+   * the keys the command names as removed are another version's, or the read
+   * stopped at a refusal that is gone by the command, an owner bound or a
+   * base made current, before it judged the mail of a key removed (see
+   * {@link ApplyTopology.mailUnjudged}). Its own code, since a conflict would
+   * carry as current the base the command sent (#247, 23 Dec 2026).
+   */
+  | { readonly code: "topology_version_moved" }
+  /**
    * The base is current, but the apply changes what a re-apply cannot take yet:
-   * a key removed, or a kept key's role. The detail names the first change of
-   * the diff a plan lists (see {@link topologyDiff}) that a re-apply refuses
-   * (see {@link reapplyRefuses}), so a plan and the refusal never disagree. It
-   * is absent only from a refusal stored before re-apply was built, when every
-   * re-apply was refused, and names the teams, the memberships or the roles
-   * only in one stored before those were taken (#207).
+   * a key removed whose position a session was bound to or holds mail, or a
+   * kept key's role. The detail names the first change of the diff a plan
+   * lists (see {@link topologyDiff}) that a re-apply refuses (see
+   * {@link reapplyRefusal}), so a plan and the refusal never disagree. It is
+   * absent only from a refusal stored before re-apply was built, when every
+   * re-apply was refused, names the teams, the memberships or the roles only
+   * in one stored before those were taken (#207), and names a key removed
+   * without what holds it only in one stored before a removal was taken (#247).
    */
   | { readonly code: "topology_reapply_not_supported"; readonly detail?: ReapplyDetail }
   /**
@@ -208,14 +222,38 @@ export type TopologyError =
   | { readonly code: "topology_name_mismatch" };
 
 /**
+ * What keeps a removed key's position from being retired: `session`, a
+ * session was bound to it, which nothing yet unbinds, or `mail`, no session
+ * ever was and it holds deliveries with no processing ack. A position with
+ * both is held by its session. Draining either comes later (step 8 of 13).
+ * The topology's decision refuses only a session's hold, judged from the
+ * position's own stream; mail is the operation's look before the command,
+ * until step 8c returns what a retired position holds (ruled on #247, 23 Dec
+ * 2026).
+ */
+export type RemovalHold = "session" | "mail";
+
+/** What holds a removed key's position, as {@link reapplyRefusal} judges it: a {@link RemovalHold}, or `none`. */
+export type PositionHold = RemovalHold | "none";
+
+/** What holds the position of each key a re-apply removes, by key. */
+export type RemovalHolds = ReadonlyMap<PositionKey, PositionHold>;
+
+/**
  * What a re-apply holds that is not taken yet. A key names its team, so a
  * position moved to another team is a key removed and another added.
  */
 export type RefusedChange =
-  /** A key of the version applied that the document does not hold: retiring a position comes later. */
-  | { readonly change: "position_removed"; readonly key: PositionKey }
+  /** A key of the version applied that the document does not hold, whose position cannot be retired yet. */
+  | { readonly change: "position_removed"; readonly key: PositionKey; readonly heldBy: RemovalHold }
   /** A key the document keeps with another role: moving a kept key to another role comes later. */
   | { readonly change: "position_role_changed"; readonly key: PositionKey };
+
+/**
+ * A key removed, as a refusal stored before #247 names it: every removal was
+ * refused then, so it says nothing of what held the position.
+ */
+export type RemovalRefusedBefore = { readonly change: "position_removed"; readonly key: PositionKey };
 
 /**
  * A change to a charter's sources that a re-apply takes (#207): the teams,
@@ -237,29 +275,40 @@ export type CharterSourceChange =
 /**
  * The detail of a refused re-apply: a change a re-apply refuses, or, in a
  * refusal stored before #207, one of a charter's sources, which were refused
- * then. A refusal is stored against its command id and replays as stored.
+ * then, or, in one stored before #247, a key removed with nothing said of what
+ * held it. A refusal is stored against its command id and replays as stored.
  */
-export type ReapplyDetail = RefusedChange | CharterSourceChange;
+export type ReapplyDetail = RefusedChange | RemovalRefusedBefore | CharterSourceChange;
 
 /**
- * One change a document makes to the version applied, as a plan lists it:
- * a key added or a charter's source, which a re-apply takes, or one it
- * refuses.
+ * One change a document makes to the version applied, as a plan lists it: a
+ * key added or removed, a kept key's role changed, or a charter's source.
+ * Whether a re-apply takes it is {@link reapplyRefusal}'s to say, from what
+ * each removed key's position holds.
  */
 export type TopologyChange =
   | { readonly change: "position_added"; readonly key: PositionKey }
-  | RefusedChange
+  | RemovalRefusedBefore
+  | { readonly change: "position_role_changed"; readonly key: PositionKey }
   | CharterSourceChange;
 
 export const topologyError: z.ZodType<TopologyError> = z.union([
   storedTopologyInvalid,
   z.strictObject({ code: z.literal("topology_not_owner") }),
   z.strictObject({ code: z.literal("topology_version_conflict"), current: z.int().min(0) }),
+  z.strictObject({ code: z.literal("topology_version_moved") }),
   z.strictObject({
     code: z.literal("topology_reapply_not_supported"),
     detail: z
       .discriminatedUnion("change", [
-        z.strictObject({ change: z.literal("position_removed"), key: storedPositionKey }),
+        // One member for both shapes of a key removed, since a discriminated
+        // union takes one per value: what holds it is absent only from a
+        // refusal stored before #247.
+        z.strictObject({
+          change: z.literal("position_removed"),
+          key: storedPositionKey,
+          heldBy: z.enum(["session", "mail"]).exactOptional(),
+        }),
         z.strictObject({ change: z.literal("position_role_changed"), key: storedPositionKey }),
         z.strictObject({ change: z.literal("teams") }),
         z.strictObject({ change: z.literal("roles") }),
@@ -288,18 +337,50 @@ export type ApplyTopology = Command & {
    * guards.
    */
   readonly planHash?: PlanHash;
+  /**
+   * The position id of each key the document removes from the version
+   * applied, in that version's order of keys, as the operation that applies
+   * read them before the command (see {@link Topology.removedBy}): the
+   * handler declares their streams, which it must do before the topology is
+   * loaded. The decision refuses a command whose ids are not those the
+   * loaded version gives.
+   */
+  readonly removing: readonly PositionId[];
+  /**
+   * Set by that operation when its read stopped at a refusal it leaves to the
+   * decision, such as a caller not an owner or a base not current, while a
+   * key removed held mail, which it then never judged. The decision is given
+   * no mail, so once every other check passes it refuses such a command as
+   * `topology_version_moved` rather than retire a position that held mail
+   * before the read (#247, 23 Dec 2026). Absent for a command whose mail the
+   * read judged, or whose keys removed held none.
+   */
+  readonly mailUnjudged?: true;
 };
 
 /**
  * What the topology is judged with besides itself: its role bindings, the
- * call's context, and, for a command that names a plan's hash, the hash of
- * its document on the topology's current version, or undefined when the
- * document has faults. The digest is asynchronous, so the handler takes it
- * and the decision stays a pure function.
+ * call's context, the position of each id the command names as removed,
+ * loaded from its own stream, and, for a command that names a plan's hash,
+ * the hash of its document on the topology's current version, or undefined
+ * when the document has faults. The digest is asynchronous, so the handler
+ * takes it and the decision stays a pure function.
  */
 export type ApplyJudgement = {
   readonly bindings: RoleBindings;
   readonly context: CallContext;
+  readonly removing: ReadonlyMap<PositionId, Position>;
+  readonly currentHash?: PlanHash;
+};
+
+/**
+ * What the operation's look before the command judges an apply with: as
+ * {@link ApplyJudgement}, but what holds each key removed is given, read
+ * with its mail, and no id is made.
+ */
+export type ApplyLook = {
+  readonly bindings: RoleBindings;
+  readonly holds: RemovalHolds;
   readonly currentHash?: PlanHash;
 };
 
@@ -359,39 +440,41 @@ export class Topology {
    * its first owner.
    */
   apply(command: ApplyTopology, judgement: ApplyJudgement): Decision {
-    const { bindings, context } = judgement;
+    const { context } = judgement;
+    const judged = this.#judge(command, judgement, (removed) => sessionHolds(removed, judgement.removing));
+    if (!judged.ok) return judged;
+    const document = judged.value;
     const current = this.version;
-    if (current > 0 && !bindings.holds(command.appliedBy.id, "owner")) return err({ code: "topology_not_owner" });
-    if (command.baseVersion !== current) return err({ code: "topology_version_conflict", current });
-    const document = normaliseTopology(command.document);
-    if (!document.ok) return document;
-    if (document.value.topology !== command.topology) return err({ code: "topology_name_mismatch" });
-    if (command.planHash !== undefined) {
-      const { currentHash } = judgement;
-      if (currentHash === undefined) throw new Error("ApplyTopology names a plan hash, and was judged with none");
-      if (currentHash !== command.planHash) return err({ code: "topology_plan_stale", current: currentHash });
-    }
     const before = this.at(current);
-    if (before !== undefined) {
-      const detail = topologyDiff(before.document, document.value).find(reapplyRefuses);
-      if (detail !== undefined) return err({ code: "topology_reapply_not_supported", detail });
-    }
-    // A key the version before holds keeps its id; only a new key gets one.
-    // Ids are taken in key order, so the ids an apply makes follow from its document.
+    // A key the version before holds keeps its id; only a new key gets one,
+    // never one an earlier version gave, so a key that comes back after it
+    // was retired is a new position, and its mail and log are not reached
+    // under the retired one's id. Ids are taken in key order, so the ids an
+    // apply makes follow from its document.
     const held = new Map(before?.positions.map((entry) => [entry.key, entry.id]));
-    const positions = document.value.positions.map(({ key }) => ({ key, id: held.get(key) ?? newPositionId(context) }));
+    const given = this.#idsGiven();
+    const positions = document.positions.map(({ key }) => {
+      const id = held.get(key);
+      if (id !== undefined) return { key, id };
+      const made = newPositionId(context);
+      if (given.has(made)) throw new Error(`The call context gave ${made}, an id an earlier version or key holds`);
+      given.add(made);
+      return { key, id: made };
+    });
+    const kept = new Set(positions.map(({ key }) => key));
     const payload: TopologyAppliedPayload = {
       version: current + 1,
-      document: document.value,
-      grants: grantSet(document.value),
+      document: document,
+      grants: grantSet(document),
       positions,
-      // Every key the version before holds is kept, since none may be removed.
       // Teams, memberships and roles may change (#207): each is in the
       // document and the grant set, and a charter is made from those alone.
       added: positions.filter(({ key }) => !held.has(key)).map(({ key }) => key),
       kept: positions.filter(({ key }) => held.has(key)).map(({ key }) => key),
-      // Nothing is retired: a re-apply that removes a key is refused above.
-      retired: [],
+      // Each key of the version before that the document drops, in that
+      // version's order, under its id: a removal the check above took, so no
+      // session was ever bound to its position, and a policy retires it.
+      retired: (before?.positions ?? []).filter(({ key }) => !kept.has(key)).map(({ key, id }) => ({ key, id })),
       // Copied field by field: the event's schema is strict, and a key the
       // caller's object happened to carry would make the stream unloadable.
       appliedBy: { kind: "person", id: command.appliedBy.id },
@@ -413,6 +496,92 @@ export class Topology {
         payload,
       },
     ]);
+  }
+
+  /**
+   * The refusal an apply of `command` would give were each key it removes
+   * held as `look.holds` says, or undefined when it would get past every
+   * check. Pure, and it makes no id: the operation that applies asks it
+   * before the command, with each removed key's mail, which the decision is
+   * never given, and refuses a removal held by mail without storing anything.
+   */
+  refusal(command: ApplyTopology, look: ApplyLook): TopologyError | undefined {
+    const judged = this.#judge(command, look, () => look.holds);
+    return judged.ok ? undefined : judged.error;
+  }
+
+  /**
+   * The key and position id of each key of the current version that the
+   * document of `command` removes, in the version's order of keys, for the
+   * command to name in `removing`: none when the topology was never applied
+   * or the document does not read, since the decision then refuses before it
+   * looks at a removal. A command whose base is not current is refused before
+   * that too, whatever it names.
+   */
+  removedBy(
+    command: Pick<ApplyTopology, "document">,
+  ): readonly { readonly key: PositionKey; readonly id: PositionId }[] {
+    const document = normaliseTopology(command.document);
+    const before = this.at(this.version);
+    if (!document.ok || before === undefined) return [];
+    return removedFrom(before, document.value);
+  }
+
+  /**
+   * Every check an apply makes before it decides its event, in order: the
+   * owner, the base, the document, its name, the plan's hash, the ids the
+   * command names as removed, each change of the diff, held as `holdsOf`
+   * says for the keys removed, then mail the read before the command left
+   * unjudged. The normalised document when all pass.
+   */
+  #judge(
+    command: ApplyTopology,
+    judgement: { readonly bindings: RoleBindings; readonly currentHash?: PlanHash },
+    holdsOf: (removed: readonly { readonly key: PositionKey; readonly id: PositionId }[]) => RemovalHolds,
+  ): Result<NormalisedTopology, TopologyError> {
+    const { bindings } = judgement;
+    const current = this.version;
+    if (current > 0 && !bindings.holds(command.appliedBy.id, "owner")) return err({ code: "topology_not_owner" });
+    if (command.baseVersion !== current) return err({ code: "topology_version_conflict", current });
+    const document = normaliseTopology(command.document);
+    if (!document.ok) return document;
+    if (document.value.topology !== command.topology) return err({ code: "topology_name_mismatch" });
+    if (command.planHash !== undefined) {
+      const { currentHash } = judgement;
+      if (currentHash === undefined) throw new Error("ApplyTopology names a plan hash, and was judged with none");
+      if (currentHash !== command.planHash) return err({ code: "topology_plan_stale", current: currentHash });
+    }
+    const before = this.at(current);
+    const removed = before === undefined ? [] : removedFrom(before, document.value);
+    // The operation named the ids from its own read of the topology, before
+    // the command's transaction. They differ only when another apply came
+    // between, so the version it read is not the one loaded now, though the
+    // base names it: the command was looked at against another version, and
+    // is refused as such. Not as a conflict, whose current would be the very
+    // base the command sent.
+    const named = command.removing;
+    if (removed.length !== named.length || removed.some(({ id }, index) => named[index] !== id)) {
+      return err({ code: "topology_version_moved" });
+    }
+    if (before !== undefined) {
+      const holds = holdsOf(removed);
+      for (const change of topologyDiff(before.document, document.value)) {
+        const detail = reapplyRefusal(change, holds);
+        if (detail !== undefined) return err({ code: "topology_reapply_not_supported", detail });
+      }
+    }
+    // The read before the command stopped short of a key removed that held
+    // mail, at a refusal gone since: the topology moved under it, and its
+    // mail was never judged, so nothing is retired on its word.
+    if (command.mailUnjudged === true) return err({ code: "topology_version_moved" });
+    return ok(document.value);
+  }
+
+  /** Every position id a version of this topology gave, a key retired since included. */
+  #idsGiven(): Set<PositionId> {
+    if (this.state.status === "not_applied") return new Set();
+    const { status: _status, earlier, ...latest } = this.state;
+    return new Set([...earlier, latest].flatMap((version) => version.positions.map(({ id }) => id)));
   }
 
   // Never refuses an event: the decision above already did. An event that
@@ -469,6 +638,19 @@ export class Topology {
         if (lost !== undefined) {
           throw new Error(`TopologyApplied in ${at} drops ${lost}, which it neither keeps in its map nor retires`);
         }
+        // A key added is a new position, under an id no earlier version gave,
+        // so a key that comes back after it was retired never reaches the
+        // retired position's log or mail.
+        // Gathered only for an apply that adds a key, since it costs every id
+        // of every earlier version, and most applies change grants alone.
+        const given = payload.added.length === 0 ? new Set<PositionId>() : this.#idsGiven();
+        const reused = payload.added.find((key) => {
+          const id = ids.get(key);
+          return id !== undefined && given.has(id);
+        });
+        if (reused !== undefined) {
+          throw new Error(`TopologyApplied in ${at} adds ${reused} under an id an earlier version gave`);
+        }
         if (this.state.status === "not_applied") return new Topology({ status: "applied", ...payload, earlier: [] });
         const { status: _status, earlier, ...latest } = this.state;
         return new Topology({ status: "applied", ...payload, earlier: [...earlier, latest] });
@@ -514,23 +696,87 @@ export function topologyDiff(before: NormalisedTopology, after: NormalisedTopolo
 }
 
 /**
- * Whether a re-apply refuses a change: a key removed or a kept key's role
- * changed, for now. The one rule an apply refuses by, which a plan reads to
- * mark each change, so the two cannot disagree.
+ * The refusal a re-apply gives a change, or undefined when it takes it: a
+ * kept key's role changed is refused, for now, and so is a key removed whose
+ * position something holds (ruled on #247, 22 Dec 2026), naming what; a key
+ * removed that nothing holds is taken, and its position retired. `holds`
+ * says what holds the position of each key removed. The one rule an apply
+ * and its operation's look refuse by, which a plan reads to mark each change,
+ * so the three cannot disagree. The decision gives it only a session's hold;
+ * the look and the plan give mail's too.
  */
-export function reapplyRefuses(change: TopologyChange): change is RefusedChange {
+export function reapplyRefusal(change: TopologyChange, holds: RemovalHolds): RefusedChange | undefined {
   switch (change.change) {
-    case "position_removed":
+    case "position_removed": {
+      const heldBy = holds.get(change.key);
+      if (heldBy === undefined)
+        throw new Error(`A re-apply removes ${change.key} and was told nothing of what holds it`);
+      return heldBy === "none" ? undefined : { change: "position_removed", key: change.key, heldBy };
+    }
     case "position_role_changed":
-      return true;
+      return change;
     case "position_added":
     case "teams":
     case "memberships":
     case "roles":
-      return false;
+      return undefined;
     default:
       return unreachable(change);
   }
+}
+
+/**
+ * What holds each position of `holdings`, by key, as the plan and the
+ * operation's look before an apply judge a key removed: a session first,
+ * since a position a session holds stays its own, then mail, then none.
+ */
+export function removalHolds(holdings: ReadonlyMap<PositionKey, PositionHolding>): RemovalHolds {
+  return new Map(
+    [...holdings].map(([key, { bound, outstanding }]): [PositionKey, PositionHold] => [
+      key,
+      bound ? "session" : outstanding > 0 ? "mail" : "none",
+    ]),
+  );
+}
+
+/** Each key of `before` that `document` does not hold, with its id, in `before`'s order of keys. */
+function removedFrom(
+  before: TopologyAppliedPayload,
+  document: NormalisedTopology,
+): readonly { readonly key: PositionKey; readonly id: PositionId }[] {
+  const kept = new Set(document.positions.map(({ key }) => key));
+  return before.positions.filter(({ key }) => !kept.has(key)).map(({ key, id }) => ({ key, id }));
+}
+
+/**
+ * A session's hold on each key removed, from its position loaded from its own
+ * stream: held while a session is bound, which, since nothing unbinds yet, is
+ * whether one ever was. A position of a key the version applied holds that is
+ * not there, or retired already, is a bug elsewhere, and throws.
+ */
+function sessionHolds(
+  removed: readonly { readonly key: PositionKey; readonly id: PositionId }[],
+  positions: ReadonlyMap<PositionId, Position>,
+): RemovalHolds {
+  const holds = new Map<PositionKey, PositionHold>();
+  for (const { key, id } of removed) {
+    const status = positions.get(id)?.state.status;
+    switch (status) {
+      case "bound":
+        holds.set(key, "session");
+        break;
+      case "created":
+        holds.set(key, "none");
+        break;
+      case undefined:
+      case "absent":
+      case "retired":
+        throw new Error(`ApplyTopology removes ${key}, whose position ${id} is ${status ?? "not loaded"}`);
+      default:
+        return unreachable(status);
+    }
+  }
+  return holds;
 }
 
 /** The roles held in each team, as one text: sorted, without repeats. */

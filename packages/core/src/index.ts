@@ -227,6 +227,14 @@ export {
   recordContact,
 } from "./last-heard/last-heard.ts";
 export {
+  type Addressing,
+  type ListedPosition,
+  type ListPositions,
+  listPositions,
+  type PositionList,
+  type PositionListError,
+} from "./list-positions/list-positions.ts";
+export {
   ackProcessing,
   ackReceipt,
   type FetchedMessage,
@@ -325,14 +333,6 @@ export {
   type SessionTokenInvalid,
 } from "./position/session-token.ts";
 export { type PositionId, positionId } from "./position-id/position-id.ts";
-export {
-  type Addressing,
-  type ListedPosition,
-  type ListPositions,
-  listPositions,
-  type PositionList,
-  type PositionListError,
-} from "./position-list/list-positions.ts";
 export {
   POSITION_LIST_PAGE_MAX,
   type PositionListEntry,

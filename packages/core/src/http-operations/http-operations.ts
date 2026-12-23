@@ -32,6 +32,12 @@ import {
 import { type MailWait, type Route, route } from "../http-route/http-route.ts";
 import { ID_MAX_LENGTH, type Id, type IdConstructor } from "../id/id.ts";
 import {
+  type Addressing,
+  listPositions,
+  type PositionList,
+  type PositionListError,
+} from "../list-positions/list-positions.ts";
+import {
   ackProcessing,
   ackReceipt,
   type FetchedMessage,
@@ -49,12 +55,6 @@ import type { Addressee, MessageSender } from "../message-party/message-party.ts
 import { parseEvent } from "../model/model.ts";
 import { type SessionCaller, standingOf } from "../position/session-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
-import {
-  type Addressing,
-  listPositions,
-  type PositionList,
-  type PositionListError,
-} from "../position-list/list-positions.ts";
 import {
   presentedCredential,
   type ReportedIn,
@@ -158,8 +158,7 @@ const applyTopologyRoute: Route<CallerRefusal | TopologyError> = route({
   caller: PERSON,
   input: applyTopologyRequest,
   run: async (host, { operation, caller, input, context }) =>
-    handle(host.storage, {
-      handler: applyTopology,
+    applyTopology(host.storage, {
       command: {
         commandId: await storedCommandId({ operation, owner: ownerOf(caller), given: input.commandId }),
         topology: input.topology,

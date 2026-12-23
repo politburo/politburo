@@ -43,7 +43,7 @@ const CAL: RoleBinder = { kind: "person", id: "cal" };
 
 const DOCUMENT = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
 
-function apply(overrides: Partial<ApplyTopology> = {}): ApplyTopology {
+function apply(overrides: Partial<Omit<ApplyTopology, "removing">> = {}): Omit<ApplyTopology, "removing"> {
   return {
     commandId: command("apply"),
     topology: BUILD,
