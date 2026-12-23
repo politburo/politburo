@@ -78,8 +78,8 @@ export interface EnrolmentCodeWorld {
   load(id: EnrolmentCodeId): Promise<Loaded<EnrolmentCode>>;
   /** Loads one position through the shared load function. */
   loadPosition(id: PositionId): Promise<Loaded<Position>>;
-  /** Loads the topology `build`, or the one named, through the shared load function, which throws on a log no apply could have written. */
-  loadTopology(name?: string): Promise<Loaded<Topology>>;
+  /** Loads the topology named through the shared load function, which throws on a log no apply could have written. */
+  loadTopology(name: string): Promise<Loaded<Topology>>;
   /** The whole log, in log order. */
   log(): Promise<readonly StoredEvent[]>;
   /** Every value in every table of the workspace's database, as a copy of it would hold them. */
@@ -157,7 +157,7 @@ export function enrolmentCodeWorld(
     load: (id) => call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.EnrolmentCode, id))),
     loadPosition: (id) =>
       call((loaded, { storage }) => storage.transaction((tx) => loaded.load(tx, loaded.Position, id))),
-    loadTopology: (name = "build") =>
+    loadTopology: (name) =>
       call((loaded, { storage }) =>
         storage.transaction((tx) => loaded.load(tx, loaded.Topology, made(loaded.topologyName(name)))),
       ),

@@ -166,7 +166,7 @@ describe("a session fetching its charter", () => {
       appliedWithoutLead(),
       drained(2, 1),
     );
-    const { model: topology } = await world.loadTopology();
+    const { model: topology } = await world.loadTopology("build");
     expect(topology.state.status === "applied" && topology.state.version).toBe(2);
 
     const fetched = await fetch(1);

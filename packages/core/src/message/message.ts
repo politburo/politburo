@@ -454,14 +454,14 @@ function judgedSend(
   const { sender, recipient, kind } = sides;
   if (sender.kind === "draining") {
     const source = sourceAt(topology, sender.party.topologyVersion);
-    const supervisor = recipientAt(topology, recipient, source.version);
+    const supervisor = recipientAt(topology, { side: recipient, version: source.version });
     if (kind !== "inform" || !supervises(source, { supervisor, position: sender.party })) {
       return err({ code: "position_draining" });
     }
   }
   if (recipient.kind === "draining") {
     const source = sourceAt(topology, recipient.party.topologyVersion);
-    const supervisor = senderAt(topology, sender, source.version);
+    const supervisor = senderAt(topology, { side: sender, version: source.version });
     if (!supervises(source, { supervisor, position: recipient.party })) return err({ code: "position_draining" });
   }
   const version =
@@ -472,7 +472,11 @@ function judgedSend(
         : topology.version;
   return ok({
     source: sourceAt(topology, version),
-    send: { sender: senderAt(topology, sender, version), recipient: recipientAt(topology, recipient, version), kind },
+    send: {
+      sender: senderAt(topology, { side: sender, version }),
+      recipient: recipientAt(topology, { side: recipient, version }),
+      kind,
+    },
   });
 }
 
@@ -485,15 +489,17 @@ function sourceAt(topology: Topology, version: number): AuthoritySource {
   return applied;
 }
 
-function senderAt(topology: Topology, side: Side<Sender>, version: number): Sender {
+function senderAt(topology: Topology, at: { readonly side: Side<Sender>; readonly version: number }): Sender {
+  const { side, version } = at;
   return side.party.kind === "position"
-    ? positionAt(topology, { kind: side.kind, party: side.party }, version)
+    ? positionAt(topology, { side: { kind: side.kind, party: side.party }, version })
     : side.party;
 }
 
-function recipientAt(topology: Topology, side: Side<Recipient>, version: number): Recipient {
+function recipientAt(topology: Topology, at: { readonly side: Side<Recipient>; readonly version: number }): Recipient {
+  const { side, version } = at;
   return side.party.kind === "position"
-    ? positionAt(topology, { kind: side.kind, party: side.party }, version)
+    ? positionAt(topology, { side: { kind: side.kind, party: side.party }, version })
     : side.party;
 }
 
@@ -503,7 +509,11 @@ function recipientAt(topology: Topology, side: Side<Recipient>, version: number)
  * topology's current version, as the authority check asks of every party it
  * is given.
  */
-function positionAt(topology: Topology, side: Side<PositionParty>, version: number): PositionParty {
+function positionAt(
+  topology: Topology,
+  at: { readonly side: Side<PositionParty>; readonly version: number },
+): PositionParty {
+  const { side, version } = at;
   const { party } = side;
   if (side.kind === "holding" && party.topologyVersion !== topology.version) {
     throw new Error(
