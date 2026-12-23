@@ -1,4 +1,4 @@
-import { type ChildProcess, execFile, execFileSync } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -651,23 +651,22 @@ describe("the CLI started again for a proxy", () => {
     });
     expect((await politburo(["hook", "tool-use", "--hook-input"], env, { stdin: call })).exit).toBe(EXIT.ok);
 
-    const outer = start({ args: [MAIN, "listen"], env: { ...env, ...RESTART } });
+    // The test starts it as the CLI starts itself again, with the mark and a channel, so it is the test's own child
+    // and the test reaps it: an orphan of a killed starter is left to PID 1, which may reap it late or never, and until
+    // it does the operating system still lists it, as a zombie. The test before kills a real starter.
+    const listen = spawn(process.execPath, [MAIN, "listen"], {
+      env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env, POLITBURO_RESTARTED: "1" },
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    closers.push(async () => {
+      listen.kill("SIGKILL");
+    });
+    const exited = new Promise<NodeJS.Signals | number | null>((resolve) => {
+      listen.on("exit", (code, signal) => resolve(signal ?? code));
+    });
     await held;
-    const inner = await startedBy(outer.child);
-    outer.child.kill("SIGKILL");
-    expect(await outer.closed).toEqual({ exit: -1, stdout: "", stderr: "" });
-    // Left to PID 1, which reaps it in its own time: until then the operating system still lists it, as a zombie.
-    const until = Date.now() + 10_000;
-    const listed = (): boolean => {
-      try {
-        process.kill(inner, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    while (listed() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(listed()).toBe(false);
+    listen.disconnect();
+    expect(await exited).toBe(EXIT.ok);
 
     // Nobody asked it to end, so it promised no time to be armed again, which an interrupt's end does and the hook would wait out.
     const prompt = JSON.stringify({ session_id: "session-a", hook_event_name: "UserPromptSubmit", prompt: "carry on" });

@@ -30,7 +30,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CALL_TIMEOUT_DEFAULT } from "../client/client.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
-import type { Io } from "../io/io.ts";
+import { type Io, STARTER_GONE } from "../io/io.ts";
 import { type Machine, thisMachine } from "../machine/machine.ts";
 import { REFUSAL_SENTENCES, REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
@@ -2143,6 +2143,46 @@ describe("listen", () => {
       expect(heard.exit).toBe(EXIT.ok);
       expect(listenerIn(worker)).toMatchObject({ until: START + LISTENER_REARM_MS });
       expect(heard.stderr.match(/could not be kept/g)).toHaveLength(1);
+    });
+
+    it("leaves another run's promise when its starter ended before it listened, which may be a later run's (#264)", async () => {
+      const { worker } = await team();
+      // A later run of this session, armed while this one loaded, has kept its promise.
+      const later = {
+        format: 1,
+        server: server.url,
+        workspace: "acme",
+        position: worker.position,
+        generation: 1,
+        id: "a-later-run",
+        until: START + 600_000,
+        machine: thisMachine().name,
+        process: process.pid,
+        state: "listening",
+      };
+      writeFileSync(listenerFileOf(worker), `${JSON.stringify(later, null, 2)}\n`);
+      const interrupt = new AbortController();
+      interrupt.abort(STARTER_GONE);
+
+      const heard = await worker.as(["listen"], { interrupt });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(listenerIn(worker)).toEqual(later);
+    });
+
+    it("keeps a promise that it is listening when its starter ended before it listened and none was kept (#264)", async () => {
+      const { worker } = await team();
+      const interrupt = new AbortController();
+      interrupt.abort(STARTER_GONE);
+
+      const heard = await worker.as(["listen"], { interrupt });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(listenerIn(worker)).toMatchObject({
+        until: START + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS,
+        process: process.pid,
+        state: "listening",
+      });
     });
 
     it("keeps no promise once the session's state is gone, so a home a person cleared stays cleared", async () => {

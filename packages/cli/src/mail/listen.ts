@@ -206,10 +206,11 @@ class Listener {
       }
     } else if (this.#io.interrupt.reason === STARTER_GONE) {
       // Kept even by a run that had kept none yet, its starter gone while it
-      // loaded: with no file, the hooks would never tell the session.
-      await this.#promise(CALL_TIMEOUT_DEFAULT);
+      // loaded: with no file, the hooks would never tell the session. Another
+      // run's promise is left, since it may be a later run's (#264).
+      await this.#promise(CALL_TIMEOUT_DEFAULT, { state: "listening", others: "kept" });
     } else {
-      await this.#promise(LISTENER_REARM_MS - LISTENER_GRACE_MS, "ended");
+      await this.#promise(LISTENER_REARM_MS - LISTENER_GRACE_MS, { state: "ended", others: "replaced" });
     }
     return exit;
   }
@@ -218,12 +219,20 @@ class Listener {
   // file the file system refuses is told once, and listening goes on: the
   // listener matters more than the hooks' word of its end.
   // A listener that said it ended is told only once its time to be armed again has passed, whatever its process.
-  async #promise(milliseconds: number, state: "listening" | "ended" = "listening"): Promise<void> {
+  async #promise(
+    milliseconds: number,
+    how: {
+      readonly state: "listening" | "ended";
+      readonly others: "replaced" | "kept";
+    } = { state: "listening", others: "replaced" },
+  ): Promise<void> {
+    const { state, others } = how;
     try {
       await keepListener({
         home: this.#session.home,
         session: this.#state,
         id: this.#id,
+        others,
         until: this.#io.now() + milliseconds + LISTENER_GRACE_MS,
         machine: this.#io.machine.name,
         process: this.#io.machine.process,

@@ -32,7 +32,8 @@ export const LISTENER_GRACE_MS = 120_000;
  * takes the file away, since the session must not arm the listener after one
  * (23 Dec 2026, #255), and the end of the process that started it again for a
  * proxy, which nobody asked for, promises only that it is listening, so the
- * next hook tells the session (#264).
+ * next hook tells the session at once once its process is no longer listed,
+ * and otherwise once that promise runs out (#264).
  */
 export const LISTENER_REARM_MS = 600_000;
 
@@ -260,18 +261,27 @@ export async function readListener(home: string, session: Session): Promise<Kept
  * also take the later session's promise away, and the later session would not
  * be told when its own listener went. Like a cursor's, the checks narrow the
  * window to the moment between reading and renaming, and are no lock.
+ *
+ * With `others: "kept"`, it also leaves a promise another run of this session
+ * kept. A run whose starter ended before it listened writes so (#264): the
+ * file it finds is then no promise of its own, and may be a later run's, armed
+ * while it loaded, whose promise it would replace with one for a process about
+ * to go, and the hooks would tell the session its listener stopped while that
+ * later run still listens. An earlier run's promise left in its place is told
+ * when it runs out, as it was before #264.
  */
 export async function keepListener(given: {
   readonly home: string;
   readonly session: Session;
   readonly id: string;
+  readonly others: "replaced" | "kept";
   readonly until: number;
   readonly machine: string;
   readonly process: number;
   readonly state: KeptListener["state"];
   readonly within: number;
 }): Promise<void> {
-  const { home, session, id, until, machine, process, state, within } = given;
+  const { home, session, id, others, until, machine, process, state, within } = given;
   const current = await readStateAt(home, session);
   if (!current.ok || current.value.server !== session.server || current.value.generation !== session.generation) {
     return;
@@ -279,6 +289,7 @@ export async function keepListener(given: {
   const file = listenerFile(home, session);
   const before = await readKeptJson(file, listenerSchema);
   if (before !== undefined && laterOfSamePosition(before, session)) return;
+  if (others === "kept" && before !== undefined && sameSession(before, session) && before.id !== id) return;
   const value: KeptListener = {
     ...keptOf(session),
     id,
