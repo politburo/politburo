@@ -1098,6 +1098,8 @@ export type ListedPositionAnswer = {
   readonly role: string;
   /** The generation of its current binding; absent while no session is bound. */
   readonly generation?: number;
+  /** When it began to drain, in milliseconds since the epoch; absent while it does not. */
+  readonly drainingSince?: number;
   /**
    * The time kept of its current binding's session's last contact, in milliseconds since the epoch; absent when it
    * has made none. A contact moves it only by a minute or more, unless it is a receive that moves the ask kept,
@@ -1148,6 +1150,7 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
       team: z.string(),
       role: z.string(),
       generation: z.int().exactOptional(),
+      drainingSince: z.int().exactOptional(),
       lastHeardAt: z.int().exactOptional(),
       present: z.boolean(),
       addressing: z.enum(ADDRESSINGS).exactOptional(),
@@ -1178,18 +1181,19 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
       request: { topology: input.topology, caller, after: input.after },
       context,
     });
-    // `mail` came after the released CLI 0.4.1, which reads this answer with
-    // a strict schema and would refuse the key: it goes only to a client
-    // whose request says it reads the charter header, as every CLI from #205
-    // does, and which passes over a key it does not know.
-    return !list.ok || readsCharter ? list : ok({ ...list.value, positions: list.value.positions.map(withoutMail) });
+    // `mail` and `drainingSince` came after the released CLI 0.4.1, which
+    // reads this answer with a strict schema and would refuse either key:
+    // they go only to a client whose request says it reads the charter
+    // header, as every CLI from #205 does, and which passes over a key it
+    // does not know.
+    return !list.ok || readsCharter ? list : ok({ ...list.value, positions: list.value.positions.map(asReleased) });
   },
   answer: (list: PositionList): ListedPositionsAnswer => list,
 });
 
-/** A listed position without what an owner is shown of its mail. */
-function withoutMail(position: PositionList["positions"][number]): PositionList["positions"][number] {
-  const { mail: _mail, ...rest } = position;
+/** A listed position with only the keys the released CLI 0.4.1 reads: without its mail and when it began to drain. */
+function asReleased(position: PositionList["positions"][number]): PositionList["positions"][number] {
+  const { mail: _mail, drainingSince: _drainingSince, ...rest } = position;
   return rest;
 }
 

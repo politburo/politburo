@@ -976,26 +976,42 @@ describe("a draining session", () => {
     );
   }
 
-  /**
-   * Gives version 2 of `build`, `after`, as a re-apply from `before` would
-   * record it: every key it keeps carried to version 2, every key it drops in
-   * its `retired`, the keys in `drained` drained for their first session and
-   * the others retired. Given as events, since no apply drains a position yet
-   * (step 8 of package 13), and appended outside `handle`, so the position
-   * list keeps the rows version 1 made. The topology is then loaded, which
-   * throws on a log no apply could have written.
-   */
+  /** {@link reappliedAt} at version 2, the first re-apply. */
   async function drainedAt2(
     ids: (key: string) => string,
     change: { readonly before: object; readonly after: object; readonly drained: readonly string[] },
   ): Promise<void> {
+    await reappliedAt(ids, { ...change, version: 2 });
+  }
+
+  /**
+   * Gives version `version` of `build`, `after`, as a re-apply from `before`,
+   * the version before it, would record it, a tenth of a second after the
+   * last: every key it keeps carried to that version, every key it drops in
+   * its `retired`, the keys in `drained` drained for their first session and
+   * the others retired. Given as events, since no apply drains a position yet
+   * (step 8 of package 13), and appended outside `handle`, which reaches no
+   * projector, so the position list is rebuilt over them as the next open
+   * does it. The topology is then loaded, which throws on a log no apply
+   * could have written.
+   */
+  async function reappliedAt(
+    ids: (key: string) => string,
+    change: {
+      readonly version: number;
+      readonly before: object;
+      readonly after: object;
+      readonly drained: readonly string[];
+    },
+  ): Promise<void> {
+    const { version } = change;
     const before = normaliseTopology(change.before);
     const document = normaliseTopology(change.after);
     if (!before.ok || !document.ok) throw new Error("A given topology does not normalise");
     const entry = (key: PositionKey): PositionIdEntry => ({ key, id: made(positionId(ids(key))) });
     const kept = document.value.positions.map((each) => each.key);
     const dropped = before.value.positions.map((each) => each.key).filter((key) => !kept.includes(key));
-    const at = made(instant(REPORTED_AT + 1_000));
+    const at = made(instant(REPORTED_AT + 1_000 + (version - 2) * 100));
     const control = { kind: "control_plane" } as const;
     const applied: TopologyApplied = {
       type: "TopologyApplied",
@@ -1003,9 +1019,9 @@ describe("a draining session", () => {
       stream: { kind: "topology", id: "build" },
       assertedBy: control,
       occurredAt: at,
-      commandId: command("apply-2"),
+      commandId: command(`apply-${version}`),
       payload: {
-        version: 2,
+        version,
         document: document.value,
         grants: grantSet(document.value),
         positions: kept.map(entry),
@@ -1021,16 +1037,16 @@ describe("a draining session", () => {
       stream: { kind: "position", id: ids(key) },
       assertedBy: control,
       occurredAt: at,
-      commandId: command("apply-2"),
+      commandId: command(`apply-${version}`),
       payload,
     });
     const given = [
       applied,
-      ...kept.map((key) => onPosition(key, "PositionVersionApplied", { topologyVersion: 2 })),
+      ...kept.map((key) => onPosition(key, "PositionVersionApplied", { topologyVersion: version })),
       ...dropped.map((key) =>
         change.drained.includes(key)
-          ? onPosition(key, "PositionDrainApplied", { topologyVersion: 2, generation: 1 })
-          : onPosition(key, "PositionRetired", { topologyVersion: 2 }),
+          ? onPosition(key, "PositionDrainApplied", { topologyVersion: version, generation: 1 })
+          : onPosition(key, "PositionRetired", { topologyVersion: version }),
       ),
     ];
     await world.core((core, host) =>
@@ -1045,15 +1061,16 @@ describe("a draining session", () => {
           });
           if (!appended.ok) throw new Error(`Given events did not append: ${appended.error.code}`);
         }
+        await tx.exec("DELETE FROM projector_versions WHERE projector = 'position_list'", []);
       }),
     );
-    const version = await world.core((core, host) =>
+    const loaded = await world.core((core, host) =>
       host.storage.transaction(async (tx) => {
         const { model } = await core.load(tx, core.Topology, made(core.topologyName("build")));
         return model.state.status === "applied" ? model.state.version : undefined;
       }),
     );
-    expect(version).toBe(2);
+    expect(loaded).toBe(version);
   }
 
   /** The topology applied from `document`, and the id of each position by its key. */
@@ -1157,6 +1174,337 @@ describe("a draining session", () => {
       { key: "payments/lead", addressing: "message" },
       { key: "payments/peer-1", addressing: "message" },
     ]);
+  });
+
+  /**
+   * What the send lets the session holding `token` address to `position`:
+   * `direct` when a directive to it goes through, else `message` when an
+   * inform does, else nothing. Each try is a send of its own, under an id of
+   * its own, so no try replays another.
+   */
+  async function sendAllows(token: string, position: string): Promise<"direct" | "message" | undefined> {
+    const tryKind = async (kind: "direct" | "inform"): Promise<boolean> => {
+      const answer = await world.post(
+        "send",
+        {
+          commandId: `probe-${kind}-${position}`,
+          topology: "build",
+          to: { kind: "position", position },
+          kind,
+          body: "Probe.",
+        },
+        { authorization: `Bearer ${token}`, now: REPORTED_AT + 2_000 },
+      );
+      // A refusal is 403 or 409; anything else is a fault of the send itself, which must not read as one.
+      if (answer.status !== 200 && answer.status !== 403 && answer.status !== 409) {
+        throw new Error(`A probe's send answered ${answer.status}`);
+      }
+      return answer.status === 200;
+    };
+    if (await tryKind("direct")) return "direct";
+    return (await tryKind("inform")) ? "message" : undefined;
+  }
+
+  /**
+   * Each position an owner lists but `own`, with how the session holding
+   * `token` is given it in its list and how the send lets it address it, so
+   * a test compares the two whole.
+   */
+  async function listedAndSent(
+    token: string,
+    own: string,
+  ): Promise<{ readonly listed: Record<string, string>; readonly sent: Record<string, string> }> {
+    const given = new Map((await sessionLists(token)).positions.map((each) => [each.key, each.addressing]));
+    const inList: Record<string, string> = {};
+    const bySend: Record<string, string> = {};
+    for (const each of (await listed(REPORTED_AT)).positions) {
+      if (each.id === own) continue;
+      inList[each.key] = given.get(each.key) ?? "not given";
+      bySend[each.key] = (await sendAllows(token, each.id)) ?? "refused";
+    }
+    return { listed: inList, sent: bySend };
+  }
+
+  /** A session's list over HTTP, as a CLI from #205 asks for it. */
+  async function sessionLists(token: string): Promise<ListedPositionsAnswer> {
+    return listedPositionsAnswer.parse(
+      resultOf(await list({ authorization: `Bearer ${token}`, now: REPORTED_AT + 2_000, headers: READS_CHARTER })),
+    );
+  }
+
+  /** {@link TEAM} with a third worker, `scribe`, which the re-applies that drain a worker keep. */
+  const SCRIBED = {
+    topology: "build",
+    teams: {
+      payments: { lead: { role: "lead" }, worker: { role: "worker", count: 2 }, scribe: { role: "worker" } },
+    },
+  };
+
+  describe("in an owner's list", () => {
+    it("is shown draining since the drain was recorded, still bound, and a released client is told neither", async () => {
+      const ids = await appliedIds(SCRIBED);
+      await reportIn(ids("payments/worker-1"), "worker");
+      await drainedAt2(ids, {
+        before: SCRIBED,
+        after: { topology: "build", teams: { payments: { lead: { role: "lead" }, scribe: { role: "worker" } } } },
+        drained: ["payments/worker-1"],
+      });
+
+      const reads = await listed(REPORTED_AT + 2_000);
+      const released = listedPositionsAnswer.parse(resultOf(await list({ ...ADA, now: REPORTED_AT + 2_000 })));
+
+      const drainer = reads.positions.find((each) => each.key === "payments/worker-1");
+      expect(drainer).toMatchObject({ generation: 1, drainingSince: REPORTED_AT + 1_000 });
+      expect(reads.positions.filter((each) => Object.hasOwn(each, "drainingSince"))).toHaveLength(1);
+      expect(released.positions.some((each) => Object.hasOwn(each, "drainingSince"))).toBe(false);
+    });
+  });
+
+  describe("in a holding session's list", () => {
+    it("is given as a position it directs when it directed it at its last version and directs its role at the current one, as the send to it goes through", async () => {
+      const ids = await appliedIds(SCRIBED);
+      const lead = await reportIn(ids("payments/lead"), "lead");
+      await reportIn(ids("payments/worker-1"), "worker");
+      await drainedAt2(ids, {
+        before: SCRIBED,
+        after: { topology: "build", teams: { payments: { lead: { role: "lead" }, scribe: { role: "worker" } } } },
+        drained: ["payments/worker-1"],
+      });
+
+      const { listed, sent } = await listedAndSent(lead, ids("payments/lead"));
+
+      expect(listed).toEqual({ "payments/scribe": "direct", "payments/worker-1": "direct" });
+      expect(sent).toEqual(listed);
+    });
+
+    it("is passed over once the current version no longer lets it direct the drained position's role, as the send to it is refused", async () => {
+      // Version 2's lead may only message its subtree: an inform to the drained worker would reach a session
+      // that is ending, and the send refuses it as it refuses the directive.
+      const ids = await appliedIds(SCRIBED);
+      const lead = await reportIn(ids("payments/lead"), "lead");
+      await reportIn(ids("payments/worker-1"), "worker");
+      await drainedAt2(ids, {
+        before: SCRIBED,
+        after: {
+          topology: "build",
+          roles: { lead: { grants: [{ may: "message", over: "subtree" }] } },
+          teams: { payments: { lead: { role: "lead" }, scribe: { role: "worker" } } },
+        },
+        drained: ["payments/worker-1"],
+      });
+
+      const { listed, sent } = await listedAndSent(lead, ids("payments/lead"));
+
+      expect(listed["payments/worker-1"]).toBe("not given");
+      expect(sent["payments/worker-1"]).toBe("refused");
+      expect(Object.keys(sent)).toEqual(Object.keys(listed));
+      for (const key of Object.keys(listed)) {
+        expect(sent[key]).toBe(listed[key] === "not given" ? "refused" : listed[key]);
+      }
+    });
+
+    it("is passed over when it did not direct the drained position at its last version, though it directs its role now, as the send to it is refused", async () => {
+      // Version 1's lead may only message the team; version 2 lets a lead direct it, too late for a session the
+      // apply drained.
+      const before = { ...SCRIBED, roles: { lead: { grants: [{ may: "message", over: "team" }] } } };
+      const ids = await appliedIds(before);
+      const lead = await reportIn(ids("payments/lead"), "lead");
+      await reportIn(ids("payments/worker-1"), "worker");
+      await drainedAt2(ids, {
+        before,
+        after: { topology: "build", teams: { payments: { lead: { role: "lead" }, scribe: { role: "worker" } } } },
+        drained: ["payments/worker-1"],
+      });
+
+      const { listed, sent } = await listedAndSent(lead, ids("payments/lead"));
+
+      expect(listed["payments/worker-1"]).toBe("not given");
+      expect(sent["payments/worker-1"]).toBe("refused");
+      expect(Object.keys(sent)).toEqual(Object.keys(listed));
+      for (const key of Object.keys(listed)) {
+        expect(sent[key]).toBe(listed[key] === "not given" ? "refused" : listed[key]);
+      }
+    });
+  });
+
+  describe("judged at the version each drained position last held", () => {
+    // The lead may only message its team at version 1 and version 3, and directs it at 2 and 4. Version 3 drains
+    // w1, last held at 2, and version 4 drains w2, last held at 3, so neither drained position's last version is
+    // the first or the current one, and w1's is not the one before the current one either.
+    const crew = (grants: "message" | "direct", workers: readonly string[]) => ({
+      topology: "build",
+      ...(grants === "message" ? { roles: { lead: { grants: [{ may: "message", over: "team" }] } } } : {}),
+      teams: {
+        payments: {
+          lead: { role: "lead" },
+          ...Object.fromEntries(workers.map((name) => [name, { role: "worker" }])),
+          scribe: { role: "worker" },
+        },
+      },
+    });
+
+    it("gives a holding session the one it directed at its last version and passes over the one it did not, as the send judges each", async () => {
+      const v1 = crew("message", ["w1", "w2"]);
+      const v2 = crew("direct", ["w1", "w2"]);
+      const v3 = crew("message", ["w2"]);
+      const v4 = crew("direct", []);
+      const ids = await appliedIds(v1);
+      const lead = await reportIn(ids("payments/lead"), "lead");
+      await reportIn(ids("payments/w1"), "w1");
+      await reportIn(ids("payments/w2"), "w2");
+      await reappliedAt(ids, { version: 2, before: v1, after: v2, drained: [] });
+      await reappliedAt(ids, { version: 3, before: v2, after: v3, drained: ["payments/w1"] });
+      await reappliedAt(ids, { version: 4, before: v3, after: v4, drained: ["payments/w2"] });
+
+      const { listed, sent } = await listedAndSent(lead, ids("payments/lead"));
+
+      expect(listed).toEqual({ "payments/w1": "direct", "payments/w2": "not given", "payments/scribe": "direct" });
+      expect(sent).toEqual({ "payments/w1": "direct", "payments/w2": "refused", "payments/scribe": "direct" });
+    });
+
+    // Peers direct each other at versions 1, 3 and 4, and at 2 as well or only message each other there. Version 2
+    // drains peer-2, last held at 1, and version 3 drains peer-1, last held at 2; version 4 changes nothing more,
+    // so peer-2's own last version, the first, the current one and the one before it each differ from the one
+    // peer-1 is judged at. peer-3, which every version keeps, holds the role at each, so a charter of any of them
+    // names it.
+    const peers = (grants: "message" | "direct", keys: readonly string[]) => ({
+      topology: "build",
+      roles: {
+        peer: {
+          grants: [...(grants === "direct" ? [{ may: "direct", over: "team" }] : []), { may: "message", over: "team" }],
+        },
+      },
+      teams: {
+        payments: {
+          lead: { role: "lead" },
+          ...Object.fromEntries(keys.map((key) => [key, { role: "peer" }])),
+        },
+      },
+    });
+
+    /** What peer-2's session, drained at version 2, is listed and let send, with peers' grants at version 2 given. */
+    async function peerDrainedLater(atVersion2: "message" | "direct"): Promise<{
+      readonly listed: Record<string, string>;
+      readonly sent: Record<string, string>;
+    }> {
+      const v1 = peers("direct", ["peer-1", "peer-2", "peer-3"]);
+      const v2 = peers(atVersion2, ["peer-1", "peer-3"]);
+      const v3 = peers("direct", ["peer-3"]);
+      const v4 = peers("direct", ["peer-3"]);
+      const ids = await appliedIds(v1);
+      const drainer = await reportIn(ids("payments/peer-2"), "peer-2");
+      await reportIn(ids("payments/peer-1"), "peer-1");
+      await reappliedAt(ids, { version: 2, before: v1, after: v2, drained: ["payments/peer-2"] });
+      await reappliedAt(ids, { version: 3, before: v2, after: v3, drained: ["payments/peer-1"] });
+      await reappliedAt(ids, { version: 4, before: v3, after: v4, drained: [] });
+      return listedAndSent(drainer, ids("payments/peer-2"));
+    }
+
+    it("passes over for a draining session a peer that drained later, when it did not direct it at the version that peer last held, as the send refuses it", async () => {
+      const { listed, sent } = await peerDrainedLater("message");
+
+      expect(listed).toEqual({
+        "payments/lead": "message",
+        "payments/peer-1": "not given",
+        "payments/peer-3": "message",
+      });
+      expect(sent).toEqual({ "payments/lead": "message", "payments/peer-1": "refused", "payments/peer-3": "message" });
+    });
+
+    it("gives a draining session a peer that drained later, when it directed it at the version that peer last held, as the send reaches it", async () => {
+      const { listed, sent } = await peerDrainedLater("direct");
+
+      expect(listed).toEqual({
+        "payments/lead": "message",
+        "payments/peer-1": "message",
+        "payments/peer-3": "message",
+      });
+      expect(sent).toEqual(listed);
+    });
+
+    it("gives a draining session a draining position it directed only at the version that position last held, as the send reaches it", async () => {
+      // Two roles, so directing goes one way: at version 1 a beta directs an alpha, which may only message it, and
+      // from version 2 each directs the other. Version 2 drains alpha-1, last held at 1, and version 3 drains beta-1,
+      // last held at 2; version 4 changes nothing more. alpha-1 did not direct beta-1 at its own last version, and
+      // did at beta-1's, which is where the send judges it. alpha-2 and beta-2, which every version keeps, hold the
+      // roles at each, so a charter of any of them names both.
+      const crossed = (alpha: "message" | "direct", keys: readonly string[]) => ({
+        topology: "build",
+        roles: {
+          alpha: {
+            grants: [
+              ...(alpha === "direct" ? [{ may: "direct", over: "team" }] : []),
+              { may: "message", over: "team" },
+            ],
+          },
+          beta: { grants: [{ may: "direct", over: "team" }] },
+        },
+        teams: {
+          payments: {
+            lead: { role: "lead" },
+            ...Object.fromEntries(keys.map((key) => [key, { role: key.startsWith("alpha") ? "alpha" : "beta" }])),
+          },
+        },
+      });
+      const v1 = crossed("message", ["alpha-1", "alpha-2", "beta-1", "beta-2"]);
+      const v2 = crossed("direct", ["alpha-2", "beta-1", "beta-2"]);
+      const v3 = crossed("direct", ["alpha-2", "beta-2"]);
+      const v4 = crossed("direct", ["alpha-2", "beta-2"]);
+      const ids = await appliedIds(v1);
+      const drainer = await reportIn(ids("payments/alpha-1"), "alpha-1");
+      await reportIn(ids("payments/beta-1"), "beta-1");
+      await reappliedAt(ids, { version: 2, before: v1, after: v2, drained: ["payments/alpha-1"] });
+      await reappliedAt(ids, { version: 3, before: v2, after: v3, drained: ["payments/beta-1"] });
+      await reappliedAt(ids, { version: 4, before: v3, after: v4, drained: [] });
+
+      const { listed, sent } = await listedAndSent(drainer, ids("payments/alpha-1"));
+
+      expect(listed).toEqual({
+        "payments/lead": "message",
+        "payments/alpha-2": "not given",
+        "payments/beta-1": "message",
+        "payments/beta-2": "message",
+      });
+      expect(sent).toEqual({
+        "payments/lead": "message",
+        "payments/alpha-2": "refused",
+        "payments/beta-1": "message",
+        "payments/beta-2": "message",
+      });
+    });
+  });
+
+  describe("in a draining session's list", () => {
+    it("is passed over when it supervises the session and it did not direct the supervisor, as the send to it is refused", async () => {
+      // The case of a draining session whose supervisor drains too: neither may reach the other, and the owners
+      // are who the draining session may still inform.
+      const ids = await appliedIds(SCRIBED);
+      await reportIn(ids("payments/lead"), "lead");
+      const worker = await reportIn(ids("payments/worker-1"), "worker");
+      await drainedAt2(ids, {
+        before: SCRIBED,
+        after: { topology: "build", teams: { payments: { scribe: { role: "worker" } } } },
+        drained: ["payments/lead", "payments/worker-1"],
+      });
+
+      const { listed, sent } = await listedAndSent(worker, ids("payments/worker-1"));
+
+      expect(listed).toEqual({ "payments/lead": "not given", "payments/scribe": "not given" });
+      expect(sent).toEqual({ "payments/lead": "refused", "payments/scribe": "refused" });
+      // The same token's inform to the owners goes through, so the refusals above are the drain's, not a broken send.
+      const owners = await world.post(
+        "send",
+        {
+          commandId: "probe-owners",
+          topology: "build",
+          to: { kind: "person_role", role: "owner" },
+          kind: "inform",
+          body: "Probe.",
+        },
+        { authorization: `Bearer ${worker}`, now: REPORTED_AT + 2_000 },
+      );
+      expect(owners.status).toBe(200);
+    });
   });
 
   describe("paging", () => {

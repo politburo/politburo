@@ -1137,6 +1137,48 @@ describe("positions --as-person", () => {
     );
   });
 
+  it("says a draining position drains and since when, after its binding, and says nothing of it for one that does not", async () => {
+    const position = (id: string, drain: object) => ({
+      id,
+      key: `a/${id}`,
+      team: "a",
+      role: "b",
+      generation: 1,
+      ...drain,
+      lastHeardAt: now - 60_000,
+      present: true,
+      mail: { unread: 0, listening: false, unattended: false },
+    });
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                positions: [position("ending", { drainingSince: now - 5 * MINUTE }), position("staying", {})],
+                next: 2,
+                more: false,
+              },
+            }),
+          }
+        : undefined,
+    );
+
+    const ran = await asAda(["positions", "--as-person"]);
+
+    const heard = `last heard 60s ago at ${new Date(now - 60_000).toISOString()}`;
+    const rest = `present  ${heard}  no unread mail  never asked for mail  not listening`;
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(
+      [
+        `a/ending  team a  role b  id ending  generation 1  draining for 5m, since ${new Date(now - 5 * MINUTE).toISOString()}  ${rest}`,
+        `a/staying  team a  role b  id staying  generation 1  ${rest}`,
+        "",
+      ].join("\n"),
+    );
+  });
+
   it("tells an age in seconds, minutes, hours and days, each up to its bound and the next past it", () => {
     const second = 1_000;
     const hour = 60 * MINUTE;
@@ -1321,6 +1363,44 @@ describe("positions, as a session", () => {
       `payments/lead  team payments  role lead  id ${positionOf("payments/lead")}  unbound  not present  never heard from  may message`,
     );
     expect(ran.stdout.split("\n")[1]).toMatch(/^payments\/worker .* this session$/);
+  });
+
+  it("says a draining position drains and since when, between its binding and its presence", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                positions: [
+                  {
+                    id: "ending",
+                    key: "a/ending",
+                    team: "a",
+                    role: "b",
+                    generation: 1,
+                    drainingSince: now - 5 * MINUTE,
+                    present: false,
+                    addressing: "direct",
+                  },
+                ],
+                next: 1,
+                more: false,
+              },
+            }),
+          }
+        : undefined,
+    );
+
+    const ran = await lead.as(["positions"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(
+      `a/ending  team a  role b  id ending  generation 1  draining for 5m, since ${new Date(now - 5 * MINUTE).toISOString()}  not present  never heard from  may direct\n`,
+    );
   });
 
   it("gives the server's answer, how each may be addressed included, with --json", async () => {
