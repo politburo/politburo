@@ -2663,9 +2663,42 @@ describe("telling a session its listener is gone (#255)", () => {
 
     expect([early.exit, early.stderr]).toEqual([EXIT.ok, ""]);
     expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
-    // A tool call sees a sighting afresh only past the lapse, so the cap leaves a confirmation's room under it.
-    expect(LISTENER_CONFIRM_MAX_MS).toBe(LISTENER_SEEN_LAPSE_MS - LISTENER_CONFIRM_MS);
   });
+
+  it("sees afresh a five-minute listener's sighting only once its confirmation and eight and a half minutes have passed", async () => {
+    const { home, position } = await bound();
+    const within = 300_000 + 30_000;
+    const lapse = within + LISTENER_CONFIRM_SLACK_MS - LISTENER_CONFIRM_MS + LISTENER_SEEN_LAPSE_MS;
+    keepListener(home, position, now - 1, undefined, { within });
+    keepSeen(home, position, now - lapse + 1);
+
+    const told = await toolUseAs(home, bashCall("session-a", "ls"));
+    rmSync(toldFile(home, position));
+    keepSeen(home, position, now - lapse);
+    const afresh = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+    expect([afresh.exit, afresh.stderr]).toEqual([EXIT.ok, ""]);
+  });
+
+  for (const pace of [300_000, 320_000, 344_000]) {
+    it(`tells a five-minute listener's lapse to tool calls ${pace / 1000} seconds apart, which a fixed lapse never told`, async () => {
+      const { home, position } = await bound();
+      // On another machine, so the hook cannot see it gone and judges it by its promise and a second look.
+      keepListener(home, position, now - 1, undefined, {
+        within: 300_000 + 30_000,
+        machine: `${thisMachine().name}-elsewhere`,
+      });
+      const exits: number[] = [];
+      for (let call = 0; call < 4; call += 1) {
+        exits.push((await toolUseAs(home, bashCall("session-a", "ls"))).exit);
+        now += pace;
+      }
+
+      // The first call sees it, the second comes before the confirmation, and the third tells.
+      expect(exits).toEqual([EXIT.ok, EXIT.ok, HOOK_TELLS_AGENT, EXIT.ok]);
+    });
+  }
 
   for (const [what, of] of [
     ["to write within less than the default", { within: 1_000 }],

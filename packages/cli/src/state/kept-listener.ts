@@ -59,12 +59,11 @@ export const LISTENER_CONFIRM_MS = 90_000;
 export const LISTENER_CONFIRM_SLACK_MS = 15_000;
 
 /**
- * The longest {@link listenerConfirmMs} waits, whatever a listener promised:
- * a confirmation as long as {@link LISTENER_SEEN_LAPSE_MS} would see every
- * sighting a tool call judges by afresh before it could confirm it, so a
- * session whose hooks are all tool calls would never be told. It leaves a
- * minute and a half below that lapse, and is above the longest wait a
- * listener takes, five minutes, and the call's own time and the slack.
+ * The longest {@link listenerConfirmMs} waits, whatever a listener's file
+ * promised: above the longest a listener promises, five minutes' wait, the
+ * call's own time and the slack, so it bounds only a file that promised more
+ * than any `listen` does, which is still told eight and a half minutes after
+ * it was first seen.
  */
 export const LISTENER_CONFIRM_MAX_MS = 510_000;
 
@@ -76,8 +75,11 @@ export const LISTENER_CONFIRM_MAX_MS = 510_000;
  * so a listener armed just before is not told as gone; the time of the first
  * look is kept beside the new one. A prompt judges by that first look however
  * old, since a prompt comes before the agent arms anything in its turn. A
- * session whose hooks are all tool calls further apart than this is never
- * told of a promise that lapsed; one the operating system says has ended is
+ * sighting lapses that much later for a listener whose promise is confirmed
+ * in longer than {@link LISTENER_CONFIRM_MS}, so a tool call always has this
+ * long less a minute and a half, after the confirmation, to tell it in
+ * (#263, the second review of PR #277). A session whose hooks are all tool
+ * calls further apart than that is never told of a promise that lapsed; one the operating system says has ended is
  * told at the first look (23 Dec 2026, #263).
  */
 export const LISTENER_SEEN_LAPSE_MS = 600_000;
@@ -110,7 +112,7 @@ export const LISTENER_ARMING_WAIT_MS = 4_000;
  * seconds, or the tool-use hook's own arming wait if that is ever longer. A
  * prompt that holds back keeps nothing, so the first look stays as it was:
  * the next prompt that starts Node past the bound tells, and a tool call tells
- * once {@link LISTENER_CONFIRM_MS} has passed since the latest sighting, which
+ * once {@link listenerConfirmMs} has passed since the latest sighting, which
  * it judges by: a look kept alone moves only a prompt's hold-back.
  */
 export const LISTENER_PROMPT_SETTLE_MS: number = Math.max(10_000, LISTENER_ARMING_WAIT_MS);
@@ -143,8 +145,12 @@ export type KeptListener = Kept & {
   readonly state: "listening" | "ended";
   /**
    * The time it promised to write again within, before the grace: the wait
-   * and the call's own time for a receive. A listener from a CLI before #263
-   * keeps none, and is confirmed in {@link LISTENER_CONFIRM_MS}.
+   * and the call's own time for a receive. It is kept only for a running
+   * listener whose promise is confirmed in longer than
+   * {@link LISTENER_CONFIRM_MS}, so a listener with the default wait keeps a
+   * file that the hooks of a CLI before #263, whose schema is strict, still
+   * read; one that keeps none, from such a CLI too, is confirmed in
+   * {@link LISTENER_CONFIRM_MS}.
    */
   readonly within?: number;
 };
@@ -270,7 +276,15 @@ export async function keepListener(given: {
   const file = listenerFile(home, session);
   const before = await readKeptJson(file, listenerSchema);
   if (before !== undefined && laterOfSamePosition(before, session)) return;
-  const value: KeptListener = { ...keptOf(session), id, until, machine, process, state, within };
+  const value: KeptListener = {
+    ...keptOf(session),
+    id,
+    until,
+    machine,
+    process,
+    state,
+    ...(listenerConfirmMs({ state, within }) > LISTENER_CONFIRM_MS ? { within } : {}),
+  };
   if (!listenerSchema.safeParse(value).success) throw new Error("The value does not read as what the file keeps");
   await keepFile({ home, workspace: session.workspace, file, text: `${JSON.stringify(value, null, 2)}\n` });
 }
@@ -283,8 +297,10 @@ export async function keepListener(given: {
  * A later run, armed as this one stops, keeps its file with no claim, so a
  * file read as this run's and then taken away by name could be the later
  * run's first promise, written between the two, and its end would never be
- * told (23 Dec 2026, #263). So the file is first moved aside, and the file
- * read is the one taken away. One that is not this run's is linked back,
+ * told (23 Dec 2026, #263). So the file is first read where it is, and one
+ * that is not this run's is left there, as a replaced session's listener
+ * stopping after the next one wrote meets every time; one that is this run's
+ * is then moved aside, and the file read there is the one taken away. One that is not this run's is linked back,
  * unless a later write has taken its place, which is newer still; where the
  * file system makes no links it is renamed back, which a write in that moment
  * would lose, as two hooks there may both decide, and so is one whose link
@@ -292,28 +308,37 @@ export async function keepListener(given: {
  * moment finds no listener and tells nothing, and one that tidies under its
  * claim takes away what was kept of that run's lapsed promise, which is then
  * seen afresh: a notice later by one confirmation's time, at most, in a
- * window as short as a rename. `afterRead` and `link` are for tests alone:
- * a step run once the file has been read, and the link that puts it back.
+ * window as short as a rename, met only when another run wrote between the
+ * first read and the move. `afterLook`, `afterRead`, `move` and `link` are for
+ * tests alone: steps run once the file has been read where it is and once it
+ * has been read aside, the rename that moves it aside and the link that puts
+ * it back.
  */
 export async function removeListener(given: {
   readonly home: string;
   readonly session: Session;
   readonly id: string;
+  readonly afterLook?: () => Promise<void>;
   readonly afterRead?: () => Promise<void>;
+  readonly move?: (from: string, to: string) => Promise<void>;
   readonly link?: (existing: string, name: string) => Promise<void>;
 }): Promise<void> {
-  const { home, session, id, afterRead } = given;
+  const { home, session, id, afterLook, afterRead } = given;
   const file = listenerFile(home, session);
+  const ours = (read: KeptListener | undefined): boolean =>
+    read !== undefined && sameSession(read, session) && read.id === id;
+  if (!ours(await readKeptJson(file, listenerSchema))) return;
+  await afterLook?.();
   const aside = `${file}.${randomUUID()}.removing`;
   try {
-    await rename(file, aside);
+    await (given.move ?? rename)(file, aside);
   } catch (error) {
     if (isAbsent(error)) return;
     throw error;
   }
   const read = await readKeptJson(aside, listenerSchema);
   await afterRead?.();
-  if (read !== undefined && sameSession(read, session) && read.id === id) {
+  if (ours(read)) {
     await rm(aside, { force: true });
     return;
   }

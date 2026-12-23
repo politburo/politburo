@@ -297,6 +297,23 @@ function listenerFileOf(session: { readonly home: string; readonly position: str
 }
 
 /** What that file holds, or undefined when there is none. */
+/**
+ * The listener's file as the hooks of cli-v0.7.0 read it, with a strict
+ * schema, so a key added to the file makes it one that does not read there.
+ */
+const RELEASED_LISTENER_SCHEMA = z.strictObject({
+  format: z.literal(1),
+  server: z.string().min(1),
+  workspace: z.string().min(1),
+  position: z.string().min(1),
+  generation: z.int().min(1),
+  id: z.string().min(1),
+  until: z.int(),
+  machine: z.string(),
+  process: z.int().min(1),
+  state: z.enum(["listening", "ended"]),
+});
+
 function listenerIn(session: {
   readonly home: string;
   readonly position: string;
@@ -1520,10 +1537,32 @@ describe("listen", () => {
         machine: thisMachine().name,
         process: process.pid,
         state: "listening",
-        // What a hook waits on before it tells the promise lapsed, beyond the least it waits (#263).
-        within: LISTEN_WAIT_DEFAULT + CALL_TIMEOUT_DEFAULT,
       });
-      expect(listenerIn(worker)).toMatchObject({ state: "ended", within: LISTENER_REARM_MS - LISTENER_GRACE_MS });
+      // The default wait and the call's own time are confirmed in the least time, so the file keeps no `within`
+      // (#263), and the hooks of cli-v0.7.0, whose schema is strict, still read it; nor does an ended listener's.
+      const ended = listenerIn(worker);
+      expect([
+        during === undefined ? "none" : Object.hasOwn(during, "within"),
+        ended === undefined ? "none" : Object.hasOwn(ended, "within"),
+      ]).toEqual([false, false]);
+      expect(RELEASED_LISTENER_SCHEMA.safeParse(during).success).toBe(true);
+      expect(RELEASED_LISTENER_SCHEMA.safeParse(ended).success).toBe(true);
+      expect(ended).toMatchObject({ state: "ended" });
+    });
+
+    it("keeps `within` for a wait one millisecond over the default, which a hook confirms in longer than the least", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      let during: Record<string, unknown> | undefined;
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) during = listenerIn(worker);
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen", "--once", "--wait", `${LISTEN_WAIT_DEFAULT + 1}`]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(during).toMatchObject({ state: "listening", within: LISTEN_WAIT_DEFAULT + 1 + CALL_TIMEOUT_DEFAULT });
     });
 
     it("promises, before a receive asked to wait the longest, to write again within that wait and the call's own time", async () => {
@@ -1579,8 +1618,8 @@ describe("listen", () => {
       expect(callsTo("issue_mailbox_token")).toHaveLength(1);
       expect(during).toMatchObject({
         until: renewingAt + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS,
-        within: CALL_TIMEOUT_DEFAULT,
       });
+      expect(during === undefined ? "none" : Object.hasOwn(during, "within")).toBe(false);
     });
 
     it("promises, before it fetches a charter left due, to write again within the call's own time and the grace", async () => {

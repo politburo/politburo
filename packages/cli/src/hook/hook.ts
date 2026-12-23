@@ -888,7 +888,7 @@ function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "l
  * replaces is lapsed, so telling at once would tell an agent that had just
  * done what the line asks, and a listener woken from sleep writes again only
  * once its held receive ends. After a tool call, a sighting {@link LISTENER_SEEN_LAPSE_MS} or more
- * old, or a telling that long past its own ten minutes, is seen afresh, as
+ * old, that much more for a listener confirmed in longer, or a telling that long past its own ten minutes, is seen afresh, as
  * after a machine's sleep, and the time of the first look is kept beside the
  * new one; a prompt comes before the agent arms anything in its turn, so it
  * judges by the first look at the same promise however old, whatever tool
@@ -991,7 +991,7 @@ async function tellListenerGone(
         // turn, and a listener that wrote since has a record of another promise, so there the first look at the
         // same one counts however old, and a person who prompts seldom is still told, whatever tool calls made
         // between. The look a hook judges by, kept from the clock's future, is no look at all.
-        const look = same ? lookJudged(hook, told, now) : undefined;
+        const look = same ? lookJudged({ hook, told, listener, now }) : undefined;
         if (look === undefined) {
           const first = same ? firstLook(told, now) : undefined;
           await keepListenerTold({
@@ -1073,7 +1073,8 @@ async function tellListenerGone(
  * The look at a lapsed promise a hook judges by, or none when it sees the
  * promise afresh. After a tool call that is the latest look, unless it is from
  * before a break in the hooks: a sighting {@link LISTENER_SEEN_LAPSE_MS} or more
- * ago, or a telling that long past the ten minutes after which it is told
+ * ago, or that much more for a listener confirmed in longer than the least,
+ * or a telling that long past the ten minutes after which it is told
  * again. At a prompt it is the first look, which a tool call's fresh look keeps,
  * however old, or the latest when none is kept. When the look a hook judges by
  * is a sighting from the clock's future, after the clock went back, it is none,
@@ -1082,15 +1083,23 @@ async function tellListenerGone(
  * future and whose first is not judges by the first. A telling kept from the
  * future is told again at once, as one long ago.
  */
-function lookJudged(
-  hook: "tool-use" | "prompt-submit",
-  told: ListenerTold,
-  now: number,
-): { readonly kind: ListenerTold["kind"]; readonly at: number } | undefined {
+function lookJudged(given: {
+  readonly hook: "tool-use" | "prompt-submit";
+  readonly told: ListenerTold;
+  readonly listener: KeptListener;
+  readonly now: number;
+}): { readonly kind: ListenerTold["kind"]; readonly at: number } | undefined {
+  const { hook, told, listener, now } = given;
   const at = hook === "tool-use" ? told.at : (told.first ?? told.at);
   if (now < at) return told.kind === "seen" ? undefined : { kind: "told", at: Number.NEGATIVE_INFINITY };
   if (hook === "tool-use") {
-    const lapse = (told.kind === "seen" ? 0 : LISTENER_TELL_AGAIN_MS) + LISTENER_SEEN_LAPSE_MS;
+    // A sighting lapses later by as much as its confirmation is longer than the least, so a call has the same
+    // time after the confirmation to tell in: with a fixed lapse, a five-minute listener's calls 300 to 344
+    // seconds apart each came too early or saw the sighting afresh, and were never told.
+    const lapse =
+      told.kind === "seen"
+        ? listenerConfirmMs(listener) - LISTENER_CONFIRM_MS + LISTENER_SEEN_LAPSE_MS
+        : LISTENER_TELL_AGAIN_MS + LISTENER_SEEN_LAPSE_MS;
     if (now - at >= lapse) return undefined;
   }
   return { kind: told.kind, at };
