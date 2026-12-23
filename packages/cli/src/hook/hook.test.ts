@@ -2448,6 +2448,50 @@ describe("telling a session its listener is gone (#255)", () => {
     expect([pastBound.exit, pastBound.stdout, pastBound.stderr]).toEqual([EXIT.ok, promptLine(position), ""]);
   });
 
+  it("tells nothing at a tool call whose look at a promise already sighted cannot be kept", async () => {
+    const { home, position } = await bound();
+    const file = toldFile(home, position);
+    const claim = `${file.slice(0, -".json".length)}.claim`;
+    keepListener(home, position, now - 1);
+    keepSeen(home, position, now - 62_000);
+    let staged = false;
+    const here = thisMachine();
+    // Asked under the claim, after the hook read the record, which is turned into a folder there, so the write of
+    // the look is refused even as root.
+    machine = {
+      ...here,
+      running: (process) => {
+        if (existsSync(claim) && !staged) {
+          rmSync(file);
+          mkdirSync(file);
+          staged = true;
+        }
+        return here.running(process);
+      },
+    };
+
+    const refused = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect(staged).toBe(true);
+    expect([refused.exit, refused.stdout, refused.stderr]).toEqual([EXIT.ok, "", ""]);
+  });
+
+  it("keeps no look at a prompt inside the minute and a half, so the next past it tells", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    keepSeen(home, position, now - 85_000);
+    const before = readFileSync(toldFile(home, position), "utf8");
+
+    const inside = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+    const after = readFileSync(toldFile(home, position), "utf8");
+    now += 6_000;
+    const past = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+    expect([inside.exit, inside.stdout, inside.stderr]).toEqual([EXIT.ok, "", ""]);
+    expect(after).toBe(before);
+    expect([past.exit, past.stdout, past.stderr]).toEqual([EXIT.ok, promptLine(position), ""]);
+  });
+
   it("holds back at a prompt only from a tool call's look that is not in the clock's future", async () => {
     const { home, position } = await bound();
     keepListener(home, position, now - 1);

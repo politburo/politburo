@@ -957,13 +957,15 @@ async function tellListenerGone(
         const now = io.now();
         // Read again under the claim: another hook may have seen or told it since, and the listener may have ended.
         const listener = await readListener(home, state);
+        // Read before the machine is asked whether the listener runs, the one step under the claim a test can act
+        // at, so a test can refuse the write of a look after the record was read.
+        const told = await readListenerTold(home, state);
         const judged = listener === undefined ? "none" : judgeListener(io, listener, now);
         if (listener === undefined || judged === "none") {
           // Taken away under the claim, so a record another hook has just kept of an end is never lost.
           const tidied = await tryKeeping(() => removeListenerTold(home, state));
           return tidied.kind === "kept" ? { kind: "none" } : { kind: "untidy", reason: tidied.reason };
         }
-        const told = await readListenerTold(home, state);
         const same = told !== undefined && told.id === listener.id && told.until === listener.until;
         // A time kept from the future, after the clock went back, counts as long ago.
         const since = same && now >= told.at ? now - told.at : Number.POSITIVE_INFINITY;
@@ -998,17 +1000,20 @@ async function tellListenerGone(
         }
         if (now - look.at < (look.kind === "seen" ? LISTENER_CONFIRM_MS : LISTENER_TELL_AGAIN_MS)) {
           // The call that arms a listener may be this one, which keeps no sighting of its own: it keeps the time
-          // of its look for the prompt's hold-back alone, leaving the first look and the sighting as they were.
+          // of its look for the prompt's hold-back alone, leaving the first look and the sighting as they were. The
+          // hook has decided to tell nothing, so a look it cannot keep, as on a full disk, tells nothing either.
           if (hook === "tool-use" && look.kind === "seen" && told !== undefined) {
-            await keepListenerTold({
-              home,
-              session: state,
-              kind: "seen",
-              listener,
-              at: told.at,
-              ...(told.first === undefined ? {} : { first: told.first }),
-              looked: now,
-            });
+            await tryKeeping(() =>
+              keepListenerTold({
+                home,
+                session: state,
+                kind: "seen",
+                listener,
+                at: told.at,
+                ...(told.first === undefined ? {} : { first: told.first }),
+                looked: now,
+              }),
+            );
           }
           return { kind: "none" };
         }
