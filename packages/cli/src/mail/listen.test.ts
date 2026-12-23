@@ -598,6 +598,16 @@ describe("listen", () => {
     expect(existsSync(dueFile(worker))).toBe(true);
   });
 
+  it("says once that standard output closed on a drain the charter's fetch told (#258)", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+    await fetchTellsDrain(worker);
+
+    const heard = await worker.as(["listen", "--once", "--json"], { printsBeforeClosing: 0 });
+
+    expect([heard.exit, heard.stdout, heard.stderr]).toEqual([EXIT.fault, "", '{"error":{"code":"output_closed"}}\n']);
+  });
+
   /** A later charter of this session, written beside its state while the server hands the fetched one over. */
   function laterCharter(worker: { readonly home: string; readonly position: string }): {
     readonly file: string;

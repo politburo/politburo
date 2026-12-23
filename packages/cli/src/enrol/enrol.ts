@@ -109,32 +109,43 @@ export function claimLine(claim: string, given: { readonly cli: string; readonly
 }
 
 /**
- * Takes away the state, and every file kept beside it, of the position a
- * credential's earlier report-in kept, when its session was told the position
- * is retired, once a report-in sent again after that retired replay kept a
- * new session. No session can hold a
- * retired position again, and the new state beside them would leave the
+ * Takes away the state of a position this credential's report-in kept before
+ * the server said it retired, and every file kept beside it, once a report-in
+ * sent again after that retired replay kept a new session. No session can
+ * hold a retired position again, and the new state beside it would leave the
  * tool-use line's shell test finding several, so the CLI would start after
  * every tool call, and the old stop would be told to the new session's hooks.
- * The state goes last, so a run that stops part way finds it again. A file
- * that cannot be taken away is said, as a stop not removed is.
+ * The server's answer, kept with the report-in's id, is what says it retired,
+ * not the stop kept beside it, so the files beside the state go first and the
+ * state last, and a run cut short at any point leaves what the next run takes
+ * away. A file that cannot be taken away is said, as a stop not removed is,
+ * and the answer is false, so the report-in's id keeps the position for the
+ * next run to try again.
  */
 async function dropRetired(
   io: Io,
-  given: { readonly home: string; readonly workspace: string; readonly position: string; readonly json: boolean },
-): Promise<void> {
-  const { home, workspace, position, json } = given;
-  const kept = await readStateAt(home, { workspace, position });
-  // A position whose session was told it retired is retired for good, whichever server keeps it.
-  if (!kept.ok || (await readStop(home, kept.value))?.code !== POSITION_RETIRED) return;
-  const folder = workspaceFolder(home, workspace);
+  given: {
+    readonly home: string;
+    readonly server: Server;
+    readonly position: string;
+    readonly json: boolean;
+  },
+): Promise<boolean> {
+  const { home, server, position, json } = given;
+  const kept = await readStateAt(home, { workspace: server.workspace, position });
+  // A state of another server is another workspace's session, which this answer says nothing of.
+  if (!kept.ok || kept.value.server !== server.base) return true;
+  const folder = workspaceFolder(home, server.workspace);
   const file = stateFile(home, kept.value);
   try {
     // Every file kept beside a state is named after its position and a dot, which no position id holds.
     for (const beside of await readdir(folder)) {
-      if (beside.startsWith(`${position}.`)) await rm(join(folder, beside), { force: true });
+      if (beside.startsWith(`${position}.`) && beside !== `${position}.json`) {
+        await rm(join(folder, beside), { force: true });
+      }
     }
     await rm(file, { force: true });
+    return true;
   } catch (error) {
     if (!isFileSystemError(error)) throw error;
     io.stderr(
@@ -142,6 +153,55 @@ async function dropRetired(
         ? `${JSON.stringify({ warning: { code: "retired_not_removed", reason: errorCode(error) } })}\n`
         : `politburo: a retired session's state could not be removed from ${file} (${errorCode(error)}). Remove it and its stop, or every tool call starts the CLI.\n`,
     );
+    return false;
+  }
+}
+
+/**
+ * The positions of this server's states in the workspace told their position
+ * retired: the ones a report-in id kept by a CLI before #258, which kept no
+ * position beside it, may have held, so a home that joined with such a CLI
+ * is cleared after a hand-over as it was then.
+ */
+async function toldRetired(home: string, server: Server): Promise<readonly string[]> {
+  const found: string[] = [];
+  for (const name of await readdir(workspaceFolder(home, server.workspace))) {
+    // A file of another kind kept here does not read as a state, so it is passed over.
+    const kept = await readStateAt(home, { workspace: server.workspace, position: name.replace(/\.json$/, "") });
+    // A state of another server is passed over by the clean-up, which reads it again.
+    if (kept.ok && (await readStop(home, kept.value))?.code === POSITION_RETIRED) found.push(kept.value.position);
+  }
+  return found;
+}
+
+/**
+ * Keeps a position beside the report-in's id after the session is kept, or
+ * says it could not: the session stands either way, but a position not kept
+ * is not cleared here once it retires.
+ */
+async function keepingReportIn(
+  io: Io,
+  given: {
+    readonly home: string;
+    readonly json: boolean;
+    readonly server: Server;
+    readonly code: Secret<string>;
+    readonly commandId: string;
+    readonly kept: { readonly position: string; readonly afterRetired?: true };
+  },
+): Promise<boolean> {
+  const { home, json, server, code, commandId, kept } = given;
+  try {
+    await keepReportIn(home, { server, code, commandId, kept });
+    return true;
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+    io.stderr(
+      json
+        ? `${JSON.stringify({ warning: { code: "report_in_position_not_kept", reason: errorCode(error) } })}\n`
+        : `politburo: the position could not be kept beside the report-in's command id in ${home} (${errorCode(error)}), so once it retires its state is not taken away here: remove it then.\n`,
+    );
+    return false;
   }
 }
 
@@ -396,27 +456,52 @@ export async function redeem(
         : `politburo: an earlier session's stop could not be removed from ${stop} (${errorCode(error)}). Remove it, or every tool call starts the CLI.\n`,
     );
   }
-  // The retired position whose replay this report-in followed, on this run or one whose answer was lost: a replay
+  // The retired positions whose replay this report-in followed, on this run or one whose answer was lost: a replay
   // under one id gives back the position it kept, so only a report-in sent again after a retired one keeps another.
-  const earlier = command.position !== keeping.position ? command.position : undefined;
-  // The position beside the id, so a later retired answer is tied to this state.
-  if (command.position !== keeping.position) {
-    try {
-      await keepReportIn(home, { server, code, commandId: command.commandId, kept: { position: keeping.position } });
-    } catch (error) {
-      if (!isFileSystemError(error)) throw error;
-      io.stderr(
-        json
-          ? `${JSON.stringify({ warning: { code: "report_in_position_not_kept", reason: errorCode(error) } })}\n`
-          : `politburo: the position could not be kept beside the report-in's command id in ${home} (${errorCode(error)}), so once it retires its state is not taken away here: remove it then.\n`,
-      );
+  // An id kept by a CLI before #258 has no position beside it, so the home's states told retired stand in for it.
+  const earlier =
+    command.position !== undefined
+      ? command.position === keeping.position
+        ? []
+        : [command.position]
+      : command.afterRetired === true
+        ? await toldRetired(home, server)
+        : [];
+  // Each is cleared before the position beside the id moves on, so a clean-up that fails or is cut short is tried
+  // again by the next run, whose report-in replays this one. An earlier CLI's entry, which named none, names each
+  // in turn first, so the next run finds it there.
+  let cleared = true;
+  for (const position of earlier) {
+    if (command.position !== position) {
+      const named = await keepingReportIn(io, {
+        home,
+        json,
+        server,
+        code,
+        commandId: command.commandId,
+        kept: { afterRetired: true, position },
+      });
+      if (!named) {
+        cleared = false;
+        break;
+      }
+    }
+    if (!(await dropRetired(io, { home, server, position, json }))) {
+      cleared = false;
+      break;
     }
   }
-  // The state of the position this credential's report-in kept before, once it
-  // retired: on the run that sent the report-in again, or on a later one when
-  // that run's answer was lost. Only that one: another position of the home
-  // told it retired is its session's to hear of from the hooks.
-  if (earlier !== undefined) await dropRetired(io, { home, json, workspace: keeping.workspace, position: earlier });
+  // The position beside the id, so a later retired answer is tied to this state.
+  if (cleared && command.position !== keeping.position) {
+    await keepingReportIn(io, {
+      home,
+      json,
+      server,
+      code,
+      commandId: command.commandId,
+      kept: { position: keeping.position },
+    });
+  }
   // The claim the next tool-use hook binds the state with, when the session
   // that runs this command is an agent's and the kit's hooks run: they find
   // its text in this command's output. Without it the state is unbound, every

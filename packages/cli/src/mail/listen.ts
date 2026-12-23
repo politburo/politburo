@@ -404,9 +404,11 @@ class Listener {
       case "obtained": {
         // A drain the fetch's answer told is said before the charter's line, which may end the run: a charter
         // already due that cannot be kept ends every run here, before any receive could tell it. An output that
-        // closed on the drain's line is not a turn of its own here: nothing is kept between the two lines, and a
-        // closed output stays closed, so the charter's line meets it and ends the run as it would.
-        if (obtained.drainTold === true) await this.#drain();
+        // closed on the drain's line ends the run there, or the charter's line meets it and says it closed again.
+        if (obtained.drainTold === true) {
+          const closed = await this.#drain();
+          if (closed !== undefined) return closed;
+        }
         const { version, printed } = obtained;
         const kept = obtained.exit === EXIT.ok;
         // A later charter standing is kept even when the state no longer reads, so the JSON says it is (#250),

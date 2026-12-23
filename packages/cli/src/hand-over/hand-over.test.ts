@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -482,6 +482,102 @@ describe("join again after a hand-over, to a position the topology has again", (
     const heartbeat = await cli(home, ["heartbeat"]);
 
     expect(lost.exit).toBe(EXIT.fault);
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.startsWith(worker))).toEqual([]);
+    expect(heartbeat.exit).toBe(EXIT.ok);
+  });
+
+  it("takes away a retired state whose clean-up was cut short after its stop went, at the next join", async () => {
+    const { home, invite, worker, free } = await joinedAndDraining();
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+    let reportIns = 0;
+    intercept = (path) => {
+      if (path !== "/w/acme/v1/report_in") return undefined;
+      reportIns += 1;
+      return reportIns >= 2 ? { kind: "lose" } : undefined;
+    };
+    expect((await cli(home, ["join", invite])).exit).toBe(EXIT.fault);
+    intercept = undefined;
+    // A run cut short once the files beside the state had gone, the stop among them, leaves the state alone.
+    const folder = join(home, "sessions", "acme");
+    for (const name of readdirSync(folder)) {
+      if (name.startsWith(`${worker}.`) && name !== `${worker}.json`) rmSync(join(folder, name));
+    }
+
+    const again = await cli(home, ["join", invite]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(readdirSync(folder).filter((name) => name.startsWith(worker))).toEqual([]);
+  });
+
+  it("tries a retired state's clean-up that failed again at the next join", async () => {
+    const { home, invite, worker, free } = await joinedAndDraining();
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+    // A folder, not empty, beside the state cannot be taken away as a file can, even as root.
+    const folder = join(home, "sessions", "acme");
+    const stuck = join(folder, `${worker}.stuck`);
+    mkdirSync(join(stuck, "inside"), { recursive: true });
+
+    const failed = await cli(home, ["join", invite]);
+    const left = readdirSync(folder);
+    rmSync(stuck, { recursive: true });
+    const again = await cli(home, ["join", invite]);
+
+    expect(failed.exit).toBe(EXIT.ok);
+    expect(failed.stderr).toContain("a retired session's state could not be removed");
+    expect(left).toContain(`${worker}.json`);
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(readdirSync(folder).filter((name) => name.startsWith(worker))).toEqual([]);
+  });
+
+  it("tries a clean-up that failed for an earlier CLI's report-in id again, once the stop is gone too", async () => {
+    const { home, invite, worker, free } = await joinedAndDraining();
+    const file = join(home, "report-in.json");
+    const written = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...written,
+        commands: written.commands.map(({ position: _, ...entry }: Record<string, unknown>) => entry),
+      }),
+    );
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const folder = join(home, "sessions", "acme");
+    const stuck = join(folder, `${worker}.stuck`);
+    mkdirSync(join(stuck, "inside"), { recursive: true });
+
+    const failed = await cli(home, ["join", invite]);
+    // What a run cut short after the stop went would leave: the state alone, which no stop now marks retired.
+    rmSync(stuck, { recursive: true });
+    rmSync(join(folder, `${worker}.stop.json`), { force: true });
+    const again = await cli(home, ["join", invite]);
+
+    expect(failed.stderr).toContain("a retired session's state could not be removed");
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(readdirSync(folder).filter((name) => name.startsWith(worker))).toEqual([]);
+  });
+
+  it("takes away the retired session's state for a home whose report-in id an earlier CLI kept, with no position", async () => {
+    const { home, invite, worker, free } = await joinedAndDraining();
+    // The file as a CLI before #258 wrote it: the id with no position beside it.
+    const file = join(home, "report-in.json");
+    const written = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...written,
+        commands: written.commands.map(({ position: _, ...entry }: Record<string, unknown>) => entry),
+      }),
+    );
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+
+    const again = await cli(home, ["join", invite]);
+    const heartbeat = await cli(home, ["heartbeat"]);
+
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(again.stdout).toContain(`It is position ${free} `);
     expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.startsWith(worker))).toEqual([]);

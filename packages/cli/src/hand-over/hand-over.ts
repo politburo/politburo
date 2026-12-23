@@ -15,9 +15,9 @@ export const HAND_OVER_OPTIONS: Options = OPTIONS;
 
 // `politburo hand-over`: a session whose position drains declares that it
 // has handed over, which ends the drain and retires the position (23 Dec
-// 2026, #258). Mail not yet acked does not hold it back: the server returns
-// that mail to its senders once the position retires, so a session finishes
-// or reports what it can before it runs this.
+// 2026, #258). Mail not yet acked does not hold it back, and today nothing is
+// done with that mail (#259 is to return it to its senders), so a session
+// acks and reports what it can before it runs this.
 //
 // Each run sends a new command id, and that costs nothing: once the
 // hand-over is stored, the session's token stops by the position's state, so
