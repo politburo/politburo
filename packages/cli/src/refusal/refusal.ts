@@ -98,7 +98,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   message_recipient_retired:
     "An apply has retired that position, so nothing is delivered to it again: run positions to find whom to send to now.",
   position_draining:
-    "A position the call names is draining, since an apply no longer holds it: this session's own, or the recipient of a send. A draining position's session may only receive, read and ack its mail, send its heartbeat, fetch its charter, run `positions`, and inform the positions that may direct it and the owners, which `positions` lists for it; only those may send to a draining position. Nothing was done, and no message was sent.",
+    "A position the call names is draining, since an apply no longer holds it: this session's own, or the recipient of a send. A draining position's session may only receive, read and ack its mail, send its heartbeat, fetch its charter, run `positions`, inform the positions that may direct it, which `positions` lists for it, and inform the owners with `send --to-owners`, whom `positions` never lists; only those may send to a draining position. Nothing was done, and no message was sent.",
   send_not_authorised:
     "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `charter` prints again. A message to the owners is always an inform. To another position, a directive needs a `may direct` mark in `positions`, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `positions` does not list.",
   message_body_empty: "The body is empty: give the message's text, at least one character.",

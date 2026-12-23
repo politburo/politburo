@@ -50,7 +50,12 @@ function whoami(rule: Rule, drainingSession?: DrainingSessionCall) {
   });
 }
 
-function ask(rule: Rule, authorization?: string, drainingSession?: DrainingSessionCall) {
+function ask(call: {
+  readonly rule: Rule;
+  readonly authorization?: string;
+  readonly drainingSession?: DrainingSessionCall;
+}) {
+  const { rule, authorization, drainingSession } = call;
   return world.serveRoutes(
     whoami(rule, drainingSession),
     () =>
@@ -86,20 +91,23 @@ async function sessionToken(): Promise<string> {
 
 describe("a route that takes a person", () => {
   it("is given the person the host's identity names", async () => {
-    expect(await ask("PERSON", "Person ada-credential")).toMatchObject({
+    expect(await ask({ rule: "PERSON", authorization: "Person ada-credential" })).toMatchObject({
       status: 200,
       body: { result: { caller: { kind: "person", id: "ada" } } },
     });
   });
 
   it("refuses a request the identity names nobody for", async () => {
-    expect(await ask("PERSON")).toMatchObject({ status: 401, body: { error: { code: "caller_unidentified" } } });
+    expect(await ask({ rule: "PERSON" })).toMatchObject({
+      status: 401,
+      body: { error: { code: "caller_unidentified" } },
+    });
   });
 
   it("refuses a session as caller_not_allowed", async () => {
     const token = await sessionToken();
 
-    expect(await ask("PERSON", `Bearer ${token}`)).toMatchObject({
+    expect(await ask({ rule: "PERSON", authorization: `Bearer ${token}` })).toMatchObject({
       status: 403,
       body: { error: { code: "caller_not_allowed" } },
     });
@@ -108,7 +116,7 @@ describe("a route that takes a person", () => {
   it("treats a person's id that breaks the identity contract as a fault in the host", async () => {
     world.host.identity.signIn("broken-credential", "");
 
-    await expect(ask("PERSON", "Person broken-credential")).rejects.toThrow(/not one/);
+    await expect(ask({ rule: "PERSON", authorization: "Person broken-credential" })).rejects.toThrow(/not one/);
   });
 });
 
@@ -117,7 +125,7 @@ describe("a route that takes a session", () => {
     const token = await sessionToken();
     const asked = world.host.identity.asked;
 
-    expect(await ask("SESSION", `Bearer ${token}`)).toMatchObject({
+    expect(await ask({ rule: "SESSION", authorization: `Bearer ${token}` })).toMatchObject({
       status: 200,
       body: { result: { caller: { kind: "position", position: "id-1", generation: 1 } } },
     });
@@ -125,20 +133,23 @@ describe("a route that takes a session", () => {
   });
 
   it("refuses a person as caller_not_allowed", async () => {
-    expect(await ask("SESSION", "Person ada-credential")).toMatchObject({
+    expect(await ask({ rule: "SESSION", authorization: "Person ada-credential" })).toMatchObject({
       status: 403,
       body: { error: { code: "caller_not_allowed" } },
     });
   });
 
   it("refuses a request with no credential as caller_unidentified", async () => {
-    expect(await ask("SESSION")).toMatchObject({ status: 401, body: { error: { code: "caller_unidentified" } } });
+    expect(await ask({ rule: "SESSION" })).toMatchObject({
+      status: 401,
+      body: { error: { code: "caller_unidentified" } },
+    });
   });
 
   it("refuses a token that does not check", async () => {
     const token = await sessionToken();
 
-    expect(await ask("SESSION", `Bearer ${token.slice(0, -1)}0`)).toMatchObject({
+    expect(await ask({ rule: "SESSION", authorization: `Bearer ${token.slice(0, -1)}0` })).toMatchObject({
       status: 401,
       body: { error: { code: "session_token_invalid" } },
     });
@@ -149,19 +160,19 @@ describe("a route that takes a person or a session", () => {
   it("is given either", async () => {
     const token = await sessionToken();
 
-    expect(await ask("PERSON_OR_SESSION", "Person ada-credential")).toMatchObject({
+    expect(await ask({ rule: "PERSON_OR_SESSION", authorization: "Person ada-credential" })).toMatchObject({
       body: { result: { caller: { kind: "person", id: "ada" } } },
     });
-    expect(await ask("PERSON_OR_SESSION", `Bearer ${token}`)).toMatchObject({
+    expect(await ask({ rule: "PERSON_OR_SESSION", authorization: `Bearer ${token}` })).toMatchObject({
       body: { result: { caller: { kind: "position", position: "id-1" } } },
     });
-    expect(await ask("PERSON_OR_SESSION")).toMatchObject({ status: 401 });
+    expect(await ask({ rule: "PERSON_OR_SESSION" })).toMatchObject({ status: 401 });
   });
 });
 
 describe("a route whose credential is in its body", () => {
   it("reads no header and asks no identity", async () => {
-    expect(await ask("CREDENTIAL_IN_BODY", "Bearer anything")).toMatchObject({
+    expect(await ask({ rule: "CREDENTIAL_IN_BODY", authorization: "Bearer anything" })).toMatchObject({
       status: 200,
       body: { result: { caller: { kind: "nobody" } } },
     });
@@ -182,11 +193,11 @@ describe("a route a draining session's token reaches", () => {
     async (rule) => {
       const bearer = `Bearer ${sessions.worker.token}`;
 
-      expect(await ask(rule, bearer, "refused")).toMatchObject({
+      expect(await ask({ rule, authorization: bearer, drainingSession: "refused" })).toMatchObject({
         status: 409,
         body: { error: { code: "position_draining" } },
       });
-      expect(await ask(rule, bearer, "allowed")).toMatchObject({
+      expect(await ask({ rule, authorization: bearer, drainingSession: "allowed" })).toMatchObject({
         status: 200,
         body: { result: { caller: { kind: "position", position: sessions.worker.position } } },
       });
@@ -194,11 +205,15 @@ describe("a route a draining session's token reaches", () => {
   );
 
   it("refuses the draining session as position_draining on a person's route, which refuses a bound one as caller_not_allowed", async () => {
-    expect(await ask("PERSON", `Bearer ${sessions.worker.token}`, "refused")).toMatchObject({
+    expect(
+      await ask({ rule: "PERSON", authorization: `Bearer ${sessions.worker.token}`, drainingSession: "refused" }),
+    ).toMatchObject({
       status: 409,
       body: { error: { code: "position_draining" } },
     });
-    expect(await ask("PERSON", `Bearer ${sessions.lead.token}`, "refused")).toMatchObject({
+    expect(
+      await ask({ rule: "PERSON", authorization: `Bearer ${sessions.lead.token}`, drainingSession: "refused" }),
+    ).toMatchObject({
       status: 403,
       body: { error: { code: "caller_not_allowed" } },
     });
@@ -207,11 +222,11 @@ describe("a route a draining session's token reaches", () => {
   it("refuses the draining session's listener as position_draining where refused, and serves it where allowed", async () => {
     const bearer = `Bearer ${sessions.worker.mailboxToken}`;
 
-    expect(await ask("RECEIVER", bearer, "refused")).toMatchObject({
+    expect(await ask({ rule: "RECEIVER", authorization: bearer, drainingSession: "refused" })).toMatchObject({
       status: 409,
       body: { error: { code: "position_draining" } },
     });
-    expect(await ask("RECEIVER", bearer, "allowed")).toMatchObject({
+    expect(await ask({ rule: "RECEIVER", authorization: bearer, drainingSession: "allowed" })).toMatchObject({
       status: 200,
       body: { result: { caller: { kind: "mailbox_token", position: sessions.worker.position } } },
     });
@@ -219,30 +234,42 @@ describe("a route a draining session's token reaches", () => {
 
   it("serves a session that holds its position on a route that refuses a draining one", async () => {
     for (const rule of ["SESSION", "PERSON_OR_SESSION", "RECEIVER"] as const) {
-      expect(await ask(rule, `Bearer ${sessions.lead.token}`, "refused")).toMatchObject({
+      expect(
+        await ask({ rule, authorization: `Bearer ${sessions.lead.token}`, drainingSession: "refused" }),
+      ).toMatchObject({
         status: 200,
         body: { result: { caller: { kind: "position", position: sessions.lead.position } } },
       });
     }
-    expect(await ask("RECEIVER", `Bearer ${sessions.lead.mailboxToken}`, "refused")).toMatchObject({
+    expect(
+      await ask({
+        rule: "RECEIVER",
+        authorization: `Bearer ${sessions.lead.mailboxToken}`,
+        drainingSession: "refused",
+      }),
+    ).toMatchObject({
       status: 200,
       body: { result: { caller: { kind: "mailbox_token", position: sessions.lead.position } } },
     });
   });
 
   it("serves a person on a route that refuses a draining session", async () => {
-    expect(await ask("PERSON_OR_SESSION", "Person ada-credential", "refused")).toMatchObject({
+    expect(
+      await ask({ rule: "PERSON_OR_SESSION", authorization: "Person ada-credential", drainingSession: "refused" }),
+    ).toMatchObject({
       status: 200,
       body: { result: { caller: { kind: "person", id: "ada" } } },
     });
   });
 
   it("throws for a route classed as reading no token whose rule read one, as a bug in the table", async () => {
-    await expect(ask("SESSION", `Bearer ${sessions.lead.token}`, "reads_no_token")).rejects.toThrow(/reading no token/);
+    await expect(
+      ask({ rule: "SESSION", authorization: `Bearer ${sessions.lead.token}`, drainingSession: "reads_no_token" }),
+    ).rejects.toThrow(/reading no token/);
   });
 
   it("throws for a route whose credential is in its body but is classed as reading a token", async () => {
-    await expect(ask("CREDENTIAL_IN_BODY", undefined, "allowed")).rejects.toThrow(/classed allowed/);
+    await expect(ask({ rule: "CREDENTIAL_IN_BODY", drainingSession: "allowed" })).rejects.toThrow(/classed allowed/);
   });
 });
 

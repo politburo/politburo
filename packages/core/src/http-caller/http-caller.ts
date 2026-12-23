@@ -96,7 +96,10 @@ export interface CallerRule<C, R extends DomainError> {
 /** The parts of a call a caller rule reads. */
 type ResolveCall = Parameters<CallerRule<unknown, never>["resolve"]>[0];
 
-/** A person only. An agent's request, with a token that checks, is `caller_not_allowed`. */
+/**
+ * A person only. An agent's request, with a token that checks, is `caller_not_allowed`, but for a draining
+ * session's on a route classed `refused`, which is `position_draining`.
+ */
 export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
   name: "person",
   async resolve(call) {

@@ -316,7 +316,7 @@ describe("who may receive", () => {
     expect(await handovers()).toEqual([]);
   });
 
-  it("lets the session of a draining position receive, fetch and ack its mail through to processing, until step 8a narrows its token", async () => {
+  it("lets the session of a draining position receive, fetch and ack its mail through to processing, which its narrowed token still allows", async () => {
     // Nothing writes a drain yet, so the apply that drains the worker is recorded after the mail, as a re-apply
     // would record it: version 2 holds the lead alone, kept and carried to version 2, and retires the worker's
     // key, as every apply that takes a key away does, while the worker, whose first session is bound, drains.

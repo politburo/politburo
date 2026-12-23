@@ -126,9 +126,15 @@ describe("a draining session handing over", () => {
   });
 
   it("lists the positions it may inform", async () => {
-    expect(await world.post("list_positions", { topology: "build", after: 0 }, asWorker())).toMatchObject({
-      status: 200,
-    });
+    const answer = await world.post("list_positions", { topology: "build", after: 0 }, asWorker());
+    expect(answer.status).toBe(200);
+    const listed = z
+      .object({ positions: z.array(z.object({ id: z.string(), addressing: z.string().optional() }).loose()) })
+      .loose()
+      .parse(resultOf(answer));
+    expect(listed.positions.map(({ id, addressing }) => ({ id, addressing }))).toEqual([
+      { id: lead.position, addressing: "message" },
+    ]);
   });
 
   it("receives, reads and acks mail its supervisor sent it, and informs its supervisor", async () => {
