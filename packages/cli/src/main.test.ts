@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -206,6 +206,55 @@ describe("the entry point", () => {
     expect(listened).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
     expect(Date.now() - started).toBeLessThan(20_000);
     expect(server.seen.filter((seen) => seen.path.endsWith("/receive"))).toHaveLength(1);
+  }, 30_000);
+
+  it("tells the bound session at its very next prompt that a listen killed without a word is gone, before its promise lapses (#255)", async () => {
+    let receiving: () => void = () => {};
+    const received = new Promise<void>((resolve) => {
+      receiving = resolve;
+    });
+    const server = await serve({
+      hold: { limit: () => new Promise((resolve) => setTimeout(resolve, 20_000)), held: () => receiving() },
+    });
+    const code = await codeFor(server);
+    const home = join(folder, "state");
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: home };
+    const enrolled = await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code });
+    expect(enrolled.exit).toBe(EXIT.ok);
+    // The session's own call of enrol, followed by its tool-use hook, binds the position to it.
+    const call = (stdout: string): string =>
+      JSON.stringify({ session_id: "session-a", hook_event_name: "PostToolUse", tool_response: { stdout } });
+    expect((await politburo(["hook", "tool-use", "--hook-input"], env, { stdin: call(enrolled.stdout) })).exit).toBe(
+      EXIT.ok,
+    );
+
+    const before = Date.now();
+    const killed = new Promise<NodeJS.Signals | null>((resolve) => {
+      const child = execFile(process.execPath, [MAIN, "listen"], {
+        env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env },
+        timeout: 30_000,
+      });
+      child.on("exit", (_code, signal) => resolve(signal));
+      // Killed once its receive is held, as a harness that restarts kills what it started, with no handler run.
+      void received.then(() => child.kill("SIGKILL"));
+    });
+    expect(await killed).toBe("SIGKILL");
+
+    const [file = ""] = readdirSync(join(home, "sessions", "acme")).filter((name) => name.endsWith(".listener.json"));
+    const kept: unknown = JSON.parse(readFileSync(join(home, "sessions", "acme", file), "utf8"));
+    if (typeof kept !== "object" || kept === null || !("until" in kept) || typeof kept.until !== "number") {
+      throw new Error("The listener kept no promise");
+    }
+    // It promised a receive's wait, a call's timeout and the grace, which its end does not wait out.
+    expect(kept.until).toBeGreaterThan(before + 45_000 + 30_000 + 120_000);
+
+    // The operating system says its process is gone, so the very next prompt tells the session, with no second look.
+    const prompt = JSON.stringify({ session_id: "session-a", hook_event_name: "UserPromptSubmit", prompt: "carry on" });
+    const next = await politburo(["hook", "prompt-submit", "--hook-input"], env, { stdin: prompt });
+    expect([next.exit, next.stderr]).toEqual([EXIT.ok, ""]);
+    expect(next.stdout).toMatch(
+      /^politburo: your listener stopped\. Run `.+ listen --once --position \S+` under Monitor\.\n$/,
+    );
   }, 30_000);
 
   it("ends with the usage code for a usage error", async () => {

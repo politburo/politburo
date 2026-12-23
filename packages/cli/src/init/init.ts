@@ -7,6 +7,7 @@ import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { HEARTBEAT_SKIP_TEST } from "../hook/heartbeat-skip.ts";
+import { PROMPT_SUBMIT_SKIP_TEST } from "../hook/prompt-skip.ts";
 import { shellWord } from "../hook/shell-word.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { exactVersion, SOURCE_VERSION } from "../person/issue-code.ts";
@@ -19,8 +20,11 @@ import { visibleJson, visibleLine } from "../visible/visible.ts";
 // tool call. It prints the settings file it would write, and writes
 // `.claude/settings.json` at the repository's top only with `--write`, for a
 // person to review and commit. It never merges into hooks already there: a
-// file with hooks for either event is refused, and the person joins the two
-// by hand from what it prints. The one exception is hooks exactly as an
+// file with a person's own hooks for the session-start or tool-use event is
+// refused, and the person joins the two by hand from what it prints. A
+// person's own prompt-submit hooks are left as they are, and the other two
+// events written, since the prompt hook only tells a session its listener
+// stopped: what it prints says to join that one by hand (#255). The one exception is hooks exactly as an
 // `init` wrote them, for any version: with `--replace` it puts the given
 // version's lines in their place and keeps every other setting, so moving
 // the pinned version takes one command. It writes nothing else: not a person's own
@@ -46,8 +50,15 @@ export const INIT_OPTIONS: Options = OPTIONS;
 /** The seconds Claude Code gives the session-start hook, room for `npx` to fetch the CLI the first time. */
 export const SESSION_START_TIMEOUT = 120;
 
-/** The seconds Claude Code gives the tool-use hook, which starts a heartbeat and returns at once once the CLI is fetched. */
+/**
+ * The seconds Claude Code gives the tool-use hook, which starts a heartbeat
+ * detached once the CLI is fetched, and may wait up to four seconds for a
+ * listener just armed and five for the list of sessions told their position.
+ */
 export const TOOL_USE_TIMEOUT = 30;
+
+/** The seconds Claude Code gives the prompt-submit hook, which holds the person's prompt while it runs. */
+export const PROMPT_SUBMIT_TIMEOUT = 30;
 
 /** The folder, under the repository's top, that Claude Code reads a project's settings from. */
 const SETTINGS_FOLDER = ".claude";
@@ -74,7 +85,11 @@ const KEPT_TEST = `[ -d "$\{${ENV.home}:-$HOME/.politburo}/sessions" ] || exit 0
  * first runs the heartbeat's shell test, so a tool call inside the interval
  * starts no `npx`.
  */
-export function hookCommands(version: string): { readonly sessionStart: string; readonly toolUse: string } {
+export function hookCommands(version: string): {
+  readonly sessionStart: string;
+  readonly toolUse: string;
+  readonly promptSubmit: string;
+} {
   const { cli, passOn } = commandParts(version);
   return {
     sessionStart: [
@@ -93,6 +108,14 @@ export function hookCommands(version: string): { readonly sessionStart: string; 
       `${cli} hook tool-use --hook-input`,
       "s=$?",
       passOn,
+      "exit 0",
+    ].join("; "),
+    // Always 0, whatever the CLI or npx ended with: exit 2 from a prompt-submit hook refuses the person's prompt.
+    promptSubmit: [
+      KEPT_TEST,
+      PROMPT_SUBMIT_SKIP_TEST,
+      "command -v npx >/dev/null 2>&1 || exit 0",
+      `${cli} hook prompt-submit --hook-input`,
       "exit 0",
     ].join("; "),
   };
@@ -185,26 +208,33 @@ function hookCommandsOf010(version: string): { readonly sessionStart: string; re
 /** One hook as Claude Code's settings spell it: a command line run through a shell, with its timeout in seconds. */
 export type HookEntry = { readonly type: "command"; readonly command: string; readonly timeout: number };
 
-/** The two events' hooks `init` writes. */
+/** The three events' hooks `init` writes. */
 export type KitHooks = {
   readonly SessionStart: readonly [{ readonly hooks: readonly [HookEntry] }];
   readonly PostToolUse: readonly [{ readonly matcher: "*"; readonly hooks: readonly [HookEntry] }];
+  readonly UserPromptSubmit: readonly [{ readonly hooks: readonly [HookEntry] }];
 };
+
+/** The hooks a released `init` wrote, before the prompt-submit hook (#255): two events. */
+type ReleasedHooks = Pick<KitHooks, "SessionStart" | "PostToolUse">;
 
 /** The hooks `init` writes, as Claude Code's settings spell them. */
 export function kitHooks(version: string): KitHooks {
   return hooksOf(hookCommands(version));
 }
 
-function hooksOf(commands: { readonly sessionStart: string; readonly toolUse: string }): KitHooks {
+function hooksOf(commands: ReturnType<typeof hookCommands>): KitHooks {
   return {
     SessionStart: [{ hooks: [{ type: "command", command: commands.sessionStart, timeout: SESSION_START_TIMEOUT }] }],
     PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: commands.toolUse, timeout: TOOL_USE_TIMEOUT }] }],
+    UserPromptSubmit: [
+      { hooks: [{ type: "command", command: commands.promptSubmit, timeout: PROMPT_SUBMIT_TIMEOUT }] },
+    ],
   };
 }
 
-/** The two events, in the order `init` writes them. */
-const KIT_EVENTS = ["SessionStart", "PostToolUse"] as const;
+/** The three events, in the order `init` writes them. */
+const KIT_EVENTS = ["SessionStart", "PostToolUse", "UserPromptSubmit"] as const;
 type KitEvent = (typeof KIT_EVENTS)[number];
 
 /**
@@ -216,14 +246,14 @@ type KitEvent = (typeof KIT_EVENTS)[number];
  * knowing them. A failing fixture means a released set stopped being known:
  * never edit the fixture to match.
  */
-const WRITTEN_LINES: readonly ((version: string) => KitHooks)[] = [
+const WRITTEN_LINES: readonly ((version: string) => KitHooks | ReleasedHooks)[] = [
   kitHooks,
   (version) => releasedHooksOf(hookCommandsOf020(version)),
   (version) => releasedHooksOf(hookCommandsOf010(version)),
 ];
 
 /** The hooks around a released set of lines, with the timeouts 0.1.0 and 0.2.0 wrote. */
-function releasedHooksOf(commands: { readonly sessionStart: string; readonly toolUse: string }): KitHooks {
+function releasedHooksOf(commands: { readonly sessionStart: string; readonly toolUse: string }): ReleasedHooks {
   return {
     SessionStart: [{ hooks: [{ type: "command", command: commands.sessionStart, timeout: 120 }] }],
     PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: commands.toolUse, timeout: 30 }] }],
@@ -246,7 +276,12 @@ function ownVersion(event: KitEvent, value: unknown): string | undefined {
   const command = isObject(hook) && typeof hook.command === "string" ? hook.command : "";
   const version = /; npx --prefer-offline -y @politburo\/cli@(\S+) hook /.exec(command)?.[1];
   if (version === undefined || !exactVersion(version)) return undefined;
-  return WRITTEN_LINES.some((hooks) => isDeepStrictEqual(value, hooks(version)[event])) ? version : undefined;
+  return WRITTEN_LINES.some((hooks) => {
+    const written: Readonly<Partial<Record<KitEvent, unknown>>> = hooks(version);
+    return written[event] !== undefined && isDeepStrictEqual(value, written[event]);
+  })
+    ? version
+    : undefined;
 }
 
 export async function init(io: Io, args: readonly string[], version: string): Promise<ExitCode> {
@@ -309,13 +344,19 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     belowTop,
   });
   if (existing.kind === "refused") return failUsage(io, { json: false, message: existing.message });
-  const hooks = kitHooks(named);
+  const kit = kitHooks(named);
+  const promptKept = existing.kind !== "absent" && existing.promptKept;
+  const hooks = promptKept ? { SessionStart: kit.SessionStart, PostToolUse: kit.PostToolUse } : kit;
+  // Said by every ending that reports on the hooks, since none of them writes the prompt-submit hook beside a person's own.
+  const byHand = promptKept
+    ? ` Its UserPromptSubmit hooks are a person's own, so init leaves them as they are: for a session to be told when its listener stops, join init's prompt-submit hook to them by hand, from the hooks init${here ? " --here" : ""} --cli-version ${named} prints in a new folder${here ? "" : " after git init there"}.`
+    : "";
   // Every other setting is kept as it was, in its order, with the hooks after it.
   const settings =
     existing.kind === "absent" ? { hooks } : { ...existing.settings, hooks: { ...existing.hooks, ...hooks } };
   // A preview of hooks already in place prints the settings as they stand, as any preview prints what it would write; --write reports on standard output, as every write does.
   if (existing.kind === "current") {
-    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}. Nothing was written.${belowTop}\n`;
+    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}. Nothing was written.${byHand}${belowTop}\n`;
     if (options.value.write === true) {
       io.stdout(current);
     } else {
@@ -337,7 +378,9 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
   const again = `init --write${flags} --cli-version ${named}`;
   if (options.value.write !== true) {
     io.stdout(text);
-    io.stderr(`politburo: this is what ${again} would write to ${where}${from}. Nothing was written.${belowTop}\n`);
+    io.stderr(
+      `politburo: this is what ${again} would write to ${where}${from}. Nothing was written.${byHand}${belowTop}\n`,
+    );
     return EXIT.ok;
   }
   const written = await writeSettings({
@@ -363,7 +406,7 @@ export async function init(io: Io, args: readonly string[], version: string): Pr
     ? "Review it: a harness runs the hooks of the folder a session runs in, so every session that runs in this folder runs them."
     : "Review it, and commit it so every session that runs at the repository's top runs them.";
   io.stdout(
-    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}. ${review}${belowTop}\n`,
+    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}. ${review}${byHand}${belowTop}\n`,
   );
   return EXIT.ok;
 }
@@ -398,6 +441,8 @@ type Existing =
   | { readonly kind: "absent" }
   | {
       readonly kind: "found";
+      /** Whether the file's UserPromptSubmit hooks are a person's own, which init leaves as they are. */
+      readonly promptKept: boolean;
       readonly settings: Readonly<Record<string, unknown>>;
       readonly hooks: Readonly<Record<string, unknown>>;
       readonly mode: number;
@@ -407,6 +452,7 @@ type Existing =
     }
   | {
       readonly kind: "current";
+      readonly promptKept: boolean;
       readonly settings: Readonly<Record<string, unknown>>;
       readonly hooks: Readonly<Record<string, unknown>>;
     }
@@ -462,7 +508,11 @@ async function readExisting(given: {
   if (!isObject(hooks)) {
     return { kind: "refused", message: `${where} has hooks that are not an object: put them right first.` };
   }
-  const taken = KIT_EVENTS.filter((event) => Object.hasOwn(hooks, event));
+  // A person's own prompt-submit hooks are left aside: the other two events are written, and that one joined by hand.
+  const promptKept =
+    Object.hasOwn(hooks, "UserPromptSubmit") && ownVersion("UserPromptSubmit", hooks.UserPromptSubmit) === undefined;
+  const events = KIT_EVENTS.filter((event) => !(promptKept && event === "UserPromptSubmit"));
+  const taken = events.filter((event) => Object.hasOwn(hooks, event));
   const own = taken.map((event) => ({ event, version: ownVersion(event, hooks[event]) }));
   const others = own.filter(({ version }) => version === undefined).map(({ event }) => event);
   const versions = [...new Set(own.flatMap(({ version }) => (version === undefined ? [] : [version])))];
@@ -480,8 +530,8 @@ async function readExisting(given: {
     };
   }
   // Every event already holds what this init would write: there is nothing to replace, with --replace or without.
-  if (KIT_EVENTS.every((event) => isDeepStrictEqual(hooks[event], kitHooks(named)[event])))
-    return { kind: "current", settings: value, hooks };
+  if (events.every((event) => isDeepStrictEqual(hooks[event], kitHooks(named)[event])))
+    return { kind: "current", promptKept, settings: value, hooks };
   if (taken.length > 0 && taking === "add") {
     return {
       kind: "refused",
@@ -496,7 +546,7 @@ async function readExisting(given: {
       ),
     ),
   ];
-  return { kind: "found", settings: value, hooks, mode, bytes, replaced };
+  return { kind: "found", promptKept, settings: value, hooks, mode, bytes, replaced };
 }
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {

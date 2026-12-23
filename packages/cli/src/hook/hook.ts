@@ -26,9 +26,22 @@ import {
   keepHeartbeatWindow,
   readHeartbeatStarted,
   readStop,
+  withFileClaim,
   withHeartbeatClaim,
 } from "../state/kept-heartbeat.ts";
 import { readJoined } from "../state/kept-join.ts";
+import {
+  type KeptListener,
+  keepListenerTold,
+  LISTENER_ARMING_LOOK_MS,
+  LISTENER_ARMING_WAIT_MS,
+  LISTENER_CONFIRM_MS,
+  LISTENER_TELL_AGAIN_MS,
+  listenerToldClaimFile,
+  readListener,
+  readListenerTold,
+  removeListenerTold,
+} from "../state/kept-listener.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 import {
@@ -98,14 +111,18 @@ export async function hook(io: Io, args: readonly string[]): Promise<ExitCode> {
   const [which, ...rest] = args;
   switch (which) {
     case "session-start":
-      return neverFails({ io, which, run: () => sessionStart(io, rest) });
+      return neverFails({ io, which, run: () => sessionStart(io, rest), bug: "told" });
     case "tool-use":
-      return neverFails({ io, which, run: () => toolUse(io, rest) });
+      return neverFails({ io, which, run: () => toolUse(io, rest), bug: "told" });
+    case "prompt-submit":
+      // Whatever a prompt's hook prints joins the conversation at every prompt, so its bug says nothing.
+      return neverFails({ io, which, run: () => promptSubmit(io, rest), bug: "silent" });
     default:
-      // Not a hook's run, since the settings name one of the two: a person's mistake, told as one.
+      // Not a hook's run, since the settings name one of the three: a person's mistake, told as one.
       return failUsage(io, {
         json: false,
-        message: "Name the hook: politburo hook session-start, or politburo hook tool-use.",
+        message:
+          "Name the hook: politburo hook session-start, politburo hook tool-use, or politburo hook prompt-submit.",
       });
   }
 }
@@ -117,12 +134,13 @@ async function neverFails(given: {
   readonly io: Io;
   readonly which: string;
   readonly run: () => Promise<ExitCode>;
+  readonly bug: "told" | "silent";
 }): Promise<ExitCode> {
-  const { io, which, run } = given;
+  const { io, which, run, bug } = given;
   try {
     return await run();
   } catch (error) {
-    io.stdout(bugLine(which, error));
+    if (bug === "told") io.stdout(bugLine(which, error));
     return EXIT.ok;
   }
 }
@@ -193,7 +211,13 @@ type FoundKept = Extract<Found, { readonly kind: "kept" }>;
  * a session start's source, and a tool call's output. All absent when the hook
  * was run without `--hook-input`, or the input did not read.
  */
-type HookInput = { readonly session?: string; readonly source?: string; readonly output?: string };
+type HookInput = {
+  readonly session?: string;
+  readonly source?: string;
+  readonly output?: string;
+  /** Set when a subagent made the tool call: the harness names it in `agent_id`. */
+  readonly subagent?: true;
+};
 
 // Each key is read on its own, and one of another type is left out, not a
 // reason to read none: the harness's input grows by event and by version.
@@ -201,6 +225,7 @@ const hookInputSchema = z.looseObject({
   session_id: z.unknown().exactOptional(),
   source: z.unknown().exactOptional(),
   tool_response: z.unknown().exactOptional(),
+  agent_id: z.unknown().exactOptional(),
 });
 
 async function readHookInput(io: Io, read: "read" | "skip"): Promise<HookInput> {
@@ -215,11 +240,12 @@ async function readHookInput(io: Io, read: "read" | "skip"): Promise<HookInput> 
   }
   const parsed = hookInputSchema.safeParse(value);
   if (!parsed.success) return {};
-  const { session_id, source, tool_response } = parsed.data;
+  const { session_id, source, tool_response, agent_id } = parsed.data;
   return {
     ...(isSessionId(session_id) ? { session: session_id } : {}),
     ...(typeof source === "string" ? { source } : {}),
     ...(tool_response === undefined ? {} : { output: JSON.stringify(tool_response) }),
+    ...(agent_id === undefined ? {} : { subagent: true as const }),
   };
 }
 
@@ -645,25 +671,25 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
       const untidy = untidyOf(bound.value);
       if (untold === undefined) {
         const ended = await afterBinding(io, { ...found, untidy, now });
-        if (found.lost.positions.length === 0) return ended;
+        if (found.lost.positions.length === 0) return ended.exit;
         // Told after every tool call, as a stop is, while the session acts as the position that remains. A
         // stop afterBinding told for that position too, read since the lost were chosen, takes it out of those held.
-        io.stderr(lostLines(ended === HOOK_TELLS_AGENT ? stoppedAs(found.lost, found.state.position) : found.lost));
+        io.stderr(lostLines(ended.stop === "told" ? stoppedAs(found.lost, found.state.position) : found.lost));
         return HOOK_TELLS_AGENT;
       }
       // Binding is done first, so the lines for the lost know whether it told a stop for the position acted as,
       // and do not tell the session to carry on as a position it must stop as.
-      let ended: ExitCode | undefined;
+      let ended: Present | undefined;
       let bug: string | undefined;
       try {
         ended = await afterBinding(io, { ...found, untidy, now });
       } catch (error) {
         bug = bugLine("tool-use", error);
       }
-      io.stderr(lostLines(ended === HOOK_TELLS_AGENT ? stoppedAs(found.lost, found.state.position) : found.lost));
+      io.stderr(lostLines(ended?.stop === "told" ? stoppedAs(found.lost, found.state.position) : found.lost));
       // A stop told for the position acted as ends what this line would advise: the same join or enrol gives
       // back the session just told to stop, so the line is left out then.
-      if (ended !== HOOK_TELLS_AGENT)
+      if (ended?.stop !== "told")
         io.stderr(
           `politburo: this session is bound to its position, but could not be kept as told it (${kindText(untold)}), so it would not be told to stop if a later join bound the position to another session. ${untold === TOLD_CLAIM_HELD ? "Another session's hook held the list of sessions told it; run" : "Make the home's sessions folder writable and run"} the same join or enrol again: it gives the same session back.\n`,
         );
@@ -720,11 +746,18 @@ function untidyOf(outcome: BindOutcome): UntidyLines {
   };
 }
 
+/**
+ * How the tool-use hook ended once bound, and whether it told a stop for the
+ * position acted as: exit 2 tells a listener's end too (#255), which leaves
+ * the position the session's own.
+ */
+type Present = { readonly exit: ExitCode; readonly stop: "told" | "none" };
+
 /** The tool-use hook once binding is done: its clean-ups, a line about another session, and presence. */
 async function afterBinding(
   io: Io,
   given: FoundKept & { readonly untidy: UntidyLines; readonly now: number },
-): Promise<ExitCode> {
+): Promise<Present> {
   const { home, state, untidy, now } = given;
   // Every session's hook meets a clean-up, so it is told to a person and the hook carries on.
   if (untidy.claim !== undefined) {
@@ -745,17 +778,17 @@ async function afterBinding(
   if (other?.kind === "stop") {
     // Told after every tool call, as a stop is, since exit 2 reaches only the model that made the call.
     io.stderr(other.line);
-    return HOOK_TELLS_AGENT;
+    return { exit: HOOK_TELLS_AGENT, stop: "told" };
   }
   if (other !== undefined) {
     // For a person reading the transcript: the agent was told at the session's start.
     io.stdout(other.line);
-    return EXIT.ok;
+    return { exit: EXIT.ok, stop: "none" };
   }
   return keepPresent(io, given);
 }
 
-async function keepPresent(io: Io, found: { readonly home: string; readonly state: SessionState }): Promise<ExitCode> {
+async function keepPresent(io: Io, found: FoundKept): Promise<Present> {
   const { home, state } = found;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
@@ -766,8 +799,226 @@ async function keepPresent(io: Io, found: { readonly home: string; readonly stat
       // The position is named, since the lines for a session's other positions can follow it (#250).
       `politburo: this session ${stop.code === POSITION_RETIRED ? "must stop" : "was replaced"} (${visibleLine(stop.code)}): ${stopReason(stop.code, state.position)}. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener.\n`,
     );
-    return HOOK_TELLS_AGENT;
+    return { exit: HOOK_TELLS_AGENT, stop: "told" };
   }
+  const ended = await keepHeartbeat(io, found);
+  const told = await tellListenerGone(io, found, "tool-use");
+  if (told === "stopped") {
+    // Learned during the arming wait, by the heartbeat just started or another command: told now, not at the next call.
+    return keepPresent(io, found);
+  }
+  return { exit: told === "told" ? HOOK_TELLS_AGENT : ended, stop: "none" };
+}
+
+/**
+ * `politburo hook prompt-submit`: run when a person submits a prompt. It
+ * tells the agent its listener is gone, as the tool-use hook does, for a
+ * session resumed and given a prompt it answers with no tool, which no
+ * tool-use hook would tell (23 Dec 2026, #255). Claude Code adds a
+ * `UserPromptSubmit` hook's standard output on exit 0 to the agent's context,
+ * and exit 2 would refuse the person's prompt, so it ends with 0 whatever
+ * happens and tells everything on standard output. Of the harness's input it
+ * keeps the session id alone: the prompt is never kept or printed, and a claim
+ * in it binds nothing. It says nothing of a stop, which the next tool call
+ * tells, nor anything when the home holds no session bound to this one.
+ */
+async function promptSubmit(io: Io, args: readonly string[]): Promise<ExitCode> {
+  const found = await findSession(io, args);
+  if (found.kind !== "kept") return EXIT.ok;
+  if ((await readStop(found.home, found.state)) !== undefined) return EXIT.ok;
+  await tellListenerGone(io, found, "prompt-submit");
+  return EXIT.ok;
+}
+
+/**
+ * What a hook makes of a kept listener (23 Dec 2026, #255). On the machine it
+ * ran on, the operating system answers: one that did not say it ended and
+ * whose process does not exist is `gone`, and so is one that said it ended
+ * once its time to be armed again has passed, since its end is certain. One
+ * whose process exists (a machine woken from sleep, a listener that hangs, or
+ * another program that took its id) or that ran on another machine is judged
+ * by its promise alone: `lapsed` once the time it promised has passed, to be
+ * told only after a second look. A file that names no machine, kept where the
+ * operating system gives this one no name, is judged by its promise too.
+ */
+function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "lapsed" | "none" {
+  if (listener.machine !== "" && listener.machine === io.machine.name) {
+    if (listener.state === "ended") return now > listener.until ? "gone" : "none";
+    if (io.machine.running(listener.process) === "not_running") return "gone";
+  }
+  return now > listener.until ? "lapsed" : "none";
+}
+
+/**
+ * Tells the agent its listener is gone, when the listener kept a promise to
+ * write again for this session and the time has passed (23 Dec 2026, #255): a
+ * listener killed without a word, by a harness that restarted or a machine
+ * that slept, left an agent working with no mail coming. Only a session bound
+ * to the position is told, and only of its own position, so a session of a
+ * shared home hears nothing of another's listener; one with no charter that
+ * reads is left to the line that says so, and a subagent's tool call is
+ * passed over, since exit 2 shows its line to the subagent alone, which arms
+ * no listener for its parent, and telling it would quiet the parent's hooks
+ * for ten minutes. After a tool call it is told on standard error with exit 2,
+ * since only that reaches the agent there, and at a prompt on standard output.
+ *
+ * A listener {@link judgeListener} finds `gone` is told at the first look,
+ * and again every ten minutes; after a tool call, which may be the very call
+ * that armed a new one, the hook first waits up to
+ * {@link LISTENER_ARMING_WAIT_MS} for a new one to write, and tells nothing
+ * if one does. The wait comes before the claim, so a hook ended during it
+ * leaves none behind to quiet the hooks after it, and a stop learned during
+ * it is told in place of the listener's end. A lapsed promise is first only seen, and told once a later
+ * hook finds the same one, unchanged, {@link LISTENER_CONFIRM_MS} or more
+ * after: a listener
+ * the agent has just armed has not yet written its own, and the old one it
+ * replaces is lapsed, so telling at once would tell an agent that had just
+ * done what the line asks. Then it is told again every ten minutes while the
+ * listener stays gone, whichever hook told it, and what was seen or told is
+ * taken away once a listener keeps its promise again. It decides under a
+ * claim, so two hooks at once tell once. What it saw or told that cannot be
+ * kept is told at once, and again at the next hook, with a line that says so
+ * after a tool call. A listener from a CLI before #255 keeps no file, so its
+ * end is never told.
+ */
+async function tellListenerGone(
+  io: Io,
+  found: FoundKept,
+  hook: "tool-use" | "prompt-submit",
+): Promise<"told" | "stopped" | "none"> {
+  // After a tool call only standard error with exit 2 reaches the agent; at a prompt, standard output does,
+  // and joins the conversation at every prompt, so a prompt's hook prints its one line and nothing else.
+  const tell = hook === "tool-use" ? io.stderr : io.stdout;
+  const note = hook === "tool-use" ? io.stdout : (): void => {};
+  const { home, state, input } = found;
+  if (input.subagent === true) return "none";
+  if (input.session === undefined || (await readBinding(home, state)) !== input.session) return "none";
+  if (!(await readCharters(home, state)).ok) return "none";
+  // Read again after the tool-use hook's wait, so a hook that told meanwhile is not taken for one in the future.
+  let now = io.now();
+  const judge = (listener: KeptListener | undefined): "gone" | "lapsed" | "none" =>
+    listener === undefined ? "none" : judgeListener(io, listener, now);
+  const first = await readListener(home, state);
+  const judgedFirst = judge(first);
+  if (first === undefined || judgedFirst === "none") {
+    const tidied = await tryKeeping(() => removeListenerTold(home, state));
+    if (tidied.kind === "not_kept") {
+      note(`politburo: when the listener's end was told could not be taken away (${kindText(tidied.reason)}).\n`);
+    }
+    return "none";
+  }
+  // A tool call may be the one that armed a new listener, which has not yet written. The wait comes before the
+  // claim, so a hook ended during it leaves no claim to quiet the hooks after it; one told within ten minutes
+  // tells nothing whatever the wait finds, so it is not made.
+  if (hook === "tool-use" && judgedFirst === "gone" && !(await toldRecently(home, state, first, now))) {
+    // A clock that jumped leaves the wait unjudged, so the next hook decides.
+    if ((await armedWhileWaiting(io, found, first)) !== "not_armed") return "none";
+    // The heartbeat this hook started may have learned a stop meanwhile, which is the word to give.
+    if ((await readStop(home, state)) !== undefined) return "stopped";
+    now = io.now();
+  }
+  const claimed = await tryKeeping(() =>
+    withFileClaim({
+      claim: listenerToldClaimFile(home, state),
+      now,
+      interval: LISTENER_CONFIRM_MS,
+      link,
+      decide: async (): Promise<"tell" | "none"> => {
+        // Read again under the claim: another hook may have seen or told it since.
+        const listener = await readListener(home, state);
+        const judged = judge(listener);
+        if (listener === undefined || judged === "none") return "none";
+        const told = await readListenerTold(home, state);
+        const seen = told !== undefined && told.id === listener.id && told.until === listener.until;
+        // A time kept from the future, after the clock went back, counts as long ago.
+        const since = seen && now >= told.at ? now - told.at : Number.POSITIVE_INFINITY;
+        if (judged === "gone") {
+          // Its end is certain, so it is told at the first look, and again only every ten minutes.
+          if (seen && told.kind === "told" && since < LISTENER_TELL_AGAIN_MS) return "none";
+          await keepListenerTold({ home, session: state, kind: "told", listener, at: now });
+          return "tell";
+        }
+        if (!seen) {
+          await keepListenerTold({ home, session: state, kind: "seen", listener, at: now });
+          return "none";
+        }
+        if (since < (told.kind === "seen" ? LISTENER_CONFIRM_MS : LISTENER_TELL_AGAIN_MS)) return "none";
+        // Kept before it is told, so a hook just after tells nothing more.
+        await keepListenerTold({ home, session: state, kind: "told", listener, at: now });
+        return "tell";
+      },
+    }),
+  );
+  if (claimed.kind === "kept" && (claimed.value.kind === "held" || claimed.value.decision === "none")) return "none";
+  const command = listenerCommand(io.cli, state.position);
+  tell(
+    hook === "tool-use"
+      ? `politburo: this session's listener for position ${state.position} has stopped, or has not been heard from when it said it would be: it may have ended without a word. Arm it again: run \`${command}\` under the Monitor tool.\n`
+      : `politburo: your listener stopped. Run \`${command}\` under Monitor.\n`,
+  );
+  if (claimed.kind === "not_kept") {
+    note(
+      `politburo: when the listener's end was told could not be kept (${kindText(claimed.reason)}), so it is told again at the next tool call.\n`,
+    );
+  }
+  return "told";
+}
+
+/** Whether this listener's end was told by a hook within the last ten minutes, which tells it no more until then. */
+async function toldRecently(
+  home: string,
+  state: FoundKept["state"],
+  listener: KeptListener,
+  now: number,
+): Promise<boolean> {
+  const told = await readListenerTold(home, state);
+  if (told === undefined || told.kind !== "told" || told.id !== listener.id || told.until !== listener.until) {
+    return false;
+  }
+  // A time kept from the future, after the clock went back, counts as long ago, as under the claim.
+  return now >= told.at && now - told.at < LISTENER_TELL_AGAIN_MS;
+}
+
+/**
+ * Waits, up to {@link LISTENER_ARMING_WAIT_MS} by the clock, for the
+ * listener's file to hold anything but the gone listener the hook found: a
+ * new listener's promise, or no file once a stop took it away. The wait is
+ * bounded by time, not by a count of looks, so a slow machine waits no longer.
+ * A clock that jumps during it, back by any amount or forward by a whole
+ * wait, ends it as `jumped`, which tells nothing: a step back would otherwise
+ * stretch the wait past the hook's own timeout, and either jump would tell an
+ * agent that may just have armed a listener to arm a second.
+ */
+async function armedWhileWaiting(
+  io: Io,
+  found: FoundKept,
+  gone: KeptListener,
+): Promise<"armed" | "not_armed" | "jumped"> {
+  const from = io.now();
+  let last = from;
+  for (;;) {
+    const listener = await readListener(found.home, found.state);
+    if (
+      listener === undefined ||
+      listener.id !== gone.id ||
+      listener.until !== gone.until ||
+      judgeListener(io, listener, io.now()) !== "gone"
+    ) {
+      return "armed";
+    }
+    const at = io.now();
+    // A step back by any amount, or forward by a whole wait, is the clock moving, not time passing, as in the wait
+    // for the told list; read against the last reading, since a step back that leaves the clock past the start
+    // lengthens the wait too.
+    if (at < last || at - last >= LISTENER_ARMING_WAIT_MS) return "jumped";
+    if (at - from >= LISTENER_ARMING_WAIT_MS) return "not_armed";
+    last = at;
+    await io.sleep(LISTENER_ARMING_LOOK_MS);
+  }
+}
+
+async function keepHeartbeat(io: Io, found: FoundKept): Promise<ExitCode> {
+  const { home, state } = found;
   const now = io.now();
   // Decided under the claim, so a hook run at the same moment does not decide too.
   const claimed = await tryKeeping(() =>

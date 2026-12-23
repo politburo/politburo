@@ -6,6 +6,7 @@ import { type LoopbackServer, loopbackServer } from "@politburo/core/test-suppor
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { EXIT } from "./exit-code/exit-code.ts";
 import type { Io } from "./io/io.ts";
+import { thisMachine } from "./machine/machine.ts";
 import { run } from "./run/run.ts";
 
 // The package's path with the CLI alone, every step a command run in-process
@@ -73,6 +74,7 @@ async function as(who: string, argv: readonly string[], env: Readonly<Record<str
     now: () => 10_000,
     interrupt: new AbortController().signal,
     cli: "politburo",
+    machine: thisMachine(),
     startDetached: () => {
       throw new Error("Only a hook starts a process of its own");
     },

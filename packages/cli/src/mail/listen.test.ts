@@ -20,10 +20,13 @@ import {
 } from "@politburo/core/test-support/http-server";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { CALL_TIMEOUT_DEFAULT } from "../client/client.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
+import { type Machine, thisMachine } from "../machine/machine.ts";
 import { REFUSAL_SENTENCES, REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
+import { LISTENER_GRACE_MS, LISTENER_REARM_MS } from "../state/kept-listener.ts";
 import { BACKOFF_MAX, HELD_MIN, LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN } from "./listen.ts";
 
 // `politburo listen` runs in-process against the core over real HTTP on the
@@ -109,6 +112,8 @@ type Given = {
   readonly onStdout?: (stdout: string) => void;
   /** The lines `print` writes before standard output closes; it never closes when absent. */
   readonly printsBeforeClosing?: number;
+  /** The machine the CLI runs on; this one when absent. */
+  readonly machine?: Machine;
 };
 
 async function cli(home: string, argv: readonly string[], given: Given = {}): Promise<Ran> {
@@ -149,6 +154,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
     now: () => clock,
     interrupt: (given.interrupt ?? new AbortController()).signal,
     cli: "politburo",
+    machine: given.machine ?? thisMachine(),
     startDetached: () => {
       throw new Error("Only a hook starts a process of its own");
     },
@@ -284,6 +290,23 @@ const answering =
     times -= 1;
     return { kind: "answer", status, body: JSON.stringify({ error }) };
   };
+
+/** The file a running listener keeps beside the session's state (#255). */
+function listenerFileOf(session: { readonly home: string; readonly position: string }): string {
+  return join(session.home, "sessions", "acme", `${session.position}.listener.json`);
+}
+
+/** What that file holds, or undefined when there is none. */
+function listenerIn(session: {
+  readonly home: string;
+  readonly position: string;
+}): Record<string, unknown> | undefined {
+  const file = listenerFileOf(session);
+  if (!existsSync(file)) return undefined;
+  const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (typeof value !== "object" || value === null) throw new Error("Not an object");
+  return Object.fromEntries(Object.entries(value));
+}
 
 /** The file that says a charter is due, beside the session's state. */
 function dueFile(session: { readonly home: string; readonly position: string }): string {
@@ -1472,6 +1495,233 @@ describe("listen", () => {
         ranSeconds: 0,
         error: { code: "session_replaced", stop: true },
       });
+    });
+  });
+
+  describe("the file that says it is running (#255)", () => {
+    it("promises, before each receive, to write again within the hold, the call's own time and the grace", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      let during: Record<string, unknown> | undefined;
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) during = listenerIn(worker);
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(during).toMatchObject({
+        format: 1,
+        position: worker.position,
+        generation: 1,
+        until: START + LISTEN_WAIT_DEFAULT + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS,
+        // The machine and the process a hook asks the operating system about, still listening.
+        machine: thisMachine().name,
+        process: process.pid,
+        state: "listening",
+      });
+    });
+
+    it("runs where the operating system gives the machine no name, and keeps a file that names no machine", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      let during: Record<string, unknown> | undefined;
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) during = listenerIn(worker);
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen", "--once"], { machine: { ...thisMachine(), name: "" } });
+
+      expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+      expect(heard.stdout).not.toBe("");
+      expect(during).toMatchObject({ machine: "", process: process.pid, state: "listening" });
+      expect(listenerIn(worker)).toMatchObject({ machine: "", state: "ended" });
+    });
+
+    it("promises, before it renews its mailbox token, to write again within the call's own time and the grace", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      clock = stateIn(worker.file).mailboxToken.validUntil - LISTEN_WAIT_DEFAULT + 1;
+      serverClock = clock;
+      const renewingAt = clock;
+      let during: Record<string, unknown> | undefined;
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/issue_mailbox_token")) during = listenerIn(worker);
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(callsTo("issue_mailbox_token")).toHaveLength(1);
+      expect(during).toMatchObject({ until: renewingAt + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS });
+    });
+
+    it("promises, before it fetches a charter left due, to write again within the call's own time and the grace", async () => {
+      const { worker } = await team();
+      writeFileSync(dueFile(worker), "{}\n");
+      let during: Record<string, unknown> | undefined;
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/fetch_charter")) during = listenerIn(worker);
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(callsTo("fetch_charter")).toHaveLength(1);
+      expect(during).toMatchObject({ until: START + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS });
+    });
+
+    it("promises, before each wait after a failure, to write again within the wait and the grace", async () => {
+      const { worker } = await team();
+      interceptions.push(() => ({ kind: "drop" }));
+      const interrupt = new AbortController();
+      let during: Record<string, unknown> | undefined;
+
+      await worker.as(["listen"], {
+        interrupt,
+        onSleep: () => {
+          during = listenerIn(worker);
+          interrupt.abort();
+        },
+      });
+
+      expect(during).toMatchObject({ until: START + 1_000 + LISTENER_GRACE_MS });
+    });
+
+    it("leaves, after a run that printed its notices, the time the agent takes to arm it again", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(listenerIn(worker)).toMatchObject({ generation: 1, until: START + LISTENER_REARM_MS, state: "ended" });
+    });
+
+    it("leaves the file after an interrupt, a harness's end of it, promising the time to arm it again", async () => {
+      const { worker } = await team();
+      holding = true;
+      const interrupt = new AbortController();
+      void nextHold().then(() => interrupt.abort());
+
+      const heard = await worker.as(["listen"], { interrupt });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(listenerIn(worker)).toMatchObject({ until: START + LISTENER_REARM_MS, state: "ended" });
+    });
+
+    it("leaves the file after a refusal, which the agent arms it again after", async () => {
+      const { worker } = await team();
+      interceptions.push(answering("receive", 401, { code: "mailbox_token_invalid" }, 2));
+
+      const heard = await worker.as(["listen"]);
+
+      expect(heard.exit).toBe(EXIT.refused);
+      expect(listenerIn(worker)).toMatchObject({ until: START + LISTENER_REARM_MS, state: "ended" });
+    });
+
+    it("takes its file away after a stop, since the agent must not arm it again", async () => {
+      const { worker, enrol } = await team();
+      await enrol("payments/worker", "worker-again");
+
+      const heard = await worker.as(["listen"]);
+
+      expect(heard.exit).toBe(EXIT.stop);
+      expect(existsSync(listenerFileOf(worker))).toBe(false);
+    });
+
+    it("takes away after a stop only a file it kept itself", async () => {
+      const { worker, enrol } = await team();
+      await enrol("payments/worker", "worker-again");
+      let other = "";
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) {
+          other = readFileSync(listenerFileOf(worker), "utf8").replace(/"id": "[^"]*"/, '"id": "another-run"');
+          writeFileSync(listenerFileOf(worker), other);
+        }
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen"]);
+
+      expect(heard.exit).toBe(EXIT.stop);
+      expect(other).toContain("another-run");
+      expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
+    });
+
+    it("never writes over the file of a later generation of its position", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      const later = `${JSON.stringify(
+        {
+          format: 1,
+          server: server.url,
+          workspace: "acme",
+          position: worker.position,
+          generation: 2,
+          id: "later",
+          until: 1,
+          machine: "elsewhere",
+          process: 1,
+          state: "listening",
+        },
+        null,
+        2,
+      )}\n`;
+      writeFileSync(listenerFileOf(worker), later);
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(later);
+    });
+
+    it("says once that the file could not be kept, and listens all the same", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      mkdirSync(listenerFileOf(worker));
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(lines(heard.stdout)).toHaveLength(1);
+      expect(heard.stderr).toMatch(
+        /^politburo: that this listener is running could not be kept beside the session's state \([A-Z]+\): it is tried again at each step, and until it is kept the hooks may tell the agent it ended, or not tell it when it does\.\n$/,
+      );
+    });
+
+    it("tries the file again after a write that failed, so a passing fault leaves no promise to run out under it", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      mkdirSync(listenerFileOf(worker));
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) rmSync(listenerFileOf(worker), { recursive: true });
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(listenerIn(worker)).toMatchObject({ until: START + LISTENER_REARM_MS });
+      expect(heard.stderr.match(/could not be kept/g)).toHaveLength(1);
+    });
+
+    it("keeps no promise once the session's state is gone, so a home a person cleared stays cleared", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      const sessions = join(worker.home, "sessions");
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) rmSync(sessions, { recursive: true });
+        return undefined;
+      });
+
+      await worker.as(["listen", "--once"]);
+
+      expect(existsSync(sessions)).toBe(false);
     });
   });
 });

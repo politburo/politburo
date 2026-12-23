@@ -1,3 +1,5 @@
+import type { Machine } from "../machine/machine.ts";
+
 /**
  * What a command reads and writes outside itself, given by the entry point
  * from the process and by a test from its own values, so the commands run
@@ -61,6 +63,8 @@ export type Io = {
    * on the network. A test passes one that records what would be started.
    */
   readonly startDetached: (argv: readonly string[]) => "started" | "not_started";
+  /** The machine this CLI runs on: `listen` names its process in its promise, and the hooks ask whether it still runs. */
+  readonly machine: Machine;
 };
 
 /**

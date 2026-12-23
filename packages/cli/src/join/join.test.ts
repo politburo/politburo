@@ -37,6 +37,7 @@ import {
 } from "../hook/standing-instructions.ts";
 import { inviteText } from "../invite/invite.ts";
 import type { Io } from "../io/io.ts";
+import { thisMachine } from "../machine/machine.ts";
 import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 
@@ -209,6 +210,7 @@ async function cli(
     now: () => given.now ?? 10_000,
     interrupt: new AbortController().signal,
     cli: CLI,
+    machine: thisMachine(),
     startDetached: (started) => {
       if (given.started === undefined) throw new Error("Only a hook starts a process of its own");
       given.started.push(started);

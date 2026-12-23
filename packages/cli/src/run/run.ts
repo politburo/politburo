@@ -140,22 +140,27 @@ const SESSION_SECTIONS: readonly Section[] = [
   },
   {
     commands: ["hook"],
-    text: `  hook session-start, hook tool-use
+    text: `  hook session-start, hook tool-use, hook prompt-submit
             The session kit's hooks, for a project's Claude Code settings.
             session-start prints the charter kept, the standing
             instructions and the listener to arm, or how to report in;
             tool-use starts a heartbeat at most once a minute, detached,
-            and, after every tool call once one learned the session was
-            replaced or its position retired, tells the agent so. Both
-            do nothing when POLITBURO_URL is unset and no session joined
-            here, and end with 0 whatever goes wrong, but tool-use
-            telling of a stop, with 2, as Claude Code reads a hook's
-            exit. Given --hook-input whose input names the
-            session, a state bound to another session gets one line from
-            either in place of the charter, instructions and heartbeat
-            (tool-use may first say a binding claim or a lapsed marker
-            could not be taken away); without a session id a hook has
-            nothing to compare.
+            tells the agent after every tool call once one learned the
+            session was replaced or its position retired, and tells it,
+            once a hook a minute and a half after the first still finds
+            it so, then again each ten minutes, when its listener has
+            not written when it said it would; prompt-submit tells only that
+            the listener stopped, in one short line, and prints nothing
+            else. They do nothing when POLITBURO_URL is unset and
+            no session joined here, and end with 0 whatever goes wrong,
+            but tool-use telling the agent, with 2, as Claude Code reads
+            a hook's exit; prompt-submit always ends with 0. Given
+            --hook-input whose input names the session, a state bound to
+            another session gets one line from session-start or tool-use
+            in place of the charter, instructions and heartbeat (tool-use
+            may first say a binding claim or a lapsed marker could not be
+            taken away); without a session id a hook has nothing to
+            compare.
               --hook-input         Read the harness's input for the hook,
                                    as JSON, from standard input: the kit's
                                    hook lines give it. Without it the hook
@@ -171,8 +176,10 @@ const SESSION_SECTIONS: readonly Section[] = [
             runs the hooks of the folder a session runs in, so a session
             in any other folder, a subfolder included, needs --here.
             Each hook starts nothing unless the state folder holds
-            sessions. A file with hooks for SessionStart or PostToolUse
-            is refused, never merged into; with --replace, hooks exactly
+            sessions. A file with a person's own hooks for SessionStart
+            or PostToolUse is refused, never merged into; a person's own
+            UserPromptSubmit hooks are left as they are, the prompt hook
+            to be joined to them by hand; with --replace, hooks exactly
             as an init wrote them are replaced. Its other settings are
             kept.
               --write              Write the file instead of printing it.

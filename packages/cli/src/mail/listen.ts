@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   issuedMailboxTokenAnswer,
   ok,
@@ -24,8 +25,9 @@ import {
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { charterDue, clearCharterDue } from "../state/kept-charter.ts";
-import { keepStopTold } from "../state/kept-heartbeat.ts";
-import { keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
+import { isFileSystemError, keepStopTold } from "../state/kept-heartbeat.ts";
+import { keepListener, LISTENER_GRACE_MS, LISTENER_REARM_MS, removeListener } from "../state/kept-listener.ts";
+import { errorCode, keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
 import { visibleJson } from "../visible/visible.ts";
 import { openSession, SESSION_OPTIONS, type Session } from "./session.ts";
 
@@ -172,7 +174,68 @@ class Listener {
     this.#once = given.once;
   }
 
+  // This run's own id, so it takes away only the file it kept (#255).
+  readonly #id = randomUUID();
+  // Whether a file of this run's promise could not be kept: told once. Each
+  // later promise is still tried, since a passing fault such as a full disk
+  // would otherwise leave the last promise kept to run out under a listener
+  // that is running, and the hooks would tell the agent it had ended.
+  #promiseFailed = false;
+
+  /**
+   * Listens, keeping beside the state the time by which it promises to have
+   * written again, so the tool-use hook can tell the agent when it is gone
+   * (23 Dec 2026, #255). An end it reaches leaves a promise of the time the
+   * agent takes to arm it again, but for a stop, after which the agent must
+   * not arm it, which takes the file away.
+   */
   async run(): Promise<ExitCode> {
+    const exit = await this.#listen();
+    if (exit === EXIT.stop) {
+      try {
+        await removeListener(this.#session.home, this.#state, this.#id);
+      } catch (error) {
+        if (!isFileSystemError(error)) throw error;
+        this.#promiseNotKept(error);
+      }
+    } else {
+      await this.#promise(LISTENER_REARM_MS - LISTENER_GRACE_MS, "ended");
+    }
+    return exit;
+  }
+
+  // Keeps the promise to write again within the time given and the grace. A
+  // file the file system refuses is told once, and listening goes on: the
+  // listener matters more than the hooks' word of its end.
+  // A listener that said it ended is told only once its time to be armed again has passed, whatever its process.
+  async #promise(milliseconds: number, state: "listening" | "ended" = "listening"): Promise<void> {
+    try {
+      await keepListener({
+        home: this.#session.home,
+        session: this.#state,
+        id: this.#id,
+        until: this.#io.now() + milliseconds + LISTENER_GRACE_MS,
+        machine: this.#io.machine.name,
+        process: this.#io.machine.process,
+        state,
+      });
+    } catch (error) {
+      if (!isFileSystemError(error)) throw error;
+      this.#promiseNotKept(error);
+    }
+  }
+
+  #promiseNotKept(error: unknown): void {
+    if (this.#promiseFailed) return;
+    this.#promiseFailed = true;
+    this.#io.stderr(
+      this.#json
+        ? `${JSON.stringify({ warning: { code: "listener_not_kept", reason: errorCode(error) } })}\n`
+        : `politburo: that this listener is running could not be kept beside the session's state (${errorCode(error)}): it is tried again at each step, and until it is kept the hooks may tell the agent it ended, or not tell it when it does.\n`,
+    );
+  }
+
+  async #listen(): Promise<ExitCode> {
     // A charter asked for by an earlier run and never told, or told on a line
     // that may not have reached anyone: the server has stopped telling, so it
     // is fetched before anything else.
@@ -180,6 +243,7 @@ class Listener {
     for (;;) {
       if (this.#io.interrupt.aborted) return EXIT.ok;
       if (this.#charterDue && !this.#receiveOwed) {
+        await this.#promise(CALL_TIMEOUT_DEFAULT);
         const told = await this.#charterChanged();
         if (told.kind === "end") return told.exit;
         // A line was printed, which ends a run made to end at the first.
@@ -202,6 +266,8 @@ class Listener {
 
   async #renew(): Promise<Turn> {
     const { server, credential, home } = this.#session;
+    // A listener armed again after a day renews first, while the file holds the last run's lapsed promise.
+    await this.#promise(CALL_TIMEOUT_DEFAULT);
     const started = this.#io.now();
     // The session token, not the mailbox token: only a session may be issued one.
     const result = await call({
@@ -225,6 +291,7 @@ class Listener {
   async #receive(): Promise<Turn> {
     const { server } = this.#session;
     this.#receiveOwed = false;
+    await this.#promise(this.#wait + CALL_TIMEOUT_DEFAULT);
     const started = this.#io.now();
     const result = await call({
       server,
@@ -442,6 +509,7 @@ class Listener {
         ? `${JSON.stringify({ ...timingFields(why.timing), waiting: { code: why.code, ...failure, ...network, milliseconds } })}\n`
         : `${lineStart(why.timing)}${why.line}; asking again in ${milliseconds / 1_000} s.\n`,
     );
+    await this.#promise(milliseconds);
     await this.#io.sleep(milliseconds);
     return AGAIN;
   }
