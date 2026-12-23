@@ -22,6 +22,17 @@
           }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$POLITBURO_URL\" ] || exit 0; d=\"${POLITBURO_HOME:-$HOME/.politburo}/sessions\"; set -- \"$d\"/*/*.listener.json; [ -e \"$1\" ] || exit 0; t=$(date +%s 2>/dev/null) || exit 0; if [ -f \"$d/prompt-submit.window\" ] && { read a b < \"$d/prompt-submit.window\"; } 2>/dev/null && [ \"$a\" -le \"$t\" ] 2>/dev/null && [ \"$t\" -lt \"$b\" ] 2>/dev/null; then exit 0; fi; { printf '%s %s\\n' \"$t\" \"$((t+60))\" > \"$d/prompt-submit.window\"; } 2>/dev/null || exit 0; [ -d \"$CLAUDE_PROJECT_DIR/node_modules\" ] && command -v node >/dev/null 2>&1 || exit 0; node \"$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts\" hook prompt-submit --hook-input; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   },
   "permissions": {

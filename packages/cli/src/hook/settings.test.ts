@@ -15,6 +15,7 @@ import { LISTENER_ARMING_WAIT_MS } from "../state/kept-listener.ts";
 import { STATE_FORMAT, sessionStateFrom, writeState } from "../state/state.ts";
 import { HEARTBEAT_SKIP_TEST } from "./heartbeat-skip.ts";
 import { HOOK_TELLS_AGENT } from "./hook.ts";
+import { PROMPT_SUBMIT_SKIP_TEST } from "./prompt-skip.ts";
 
 // The repository's Claude Code settings, which run the session kit's hooks,
 // and their command lines run as Claude Code runs them, through `sh -c`:
@@ -32,6 +33,7 @@ const settingsSchema = z.strictObject({
   hooks: z.strictObject({
     SessionStart: z.tuple([z.strictObject({ hooks: z.tuple([hookCommand]) })]),
     PostToolUse: z.tuple([z.strictObject({ matcher: z.literal("*"), hooks: z.tuple([hookCommand]) })]),
+    UserPromptSubmit: z.tuple([z.strictObject({ hooks: z.tuple([hookCommand]) })]),
   }),
   permissions: z.strictObject({ allow: z.array(z.string()) }),
 });
@@ -98,7 +100,7 @@ const PATH_WITH_NODE = `${dirname(process.execPath)}:/usr/bin:/bin`;
 describe("the repository's Claude Code settings", () => {
   it("parse, and name the two events as Claude Code spells them, each with one command and a timeout", () => {
     const parsed = settings();
-    expect(Object.keys(parsed.hooks)).toEqual(["SessionStart", "PostToolUse"]);
+    expect(Object.keys(parsed.hooks)).toEqual(["SessionStart", "PostToolUse", "UserPromptSubmit"]);
     expect(parsed.hooks.SessionStart[0].hooks[0].command).toContain(
       'node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook session-start',
     );
@@ -112,6 +114,7 @@ describe("the repository's Claude Code settings", () => {
     // Without it a hook reads no input, so it has no session to bind or compare.
     expect(parsed.hooks.SessionStart[0].hooks[0].command).toMatch(/ hook session-start --hook-input$/);
     expect(parsed.hooks.PostToolUse[0].hooks[0].command).toMatch(/ hook tool-use --hook-input$/);
+    expect(parsed.hooks.UserPromptSubmit[0].hooks[0].command).toMatch(/ hook prompt-submit --hook-input; exit 0$/);
   });
 
   it("give the tool-use hook more time than its two waits together, which one run can meet", () => {
@@ -130,8 +133,12 @@ describe("the repository's Claude Code settings", () => {
   });
 
   it("run nothing with no server configured: exit 0, no output, and no Node started, the variable unset or empty", async () => {
-    const { SessionStart, PostToolUse } = settings().hooks;
-    for (const command of [SessionStart[0].hooks[0].command, PostToolUse[0].hooks[0].command]) {
+    const { SessionStart, PostToolUse, UserPromptSubmit } = settings().hooks;
+    for (const command of [
+      SessionStart[0].hooks[0].command,
+      PostToolUse[0].hooks[0].command,
+      UserPromptSubmit[0].hooks[0].command,
+    ]) {
       for (const url of [{}, { POLITBURO_URL: "" }]) {
         // A `node` that says it was started, and a project folder with its dependencies: only the guard keeps it silent.
         const fake = await shell(command, { PATH: pathWithFakeNode(), CLAUDE_PROJECT_DIR: CHECKOUT, ...url });
@@ -165,6 +172,88 @@ describe("the repository's Claude Code settings", () => {
       });
       expect(tool).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
     }
+  });
+
+  describe("the prompt-submit line (#255)", () => {
+    const server = { POLITBURO_URL: "https://politburo.example.org", POLITBURO_WORKSPACE: "acme" };
+    const sessions = (): string => join(folder, ".politburo", "sessions");
+    const listening = (): void => {
+      mkdirSync(join(sessions(), "acme"), { recursive: true });
+      writeFileSync(join(sessions(), "acme", "p-lead.listener.json"), "{}\n");
+    };
+    // A fake node that says it was started and ends with the exit given, and the system's own date.
+    const fakeNodeExiting = (exit: number): string => {
+      const fake = join(folder, `fake-node-${exit}`);
+      mkdirSync(fake, { recursive: true });
+      writeFileSync(join(fake, "node"), `#!/bin/sh\necho node started\nexit ${exit}\n`, { mode: 0o755 });
+      return `${fake}:/usr/bin:/bin`;
+    };
+    const prompt = (): string => settings().hooks.UserPromptSubmit[0].hooks[0].command;
+    const run = (exit: number): Promise<Exited> =>
+      shell(prompt(), { PATH: fakeNodeExiting(exit), CLAUDE_PROJECT_DIR: CHECKOUT, HOME: folder, ...server });
+
+    it("is the server's guard, the kit's shell test, then the CLI from the checkout, ending with 0 whatever it ends with", () => {
+      expect(prompt()).toBe(
+        `[ -n "$POLITBURO_URL" ] || exit 0; ${PROMPT_SUBMIT_SKIP_TEST}; [ -d "$CLAUDE_PROJECT_DIR/node_modules" ] && command -v node >/dev/null 2>&1 || exit 0; node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook prompt-submit --hook-input; exit 0`,
+      );
+    });
+
+    it("starts no Node while no listener has kept a promise, with a session kept or none", async () => {
+      expect(await run(0)).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
+      mkdirSync(join(sessions(), "acme"), { recursive: true });
+      writeFileSync(join(sessions(), "acme", "p-lead.json"), "{}\n");
+      expect(await run(0)).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
+    });
+
+    it("starts Node at most once a minute, and again once the minute is past", async () => {
+      listening();
+      expect(await run(0)).toEqual({ exit: EXIT.ok, stdout: "node started\n", stderr: "" });
+      expect(await run(0)).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
+      expect(await run(0)).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
+      const now = Math.floor(Date.now() / 1000);
+      writeFileSync(join(sessions(), "prompt-submit.window"), `${now - 120} ${now - 60}\n`);
+      expect(await run(0)).toEqual({ exit: EXIT.ok, stdout: "node started\n", stderr: "" });
+    });
+
+    it("holds Node back from the window's first second up to the second before its end, and starts it at the end and after", async () => {
+      listening();
+      const at = async (second: number): Promise<Exited> => {
+        // A `date` of the test's own, ahead of the system's on the PATH, gives each second asked for.
+        const path = fakeNodeExiting(0);
+        writeFileSync(join(path.split(":")[0] ?? "", "date"), `#!/bin/sh\necho ${second}\n`, { mode: 0o755 });
+        writeFileSync(join(sessions(), "prompt-submit.window"), "1000 1060\n");
+        return shell(prompt(), { PATH: path, CLAUDE_PROJECT_DIR: CHECKOUT, HOME: folder, ...server });
+      };
+      const started = { exit: EXIT.ok, stdout: "node started\n", stderr: "" };
+      const held = { exit: EXIT.ok, stdout: "", stderr: "" };
+
+      expect(await at(999)).toEqual(started);
+      expect(await at(1000)).toEqual(held);
+      expect(await at(1059)).toEqual(held);
+      expect(await at(1060)).toEqual(started);
+      expect(await at(1061)).toEqual(started);
+    });
+
+    it("starts no Node with no server configured, even in a home whose listener's promise the hook would tell", async () => {
+      listening();
+      // The server's variable unset, then empty.
+      for (const configured of [{ POLITBURO_WORKSPACE: "acme" }, { ...server, POLITBURO_URL: "" }]) {
+        rmSync(join(sessions(), "prompt-submit.window"), { force: true });
+        const env = { PATH: fakeNodeExiting(0), CLAUDE_PROJECT_DIR: CHECKOUT, HOME: folder, ...configured };
+        expect(await shell(prompt(), env)).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
+      }
+      // The same home with a server configured starts it: only the guard keeps the runs above silent.
+      rmSync(join(sessions(), "prompt-submit.window"), { force: true });
+      expect(await run(0)).toEqual({ exit: EXIT.ok, stdout: "node started\n", stderr: "" });
+    });
+
+    it("never ends with 2, which would refuse the person's prompt, whatever Node ends with", async () => {
+      listening();
+      for (const exit of [0, 1, 2, 3, 127]) {
+        rmSync(join(sessions(), "prompt-submit.window"), { force: true });
+        expect(await run(exit)).toEqual({ exit: EXIT.ok, stdout: "node started\n", stderr: "" });
+      }
+    });
   });
 
   it("tool-use starts no Node inside the heartbeat's window with no stop kept, and does without the window or with a stop", async () => {
