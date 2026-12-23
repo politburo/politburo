@@ -3,7 +3,7 @@ import { sameRoleInTeam } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import type { Caller } from "../identity/identity.ts";
-import { type Mailbox, readUnread } from "../inbox/inbox.ts";
+import { readUnread } from "../inbox/inbox.ts";
 import {
   CONTACT_GRANULARITY,
   type LastHeard,
@@ -196,7 +196,7 @@ export function listPositions(
       const presence = presenceOf({ generation, heard, now });
       const mail =
         caller.kind === "person"
-          ? await mailWatchOf(tx, { mailbox: { kind: "position", position: entry.position }, generation, heard, now })
+          ? await mailWatchOf(tx, { position: entry.position, generation, heard, now })
           : undefined;
       positions.push({
         id: entry.position,
@@ -214,7 +214,7 @@ export function listPositions(
 }
 
 /**
- * What an owner is shown of `mailbox`'s mail at `now`, for a position whose
+ * What an owner is shown of `position`'s mail at `now`, for a position whose
  * current binding is `generation` and whose last contact is `heard`. Mail
  * that has waited exactly the gap is not yet unattended; a millisecond more
  * is.
@@ -222,14 +222,14 @@ export function listPositions(
 async function mailWatchOf(
   tx: StorageTransaction,
   seen: {
-    readonly mailbox: Mailbox;
+    readonly position: PositionId;
     readonly generation: number | undefined;
     readonly heard: LastHeard | undefined;
     readonly now: Instant;
   },
 ): Promise<MailWatch> {
-  const { mailbox, generation, heard, now } = seen;
-  const unread = await readUnread(tx, mailbox);
+  const { position, generation, heard, now } = seen;
+  const unread = await readUnread(tx, { position, generation });
   const listening = listeningOf({ generation, heard, now });
   if (unread.kind === "none") return { unread: 0, ...listening, unattended: false };
   const waitedPastGap = now - unread.oldestAt > PRESENCE_WINDOW + CONTACT_GRANULARITY;

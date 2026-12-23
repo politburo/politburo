@@ -211,13 +211,22 @@ describe("the table", () => {
     expect(await lastHeard()).toEqual(heardAsked(1, 304_999, 5_000));
   });
 
-  it("moves only the ask for a receive five minutes after it, less than a minute after the contact", async () => {
+  it("moves the ask, and the contact with it, for a receive five minutes after the ask, less than a minute after the contact", async () => {
     await asked(heard(1, 5_000));
     await record(heard(1, 300_000));
 
     await asked(heard(1, 305_000));
 
-    expect(await lastHeard()).toEqual(heardAsked(1, 300_000, 305_000));
+    expect(await lastHeard()).toEqual(heardAsked(1, 305_000, 305_000));
+  });
+
+  it("moves the ask for a receive that arrives after a later contact, and leaves the later contact kept", async () => {
+    await asked(heard(1, 5_000));
+    await record(heard(1, 400_000));
+
+    await asked(heard(1, 310_000));
+
+    expect(await lastHeard()).toEqual(heardAsked(1, 400_000, 310_000));
   });
 
   it("writes a working session's row no more than once a minute and a fifth, its asks and contacts interleaved", async () => {
@@ -245,7 +254,7 @@ describe("the table", () => {
 
     await asked(heard(1, 5_001));
 
-    expect(await lastHeard()).toEqual(heardAsked(1, 5_000, 5_001));
+    expect(await lastHeard()).toEqual(heardAsked(1, 5_001, 5_001));
   });
 
   it.each([
@@ -470,11 +479,12 @@ describe("a workspace written before the ask was kept", () => {
   it("opens with each contact kept and no ask, which the next receive records", async () => {
     const position = await applied();
     const { token, mailboxToken } = await reportIn(position, "first");
-    // As a workspace stood before step 10: no column for the ask.
+    // As a workspace stood before step 10: no column for the ask, nor the step after it.
     await world.core((_core, host) =>
       host.storage.transaction(async (tx) => {
         await tx.exec("ALTER TABLE last_heard DROP COLUMN asked_at", []);
-        await tx.exec("DELETE FROM schema_migrations WHERE step = 10", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN receipt_generation", []);
+        await tx.exec("DELETE FROM schema_migrations WHERE step >= 10", []);
       }),
     );
 
@@ -484,7 +494,7 @@ describe("a workspace written before the ask was kept", () => {
     expect(kept !== undefined && Object.hasOwn(kept, "askedAt")).toBe(false);
 
     await world.post("receive", { topology: "build", after: 0 }, { ...bearer(mailboxToken.text), now: 95_000 });
-    expect(await lastHeard(position)).toEqual(heardAsked(1, 90_000, 95_000, made(positionId(position))));
+    expect(await lastHeard(position)).toEqual(heardAsked(1, 95_000, 95_000, made(positionId(position))));
   });
 });
 

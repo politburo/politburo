@@ -5,8 +5,8 @@ import { type Duration, duration, type Instant, instant } from "../time/time.ts"
 
 // When the control plane last heard from each position's session: one row per
 // position, holding the generation of the binding heard from, the time, and
-// when that binding's session last asked for mail, which a receive alone
-// records (issue #256). A session that works on with its listener gone is
+// when that binding's session last asked for mail, which only a receive under
+// its listener's mailbox token records (issue #256). A session that works on with its listener gone is
 // still heard from; only the time it last asked shows its mail is not read.
 // A contact is not an event: it changes no model, and the log would grow with
 // every call a session makes. Only what follows from a lapse, wake's, will be
@@ -121,8 +121,9 @@ export type LastHeard = {
 
 /**
  * One contact from a position's session, as a caller rule records it: a
- * `receive` is an ask for mail as well as a contact, and any other call is a
- * contact alone.
+ * `receive` is a receive under the listener's mailbox token, an ask for mail
+ * as well as a contact, and any other call, a receive under the session token
+ * among them, is a contact alone.
  */
 export type Contact = {
   readonly position: PositionId;
@@ -201,7 +202,9 @@ const lastHeardRow = z
  * that time as it is, so a run of calls writes a row a minute, and a working
  * session's asks add a row at most every five minutes. A receive moves both
  * times in the one row when both are due, so a listener whose asks are its
- * only calls writes no more than before the ask was kept (issue #256). A
+ * only calls writes no more than before the ask was kept (issue #256); and a
+ * receive that moves the ask moves the contact to it too, by any amount
+ * forward, since the row is written anyway. A
  * later generation replaces the row whatever its times, and keeps no ask
  * unless the contact is one, since a new binding starts its own record; a
  * contact from an earlier generation than the row's writes nothing, so an
@@ -236,7 +239,10 @@ ON CONFLICT (position_id) DO UPDATE SET
   generation = excluded.generation,
   heard_at = CASE
     WHEN excluded.generation > last_heard.generation OR excluded.heard_at >= last_heard.heard_at + ?
-    THEN excluded.heard_at ELSE last_heard.heard_at END,
+    THEN excluded.heard_at
+    WHEN excluded.asked_at IS NOT NULL AND (last_heard.asked_at IS NULL OR excluded.asked_at >= last_heard.asked_at + ?)
+    THEN MAX(last_heard.heard_at, excluded.heard_at)
+    ELSE last_heard.heard_at END,
   asked_at = CASE
     WHEN excluded.generation > last_heard.generation THEN excluded.asked_at
     WHEN excluded.asked_at IS NOT NULL AND (last_heard.asked_at IS NULL OR excluded.asked_at >= last_heard.asked_at + ?)
@@ -253,6 +259,7 @@ WHERE excluded.generation > last_heard.generation
       row.heard_at,
       row.asked_at,
       CONTACT_GRANULARITY,
+      ASK_GRANULARITY,
       ASK_GRANULARITY,
       CONTACT_GRANULARITY,
       ASK_GRANULARITY,

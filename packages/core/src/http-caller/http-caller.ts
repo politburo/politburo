@@ -28,9 +28,11 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // A token that checks is a contact from its session, recorded here, where the
 // token is accepted, so no route can forget it: whatever the route then
 // refuses, a person's route included, the session was alive to call. The
-// receive rule records it as an ask for mail too, since receive is the one
-// route that takes it, so a session whose listener has gone shows as heard
-// from and not asking. A token refused records nothing.
+// receive rule records a mailbox token's contact as an ask for mail too, since
+// only a listener holds that token and receive is the one route that takes
+// it; a receive under the session token, as `inbox` makes, is a contact alone.
+// So a session whose listener has gone shows as heard from and not asking. A
+// token refused records nothing.
 
 /** A person the host identified. */
 export type PersonCaller = Extract<Caller, { readonly kind: "person" }>;

@@ -31,6 +31,8 @@ import {
   type Mailbox,
   type OutstandingDirective,
   readOutstandingDirectives,
+  readUnread,
+  type Unread,
 } from "./inbox.ts";
 
 // Given a topology, its positions and its owners, when messages are sent or
@@ -364,7 +366,13 @@ describe("a mailbox's outstanding mail", () => {
     });
   });
 
-  it("is read through the partial index of deliveries not yet processed", async () => {
+  it.each([
+    [
+      "the outstanding mail",
+      (core: Core, tx: StorageTransaction) => core.readOutstanding(tx, { mailbox: WORKERS, after: 0, limit: 100 }),
+    ],
+    ["the unread mail", (_core: Core, tx: StorageTransaction) => readUnread(tx, { position: WORKER, generation: 1 })],
+  ] as const)("reads %s through the partial index of deliveries not yet processed", async (_what, read) => {
     expect(await world.query("SELECT sql FROM sqlite_schema WHERE name = 'inbox_outstanding'", [])).toEqual([
       { sql: "CREATE INDEX inbox_outstanding ON inbox (mailbox, sequence) WHERE state <> 'processing_acked'" },
     ]);
@@ -378,7 +386,7 @@ describe("a mailbox's outstanding mail", () => {
           return tx.query(sql, params);
         },
       };
-      await core.readOutstanding(watched, { mailbox: WORKERS, after: 0, limit: 100 });
+      await read(core, watched);
       const [statement, ...rest] = ran;
       if (statement === undefined || rest.length > 0) throw new Error("Expected one statement");
       return tx.query(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params);
@@ -627,9 +635,11 @@ function sameMailbox(mailbox: Mailbox, recipient: MessageRecipient): boolean {
 describe("the inbox's projector", () => {
   it("gives every mailbox the same answer for the same events in two arrival orders that keep each delivery's own, the answer the events give", async () => {
     await world.inTransaction(async (core, tx) => {
-      async function projectAndRead(
-        events: readonly StoredEvent[],
-      ): Promise<{ readonly pages: readonly InboxPage[]; readonly directives: readonly OutstandingDirective[][] }> {
+      async function projectAndRead(events: readonly StoredEvent[]): Promise<{
+        readonly pages: readonly InboxPage[];
+        readonly directives: readonly OutstandingDirective[][];
+        readonly unread: readonly Unread[];
+      }> {
         await tx.exec("DELETE FROM inbox", []);
         await core.projectEvents(tx, { projectors: [core.inboxProjector], events });
         const pages: InboxPage[] = [];
@@ -638,7 +648,12 @@ describe("the inbox's projector", () => {
         // The relied grant is in no inbox answer, so the directives a plan reads are compared too.
         const directives: OutstandingDirective[][] = [];
         for (const position of [LEAD, WORKER]) directives.push([...(await readOutstandingDirectives(tx, position))]);
-        return { pages, directives };
+        // The receipt's generation is in no inbox answer either, so the unread mail of each session is compared too.
+        const unread: Unread[] = [];
+        for (const position of [LEAD, WORKER]) {
+          for (const generation of [undefined, 1, 2]) unread.push(await readUnread(tx, { position, generation }));
+        }
+        return { pages, directives, unread };
       }
       await fc.assert(
         fc.asyncProperty(
@@ -742,7 +757,7 @@ describe("rebuilding the inbox", () => {
     expect(rest).toEqual(before.slice(1));
     expect(
       await world.query("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 2, rebuilt_at: GIVEN_AT }]);
+    ).toEqual([{ projector: "inbox", version: 3, rebuilt_at: GIVEN_AT }]);
   });
 
   // A rebuild reads the log 500 events at a time.
@@ -813,7 +828,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 2, rebuilt_at: GIVEN_AT },
+      { projector: "inbox", version: 3, rebuilt_at: GIVEN_AT },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
   });
@@ -823,7 +838,7 @@ describe("a projector's version", () => {
     await exec("DELETE FROM inbox");
     await exec("DELETE FROM tally");
 
-    await world.openProjections((core) => [{ ...core.inboxProjector, version: 3 }, tally(core)], T2);
+    await world.openProjections((core) => [{ ...core.inboxProjector, version: 4 }, tally(core)], T2);
 
     expect(await rows("SELECT delivery_id FROM inbox ORDER BY sequence")).toEqual([
       { delivery_id: "a-2" },
@@ -831,7 +846,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM tally")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 3, rebuilt_at: T2 },
+      { projector: "inbox", version: 4, rebuilt_at: T2 },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
 
@@ -841,7 +856,7 @@ describe("a projector's version", () => {
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 2 }]);
     expect(
       await rows("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 2, rebuilt_at: T3 }]);
+    ).toEqual([{ projector: "inbox", version: 3, rebuilt_at: T3 }]);
   });
 
   it("forgets the version of a projector the code no longer holds, so it is rebuilt when it comes back", async () => {
@@ -947,6 +962,28 @@ describe("the directives a plan reads", () => {
     }
   });
 
+  it("keep the generation of the receipt's session, found in a workspace written before the inbox kept it, once it is opened", async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    const [handover, receipt] = processedEvents("a-2");
+    await world.given(handover ?? fail(), receipt ?? fail());
+    // As a workspace stood before step 11: no column for the receipt's
+    // generation, and the inbox at version 2.
+    await world.unopened((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        await tx.exec("ALTER TABLE inbox DROP COLUMN receipt_generation", []);
+        await tx.exec("DELETE FROM schema_migrations WHERE step >= 11", []);
+        await tx.exec("UPDATE projector_versions SET version = 2 WHERE projector = 'inbox'", []);
+      }),
+    );
+
+    expect(await world.query("SELECT delivery_id, state, receipt_generation FROM inbox")).toEqual([
+      { delivery_id: "a-2", state: "receipt_acked", receipt_generation: 1 },
+    ]);
+    expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
+      { projector: "inbox", version: 3 },
+    ]);
+  });
+
   it("are found in a workspace written before the inbox kept the grant, once it is opened", async () => {
     await sent(send({ commandId: command("a") }), "a");
     // As a workspace stood before step 9: no column for the grant, none of the
@@ -954,6 +991,7 @@ describe("the directives a plan reads", () => {
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
         await tx.exec("ALTER TABLE inbox DROP COLUMN relied", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN receipt_generation", []);
         await tx.exec("ALTER TABLE last_heard DROP COLUMN asked_at", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 9", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'inbox'", []);
@@ -964,7 +1002,7 @@ describe("the directives a plan reads", () => {
       ["a-2", "direct"],
     ]);
     expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
-      { projector: "inbox", version: 2 },
+      { projector: "inbox", version: 3 },
     ]);
   });
 });

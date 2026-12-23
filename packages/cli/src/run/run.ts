@@ -268,7 +268,12 @@ const PERSON_SECTIONS: readonly Section[] = [
     commands: ["positions"],
     text: `  positions --as-person
             List every position of a topology, one line each, as a
-            session's positions does but without how it may address it.
+            session's positions does but without how it may address it,
+            and with whether its mail is read: how much waits that the
+            session now bound has not acked, when its listener last
+            asked (up to five minutes behind), whether it listens, and
+            "mail waiting, no listener" when mail has waited past the
+            window with no listener asking.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },

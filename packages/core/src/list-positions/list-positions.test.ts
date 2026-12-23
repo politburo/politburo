@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   type Answer,
   type HttpWorld,
@@ -32,6 +33,7 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 const ADA = { person: "ada-credential" } as const;
+const READS_CHARTER = { "politburo-charter": "reads" } as const;
 const BEA = { person: "bea-credential" } as const;
 
 /** A lead and two workers in one team, `payments`. */
@@ -98,8 +100,9 @@ function list(from: PostOptions, body: object = {}): Promise<Answer> {
   return world.post("list_positions", { topology: "build", after: 0, ...body }, from);
 }
 
+/** An owner's list as a CLI from #205 asks for it, saying it reads the charter header, so its answer holds `mail`. */
 async function listed(now: number, body: object = {}): Promise<ListedPositionsAnswer> {
-  return listedPositionsAnswer.parse(resultOf(await list({ ...ADA, now }, body)));
+  return listedPositionsAnswer.parse(resultOf(await list({ ...ADA, now, headers: READS_CHARTER }, body)));
 }
 
 async function listedOne(position: string, now: number): Promise<ListedPositionsAnswer["positions"][number]> {
@@ -418,6 +421,74 @@ describe("an owner sees whether each position's mail is read", () => {
       present: false,
       mail: { unread: 1, oldestUnreadAt: SENT_AT, listening: false, unattended: true },
     });
+  });
+
+  it("counts mail an earlier session acked the receipt of as unread by the session now bound, until that session acks it", async () => {
+    const { worker, token, workerToken, workerListener } = await staffed();
+    const delivery = await direct(token, worker, "send", SENT_AT);
+    await receive(workerListener, SENT_AT + 60_000);
+    resultOf(await ackReceipt(workerToken, delivery, SENT_AT + 61_000));
+    expect((await listedOne(worker, SENT_AT + 61_000)).mail).toMatchObject({ unread: 0 });
+
+    // A second session replaces the first and never listens: it has not read the mail the first acked.
+    const replacedAt = SENT_AT + 120_000;
+    const second = await reportIn(worker, "second", replacedAt);
+
+    expect((await listedOne(worker, SENT_AT + WINDOW + 1)).mail).toEqual({
+      unread: 1,
+      oldestUnreadAt: SENT_AT,
+      listening: false,
+      unattended: true,
+    });
+
+    resultOf(await ackReceipt(second, delivery, replacedAt + 1_000));
+
+    expect((await listedOne(worker, SENT_AT + WINDOW + 1)).mail).toEqual({
+      unread: 0,
+      listening: false,
+      unattended: false,
+    });
+  });
+
+  /**
+   * How the released CLI, 0.4.1, reads an owner's list, copied from its
+   * published build: strict, with no `mail`, and blind to the charter
+   * header, which it does not send.
+   */
+  const RELEASED = z.strictObject({
+    result: z.strictObject({
+      positions: z.array(
+        z.strictObject({
+          id: z.string(),
+          key: z.string(),
+          team: z.string(),
+          role: z.string(),
+          generation: z.int().exactOptional(),
+          lastHeardAt: z.int().exactOptional(),
+          present: z.boolean(),
+          addressing: z.enum(["self", "direct", "message"]).exactOptional(),
+        }),
+      ),
+      next: z.int(),
+      more: z.boolean(),
+    }),
+  });
+
+  it("serves a request that does not say it reads the charter header as before, with no mail, which 0.4.1 reads", async () => {
+    const { worker, token } = await staffed();
+    await direct(token, worker, "send", SENT_AT);
+    const now = SENT_AT + WINDOW + 1;
+
+    const released = await list({ ...ADA, now });
+    const read = RELEASED.parse(released.body);
+
+    expect(read.result.positions.map((position) => Object.hasOwn(position, "mail"))).toEqual([false, false, false]);
+    expect(read.result.positions.find((position) => position.id === worker)).toMatchObject({ generation: 1 });
+    const told = (await listedOne(worker, now)).mail;
+    expect(told).toMatchObject({ unread: 1, unattended: true });
+    // The same list asked for by a CLI that reads the header holds `mail`, which 0.4.1 would refuse.
+    const current = await list({ ...ADA, now, headers: READS_CHARTER });
+    expect(RELEASED.safeParse(current.body).success).toBe(false);
   });
 
   it("does not read an earlier session's ask as the current binding's", async () => {

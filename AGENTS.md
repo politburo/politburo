@@ -210,6 +210,7 @@ Events are permanent, so these rules matter more than the rest.
 - **Times are branded integers in milliseconds, never `Date`:** `Instant`, milliseconds since the epoch, and `Duration`, zero or more. They are numbers, so they compare and index without parsing.
 - **SQL is always parameterised,** and every row is parsed on the way out. A row that does not parse throws. A constant of the code may be written into the text where the planner needs it, as `readOutstanding` writes the state its partial index leaves out, so SQLite can match the index's condition when it prepares the statement; a value a caller gives is always bound.
 - **Every command is safe to retry.** It carries an id, and handling it twice changes nothing. `handle` stores each outcome in `command_outcomes`, and a retry returns it without deciding again.
+- **A test that stages a workspace from before a schema step undoes every later step too.** It drops the step's columns and deletes its row from `schema_migrations`; leave a later step recorded and the open stops, "differs from the step recorded", as the test of `asked_at` (step 10) did once step 11 came. Delete `WHERE step >= N` and drop each later step's columns, as `last-heard.test.ts` and `inbox.test.ts` do.
 - **The event store's contract tests count the core's schema steps from `SCHEMA_STEPS`.** A test step goes after the last of them, so adding a step to the core does not break the tests.
 
 ## Design habits

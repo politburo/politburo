@@ -1113,13 +1113,16 @@ export type ListedPositionAnswer = {
 
 /** What an owner is shown of a position's mail, times in milliseconds since the epoch. */
 export type MailWatchAnswer = {
-  /** How many deliveries wait with no receipt ack, handed over or not. */
+  /** How many deliveries wait with no receipt ack from the session now bound, handed over or not. */
   readonly unread: number;
   /** When the oldest of them was created; absent when none waits. */
   readonly oldestUnreadAt?: number;
-  /** The time kept of the current binding's last ask for mail, moved only by a minute or more; absent when none. */
+  /**
+   * The time kept of the current binding's listener's last ask for mail, moved only by five minutes or more, so the
+   * listener may have asked up to five minutes later; absent when none.
+   */
   readonly lastAskedAt?: number;
-  /** Whether the binding asked for mail within 15 minutes and a minute more of the call's time. */
+  /** Whether the ask kept is within 15 minutes and five minutes more of the call's time. */
   readonly listening: boolean;
   /** Whether mail has waited unread longer than 15 minutes and a minute more while no listener asks. */
   readonly unattended: boolean;
@@ -1162,10 +1165,25 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
 const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
   caller: PERSON_OR_SESSION,
   input: listPositionsRequest,
-  run: (host, { caller, input, context }) =>
-    listPositions(host, { request: { topology: input.topology, caller, after: input.after }, context }),
+  run: async (host, { caller, input, context, readsCharter }) => {
+    const list = await listPositions(host, {
+      request: { topology: input.topology, caller, after: input.after },
+      context,
+    });
+    // `mail` came after the released CLI 0.4.1, which reads this answer with
+    // a strict schema and would refuse the key: it goes only to a client
+    // whose request says it reads the charter header, as every CLI from #205
+    // does, and which passes over a key it does not know.
+    return !list.ok || readsCharter ? list : ok({ ...list.value, positions: list.value.positions.map(withoutMail) });
+  },
   answer: (list: PositionList): ListedPositionsAnswer => list,
 });
+
+/** A listed position without what an owner is shown of its mail. */
+function withoutMail(position: PositionList["positions"][number]): PositionList["positions"][number] {
+  const { mail: _mail, ...rest } = position;
+  return rest;
+}
 
 // --- the table --------------------------------------------------------------
 

@@ -40,7 +40,8 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * Step 6 is a partial index over the inbox's outstanding mail.
  *
  * Step 7 is when each position's session was last heard from: one row per
- * position, with the generation of the binding heard from and the time. It is
+ * position, with the generation of the binding heard from and the time, to
+ * which step 10 adds the time of its last ask for mail. It is
  * a plain table, not an event: a contact changes no model. The HTTP boundary
  * writes it for every call it accepts under a session token or a mailbox
  * token, and for report-in. See `last-heard`.
@@ -56,6 +57,17 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * default or none: the inbox's projector moved to version 2 with this step,
  * so the open that runs it rebuilds the inbox with every row's grant, and the
  * inbox's reader refuses a row without one. See `inbox`.
+ *
+ * Step 10 adds to each `last_heard` row when the binding's session last
+ * asked for mail, NULL until it asks, beside when it was last heard from;
+ * the one statement that writes the row moves both (issue #256). See
+ * `last-heard`.
+ *
+ * Step 11 adds to each inbox row the generation of the session whose
+ * receipt it last took, NULL before any receipt and for a person's: the
+ * inbox's projector moved to version 3 with this step, so the open that runs
+ * it rebuilds the inbox with every receipt's generation (second review of
+ * #256). See `inbox`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -203,6 +215,17 @@ END`,
       // last heard from: NULL until it asks, and for every row written
       // before the step, since no ask was kept then (issue #256).
       "ALTER TABLE last_heard ADD COLUMN asked_at INTEGER",
+    ],
+  },
+  {
+    step: 11,
+    name: "inbox_receipt_generation",
+    statements: [
+      // The generation of the session whose receipt the row last took: NULL
+      // before any receipt and for a person's. The inbox's version 3
+      // rebuilds the table on the open that runs this step (second review
+      // of #256).
+      "ALTER TABLE inbox ADD COLUMN receipt_generation INTEGER",
     ],
   },
 ];
