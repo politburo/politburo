@@ -38,12 +38,13 @@ import {
   LISTENER_CONFIRM_MS,
   LISTENER_SEEN_LAPSE_MS,
   LISTENER_TELL_AGAIN_MS,
+  type ListenerTold,
   listenerToldClaimFile,
   readListener,
   readListenerTold,
   removeListenerTold,
 } from "../state/kept-listener.ts";
-import { errorCode, findState, type SessionState } from "../state/state.ts";
+import { errorCode, findState, readStateAt, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 import {
   boundHomeLine,
@@ -873,12 +874,20 @@ function judgeListener(io: Io, listener: KeptListener, now: number): "gone" | "l
  * {@link LISTENER_ARMING_WAIT_MS} for a new one to write, and tells nothing
  * if one does. The wait comes before the claim, so a hook ended during it
  * leaves none behind to quiet the hooks after it, and a stop learned during
- * it is told in place of the listener's end. A lapsed promise is first only seen, and told once a later
- * hook finds the same one, unchanged, {@link LISTENER_CONFIRM_MS} or more
- * after: a listener
- * the agent has just armed has not yet written its own, and the old one it
- * replaces is lapsed, so telling at once would tell an agent that had just
- * done what the line asks. Then it is told again every ten minutes while the
+ * it is told in place of the listener's end; after it the session's state and
+ * binding are read again, and a position reported in again in the home or a
+ * binding taken meanwhile tells nothing. A tool call tells a gone listener
+ * only once it has made that wait, though the ten minutes since a telling end
+ * between its readings of the clock. A lapsed promise is first only seen, and
+ * told once a later hook finds the same one, unchanged,
+ * {@link LISTENER_CONFIRM_MS} or more after: a listener the agent has just
+ * armed has not yet written its own, and the old one it replaces is lapsed,
+ * so telling at once would tell an agent that had just done what the line
+ * asks. After a tool call, a sighting {@link LISTENER_SEEN_LAPSE_MS} or more
+ * old, or a telling that long past its own ten minutes, is seen afresh, as
+ * after a machine's sleep; a prompt comes before the agent arms anything in
+ * its turn, so it counts a sighting of the same promise however old, and a
+ * session prompted seldom is still told. Then it is told again every ten minutes while the
  * listener stays gone, whichever hook told it, and what was seen or told is
  * taken away once a listener keeps its promise again. It decides under a
  * claim, so two hooks at once tell once. What it saw or told that cannot be
@@ -906,7 +915,8 @@ async function tellListenerGone(
   if (judgedFirst === "none" && (await readListenerTold(home, state)) === undefined) return "none";
   // A tool call may be the one that armed a new listener, which has not yet written. The wait comes before the
   // claim, so a hook ended during it leaves no claim to quiet the hooks after it; one told within ten minutes
-  // tells nothing whatever the wait finds, so it is not made.
+  // tells nothing whatever the wait finds, so it is not made, and a tool call tells a gone listener only after it.
+  let madeWait = false;
   if (
     hook === "tool-use" &&
     first !== undefined &&
@@ -920,8 +930,15 @@ async function tellListenerGone(
     if ((await readStop(home, state)) !== undefined) return "stopped";
     // A clock that jumped leaves the wait unjudged, so the next hook decides.
     if (waited !== "not_armed") return "none";
+    // The position reported in again in this home during the wait, which keeps a binding of another generation:
+    // the binding read below would be the replaced session's.
+    const current = await readStateAt(home, state);
+    if (!current.ok || current.value.server !== state.server || current.value.generation !== state.generation) {
+      return "none";
+    }
     // A session that took the binding during the wait is told at its own calls, not this one's.
     if ((await readBinding(home, state)) !== session) return "none";
+    madeWait = true;
   }
   const claimed = await tryKeeping(() =>
     withFileClaim({
@@ -946,14 +963,21 @@ async function tellListenerGone(
         // A time kept from the future, after the clock went back, counts as long ago.
         const since = same && now >= told.at ? now - told.at : Number.POSITIVE_INFINITY;
         if (judged === "gone") {
+          // Ten minutes since it was told may end between the reading that skipped the wait and this one: a tool
+          // call that made no wait tells nothing, and the next one waits. A listener that wrote since the wait was
+          // armed and has ended, so it is told.
+          if (hook === "tool-use" && !madeWait) return { kind: "none" };
           // Its end is certain, so it is told at the first look, and again only every ten minutes.
           if (same && told.kind === "told" && since < LISTENER_TELL_AGAIN_MS) return { kind: "none" };
           await keepListenerTold({ home, session: state, kind: "told", listener, at: now });
           return { kind: "tell" };
         }
-        // A sighting kept so long ago that no hook ran between, as across a machine's sleep or a session resumed
-        // hours later, is no second look at a listener that may just have been armed: it is seen afresh.
-        if (!same || (told.kind === "seen" && since >= LISTENER_SEEN_LAPSE_MS)) {
+        // After a tool call, a record kept so long ago that no hook ran between, as across a machine's sleep or a
+        // session resumed hours later, is no look at a listener that may just have been armed: it is seen afresh.
+        // A prompt comes before the session arms anything in its turn, and a listener that wrote since has a record
+        // of another promise, so there a sighting of the same one counts however old, and a person who prompts
+        // seldom is still told.
+        if (!same || (hook === "tool-use" && seenLongAgo(told, now))) {
           await keepListenerTold({ home, session: state, kind: "seen", listener, at: now });
           return { kind: "none" };
         }
@@ -973,7 +997,9 @@ async function tellListenerGone(
     }
     return "none";
   }
-  // A claim the file system refused leaves a listener that keeps its promise to the next hook to tidy.
+  // A claim the file system refused leaves a listener that keeps its promise to the next hook to tidy, and a gone
+  // one no wait was made for to the next tool call, as under the claim.
+  if (judgedFirst === "gone" && hook === "tool-use" && !madeWait) return "none";
   if (judgedFirst === "none") {
     note(`politburo: when the listener's end was told could not be taken away (${kindText(claimed.reason)}).\n`);
     return "none";
@@ -993,6 +1019,17 @@ async function tellListenerGone(
     );
     return "told";
   }
+}
+
+/**
+ * Whether what a hook kept of a lapsed promise is from before a break in the hooks: a sighting
+ * {@link LISTENER_SEEN_LAPSE_MS} or more ago, or a telling that long past the ten minutes after which it is told
+ * again. A time kept from the future, after the clock went back, counts as long ago for a sighting, which is seen
+ * afresh, and not for a telling, which is told again at once all the same.
+ */
+function seenLongAgo(told: ListenerTold, now: number): boolean {
+  if (now < told.at) return told.kind === "seen";
+  return now - told.at >= (told.kind === "seen" ? 0 : LISTENER_TELL_AGAIN_MS) + LISTENER_SEEN_LAPSE_MS;
 }
 
 /** What a hook decides under the claim: to tell the agent, nothing, or nothing with the told record left behind. */

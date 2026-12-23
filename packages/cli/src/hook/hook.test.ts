@@ -109,6 +109,11 @@ let sleepSteps: readonly number[] | undefined;
 let sleepsTaken: number;
 // The machine the hooks run on: this one, unless a test names another.
 let machine: Machine;
+// How far each reading of the clock moves it, after giving it: a clock that moves while a hook runs, between any two
+// of its readings.
+let clockTick: number;
+// How many waits the hooks made, whatever they moved the clock by.
+let sleepsMade: number;
 
 beforeEach(async () => {
   now = START;
@@ -124,6 +129,8 @@ beforeEach(async () => {
   sleepSteps = undefined;
   sleepsTaken = 0;
   machine = thisMachine();
+  clockTick = 0;
+  sleepsMade = 0;
   server = await loopbackServer({ now: () => now });
   server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
   root = mkdtempSync(join(tmpdir(), "politburo-hook-"));
@@ -189,6 +196,7 @@ async function cli(
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
     sleep: (milliseconds) => {
+      sleepsMade += 1;
       const turn = sleepSteps?.[sleepsTaken++ % sleepSteps.length];
       if (sleepMovesClock) now += turn ?? sleepStep ?? milliseconds;
       const act = atSleep;
@@ -199,7 +207,11 @@ async function cli(
       const ends = (): Promise<void> => (sleepFails ? Promise.reject(sleepError()) : Promise.resolve());
       return awaited === undefined ? ends() : awaited.then(ends);
     },
-    now: () => now,
+    now: () => {
+      const read = now;
+      now += clockTick;
+      return read;
+    },
     interrupt: new AbortController().signal,
     cli: CLI,
     machine,
@@ -2184,16 +2196,16 @@ describe("telling a session its listener is gone (#255)", () => {
   };
   /**
    * Keeps what a hook keeps on first seeing the kept listener's promise lapsed,
-   * at the time given, as the hook writes it.
+   * or on telling it, at the time given, as the hook writes it.
    */
-  const keepSeen = (home: string, position: string, at: number): void => {
+  const keepSeen = (home: string, position: string, at: number, kind: "seen" | "told" = "seen"): void => {
     const listener = z
       .looseObject({ server: z.string(), generation: z.number(), id: z.string(), until: z.number() })
       .parse(JSON.parse(readFileSync(listenerFile(home, position), "utf8")));
     const { server, generation, id, until } = listener;
     writeFileSync(
       toldFile(home, position),
-      `${JSON.stringify({ format: 1, server, workspace: "acme", position, generation, kind: "seen", id, until, at }, null, 2)}\n`,
+      `${JSON.stringify({ format: 1, server, workspace: "acme", position, generation, kind, id, until, at }, null, 2)}\n`,
     );
   };
   /** A listener's promise lapsed at `until` and seen so long ago that the next hook tells it. */
@@ -2253,6 +2265,96 @@ describe("telling a session its listener is gone (#255)", () => {
     // Seen again now, so the next look comes a confirmation's time later.
     expect(kept).toMatchObject({ kind: "seen", at: now });
     expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+  });
+
+  it("sees afresh after a tool call a sighting kept at a time in the clock's future, after it went back", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    keepSeen(home, position, now + 60_000);
+
+    const afresh = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([afresh.exit, afresh.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(readFileSync(toldFile(home, position), "utf8"))).toMatchObject({ kind: "seen", at: now });
+  });
+
+  it("tells at a prompt a lapsed promise a prompt saw fifteen minutes before, with no tool call between", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+
+    const first = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+    now += 15 * 60_000;
+    const second = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+    expect([first.exit, first.stdout, first.stderr]).toEqual([EXIT.ok, "", ""]);
+    expect([second.exit, second.stdout, second.stderr]).toEqual([EXIT.ok, promptLine(position), ""]);
+  });
+
+  it("tells nothing at a prompt when the listener wrote between the two prompts, though its new promise lapsed too", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+
+    const first = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+    keepListener(home, position, now + 60_000);
+    now += 15 * 60_000;
+    const second = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+    expect([first.exit, first.stdout, second.exit, second.stdout]).toEqual([EXIT.ok, "", EXIT.ok, ""]);
+    // The new promise is seen now, as a first look.
+    expect(JSON.parse(readFileSync(toldFile(home, position), "utf8"))).toMatchObject({ kind: "seen", at: now });
+  });
+
+  it("sees afresh after a tool call the sighting fifteen minutes old that a prompt tells, and tells nothing at once", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+
+    await promptSubmitAs(home, promptOf("session-a", "carry on"));
+    now += 15 * 60_000;
+    const afterTool = await toolUseAs(home, bashCall("session-a", "ls"));
+
+    expect([afterTool.exit, afterTool.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(readFileSync(toldFile(home, position), "utf8"))).toMatchObject({ kind: "seen", at: now });
+  });
+
+  it("sees afresh after a tool call a telling kept twenty minutes ago or more, tells one kept a millisecond less, and tells either at a prompt", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now - 1);
+    const longAgo = now - LISTENER_TELL_AGAIN_MS - LISTENER_SEEN_LAPSE_MS;
+
+    keepSeen(home, position, longAgo, "told");
+    const afresh = await toolUseAs(home, bashCall("session-a", "ls"));
+    const kept = JSON.parse(readFileSync(toldFile(home, position), "utf8"));
+    keepSeen(home, position, longAgo + 1, "told");
+    const told = await toolUseAs(home, bashCall("session-a", "ls"));
+    keepSeen(home, position, longAgo, "told");
+    const atPrompt = await promptSubmitAs(home, promptOf("session-a", "carry on"));
+
+    expect([afresh.exit, afresh.stderr]).toEqual([EXIT.ok, ""]);
+    expect(kept).toMatchObject({ kind: "seen", at: now });
+    expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, goneLine(position)]);
+    expect([atPrompt.exit, atPrompt.stdout]).toEqual([EXIT.ok, promptLine(position)]);
+  });
+
+  it("says after a tool call that what it kept could not be taken away, when by the clock under the claim the promise holds again", async () => {
+    const { home, position } = await bound();
+    const runs: Ran[] = [];
+    // The clock goes back a millisecond at each reading, so for some lapse the promise is lapsed at the hook's first
+    // look and holds at its look under the claim, where it takes away a record the file system refuses to remove.
+    for (let lapse = 1; lapse <= 12; lapse += 1) {
+      keepListener(home, position, now - lapse);
+      rmSync(toldFile(home, position), { recursive: true, force: true });
+      mkdirSync(toldFile(home, position));
+      clockTick = -1;
+      runs.push(await toolUseAs(home, bashCall("session-a", "ls")));
+      clockTick = 0;
+    }
+
+    const untidy = runs.filter((ran) => ran.stdout.includes("could not be taken away"));
+    expect(untidy.length).toBeGreaterThan(0);
+    for (const ran of untidy) {
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+      expect(ran.stdout).toMatch(/^politburo: when the listener's end was told could not be taken away \([^)]+\)\.\n$/);
+    }
   });
 
   it("leaves what was kept of an end while another hook holds the claim, though the listener now keeps its promise", async () => {
@@ -2705,6 +2807,49 @@ describe("telling a session its listener is gone (#255)", () => {
       expect(readFileSync(binding, "utf8")).toContain('"session-b"');
       expect([told.exit, told.stderr]).toEqual([EXIT.ok, ""]);
       expect(existsSync(toldFile(home, position))).toBe(false);
+    });
+
+    it.each([
+      ["of a later generation", (state: { generation: number }) => ({ generation: state.generation + 1 })],
+      ["on another server", () => ({ server: "http://127.0.0.1:9/" })],
+    ])(
+      "tells nothing when the position reported in again in this home during the tool-use hook's wait, %s",
+      async (_, change) => {
+        const { home, position } = await bound();
+        keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+        const stateFile = join(home, "sessions", "acme", `${position}.json`);
+        // The binding kept for the session replaced still names this session.
+        atSleep = () => {
+          const state = JSON.parse(readFileSync(stateFile, "utf8"));
+          writeFileSync(stateFile, `${JSON.stringify({ ...state, ...change(state) }, null, 2)}\n`);
+        };
+
+        const told = await toolUseAs(home, bashCall("session-a", "ls"));
+
+        expect([told.exit, told.stderr]).toEqual([EXIT.ok, ""]);
+        expect(existsSync(toldFile(home, position))).toBe(false);
+      },
+    );
+
+    it("makes its wait before telling a gone listener after a tool call, though ten minutes since it told end while the hook runs", async () => {
+      const { home, position } = await bound();
+      const runs: { readonly short: number; readonly exit: number; readonly waits: number }[] = [];
+      // Told this many milliseconds short of ten minutes ago, with a clock that moves a millisecond at each reading:
+      // for some, the ten minutes end between the reading that decides whether to wait and the one under the claim.
+      for (let short = 1; short <= 30; short += 1) {
+        keepListener(home, position, now + LISTENER_CONFIRM_MS * 10, undefined, { process: gonePid() });
+        keepSeen(home, position, now - LISTENER_TELL_AGAIN_MS + short, "told");
+        const waitsBefore = sleepsMade;
+        clockTick = 1;
+        const ran = await toolUseAs(home, bashCall("session-a", "ls"));
+        clockTick = 0;
+        runs.push({ short, exit: ran.exit, waits: sleepsMade - waitsBefore });
+      }
+
+      expect(runs.filter((run) => run.exit === HOOK_TELLS_AGENT && run.waits === 0)).toEqual([]);
+      // Both ways the hook may go are among the runs: told after its wait, and nothing while told recently.
+      expect(runs.some((run) => run.exit === HOOK_TELLS_AGENT)).toBe(true);
+      expect(runs.some((run) => run.exit === EXIT.ok)).toBe(true);
     });
 
     it("tells a listener that said it ended, past its time, after the tool-use hook's wait finds no new one", async () => {

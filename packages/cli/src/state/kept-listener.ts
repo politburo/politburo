@@ -237,8 +237,9 @@ export async function keepListenerTold(given: {
 
 /**
  * Takes away the file of when the agent was told, if there is one: the hook
- * does so whenever it finds no listener gone, so the file goes away on its own
- * once a listener runs again.
+ * does so under its claim when it finds the listener keeping its promise, or
+ * no listener kept, so the file goes away on its own once a listener runs
+ * again.
  */
 export async function removeListenerTold(home: string, at: At): Promise<void> {
   await rm(listenerToldFile(home, at), { force: true });
