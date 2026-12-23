@@ -46,6 +46,20 @@ export const LISTENER_TELL_AGAIN_MS = 600_000;
 export const LISTENER_CONFIRM_MS = 90_000;
 
 /**
+ * How long a look at a lapsed promise stands for the tool-use hook. After a
+ * tool call, a sighting this old or older, or a telling this long past the ten
+ * minutes after which it is told again, as after a machine's sleep or a
+ * session resumed hours later, is seen afresh rather than as long confirmed,
+ * so a listener armed just before is not told as gone; the time of the first
+ * look is kept beside the new one. A prompt judges by that first look however
+ * old, since a prompt comes before the agent arms anything in its turn. A
+ * session whose hooks are all tool calls further apart than this is never
+ * told of a promise that lapsed; one the operating system says has ended is
+ * told at the first look (23 Dec 2026, #263).
+ */
+export const LISTENER_SEEN_LAPSE_MS = 600_000;
+
+/**
  * How long the tool-use hook, about to tell a listener on its own machine
  * gone, waits for a new one to write first (23 Dec 2026, #255). The hook that
  * follows the very tool call that armed a listener runs while the new
@@ -56,10 +70,27 @@ export const LISTENER_CONFIRM_MS = 90_000;
  * (`NOTE_TOLD_TOOL_USE_LIMIT_MS`, five seconds) in the same run, which only
  * sessions starting at once in one home meet, the hook comes close to the ten
  * seconds this repository's settings give it, so the two together must stay
- * under that, which the settings test holds; the prompt hook tells at the first look, since a person's prompt
- * arms nothing.
+ * under that, which the settings test holds. The prompt hook makes no such wait, since a person's prompt arms
+ * nothing; it holds back instead just after any tool call's look at a lapsed
+ * promise, by {@link LISTENER_PROMPT_SETTLE_MS}.
  */
 export const LISTENER_ARMING_WAIT_MS = 4_000;
+
+/**
+ * How long after the latest look at a lapsed promise a prompt holds back from
+ * telling it by the first look (23 Dec 2026, #273, the owners' ruling). A tool
+ * call that looks at a lapsed promise, whether it sees an old sighting afresh
+ * or finds one it already kept, may be the one that armed a new listener,
+ * which has not yet written; a prompt a second or two after it would
+ * otherwise judge by the first look and tell the agent to arm a second. The
+ * bound covers a listener starting through `npx` on a slow machine: ten
+ * seconds, or the tool-use hook's own arming wait if that is ever longer. A
+ * prompt that holds back keeps nothing, so the first look stays as it was:
+ * the next prompt that starts Node past the bound tells, and a tool call tells
+ * once {@link LISTENER_CONFIRM_MS} has passed since the latest sighting, which
+ * it judges by: a look kept alone moves only a prompt's hold-back.
+ */
+export const LISTENER_PROMPT_SETTLE_MS: number = Math.max(10_000, LISTENER_ARMING_WAIT_MS);
 
 /** How often that wait reads the listener's file again. */
 export const LISTENER_ARMING_LOOK_MS = 250;
@@ -93,13 +124,22 @@ export type KeptListener = Kept & {
  * What the hooks have made of one lapsed promise, the listener's `id` and
  * `until`: first `seen` lapsed at `at`, and `told` to the agent at `at` once
  * seen unchanged for {@link LISTENER_CONFIRM_MS}. A promise that changed is
- * another, and seen afresh.
+ * another, and seen afresh. A sighting a tool call made afresh of a look
+ * {@link LISTENER_SEEN_LAPSE_MS} old keeps that look's time as `first`, which
+ * a prompt judges by once {@link LISTENER_PROMPT_SETTLE_MS} has passed since
+ * the tool call's latest look, so that look takes nothing from a prompt but
+ * those few seconds. A tool call that finds the promise already sighted and
+ * tells nothing keeps the time of its look as `looked`, for that hold-back
+ * alone (23 Dec 2026, #273, the owners' ruling): the call that arms a listener
+ * may be such a one, and keeps no sighting of its own.
  */
 export type ListenerTold = Kept & {
   readonly kind: "seen" | "told";
   readonly id: string;
   readonly until: number;
   readonly at: number;
+  readonly first?: number;
+  readonly looked?: number;
 };
 
 const kept = {
@@ -125,6 +165,8 @@ const toldSchema: z.ZodType<ListenerTold> = z.strictObject({
   id: z.string().min(1),
   until: z.int(),
   at: z.int(),
+  first: z.int().exactOptional(),
+  looked: z.int().exactOptional(),
 });
 
 type At = Pick<SessionState, "workspace" | "position">;
@@ -213,9 +255,19 @@ export async function keepListenerTold(given: {
   readonly kind: ListenerTold["kind"];
   readonly listener: Pick<KeptListener, "id" | "until">;
   readonly at: number;
+  readonly first?: number;
+  readonly looked?: number;
 }): Promise<void> {
-  const { home, session, kind, listener, at } = given;
-  const value: ListenerTold = { ...keptOf(session), kind, id: listener.id, until: listener.until, at };
+  const { home, session, kind, listener, at, first, looked } = given;
+  const value: ListenerTold = {
+    ...keptOf(session),
+    kind,
+    id: listener.id,
+    until: listener.until,
+    at,
+    ...(first === undefined ? {} : { first }),
+    ...(looked === undefined ? {} : { looked }),
+  };
   if (!toldSchema.safeParse(value).success) throw new Error("The value does not read as what the file keeps");
   await keepFile({
     home,
@@ -227,8 +279,9 @@ export async function keepListenerTold(given: {
 
 /**
  * Takes away the file of when the agent was told, if there is one: the hook
- * does so whenever it finds no listener gone, so the file goes away on its own
- * once a listener runs again.
+ * does so under its claim when it finds the listener keeping its promise, or
+ * no listener kept, so the file goes away on its own once a listener runs
+ * again.
  */
 export async function removeListenerTold(home: string, at: At): Promise<void> {
   await rm(listenerToldFile(home, at), { force: true });
