@@ -995,8 +995,8 @@ describe("join", () => {
     if (!joined.ok) throw new Error("the join kept no record");
     const file = join(home, "sessions", "acme", `${lead}.json`);
     const aside = join(home, "aside.json");
-    // The first read finds the state gone; it is written back at the second listing, as a clean-up followed by a new
-    // report-in to the same position leaves it.
+    // The first read finds the state gone; it is written back at the second listing, as a state removed by hand and
+    // given back by running join again leaves it.
     const reader = staged(
       () => renameSync(file, aside),
       () => renameSync(aside, file),
