@@ -228,14 +228,15 @@ export type PositionError =
    * another topology, is a different refusal): only a policy binds sessions,
    * for an enrolment code or a role invite issued for created positions; only
    * a re-apply's policy carries a position to a new version, and only one it
-   * kept; and a charter is handed over only to a session whose token checked,
-   * which names a position created and bound.
+   * kept; only a re-apply's policy retires a position, and only one the
+   * version before held; and a charter is handed over only to a session whose
+   * token checked, which names a position created and bound.
    */
   | { readonly code: "position_unknown" }
   /**
    * The version named is not later than the one the position is at. An apply
    * only moves a position forward, and only a policy carries a position to a
-   * version, so this is a bug where it is seen.
+   * version or retires it in one, so this is a bug where it is seen.
    */
   | { readonly code: "position_version_not_later" }
   /**
@@ -247,12 +248,17 @@ export type PositionError =
   | { readonly code: "charter_session_not_current" }
   /**
    * The position is retired: an apply no longer holds its key, and nothing
-   * is decided for it again. A key that comes back is a new position.
+   * is decided for it again. A key that comes back is a new position. Only a
+   * re-apply's policy retires a position, and only a policy binds, carries or
+   * retires one, so this is a bug where it is seen; a route that meets a
+   * retired position answers with its own code (#246).
    */
   | { readonly code: "position_retired" }
   /**
    * A session is bound to the position, which only a position with none is
    * retired from: a bound position's session and mail are drained first.
+   * Only a re-apply's policy retires, after the drain, so this is a bug where
+   * it is seen.
    */
   | { readonly code: "position_session_bound" };
 

@@ -385,6 +385,27 @@ describe("rebuilding the position list", () => {
   });
 });
 
+describe("a retirement given to the position list", () => {
+  // No apply retires a position before #247, so this pins what #246 replaces.
+  it("throws, since no read answers a retired position yet", async () => {
+    await world.given(created(WORKER, "worker"), {
+      type: "PositionRetired",
+      v: 1,
+      stream: { kind: "position", id: WORKER },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(900)),
+      commandId: command("reapply"),
+      payload: { topologyVersion: 2 },
+    });
+
+    await expect(
+      world.inTransaction((core, tx) =>
+        core.rebuildProjector(tx, { projector: core.positionListProjector, at: made(instant(9_000)) }),
+      ),
+    ).rejects.toThrow(/The position list was given a retirement of position position-2/);
+  });
+});
+
 describe("a row the projector did not write", () => {
   async function insert(row: readonly SqlValue[]): Promise<void> {
     await world.exec(

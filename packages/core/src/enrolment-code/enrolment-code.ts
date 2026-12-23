@@ -238,6 +238,8 @@ export class EnrolmentCode {
         if (position.state.topology !== command.topology) return err({ code: "position_unknown", issuer });
         break;
       case "retired":
+        // Another topology's position is unknown whatever its state, so an owner learns nothing of it.
+        if (position.state.topology !== command.topology) return err({ code: "position_unknown", issuer });
         // No apply retires a position until the re-apply's policy does (#247), and the reads that answer one as retired
         // (#246) come before it, so a retired position here is a bug.
         throw new Error(`An enrolment code was asked for retired position ${command.position}`);
