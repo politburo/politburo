@@ -169,6 +169,11 @@ export async function bindingStanding(home: string, session: Session, now: numbe
   return lapsed(claim.keptAt, now, BINDING_CLAIM_LIFETIME_MS) ? "claim_lapsed" : "claimed";
 }
 
+/** Whether the hooks told any harness session the position, which then reads it to tell a later stop. */
+export async function toldAny(home: string, session: Session): Promise<boolean> {
+  return (await readTold(home, session)).length > 0;
+}
+
 /**
  * Whether a harness session was told the position in this home, at its start
  * or by the call that bound it, in any generation: a session told an earlier

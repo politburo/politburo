@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type ReportedInAnswer, reportedInAnswer, Secret, type TopologyName } from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
@@ -13,7 +13,7 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { noticeLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
-import { dropBindingClaim, keepBindingClaim } from "../state/kept-binding.ts";
+import { dropBindingClaim, keepBindingClaim, readBinding, toldAny } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { forgetReportIn, keepReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
@@ -140,12 +140,21 @@ export function claimLine(claim: string, given: { readonly cli: string; readonly
  * hold a retired position again, and the new state beside it would leave the
  * tool-use line's shell test finding several, so the CLI would start after
  * every tool call, and the old stop would be told to the new session's hooks.
- * The server's answer, kept with the report-in's id, is what says it retired,
- * not the stop kept beside it, so the files beside the state go first and the
- * state last, and a run cut short at any point leaves what the next run takes
- * away. A file that cannot be taken away is said, as a stop not removed is,
- * and the answer is false, so the report-in's id keeps the position for the
- * next run to try again.
+ * The server's answer, kept with the report-in's id, says it retired for a
+ * position kept there, and the stop kept beside the state for one a later
+ * report-in finds told retired, so the other files beside the state go first,
+ * then the stop, then the state. A run cut short leaves what the next run
+ * takes away. The id finishes only the clean-up of the position kept beside
+ * it, at any point, for a next run with the same code or invite, since the id
+ * is kept for each credential. Every other state told retired is found by its
+ * stop alone, since the id has moved to the new session by the time those are
+ * cleared, so it is finished by any next run unless the run ends between taking
+ * the stop and taking the state, which leaves a state no later run finds that
+ * way. The stand-in for an earlier CLI's id is the exception: it names each
+ * such state in the kept entry before clearing it, so the id finishes a run cut
+ * short there too. A file that cannot be taken away is said,
+ * as a stop not removed is, and the answer is false, so the next run tries
+ * again.
  */
 async function dropRetired(
   io: PrintingIo,
@@ -163,12 +172,14 @@ async function dropRetired(
   const folder = workspaceFolder(home, server.workspace);
   const file = stateFile(home, kept.value);
   try {
+    const stop = stopFile(home, kept.value);
     // Every file kept beside a state is named after its position and a dot, which no position id holds.
     for (const beside of await readdir(folder)) {
-      if (beside.startsWith(`${position}.`) && beside !== `${position}.json`) {
+      if (beside.startsWith(`${position}.`) && ![basename(file), basename(stop)].includes(beside)) {
         await rm(join(folder, beside), { force: true });
       }
     }
+    await rm(stop, { force: true });
     await rm(file, { force: true });
     return true;
   } catch (error) {
@@ -184,9 +195,12 @@ async function dropRetired(
 
 /**
  * The positions of this server's states in the workspace told their position
- * retired: the ones a report-in id kept by a CLI before #258, which kept no
- * position beside it, may have held, so a home that joined with such a CLI
- * is cleared after a hand-over as it was then.
+ * retired, found by the stop kept beside each, whether a session holds them
+ * or not. The last loop in `redeem` passes over one a session is bound to or
+ * the hooks told, so every report-in that succeeds clears those no session
+ * holds. They also stand in for the position a report-in id kept by a CLI
+ * before #258, which kept none beside it, may have held, and that stand-in
+ * clears held states too.
  */
 async function toldRetired(home: string, server: Server): Promise<readonly string[]> {
   const found: string[] = [];
@@ -263,8 +277,12 @@ async function changingReportIn(
 // for as long as its state is kept: for good when a code, used once, is
 // refused under the new id, and until `dropRetired` takes it away when a
 // report-in keeps another. An owner's end of a drain reaches a session that
-// made no call after it only this way. The clean-up does not read the stop:
-// the server's answer kept with the id is what marks the position.
+// made no call after it only this way. The clean-up of the position beside the
+// id reads the server's answer kept with the id, not the stop; the clean-up of
+// other states told retired finds them by this stop alone, so it goes just
+// before the state. The stand-in for an earlier CLI's id is the exception: it
+// names each such state in the kept entry before clearing it, so the id
+// finishes a run cut short there too.
 async function tellRetired(
   io: PrintingIo,
   given: { readonly home: string; readonly server: Server; readonly position: string; readonly json: boolean },
@@ -530,6 +548,24 @@ export async function redeem(
       commandId: command.commandId,
       kept: { position: keeping.position },
     });
+  }
+  // A state told retired by the stop beside it holds a session no report-in gives back, whichever credential took
+  // it, so every report-in that succeeds takes such a state away when no session is bound to it or was told it: a home that joins
+  // with a new invite after its old one was refused would otherwise keep two states, and a command with no
+  // --position would end with 2. One a session holds stays, since the kit's hooks read it to tell the session bound to it
+  // that the position retired (#246, #255); clearing it once told is #290's (23 Dec 2026, #258). The id kept for the
+  // other credential stays too, and its next replay is told retired. A clean-up above that failed ends this one too, as
+  // a failed one here ends at the state it failed on, whose stop stays for the next run to find.
+  if (cleared) {
+    for (const position of await toldRetired(home, server)) {
+      // The state just kept, whatever a stop beside it says: the answer kept it as this session's.
+      if (position === keeping.position) continue;
+      const kept = await readStateAt(home, { workspace: server.workspace, position });
+      // Bound, or told to a session by the hooks, which bind a state only at a tool call after telling it.
+      if (kept.ok && ((await readBinding(home, kept.value)) !== undefined || (await toldAny(home, kept.value))))
+        continue;
+      if (!(await dropRetired(io, { home, server, position, json }))) break;
+    }
   }
   // The claim the next tool-use hook binds the state with, when the session
   // that runs this command is an agent's and the kit's hooks run: they find
