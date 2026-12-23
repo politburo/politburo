@@ -165,7 +165,8 @@ async function dropRetired(
  */
 async function toldRetired(home: string, server: Server): Promise<readonly string[]> {
   const found: string[] = [];
-  for (const name of await readdir(workspaceFolder(home, server.workspace))) {
+  // In order of name, so a clean-up cut short goes the same way each run.
+  for (const name of (await readdir(workspaceFolder(home, server.workspace))).sort()) {
     // A file of another kind kept here does not read as a state, so it is passed over.
     const kept = await readStateAt(home, { workspace: server.workspace, position: name.replace(/\.json$/, "") });
     // A state of another server is passed over by the clean-up, which reads it again.
@@ -187,7 +188,9 @@ async function keepingReportIn(
     readonly server: Server;
     readonly code: Secret<string>;
     readonly commandId: string;
-    readonly kept: { readonly position: string; readonly afterRetired?: true };
+    readonly kept:
+      | { readonly position: string; readonly afterRetired?: true }
+      | { readonly position: string; readonly afterRetired: true; readonly clearsTold: true };
   },
 ): Promise<boolean> {
   const { home, json, server, code, commandId, kept } = given;
@@ -231,9 +234,12 @@ async function changingReportIn(
 }
 
 // The session an earlier report-in with this credential kept is told its
-// position retired, as its own call would have told it, so `dropRetired` takes
-// its state away once a report-in keeps another: an owner's end of a drain
-// reaches a session that made no call after it only this way.
+// position retired, as its own call would have told it, so the hooks say so
+// for as long as its state is kept: for good when a code, used once, is
+// refused under the new id, and until `dropRetired` takes it away when a
+// report-in keeps another. An owner's end of a drain reaches a session that
+// made no call after it only this way. The clean-up does not read the stop:
+// the server's answer kept with the id is what marks the position.
 async function tellRetired(
   io: Io,
   given: { readonly home: string; readonly server: Server; readonly position: string; readonly json: boolean },
@@ -458,18 +464,16 @@ export async function redeem(
   }
   // The retired positions whose replay this report-in followed, on this run or one whose answer was lost: a replay
   // under one id gives back the position it kept, so only a report-in sent again after a retired one keeps another.
-  // An id kept by a CLI before #258 has no position beside it, so the home's states told retired stand in for it.
-  const earlier =
-    command.position !== undefined
-      ? command.position === keeping.position
-        ? []
-        : [command.position]
-      : command.afterRetired === true
-        ? await toldRetired(home, server)
-        : [];
+  // An id kept by a CLI before #258 has no position beside it, so the home's states told retired stand in for it,
+  // marked as still to clear until every one is, since the position beside the id names one alone.
+  const clearsTold = command.afterRetired === true && (command.position === undefined || command.clearsTold === true);
+  const named = command.position === undefined || command.position === keeping.position ? [] : [command.position];
+  const earlier = clearsTold
+    ? [...new Set([...named, ...(await toldRetired(home, server))])].filter((each) => each !== keeping.position)
+    : named;
   // Each is cleared before the position beside the id moves on, so a clean-up that fails or is cut short is tried
-  // again by the next run, whose report-in replays this one. An earlier CLI's entry, which named none, names each
-  // in turn first, so the next run finds it there.
+  // again by the next run, whose report-in replays this one. An earlier CLI's entry names each in turn first, a
+  // state whose stop already went among them, so the next run finds it there.
   let cleared = true;
   for (const position of earlier) {
     if (command.position !== position) {
@@ -479,7 +483,7 @@ export async function redeem(
         server,
         code,
         commandId: command.commandId,
-        kept: { afterRetired: true, position },
+        kept: clearsTold ? { afterRetired: true, position, clearsTold: true } : { afterRetired: true, position },
       });
       if (!named) {
         cleared = false;

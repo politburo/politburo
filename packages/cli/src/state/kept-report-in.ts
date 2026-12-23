@@ -25,7 +25,9 @@ import { isAbsent, replaceFile } from "./state.ts";
 // own state folder. Beside each id is the position its report-in kept, so a
 // retired answer is tied to the state it belongs to, and whether the id was
 // made after a retired one, so a code, used once, is told as retired on
-// every run. It holds nothing secret: neither a credential's id nor a
+// every run, and, for an id an earlier CLI kept with no position beside it,
+// that the home's states told retired are still to clear, which the position
+// beside it alone cannot name when there are several. It holds nothing secret: neither a credential's id nor a
 // position's is.
 
 /** The version of the file's shape. */
@@ -41,6 +43,7 @@ const reportInSchema = z.strictObject({
       commandId: z.string().min(1),
       position: z.string().min(1).exactOptional(),
       afterRetired: z.literal(true).exactOptional(),
+      clearsTold: z.literal(true).exactOptional(),
     }),
   ),
 });
@@ -61,13 +64,15 @@ export function reportInFile(home: string): string {
  * A report-in's command id, whether this home had kept it from an earlier
  * report-in with the same credential, the position that report-in kept, and
  * whether the id was made after the server said the session an earlier id
- * gave back holds a retired position.
+ * gave back holds a retired position, and whether the home's states told
+ * retired are still to clear, for an id an earlier CLI kept with no position.
  */
 export type ReportInCommand = {
   readonly commandId: string;
   readonly earlier: boolean;
   readonly position?: string;
   readonly afterRetired?: true;
+  readonly clearsTold?: true;
 };
 
 /**
@@ -83,12 +88,13 @@ export async function reportInCommandId(
   const key = keyOf(given);
   const found = kept.find((entry) => sameKey(entry, key));
   if (found !== undefined) {
-    const { commandId, position, afterRetired } = found;
+    const { commandId, position, afterRetired, clearsTold } = found;
     return {
       commandId,
       earlier: true,
       ...(position === undefined ? {} : { position }),
       ...(afterRetired === undefined ? {} : { afterRetired }),
+      ...(clearsTold === undefined ? {} : { clearsTold }),
     };
   }
   await writeKept(home, [...kept, { ...key, commandId: given.made }]);
@@ -104,7 +110,10 @@ export async function keepReportIn(
   home: string,
   given: ReportInFor & {
     readonly commandId: string;
-    readonly kept: { readonly position: string; readonly afterRetired?: true } | { readonly afterRetired: true };
+    readonly kept:
+      | { readonly position: string; readonly afterRetired?: true }
+      | { readonly position: string; readonly afterRetired: true; readonly clearsTold: true }
+      | { readonly afterRetired: true };
   },
 ): Promise<void> {
   const kept = await readKept(home);

@@ -561,6 +561,45 @@ describe("join again after a hand-over, to a position the topology has again", (
     expect(readdirSync(folder).filter((name) => name.startsWith(worker))).toEqual([]);
   });
 
+  it("clears every retired state for an earlier CLI's report-in id once a clean-up that failed can go on", async () => {
+    const { home, invite, worker, free } = await joinedAndDraining();
+    const file = join(home, "report-in.json");
+    const written = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...written,
+        commands: written.commands.map(({ position: _, ...entry }: Record<string, unknown>) => entry),
+      }),
+    );
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+    // A second position of the home told it retired, as an earlier CLI left one: its state and stop.
+    const folder = join(home, "sessions", "acme");
+    const other = "retired-other";
+    for (const kind of ["", ".stop"]) {
+      const kept = JSON.parse(readFileSync(join(folder, `${worker}${kind}.json`), "utf8"));
+      writeFileSync(join(folder, `${other}${kind}.json`), JSON.stringify({ ...kept, position: other }));
+    }
+    // The clean-up goes in order of name, so the first one's fails and the run stops there.
+    const [first] = [worker, other].sort();
+    const stuck = join(folder, `${first}.stuck`);
+    mkdirSync(join(stuck, "inside"), { recursive: true });
+
+    const failed = await cli(home, ["join", invite]);
+    const left = readdirSync(folder);
+    rmSync(stuck, { recursive: true });
+    const again = await cli(home, ["join", invite]);
+    const heartbeat = await cli(home, ["heartbeat"]);
+
+    expect(failed.stderr).toContain("a retired session's state could not be removed");
+    expect(left).toContain(`${worker}.json`);
+    expect(left).toContain(`${other}.json`);
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(readdirSync(folder).filter((name) => name.startsWith(worker) || name.startsWith(other))).toEqual([]);
+    expect(heartbeat.exit).toBe(EXIT.ok);
+  });
+
   it("takes away the retired session's state for a home whose report-in id an earlier CLI kept, with no position", async () => {
     const { home, invite, worker, free } = await joinedAndDraining();
     // The file as a CLI before #258 wrote it: the id with no position beside it.

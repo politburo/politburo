@@ -373,7 +373,8 @@ class Listener {
   async #drain(): Promise<Turn | undefined> {
     if (this.#drainPrinted) return undefined;
     const line = this.#json ? visibleJson({ draining: true }) : DRAINING_LINE;
-    if ((await this.#io.print(`${line}\n`)) === "closed") return this.#closed();
+    const printed = await this.#io.print(`${line}\n`);
+    if (printed !== "written") return this.#unwritten(printed.unwritten);
     this.#drainPrinted = true;
     return undefined;
   }

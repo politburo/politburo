@@ -605,7 +605,11 @@ describe("listen", () => {
 
     const heard = await worker.as(["listen", "--once", "--json"], { printsBeforeClosing: 0 });
 
-    expect([heard.exit, heard.stdout, heard.stderr]).toEqual([EXIT.fault, "", '{"error":{"code":"output_closed"}}\n']);
+    expect([heard.exit, heard.stdout, heard.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      '{"error":{"code":"output_closed","reason":"EPIPE"}}\n',
+    ]);
   });
 
   /** A later charter of this session, written beside its state while the server hands the fetched one over. */
