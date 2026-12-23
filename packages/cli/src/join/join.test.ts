@@ -1140,6 +1140,7 @@ describe("join with a role invite", () => {
     expect(old.stderr).toContain("this session must stop (session_replaced)");
     expect(readFileSync(charters, "utf8")).toBe(current);
     expect(existsSync(join(home, "sessions", "acme", `${lead}.json`))).toBe(false);
+    expect(existsSync(join(home, "sessions", "acme", `${lead}.stop.json`))).toBe(false);
   });
 
   it("says nothing of sharing when the home held that position for another server", async () => {

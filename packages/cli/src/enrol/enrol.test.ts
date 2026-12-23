@@ -596,6 +596,8 @@ describe("enrol's endings", () => {
     expect(old.stderr).toContain("this session must stop (session_replaced)");
     expect(readFileSync(join(home, "sessions", "acme", `${lead}.json`), "utf8")).toBe(current);
     expect(stateOf("acme", lead).generation).toBe(2);
+    // The stop is the replaced session's: kept beside a later session's state, the hooks would start Node on every tool call.
+    expect(existsSync(join(home, "sessions", "acme", `${lead}.stop.json`))).toBe(false);
   });
 
   it.each([
@@ -621,6 +623,7 @@ describe("enrol's endings", () => {
       expect(old.stderr).toContain("this session must stop (session_replaced)");
       expect(readFileSync(charters, "utf8")).toBe(current);
       expect(existsSync(state) ? readFileSync(state, "utf8") : undefined).toBe(spoilt);
+      expect(existsSync(join(home, "sessions", "acme", `${lead}.stop.json`))).toBe(false);
     },
   );
 
@@ -646,6 +649,7 @@ describe("enrol's endings", () => {
     expect(JSON.parse(readFileSync(join(home, "sessions", "acme", `${lead}.stop.json`), "utf8"))).toMatchObject({
       position: lead,
       generation: 1,
+      code: "session_replaced",
     });
   });
 

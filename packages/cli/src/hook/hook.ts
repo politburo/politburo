@@ -569,8 +569,7 @@ export function charterText(kept: KeptCharters): string {
 
 /**
  * `politburo hook tool-use`: run after every tool call. It tells the agent a
- * stop a session command learned (a heartbeat, `listen`, `inbox`, `ack`,
- * `read`, `send`, `positions` or `fetch-charter`); otherwise, when a minute has passed since
+ * stop a session command learned and kept through `keepStopTold`; otherwise, when a minute has passed since
  * it last started one by the time kept on disk, it keeps the time and starts
  * `politburo heartbeat` detached, and returns without waiting for it.
  * Claude Code does not give a `PostToolUse` hook's standard output to the
