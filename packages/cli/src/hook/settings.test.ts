@@ -1,5 +1,14 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -84,6 +93,16 @@ function pathWithoutNode(): string {
   const empty = join(folder, "no-node");
   mkdirSync(empty, { recursive: true });
   return empty;
+}
+
+/** A folder for `PATH` that holds the system's `date` alone, the one tool the prompt line runs, and no `node`. */
+function pathWithDateAlone(): string {
+  const dateAlone = join(folder, "date-alone");
+  mkdirSync(dateAlone, { recursive: true });
+  const date = ["/usr/bin/date", "/bin/date"].find((path) => existsSync(path));
+  if (date === undefined) throw new Error("No date on this machine");
+  if (!existsSync(join(dateAlone, "date"))) symlinkSync(date, join(dateAlone, "date"));
+  return dateAlone;
 }
 
 /** A folder for `PATH` whose `node` only says it was started, so a command line that starts Node prints. */
@@ -255,8 +274,9 @@ describe("the repository's Claude Code settings", () => {
       const noDependencies = join(folder, "fresh-checkout");
       mkdirSync(noDependencies);
       const cases = [
-        // The system's own tools and no `node`: a line that tried to start it would print the shell's word.
-        { PATH: "/usr/bin:/bin", CLAUDE_PROJECT_DIR: CHECKOUT },
+        // The one tool the line runs and no `node`, even where the system keeps one: a line that tried to start it would
+        // print the shell's word.
+        { PATH: pathWithDateAlone(), CLAUDE_PROJECT_DIR: CHECKOUT },
         // A `node` that says it was started, and a checkout with no dependencies.
         { PATH: fakeNodeExiting(0), CLAUDE_PROJECT_DIR: noDependencies },
       ];
