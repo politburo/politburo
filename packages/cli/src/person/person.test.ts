@@ -1593,6 +1593,26 @@ describe("a closed output (#285)", () => {
       error: { code: "output_closed", reason: "EPIPE", person: "bea", role: "owner", topology: "build" },
     });
   });
+
+  it("escapes the server's text in the line it writes to standard error, as on standard output (#285, local review)", async () => {
+    await applied();
+    const person = "bea\u001b\u009b\u007f";
+
+    const bound = await cli(["bind-role", "--topology", "build", "--person", person, "--json"], { stdoutClosed: true });
+    const plain = await cli(["unbind-role", "--topology", "build", "--person", person, "--role", "owner"], {
+      stdoutClosed: true,
+    });
+
+    expect([bound.exit, bound.stdout]).toEqual([EXIT.fault, ""]);
+    expect(bound.stderr).toBe(
+      '{"error":{"code":"output_closed","reason":"EPIPE","person":"bea\\u001b\\u009b\\u007f","role":"owner","topology":"build"}}\n',
+    );
+    expect(JSON.parse(bound.stderr)).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", person, role: "owner", topology: "build" },
+    });
+    expect([plain.exit, plain.stdout]).toEqual([EXIT.fault, ""]);
+    expect(plain.stderr).not.toMatch(/[^\P{Cc}\n]/u);
+  });
 });
 
 describe("issue-code for a role", () => {

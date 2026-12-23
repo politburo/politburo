@@ -1,5 +1,6 @@
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { PrintingIo } from "../io/io.ts";
+import { visibleJson } from "../visible/visible.ts";
 
 /**
  * What the server took, told when the answer could not be written, so a
@@ -29,7 +30,7 @@ export async function printAnswer(
   if (written === "written") return EXIT.ok;
   const reason = written.unwritten;
   if (answer.json) {
-    io.stderr(`${JSON.stringify({ error: { code: "output_closed", reason, ...answer.taken?.fields } })}\n`);
+    io.stderr(`${visibleJson({ error: { code: "output_closed", reason, ...answer.taken?.fields } })}\n`);
   } else {
     io.stderr(
       answer.taken === undefined
