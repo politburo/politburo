@@ -21,8 +21,17 @@ import { type HttpWorld, resultOf } from "./http-world.ts";
 // drain yet, so the drain is given (#257); the log is one an apply could
 // write, so the topology loads at version 2.
 
-/** A session reported in over HTTP: its position, its session token and its listener's mailbox token. */
-export type ReportedSession = { readonly position: string; readonly token: string; readonly mailboxToken: string };
+/**
+ * A session reported in over HTTP: its position, its session token, its
+ * listener's mailbox token, and the code and command id it reported in with,
+ * so a test can run its report-in again.
+ */
+export type ReportedSession = {
+  readonly position: string;
+  readonly token: string;
+  readonly mailboxToken: string;
+  readonly reportIn: { readonly commandId: string; readonly code: string };
+};
 
 /** When the drain is recorded: the world's own time, at which its calls are served. */
 const DRAINED_AT = 10_000;
@@ -84,10 +93,9 @@ async function reportIn(world: HttpWorld, position: string): Promise<ReportedSes
       await world.post("issue_enrolment_code", { commandId: `issue-${position}`, topology: "build", position }, ADA),
     ),
   );
-  const reported = reportedInAnswer.parse(
-    resultOf(await world.post("report_in", { commandId: `report-${position}`, code: issued.code })),
-  );
-  return { position, token: reported.token, mailboxToken: reported.mailboxToken.text };
+  const reportIn = { commandId: `report-${position}`, code: issued.code };
+  const reported = reportedInAnswer.parse(resultOf(await world.post("report_in", reportIn)));
+  return { position, token: reported.token, mailboxToken: reported.mailboxToken.text, reportIn };
 }
 
 function drainEvents(ids: { readonly lead: string; readonly worker: string }): readonly NewEvent[] {

@@ -76,6 +76,13 @@ describe("a draining session's hand-over", () => {
     });
   });
 
+  it("leaves a report-in run again served while the position drains, and refuses it with the stop once handed over", async () => {
+    expect(await world.post("report_in", worker.reportIn)).toMatchObject({ status: 200 });
+    await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
+
+    expect(await world.post("report_in", worker.reportIn)).toMatchObject(RETIRED);
+  });
+
   it("leaves the session that holds its position served as before", async () => {
     await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
 
@@ -85,6 +92,12 @@ describe("a draining session's hand-over", () => {
 
 describe("an owner's end of a drain", () => {
   const ending = (position: string, commandId = "end") => ({ commandId, topology: "build", position });
+
+  it("refuses the session's report-in run again with the stop", async () => {
+    await world.post("end_drain", ending(worker.position), ADA);
+
+    expect(await world.post("report_in", worker.reportIn)).toMatchObject(RETIRED);
+  });
 
   it("retires the position, whatever its session has done, and stops its tokens", async () => {
     expect(await world.post("end_drain", ending(worker.position), ADA)).toMatchObject({

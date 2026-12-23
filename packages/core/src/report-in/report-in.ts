@@ -18,6 +18,7 @@ import { handOverWaiting, type WaitingMail } from "../mailbox/mailbox.ts";
 import { type MailboxToken, signMailboxToken } from "../mailbox-token/mailbox-token.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
+import type { SessionPositionRetired } from "../position/session-token.ts";
 import { signSessionToken } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
@@ -52,7 +53,13 @@ export type ReportIn = Command & { readonly code: Secret<string> };
 /** Report in with a role invite's text, as the session was given it. */
 export type ReportInWithRoleInvite = Command & { readonly invite: Secret<string> };
 
-export type ReportInError = RedeemError | RedeemRoleInviteError;
+/**
+ * A report-in's own refusals, and `session_position_retired` for one run
+ * again once its position's drain ended: the stored outcome is the binding
+ * it made, but no session works as a retired position, so it is told what
+ * its tokens would tell it (#258).
+ */
+export type ReportInError = RedeemError | RedeemRoleInviteError | SessionPositionRetired;
 
 /** The credential a report-in's text is, told by which kind it checks as under the host's key. */
 export type PresentedCredential =
@@ -195,7 +202,7 @@ export async function reportIn(
   }
   const { position, generation, charterVersion, ...redeemed } = outcome(handled.value);
   if (redeemed.code !== code.value) throw presentedAnother(command, { stored: redeemed.code, presented: code.value });
-  return ok(await sessionFor(host, { credentialKey, binding: { position, generation, charterVersion }, context }));
+  return sessionFor(host, { credentialKey, binding: { position, generation, charterVersion }, context });
 }
 
 /** The position a code was issued for, absent for a code never issued. */
@@ -241,7 +248,7 @@ export async function reportInWithRoleInvite(
     context,
   });
   if (!redeemed.ok) return redeemed;
-  return ok(await sessionFor(host, { credentialKey, binding: redeemed.value, context }));
+  return sessionFor(host, { credentialKey, binding: redeemed.value, context });
 }
 
 /**
@@ -265,12 +272,14 @@ async function sessionFor(
     };
     readonly context: CallContext;
   },
-): Promise<ReportedIn> {
+): Promise<Result<ReportedIn, SessionPositionRetired>> {
   const { position, generation, charterVersion } = binding;
-  const { state, topology, version } = await host.storage.transaction(async (tx) => {
+  const read = await host.storage.transaction(async (tx) => {
     const { model } = await load(tx, Position, position);
     // This binding, or a later one: either way the position was created and is bound, or bound and draining, which
-    // keeps all a bound one holds, as a report-in retried after a drain finds it (issue #257).
+    // keeps all a bound one holds, as a report-in retried after a drain finds it (issue #257), or retired once its
+    // drain ended, when no session works as it and the retry is told so as its tokens would tell it (#258).
+    if (model.state.status === "retired") return undefined;
     if (model.state.status !== "bound" && model.state.status !== "draining") {
       throw new Error(`Position ${position} is ${model.state.status} after a session was bound to it`);
     }
@@ -285,6 +294,8 @@ async function sessionFor(
       version: current ? model.lastCharterVersion() : charterVersion,
     };
   });
+  if (read === undefined) return err({ code: "session_position_retired" });
+  const { state, topology, version } = read;
   const membership = { team: state.team, role: state.role };
   const charters = version === undefined ? [] : [charterAt(topology, membership, version)];
   const token = await signSessionToken(credentialKey, { position, generation });
@@ -293,7 +304,7 @@ async function sessionFor(
     request: { topology: state.topology, caller: { kind: "position", position, generation } },
     context,
   });
-  return {
+  return ok({
     position,
     key: state.key,
     team: state.team,
@@ -303,7 +314,7 @@ async function sessionFor(
     token,
     mailboxToken,
     mail,
-  };
+  });
 }
 
 /**
