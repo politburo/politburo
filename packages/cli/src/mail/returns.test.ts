@@ -21,6 +21,7 @@ import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
 import { FETCH_RETURN_ROUTE_UNKNOWN } from "./fetch-return.ts";
+import { INBOX_RECEIVES_MAX } from "./inbox.ts";
 
 // Given a lead that directed a worker whose position then drained, when the
 // worker hands over without having acked receipt, then the message comes back
@@ -167,8 +168,13 @@ async function enrol(session: Enrolled, argv: readonly string[] = []): Promise<R
 }
 
 /** Enrols with the code given, so a second call with the same code gives the same session back. */
-function enrolWith(session: Enrolled, code: string, argv: readonly string[] = []): Promise<Ran> {
-  return cli(session.home, ["enrol", ...argv], { POLITBURO_ENROLMENT_CODE: code });
+function enrolWith(
+  session: Enrolled,
+  code: string,
+  argv: readonly string[] = [],
+  env: Readonly<Record<string, string>> = {},
+): Promise<Ran> {
+  return cli(session.home, ["enrol", ...argv], { ...env, POLITBURO_ENROLMENT_CODE: code });
 }
 
 /** A code of its own for the session's position. */
@@ -266,6 +272,26 @@ describe("a return", () => {
       stdout: `${returned.delivery} ${returned.message} ${returned.cursor} returned\n${notice.delivery} ${notice.message} ${notice.cursor}\n`,
       stderr: "",
     });
+  });
+
+  it("fills inbox's pages as returns alone, and inbox says where it stopped and how to read on", async () => {
+    const { lead } = await enrolled();
+    const listed = Array.from({ length: INBOX_PAGE_MAX * INBOX_RECEIVES_MAX }, (_, index) => `returned-${index + 1}`);
+    await listReturns(lead.position, listed);
+    const next = 10_000 + listed.length;
+
+    const all = await cli(lead.home, ["inbox", "--all"]);
+    const json = await cli(lead.home, ["inbox", "--all", "--json"]);
+    const saved = await cli(lead.home, ["inbox"]);
+
+    expect(all.stdout.trimEnd().split("\n")).toHaveLength(listed.length);
+    expect(all.stderr).toBe(
+      `politburo: more mail may wait after cursor ${next}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox without --all to read from the saved cursor.\n`,
+    );
+    expect(JSON.parse(json.stdout)).toMatchObject({ next, more: true });
+    expect(saved.stderr).toBe(
+      `politburo: more mail may wait after cursor ${next}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox --advance to keep the cursor past them, then run it again.\n`,
+    );
   });
 
   it("is listed by inbox with no word that no mail waits, when it is all that came", async () => {
@@ -610,6 +636,24 @@ describe("returns past a page", () => {
     expect(stop).toMatchObject({ code: "session_replaced", position: lead.position });
     // The claim's line was never printed, so nothing could bind with it.
     expect(existsSync(join(lead.home, "sessions", "acme", `${lead.position}.binding-claim.json`))).toBe(false);
+  });
+
+  it("past report-in's first page are read by enrol before a session link it could not send is told, so a stop met there is told alone", async () => {
+    const unread = { POLITBURO_SESSION_LINK: "none" };
+    const told = (ran: Ran) =>
+      ran.stderr.split("\n").filter((line) => line.includes("POLITBURO_SESSION_LINK") || line.includes("session_link"));
+    const { lead, code } = await givenBackPastTheCursor();
+    proxy.stopOnce("receive", "session_replaced");
+
+    const stopped = await enrolWith(lead, code, [], unread);
+    const readJson = await enrolWith(lead, code, ["--json"], unread);
+
+    expect(stopped.exit).toBe(EXIT.stop);
+    expect(told(stopped)).toEqual([]);
+    // The same report-in with no stop in the read tells it, in a line and as a warning.
+    expect(readJson.exit).toBe(EXIT.ok);
+    expect(told(readJson)).toEqual([JSON.stringify({ warning: { code: "session_link_not_sent" } })]);
+    expect(told(await enrolWith(lead, code, [], unread))).toHaveLength(1);
   });
 });
 
