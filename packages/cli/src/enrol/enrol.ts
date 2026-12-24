@@ -567,13 +567,14 @@ export async function redeem(
       if (!(await dropRetired(io, { home, server, position, json }))) break;
     }
   }
-  // Told once nothing after the report-in can still fail, so a run that ends otherwise writes only its ending; and
-  // never told to unset it, since a cloud session would then send the very address a person set `none` to withhold.
+  // Told after the report-in's stop and its state are past, so a run they end writes only its ending (a record or
+  // a print that fails later still ends with 4 after it); named through `io.cli`, since a session that joined from an
+  // invite runs the CLI through npx, where `politburo` is no command; and never told to unset it, since a cloud session would then send the very address a person set `none` to withhold.
   if (sessionLinkUnread(io.env)) {
     io.stderr(
       json
         ? `${JSON.stringify({ warning: { code: "session_link_not_sent" } })}\n`
-        : `politburo: ${ENV.sessionLink} is not an address the server takes (politburo --help gives the rule), so the report-in carried none. If none was meant, nothing need change.\n`,
+        : `politburo: ${ENV.sessionLink} is not an address the server takes (${io.cli} --help gives the rule), so the report-in carried none. If none was meant, nothing need change.\n`,
     );
   }
   // The claim the next tool-use hook binds the state with, when the session

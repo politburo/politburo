@@ -449,8 +449,10 @@ describe("join", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stderr).toBe(
-      "politburo: POLITBURO_SESSION_LINK is not an address the server takes (politburo --help gives the rule), so the report-in carried none. If none was meant, nothing need change.\n",
+      `politburo: POLITBURO_SESSION_LINK is not an address the server takes (${CLI} --help gives the rule), so the report-in carried none. If none was meant, nothing need change.\n`,
     );
+    // The command it names is the one the answer's own lines name, which a session that joined from an invite runs.
+    expect(ran.stdout).toContain(`${CLI} `);
     expect(server.seen[0]?.headers["politburo-session-link"]).toBe(undefined);
   });
 
