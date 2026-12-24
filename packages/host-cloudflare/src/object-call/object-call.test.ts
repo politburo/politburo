@@ -1,5 +1,6 @@
 import { REQUEST_BODY_MAX_BYTES } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FAULT_POINTER } from "../host-answer/host-answer.ts";
 import { WAIT_SPENT_HEADER } from "../wait-spent/wait-spent.ts";
 import { afterThrow, callObject, type ObjectStub } from "./object-call.ts";
 
@@ -206,6 +207,7 @@ describe("the Worker's call to the object", () => {
     expect(answer.status).toBe(503);
     expect(made).toBe(1);
     expect(notices).toHaveBeenCalledTimes(1);
+    expect(notices.mock.calls[0]?.at(-1)).toBe(FAULT_POINTER);
     expect(faults).not.toHaveBeenCalled();
   });
 
@@ -236,6 +238,10 @@ describe("the Worker's call to the object", () => {
     expect(answer).toEqual({ status: 503, retryAfter: "1", body: { error: { code: "host_unavailable" } } });
     expect(tries.made()).toBe(2);
     expect(notices).toHaveBeenCalledTimes(2);
+    // Only the line that says the call was answered 503 points to the README:
+    // the first try's notice is followed by a second try that may succeed.
+    expect(notices.mock.calls[0]?.at(-1)).not.toBe(FAULT_POINTER);
+    expect(notices.mock.calls[1]?.at(-1)).toBe(FAULT_POINTER);
     expect(faults).not.toHaveBeenCalled();
   });
 
@@ -251,7 +257,8 @@ describe("the Worker's call to the object", () => {
     expect(tries.made()).toBe(1);
     expect(notices).not.toHaveBeenCalled();
     expect(faults).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(faults.mock.calls)).toContain("a fault in the Worker");
+    expect(faults.mock.calls[0]?.at(0)).toBe("Politburo: a fault in the Worker");
+    expect(faults.mock.calls[0]?.at(-1)).toBe(FAULT_POINTER);
     expect(JSON.stringify(faults.mock.calls)).toContain('\\"overloaded\\":true');
   });
 

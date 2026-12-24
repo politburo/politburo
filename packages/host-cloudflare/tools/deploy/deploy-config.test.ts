@@ -49,6 +49,14 @@ describe("the deployment's configuration", () => {
     expect(Object.keys(example.vars ?? {}).sort()).toEqual(["OWNER_PERSON_ID", "RECEIVE_HOLD_LIMIT_MS"]);
   });
 
+  it("turns Workers Logs on and invocation logs off", () => {
+    const example = raw("wrangler.deploy.example.jsonc");
+
+    // Invocation logs would keep each call's URL and headers, which the host's
+    // own lines leave out on purpose.
+    expect(example.observability).toEqual({ enabled: true, logs: { enabled: true, invocation_logs: false } });
+  });
+
   it("deploys from a file outside the checkout, in a dry run that needs no account", async () => {
     const config = join(scratch, "politburo.jsonc");
     copyFileSync(join(PACKAGE, "wrangler.deploy.example.jsonc"), config);

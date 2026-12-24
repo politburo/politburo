@@ -84,7 +84,11 @@ export async function callObject(given: {
     // A caller already gone hears nothing, and a try with its aborted signal
     // would only throw again.
     if (signal.aborted) {
-      logNotice(`the workspace's object was cut off during ${operation}, after its caller went away`, first);
+      logNotice(
+        `the workspace's object was cut off during ${operation}, after its caller went away`,
+        first,
+        "points_to_readme",
+      );
       return unavailableResponse();
     }
     logNotice(`the workspace's object was cut off during ${operation}; asking it once more`, first);
@@ -98,7 +102,11 @@ export async function callObject(given: {
         logFault("the Worker", second);
         return faultResponse();
       }
-      logNotice(`the workspace's object was cut off again during ${operation}; answered 503`, second);
+      logNotice(
+        `the workspace's object was cut off again during ${operation}; answered 503`,
+        second,
+        "points_to_readme",
+      );
       return unavailableResponse();
     }
   }

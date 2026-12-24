@@ -29,6 +29,13 @@
     // anything between a listener and the Worker.
     "RECEIVE_HOLD_LIMIT_MS": "50000"
   },
+  // Keep the Worker's log in Workers Logs. A fault line is the one record of
+  // a call that failed, and the platform keeps no line without this setting.
+  // Invocation logs stay off: the platform's own record of each call would
+  // keep its URL and headers, the workspace's name, a session's web address
+  // and the caller's address among them, which the host's own lines never
+  // write. They are on by default, so this must say false.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
 
   // Kept equal to wrangler.jsonc.
   "compatibility_date": "2026-12-01",
