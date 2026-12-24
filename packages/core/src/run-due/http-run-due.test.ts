@@ -109,7 +109,7 @@ describe("a drain's end", () => {
       status: 200,
     });
 
-    expect(world.host.wake.asked).toEqual([DUE_AT]);
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT]);
     expect(await dueRows()).toEqual([]);
     expect(await statusOf(mail)).toBe("returned: hand_over");
   });
@@ -125,7 +125,7 @@ describe("a drain's end", () => {
       ),
     ).toMatchObject({ status: 200 });
 
-    expect(world.host.wake.asked).toEqual([DUE_AT]);
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT]);
     expect(await dueRows()).toEqual([]);
     expect(await statusOf(mail)).toBe("returned: owner_ended");
   });
@@ -138,9 +138,9 @@ describe("a drain's end", () => {
     expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
   });
 
-  // Asked before the command, so no mark is ever stored with no alarm asked
-  // for it: a command cut off before it commits costs one alarm that finds
-  // nothing, which the wake after it would not.
+  // Asked before the command, so a command cut off between its commit and
+  // anything after has asked: a command cut off before it commits costs one
+  // alarm that finds nothing, which an ask only after it would not.
   it("asks wake for the mark's time before its command, so one cut off before it commits has asked", async () => {
     await expect(
       world.core((core, host, context) =>
@@ -156,6 +156,37 @@ describe("a drain's end", () => {
 
     expect(await dueRows()).toEqual([]);
     expect(world.host.wake.asked).toEqual([DUE_AT]);
+  });
+
+  // Wake keeps one time, so an earlier time waiting absorbs the ask made
+  // before the command; its alarm, coming before the command commits, finds
+  // no mark and asks for nothing. The ask after the command is what is left.
+  it("asks wake again once its command is stored, so a mark whose first ask an earlier alarm spent is still called for", async () => {
+    await send("mail");
+    await world.host.wake.callAt(made(instant(DUE_AT - 5_000)));
+    await expect(
+      world.core((core, host, context) => {
+        let count = 0;
+        const storage: Storage = {
+          transaction: (work) => {
+            const at = count;
+            count += 1;
+            if (at === 0) world.host.wake.fire(made(instant(DUE_AT - 5_000)));
+            return at === 1 ? Promise.reject(new Error("Cut off")) : host.storage.transaction(work);
+          },
+        };
+        return core.handOver(
+          { ...host, storage },
+          {
+            command: { commandId: command("hand-over"), position: made(positionId(worker.position)), generation: 1 },
+            context,
+          },
+        );
+      }),
+    ).rejects.toThrow("Cut off");
+
+    expect(await dueRows()).toHaveLength(1);
+    expect(world.host.wake.waiting).toBe(DUE_AT);
   });
 
   it("refused as already ended marks nothing more", async () => {
@@ -200,12 +231,12 @@ describe("the alarm's call", () => {
 
     expect(await statusOf(mail)).toBe("returned: hand_over");
     expect(await dueRows()).toEqual([]);
-    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT + DUE_RETRY]);
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT, DUE_AT + DUE_RETRY]);
 
     // The retry it asked for finds nothing, and asks nothing more: no chain of calls for ever.
     const log = await world.log();
     await alarm(DUE_AT + DUE_RETRY);
-    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT + DUE_RETRY]);
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT, DUE_AT + DUE_RETRY]);
     expect(world.host.wake.waiting).toBeUndefined();
     expect(await world.log()).toEqual(log);
   });
@@ -252,7 +283,7 @@ describe("the alarm's call", () => {
 
     expect(await statusOf(mail)).toBe("created");
     expect(await dueRows()).toHaveLength(1);
-    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT]);
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT, DUE_AT]);
   });
 
   // Wake keeps one time: a later mark's ask while an earlier time waits

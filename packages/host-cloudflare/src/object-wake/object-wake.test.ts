@@ -4,7 +4,7 @@ import { type Instant, instant } from "@politburo/core";
 import { describeWakeContract } from "@politburo/core/contract/wake";
 import { describe, expect, it } from "vitest";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
-import { ALARM_EARLIEST, ObjectWake, WAKE_AT_KEY } from "./object-wake.ts";
+import { ALARM_EARLIEST, ObjectWake, WAKE_ASKED_KEY, WAKE_AT_KEY, WAKE_RETRY_KEY } from "./object-wake.ts";
 
 // Each ask and each read enters a new object as a call of its own, as each
 // request will.
@@ -134,11 +134,77 @@ describe("the workspace object's alarm", () => {
     await inObject(due, ({ wake }) => wake.callAt(now));
     await inObject(ahead, ({ wake }) => wake.callAt(at(now + 1)));
 
-    const spent = await inObject(due, ({ wake }) => wake.spend(now));
-    const kept = await inObject(ahead, ({ wake }) => wake.spend(now));
+    const retry = at(now + HOUR);
+    const spent = await inObject(due, ({ wake }) => wake.spend(now, retry));
+    const kept = await inObject(ahead, ({ wake }) => wake.spend(now, retry));
 
     expect([spent, kept]).toEqual(["spent", "nothing_due"]);
-    expect((await stateOf(due)).waiting).toBeUndefined();
+    expect((await stateOf(due)).waiting).toBe(retry);
     expect((await stateOf(ahead)).waiting).toBe(now + 1);
+  });
+
+  // A reset runs no `catch`, and the platform's own retry of the alarm finds
+  // what spending left: a call cut off after it must still be called again.
+  it("leaves the retry's time waiting when it spends, with its alarm, until the call settles", async () => {
+    const stub = newObject();
+    const retry = at(Date.now() + HOUR);
+    await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+
+    await inObject(stub, ({ wake }) => wake.spend(at(1_000), retry));
+
+    expect(await stateOf(stub)).toEqual({ waiting: retry, alarm: retry });
+  });
+
+  it("settles a call that asked for nothing with nothing waiting", async () => {
+    const stub = newObject();
+    await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+    await inObject(stub, ({ wake }) => wake.spend(at(1_000), at(Date.now() + HOUR)));
+
+    await inObject(stub, ({ wake }) => wake.settle());
+
+    expect(await stateOf(stub)).toEqual({ waiting: undefined, alarm: null });
+    expect(await inObject(stub, ({ storage }) => storage.get([WAKE_RETRY_KEY, WAKE_ASKED_KEY]))).toEqual(new Map());
+  });
+
+  // A later time asked for while the retry waits would be absorbed by it, as
+  // `callAt` keeps the earliest, and then lost when the call settles.
+  it("settles a call with the earliest time asked for since it spent, later than the retry or earlier", async () => {
+    for (const offset of [2 * HOUR, 3 * HOUR, HOUR / 2]) {
+      const stub = newObject();
+      const retry = at(Date.now() + HOUR);
+      const [asked, later] = [at(Date.now() + offset), at(Date.now() + 4 * HOUR)];
+      await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+      await inObject(stub, ({ wake }) => wake.spend(at(1_000), retry));
+      await inObject(stub, ({ wake }) => wake.callAt(later));
+      await inObject(stub, ({ wake }) => wake.callAt(asked));
+
+      await inObject(stub, ({ wake }) => wake.settle());
+
+      expect(await stateOf(stub)).toEqual({ waiting: asked, alarm: asked });
+    }
+  });
+
+  it("keeps what an earlier call was asked when a retry spends again before it settles", async () => {
+    const stub = newObject();
+    const asked = at(Date.now() + 2 * HOUR);
+    await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+    await inObject(stub, ({ wake }) => wake.spend(at(1_000), at(2_000)));
+    await inObject(stub, ({ wake }) => wake.callAt(asked));
+
+    await inObject(stub, ({ wake }) => wake.spend(at(2_000), at(Date.now() + HOUR)));
+    await inObject(stub, ({ wake }) => wake.settle());
+
+    expect(await stateOf(stub)).toEqual({ waiting: asked, alarm: asked });
+  });
+
+  it("sets the alarm again for a time kept with none, when it absorbs a later ask", async () => {
+    const stub = newObject();
+    const kept = at(Date.now() + HOUR);
+    await inObject(stub, ({ wake }) => wake.callAt(kept));
+    await inObject(stub, ({ storage }) => storage.deleteAlarm());
+
+    await inObject(stub, ({ wake }) => wake.callAt(at(Date.now() + 2 * HOUR)));
+
+    expect(await stateOf(stub)).toEqual({ waiting: kept, alarm: kept });
   });
 });

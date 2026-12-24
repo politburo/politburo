@@ -27,8 +27,10 @@ import type { TopologyName } from "../topology-document/topology-names.ts";
 // already done finishes the returns too, since that is what a retry after a
 // lost answer, or a run cut off partway, meets. A session's retry over HTTP
 // never meets it: its token is refused by the position's state before the
-// operation, so a hand-over cut off partway is finished only by an owner's
-// end of the drain, whose refusal as `position_retired` runs the returns.
+// operation, so a hand-over cut off partway is finished by the alarm its mark
+// of work due asks for (#297), or by an owner's end of the drain, whose
+// refusal as `position_retired` runs the returns; on a host with no alarm,
+// only by the owner's end.
 
 /** The draining session `generation` of `position` declares its hand-over. Its token was checked before. */
 export type HandOver = Command & { readonly position: PositionId; readonly generation: number };
@@ -185,6 +187,7 @@ export async function handOver(
   ) {
     throw handledForAnother(command);
   }
+  await host.wake.callAt(returnsDueAt(context));
   await returnUncollected(host, { position: command.position, context });
   return ok({ retiredIn: retired.payload.topologyVersion });
 }
@@ -222,6 +225,7 @@ export async function endDrain(
   ) {
     throw handledForAnother(command);
   }
+  await host.wake.callAt(returnsDueAt(context));
   await returnUncollected(host, { position: command.position, context });
   return ok({ position: command.position, retiredIn: retired.payload.topologyVersion });
 }
@@ -240,10 +244,15 @@ function handledForAnother(command: HandOver | EndDrainAs): Error {
 // A drain's end marks its position's returns due, in its own transaction, a
 // retry's time after its own (`DUE_RETRY`): the operation runs the returns
 // at once after the command, and the mark is for a run cut off before it took
-// the mark away. The time is asked of wake before the command, so no mark is
-// ever stored without an alarm for it: a command refused, or cut off before it
-// commits, costs one alarm that finds nothing due, and asking after the command
-// would leave a mark no alarm comes for when cut off between the two.
+// the mark away. The time is asked of wake before the command, so a command cut
+// off between its commit and any later ask has still asked; a command refused,
+// or cut off before it commits, costs one alarm that finds nothing due. It is
+// asked again once the command is stored, since wake keeps one time: an
+// earlier time waiting absorbs the first ask, and its alarm, coming before the
+// command commits, finds no mark and asks for nothing. The second ask costs a
+// read where the first still stands. What is left is that alarm coming
+// between the first ask and the commit, and a cut-off between the commit and
+// the second ask: such a mark waits for an owner's end of the drain.
 function returnsDueAt(context: CallContext): Instant {
   return addDuration(context.now, DUE_RETRY);
 }

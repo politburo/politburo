@@ -3,6 +3,15 @@ import type { Instant, Wake } from "@politburo/core";
 /** The key, in the object's own key-value storage, holding the time wake is waiting for. */
 export const WAKE_AT_KEY = "wake_at";
 
+/**
+ * The key holding the retry's time {@link ObjectWake.spend} put in place of
+ * the time it spent, while the alarm's call it began has not settled.
+ */
+export const WAKE_RETRY_KEY = "wake_retry";
+
+/** The key holding the earliest time asked for while such a call has not settled. */
+export const WAKE_ASKED_KEY = "wake_asked";
+
 /** The earliest time the platform's alarm takes: it refuses a time at or before the epoch. */
 export const ALARM_EARLIEST = 1;
 
@@ -26,8 +35,20 @@ export class ObjectWake implements Wake {
   }
 
   async callAt(at: Instant): Promise<void> {
+    // While an alarm's call has not settled, the time waiting is its retry,
+    // which would absorb a later ask; the ask is kept beside it so the
+    // settle puts it in the retry's place.
+    if ((await this.#storage.get<number>(WAKE_RETRY_KEY)) !== undefined) {
+      const asked = await this.#storage.get<number>(WAKE_ASKED_KEY);
+      if (asked === undefined || at < asked) await this.#storage.put(WAKE_ASKED_KEY, at);
+    }
     const waiting = await this.#storage.get<number>(WAKE_AT_KEY);
-    if (waiting !== undefined && at >= waiting) return;
+    if (waiting !== undefined && at >= waiting) {
+      // A time kept with no alarm, once the platform gave up retrying an
+      // alarm that threw, would absorb every later ask for good.
+      if ((await this.#storage.getAlarm()) === null) await this.#storage.setAlarm(Math.max(waiting, ALARM_EARLIEST));
+      return;
+    }
     await this.#storage.put(WAKE_AT_KEY, at);
     await this.#storage.setAlarm(Math.max(at, ALARM_EARLIEST));
   }
@@ -38,15 +59,47 @@ export class ObjectWake implements Wake {
    * fires again does nothing. A time still ahead, which an alarm left from
    * before could meet, is kept, and the alarm set for it again, so the call
    * never comes early.
+   *
+   * Spending puts `retry` in the time's place, with its alarm, rather than
+   * leaving nothing waiting: a reset after the spend runs no `catch`, and the
+   * platform's own retry of the alarm would then find no time and do nothing,
+   * so work the call had not yet done, or not yet asked to be called for,
+   * would wait for good. What is asked for until {@link settle} is kept
+   * beside it; a retry that spends again keeps what an earlier call was asked.
    */
-  async spend(now: Instant): Promise<"spent" | "nothing_due"> {
+  async spend(now: Instant, retry: Instant): Promise<"spent" | "nothing_due"> {
     const waiting = await this.#storage.get<number>(WAKE_AT_KEY);
     if (waiting === undefined) return "nothing_due";
     if (waiting > now) {
       await this.#storage.setAlarm(waiting);
       return "nothing_due";
     }
-    await this.#storage.delete(WAKE_AT_KEY);
+    await this.#storage.put(WAKE_RETRY_KEY, retry);
+    await this.#storage.put(WAKE_AT_KEY, retry);
+    await this.#storage.setAlarm(Math.max(retry, ALARM_EARLIEST));
     return "spent";
+  }
+
+  /**
+   * Ends the call {@link spend} began once it is done: the earliest time
+   * asked for since takes the retry's place, and with none asked nothing is
+   * left waiting. A time asked for that was earlier than the retry already
+   * stands in its place, with its alarm, and is kept.
+   */
+  async settle(): Promise<void> {
+    const [waiting, retry, asked] = await Promise.all([
+      this.#storage.get<number>(WAKE_AT_KEY),
+      this.#storage.get<number>(WAKE_RETRY_KEY),
+      this.#storage.get<number>(WAKE_ASKED_KEY),
+    ]);
+    await this.#storage.delete([WAKE_RETRY_KEY, WAKE_ASKED_KEY]);
+    if (waiting === undefined || waiting !== retry) return;
+    if (asked === undefined) {
+      await this.#storage.delete(WAKE_AT_KEY);
+      await this.#storage.deleteAlarm();
+      return;
+    }
+    await this.#storage.put(WAKE_AT_KEY, asked);
+    await this.#storage.setAlarm(Math.max(asked, ALARM_EARLIEST));
   }
 }
