@@ -136,9 +136,9 @@ export type ReceiveError =
   | { readonly code: "receive_cursor_invalid" };
 
 /**
- * The outstanding mail a session is given when it reports in: a notice of
+ * The open mail a session is given when it reports in: a notice of
  * each delivery handed over, in cursor order, at most {@link INBOX_PAGE_MAX};
- * the cursor to receive from next; and whether more outstanding mail waits
+ * the cursor to receive from next; and whether more open mail waits
  * that the answer does not hold, which a receive from `next` returns among
  * the rest of the mailbox. `more` speaks of deliveries alone.
  *
@@ -479,17 +479,17 @@ async function readReceivePage(
 }
 
 /**
- * Hands over the outstanding mail of a session's position, by the route
+ * Hands over the open mail of a session's position, by the route
  * `report_in`, as a session that has just reported in is given it: every
  * delivery with no processing ack, whatever else it has, first page only, at
  * most {@link INBOX_PAGE_MAX}. Called by report-in after its own command has
  * committed.
  *
- * The page, a look at whether one more outstanding delivery follows it, and
+ * The page, a look at whether one more open delivery follows it, and
  * the mailbox's last cursor are read in one transaction; then each delivery
  * is handed over as a receive hands over, by a command of its own with an id
  * from the call context. `next` is the mailbox's last cursor when nothing
- * more is outstanding, so a receive from it returns only mail that came
+ * more is open, so a receive from it returns only mail that came
  * later and, when it reads returns, those after that cursor; otherwise it is the cursor after the last notice, and `more` says
  * the rest waits.
  *

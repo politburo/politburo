@@ -895,7 +895,7 @@ describe("command ids", () => {
     const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
     resultOf(await fetchMail(as(worker.token), delivery));
     resultOf(await ackReceipt(as(worker.token), delivery));
-    // The later session is handed the delivery when it reports in, as outstanding mail.
+    // The later session is handed the delivery when it reports in, as open mail.
     const later = await reportIn(worker.position, "worker-2");
 
     // Before, the operation threw here: the stored outcome was the first session's.

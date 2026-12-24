@@ -19,7 +19,7 @@ import {
 import { POSITION_LIST_PAGE_MAX } from "../position-list/position-list.ts";
 
 // Given a topology ada applied, and so owns, with sessions bound and mail
-// outstanding, when a person plans applying a document over it through the
+// open, when a person plans applying a document over it through the
 // HTTP boundary, then every change the document makes, what it would reach,
 // and a hash over the base version, its document and the new one, or a
 // refusal that says nothing of the topology; and nothing is stored.
@@ -154,7 +154,7 @@ describe("an owner plans an apply", () => {
     expect(result.hash).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("gives each position of the version applied, kept or removed, whether a session is bound and its outstanding mail", async () => {
+  it("gives each position of the version applied, kept or removed, whether a session is bound and its open mail", async () => {
     const answer = await applied();
     const lead = await reportIn(idOf(answer, "payments/lead"), "lead");
     await reportIn(idOf(answer, "payments/worker-2"), "worker-2");
@@ -196,7 +196,7 @@ describe("an owner plans an apply", () => {
     ]);
   }, 60_000);
 
-  it("counts as outstanding a delivery acked as received, and not one acked as processed", async () => {
+  it("counts as open a delivery acked as received, and not one acked as processed", async () => {
     const answer = await applied();
     const lead = await reportIn(idOf(answer, "payments/lead"), "lead");
     const worker = await reportIn(idOf(answer, "payments/worker-1"), "worker");

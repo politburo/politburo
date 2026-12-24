@@ -16,14 +16,15 @@ function charterBullet(): string {
 describe("the listener's charter lines and the standing instructions", () => {
   it("answer a line about a state that no longer reads by reporting in again, then reading the charter", () => {
     const bullet = charterBullet();
-    // The unread clause runs up to the "otherwise" that hands the other lines on.
+    // The unread clause runs up to the fetch-charter that only a line naming it is answered by.
     const from = bullet.indexOf(`When the line says ${UNREAD}`);
-    const answer = bullet.slice(from, bullet.indexOf("; otherwise ", from));
+    const answer = bullet.slice(from, bullet.indexOf(", or with `politburo fetch-charter", from));
 
     expect(bullet).toContain(`When the line says ${UNREAD}`);
     expect(answer).toContain(
-      "report in again as the line says and then read it with `politburo charter --position p-1`",
+      "no command runs, the listener included, until you report in again as the line says; then, as for any other line, read it with `politburo charter --position p-1`",
     );
+    expect(bullet).toContain("charter changed:` says your role charter changed, and needs no ack.");
     expect(answer).not.toContain("with `politburo fetch-charter");
   });
 
@@ -37,55 +38,54 @@ describe("the listener's charter lines and the standing instructions", () => {
   it("leave the plain not-kept line to fetch-charter, which runs while the state reads", () => {
     expect(charterNotKeptLine(3)).not.toContain(UNREAD);
     expect(charterNotKeptLine(3)).toContain("not kept");
+    expect(charterNotKeptLine(3)).toContain("the fetch-charter command");
     expect(charterBullet()).toContain(
-      "when the line says it was not kept, with `politburo fetch-charter --position p-1`",
+      "or with `politburo fetch-charter --position p-1` when the line names that command",
     );
   });
 
   it("answer the unread case before fetch-charter, so an agent acting on the first clause that matches reports in", () => {
-    // charterUnreadLine says "not kept" too, so the fetch-charter clause must come after the unread one and only
-    // otherwise: an agent that takes the first clause a line matches would run fetch-charter with no state.
+    // charterUnreadLine says "not kept" too, so the fetch-charter clause must come after the unread one and be
+    // met only by a line naming that command: an agent that takes the first clause a line matches would run
+    // fetch-charter with no state.
     const bullet = charterBullet();
     const unread = bullet.indexOf(`When the line says ${UNREAD}`);
     const fetch = bullet.indexOf("with `politburo fetch-charter");
     expect(charterUnreadLine(3)).toContain("not kept");
+    expect(charterUnreadLine(3)).not.toContain("fetch-charter");
+    expect(charterStandingLine(3)).not.toContain("fetch-charter");
     expect(unread).toBeGreaterThan(-1);
     expect(fetch).toBeGreaterThan(unread);
-    expect(bullet.slice(unread, fetch)).toContain("; otherwise ");
   });
 });
 
 describe("the listener's returned: line and the standing instructions", () => {
-  // Item 5 of #259's leftovers: the report-in text said a return read from its list needs nothing more, the bullet did not.
-  it("say a return already read from the list report-in printed needs nothing more when the listener prints it", () => {
+  // Item 5 of #259's leftovers, and the second review of PR #320: a return is read once, wherever it is listed.
+  it("say a return is read once, whether the listener prints it or inbox lists it, and never acked", () => {
     const bullet = standingInstructions("politburo", "p-1")
       .split("\n")
       .find((line) => line.startsWith("- A line that begins `returned:`"));
 
-    expect(bullet).toContain(
-      "one already read from the list enrol or join printed needs nothing more when the listener prints it",
-    );
+    expect(bullet).toContain("or one `inbox` lists ending in `returned`");
+    expect(bullet).toContain("read it once with `politburo fetch-return <delivery> --position p-1`, never ack it");
   });
 });
 
 describe("the listener's server failing: line and the standing instructions", () => {
   // The second review of PR #320: a monitor's end during an outage arms a listener that counts afresh and may never
-  // say the server is back, so the bullet must give a way to find out, and claim no ending of the listener ends it.
-  it("have an agent that saw it run inbox until the server answers, and never take a listener's end for the outage's", () => {
+  // say the server is back, so the bullet gives a way to find out, and the probe's condition is not that line's.
+  it("have an agent that saw it run inbox until it lists, whatever server answering: says, and point to inbox's help", () => {
     const bullet = standingInstructions("politburo", "p-1")
       .split("\n")
-      .find((line) => line.startsWith("- A line that begins `server failing:`"));
+      .find((line) => line.startsWith("- Lines that begin `server failing:`"));
 
-    expect(bullet).toContain("counts afresh and may say nothing when the server is back");
-    expect(bullet).toContain("also run `politburo inbox --position p-1` about every 15 minutes");
     expect(bullet).toContain(
-      "until its first answer, empty or not, or a notice comes, whatever `server answering:` says",
+      "Once you have seen `server failing:`, also run `politburo inbox --position p-1` about every 15 minutes, whatever `server answering:` says, until it lists, empty or not, or the listener prints a notice or a `returned:` line",
     );
-    expect(bullet).toContain("read and ack each notice once");
-    // CodeRabbit on PR #320: the line can come from a spent token's refusal before a renewal that fails.
-    expect(bullet).toContain("says the server answered again, not that mail moves");
-    // The second review of 0bad346: the probe's condition must not end at that line either.
-    expect(bullet).toContain("once you have seen `server failing:`, also run");
+    // `draining:` and `charter changed:` can come from a token's renewal or a charter left due, before any receive
+    // has worked, so only the lines a receive alone brings end the probe (the second review of PR #325).
+    expect(bullet).not.toContain("a line of another kind");
+    expect(bullet).toContain("as `inbox --help` says");
     expect(bullet).not.toContain("no `server answering:` since");
     expect(bullet).not.toMatch(/ended the outage|ended its outage/);
   });

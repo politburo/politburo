@@ -223,9 +223,9 @@ describe("the mail a session is given when it reports in afresh", () => {
     ]);
   });
 
-  it("gives the mailbox's last cursor as next when nothing more is outstanding, past mail already processed", async () => {
+  it("gives the mailbox's last cursor as next when nothing more is open, past mail already processed", async () => {
     await inFourStates();
-    // A last delivery, processed, after every outstanding one.
+    // A last delivery, processed, after every open one.
     await sent("last");
     await world.receive(
       { topology: BUILD, caller: FIRST_SESSION, after: 0, returns: "passed_over" },
@@ -300,9 +300,9 @@ describe("the mail a session is given when it reports in afresh", () => {
   });
 });
 
-describe("a report-in with more outstanding mail than a page", () => {
+describe("a report-in with more open mail than a page", () => {
   /** `count` deliveries to the worker, in the log and the inbox. */
-  async function outstanding(count: number): Promise<void> {
+  async function openMail(count: number): Promise<void> {
     await world.given(
       ...Array.from({ length: count }, (_, index) =>
         deliveryCreated(`d-${index + 1}`, { kind: "position", position: WORKER }),
@@ -315,7 +315,7 @@ describe("a report-in with more outstanding mail than a page", () => {
   }
 
   it("hands over all 100 of 100, and says no more waits", async () => {
-    await outstanding(100);
+    await openMail(100);
 
     const { mail } = reported(await reportIn("code-a"));
 
@@ -325,7 +325,7 @@ describe("a report-in with more outstanding mail than a page", () => {
   }, 30_000);
 
   it("hands over the first 100 of 101 alone, says more waits, and a receive from next returns the 101st", async () => {
-    await outstanding(101);
+    await openMail(101);
 
     const { mail } = reported(await reportIn("code-a"));
 
@@ -342,7 +342,7 @@ describe("a report-in with more outstanding mail than a page", () => {
 });
 
 describe("retrying a report-in", () => {
-  it("returns the mail outstanding at the retry, handed over again by new commands, not what the first call returned", async () => {
+  it("returns the mail open at the retry, handed over again by new commands, not what the first call returned", async () => {
     await sent("a");
     await sent("b");
     const first = reported(await reportIn("code-a", { at: 9_000, prefix: "first" }));

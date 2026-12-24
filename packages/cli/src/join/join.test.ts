@@ -687,16 +687,16 @@ describe("join", () => {
       expect(commands).toEqual([
         `status --position ${position}`,
         `listen --once --position ${position}`,
-        `charter --position ${position}`,
-        `fetch-charter --position ${position}`,
-        `positions --position ${position}`,
-        `hand-over --position ${position}`,
         `read <delivery> --position ${position}`,
         `ack <delivery> --position ${position}`,
-        `inbox --position ${position}`,
-        `fetch-return <delivery> --position ${position}`,
-        `inbox --all --position ${position}`,
         `ack <delivery> --done --position ${position}`,
+        `charter --position ${position}`,
+        `fetch-charter --position ${position}`,
+        `hand-over --help --position ${position}`,
+        `hand-over --position ${position}`,
+        `fetch-return <delivery> --position ${position}`,
+        `inbox --position ${position}`,
+        `positions --position ${position}`,
         `send --to <id> --position ${position}`,
         `send --to-owners --kind inform --position ${position}`,
         `join --again --position ${position}`,
@@ -710,10 +710,10 @@ describe("join", () => {
         const each = await cli(argv, { stdin: `From ${position}.` });
         // Nothing drains here, so the hand-over is refused, and nothing came back, so fetch-return is refused the
         // delivery handed to this session: each refusal shows it ran as its own position.
-        const refused = command.startsWith("hand-over ") || command.startsWith("fetch-return ");
+        const refused = command.startsWith("hand-over --position") || command.startsWith("fetch-return ");
         expect([command, each.exit]).toEqual([command, refused ? EXIT.refused : EXIT.ok]);
         // An inbox that lists nothing says so on standard error; every other command writes nothing there.
-        if (command.startsWith("hand-over "))
+        if (command.startsWith("hand-over --position"))
           expect(each.stderr).toMatch(/^politburo: refused: position_not_draining\n/);
         else if (refused) expect(each.stderr).toMatch(/^politburo: refused: delivery_unknown\n/);
         else if (command.startsWith("inbox ") && each.stdout === "")

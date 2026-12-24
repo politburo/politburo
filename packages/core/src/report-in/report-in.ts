@@ -36,7 +36,7 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // to the position in the same transaction. The session token and the charter
 // are computed from the stored binding afterwards, so neither is stored, and
 // a retry computes the same ones again. The mailbox token is computed the
-// same way, from the call's time. Last, the position's outstanding mail is
+// same way, from the call's time. Last, the position's open mail is
 // handed over by the route `report_in`, each delivery by a command of its
 // own, after the report-in's command has committed.
 //
@@ -116,7 +116,7 @@ export type ReportedIn = {
    * binding.
    */
   readonly mailboxToken: MailboxToken;
-  /** The position's outstanding mail, handed over to this session: see {@link handOverWaiting}. */
+  /** The position's open mail, handed over to this session: see {@link handOverWaiting}. */
   readonly mail: WaitingMail;
 };
 
@@ -160,7 +160,7 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
  * issue recorded and never changes, so reading it apart from the command
  * decides nothing, as a role invite's positions are read.
  *
- * Then the position's outstanding mail is handed over to the session by the
+ * Then the position's open mail is handed over to the session by the
  * route `report_in`, first page only, and returned with whether more waits;
  * with `returns` given, the mailbox's returns are listed beside it, as
  * {@link handOverWaiting} says.
@@ -173,8 +173,8 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
  * fetched another since, at a later version. If the
  * position was bound again in between, that token no longer works. The
  * mailbox token is computed from the retry's time, and the mail is what is
- * outstanding at the retry, handed over again with new ids: a handover is
- * not a replayed command, and what is outstanding may have moved. A retry with another code throws: the
+ * open at the retry, handed over again with new ids: a handover is
+ * not a replayed command, and what is open may have moved. A retry with another code throws: the
  * stored outcome, a refusal or a binding, belongs to the code first presented,
  * and is never given to a caller who presents a different one.
  *
@@ -267,7 +267,7 @@ export async function reportInWithRoleInvite(
  * What a session just bound learns: its position as it stands, its charter
  * at the version last handed over to the binding while it is the position's
  * (the binding's own version until a `CharterHandedOver`), its tokens, computed from the binding
- * and the call's time, and the position's outstanding mail, handed over.
+ * and the call's time, and the position's open mail, handed over.
  */
 async function sessionFor(
   host: ReportInHost,

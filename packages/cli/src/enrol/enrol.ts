@@ -584,7 +584,7 @@ export async function redeem(
   }
   // The same session given back, as when enrol runs again to keep its charter:
   // the cursor its listener kept stays: report-in's cursor is past the mail
-  // outstanding now, which enrol prints, but the listener's may be before
+  // open now, which enrol prints, but the listener's may be before
   // mail it has not yet printed, and moving it on would skip those notices.
   const same = kept.ok && kept.value.server === state.value.server && kept.value.generation === state.value.generation;
   const keeping = same ? { ...state.value, cursor: kept.value.cursor } : state.value;

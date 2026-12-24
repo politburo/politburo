@@ -22,7 +22,7 @@ import {
 
 // Given a running workspace at a lead and three builders, with sessions bound
 // to the lead and the first two builders and the lead's directive to the
-// first builder outstanding, when the owner applies the file with two
+// first builder open, when the owner applies the file with two
 // builders through the HTTP boundary, then the third builder is retired in
 // the apply's command, and the kept positions, their bindings and their mail
 // are as they were; a key a session holds drains, or ends at once when the
@@ -84,7 +84,7 @@ type Running = {
   readonly second: ReportedInAnswer;
 };
 
-/** Three builders applied, sessions bound to the lead and the first two, and the lead's directive to the first outstanding. */
+/** Three builders applied, sessions bound to the lead and the first two, and the lead's directive to the first open. */
 async function running(): Promise<Running> {
   const applied = appliedTopologyAnswer.parse(resultOf(await apply("apply", 0, builders(3), 5_000)));
   const ids = new Map(applied.positions.map((position) => [position.key, position.id]));
@@ -139,7 +139,7 @@ function terminating(commandId: string, terminate: unknown): Promise<Answer> {
 }
 
 describe("dropping a count over a running workspace, by what holds the key removed (#259)", () => {
-  it("drains a key a session holds, leaving its mail outstanding and its session bound until it hands over", async () => {
+  it("drains a key a session holds, leaving its mail open and its session bound until it hands over", async () => {
     const { ids, lead } = await running();
     const third = idOf(ids, "politburo/builders-3");
     const session = await reportIn(third, "builders-3");
@@ -232,7 +232,7 @@ describe("dropping a count over a running workspace, by what holds the key remov
     const plain = await world.post("apply_topology", body, { ...ADA, now: REAPPLIED_AT });
     const reading = await world.post("apply_topology", body, { ...ADA, now: REAPPLIED_AT, headers: READS_CHARTER });
 
-    // The CLI up to 0.4.1 reads the answer with a strict schema.
+    // The CLI up to 0.5.0 reads the answer with a strict schema.
     expect(Object.keys(Object(resultOf(plain))).sort()).toEqual(["positions", "topology", "version"]);
     expect(resultOf(reading)).toMatchObject({ terminated: ["politburo/builders-3"], unreturned: 0 });
   });
@@ -475,7 +475,7 @@ describe("dropping a count over a running workspace, while nothing holds the key
     }
   });
 
-  it("leaves the kept sessions' tokens accepted and the first builder's mail outstanding", async () => {
+  it("leaves the kept sessions' tokens accepted and the first builder's mail open", async () => {
     const staffed = await running();
     await apply("drop", 1, builders(2));
 
