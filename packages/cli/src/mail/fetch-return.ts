@@ -22,11 +22,24 @@ export const FETCH_RETURN_OPTIONS: Options = OPTIONS;
 
 /**
  * What a server from before returns answers: it has no route for them, and
- * gives none, so the session is told that plainly rather than to check its
- * URL, which is what an unknown route means for any other command.
+ * gives none, so the session is told that plainly. Every route answers the
+ * same to a URL that names no Politburo workspace, so the sentence still says
+ * to check it.
  */
 export const FETCH_RETURN_ROUTE_UNKNOWN =
-  "This server has no route for returns: it runs a version of Politburo from before them, and it returns no mail, so there is none to fetch from it.";
+  "This server has no route for returns: either it runs a version of Politburo from before them, which returns no mail, so there is none to fetch from it, or POLITBURO_URL or --url does not name a Politburo server: check it.";
+
+/**
+ * Every delivery that is not a return in the caller's own mailbox is refused
+ * as unknown, a delivery handed to the caller among them, which the route's
+ * own sentence would call absent from a mailbox that lists it.
+ */
+const DELIVERY_UNKNOWN = {
+  session:
+    "No message that came back to this session's position has that id: check the id, which inbox prints first on each line, followed by returned for a return. A delivery handed to this session is read with read.",
+  person:
+    "No message that came back to you has that id: check the id, which inbox --as-person prints first on each line, followed by returned for a return. A delivery handed to you is read with read --as-person.",
+} as const;
 
 export async function fetchReturn(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptionsAndOne({ args, options: OPTIONS, what: "a delivery id" });
@@ -58,7 +71,10 @@ export async function fetchReturn(io: PrintingIo, args: readonly string[]): Prom
     return failMailCall(io, mailbox.value, {
       json,
       failure: result,
-      sentences: { route_unknown: FETCH_RETURN_ROUTE_UNKNOWN },
+      sentences: {
+        route_unknown: FETCH_RETURN_ROUTE_UNKNOWN,
+        delivery_unknown: DELIVERY_UNKNOWN[mailbox.value.caller],
+      },
     });
   }
   return printAnswer(io, {
@@ -86,7 +102,9 @@ function describe(returned: FetchedReturnAnswer, output: "terminal" | "pipe_or_f
   return `${lines}\n\n${output === "terminal" ? visibleBody(returned.body) : returned.body}`;
 }
 
-// ISO 8601 in UTC, as a time the server recorded.
-function utc(at: number): string {
-  return new Date(at).toISOString();
+// ISO 8601 in UTC, as a time the server recorded; one past what a Date holds
+// is printed as the milliseconds it is, as issue-code prints such an expiry.
+function utc(milliseconds: number): string {
+  const at = new Date(milliseconds);
+  return Number.isNaN(at.getTime()) ? `${milliseconds} milliseconds after the epoch` : at.toISOString();
 }

@@ -277,11 +277,52 @@ describe("a return", () => {
     const read = await cli(lead.home, ["read", returned.delivery]);
     const fetched = await cli(lead.home, ["fetch-return", listed.notices[0].delivery]);
 
-    for (const each of [read, fetched]) {
-      expect(each.exit).toBe(EXIT.refused);
-      expect(each.stderr).toContain("refused: delivery_unknown");
-      expect(each.stderr).toContain("one returned to it, which inbox marks returned, with fetch-return");
-    }
+    expect([read.exit, fetched.exit]).toEqual([EXIT.refused, EXIT.refused]);
+    expect(read.stderr).toBe(
+      "politburo: refused: delivery_unknown\nNo delivery with that id is in this session's mailbox: check the id, which inbox prints first on each line. Read a delivery handed to this session with read, and one returned to it, which inbox marks returned, with fetch-return.\n",
+    );
+    // The delivery is in the mailbox, so fetch-return says it is no return, not that it is absent.
+    expect(fetched.stderr).toBe(
+      "politburo: refused: delivery_unknown\nNo message that came back to this session's position has that id: check the id, which inbox prints first on each line, followed by returned for a return. A delivery handed to this session is read with read.\n",
+    );
+  });
+
+  it("is refused to a person by fetch-return in a person's words when the delivery is no return", async () => {
+    await enrolled();
+    const ran = await cli(join(root, "ada"), ["fetch-return", "--as-person", "no-such-delivery"], {
+      POLITBURO_OWNER_TOKEN: ADA_TOKEN,
+    });
+
+    expect(ran).toEqual({
+      exit: EXIT.refused,
+      stdout: "",
+      stderr:
+        "politburo: refused: delivery_unknown\nNo message that came back to you has that id: check the id, which inbox --as-person prints first on each line, followed by returned for a return. A delivery handed to you is read with read --as-person.\n",
+    });
+  });
+
+  it("prints a time past what a date holds as its milliseconds", async () => {
+    const { lead, worker } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+    const far = 9_000_000_000_000_000;
+    proxy.answerFetchReturn({
+      delivery: returned.delivery,
+      message: returned.message,
+      recipient: worker.position,
+      kind: "direct",
+      sentAt: NOW,
+      returnedAt: far,
+      reason: "hand_over",
+      body: "x",
+    });
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(
+      `returned: ${far} milliseconds after the epoch, hand_over: no session of the recipient's position said it had this message\n`,
+    );
   });
 
   it("is listed by enrol, and a receive from report-in's next gives it again when it is newer than every delivery", async () => {
@@ -387,12 +428,25 @@ describe("a return to a person", () => {
 // for a server from before returns: it drops the header a client reads
 // returns by, which such a server never reads, and answers its own unknown
 // route for fetch_return, which it does not have.
-type Proxy = { readonly url: string; release(): void; readonly close: () => Promise<void> };
+type Proxy = {
+  readonly url: string;
+  release(): void;
+  /** Answers fetch_return with this result instead of the server's. */
+  answerFetchReturn(result: unknown): void;
+  readonly close: () => Promise<void>;
+};
 
 async function proxyTo(behind: LoopbackServer): Promise<Proxy> {
   const base = new URL(behind.url);
   let released = false;
+  let fetchReturnResult: unknown;
   const proxied = http.createServer((request, response) => {
+    if (fetchReturnResult !== undefined && request.url?.endsWith("/v1/fetch_return") === true) {
+      request.resume();
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ result: fetchReturnResult }));
+      return;
+    }
     if (released && request.url?.endsWith("/v1/fetch_return") === true) {
       request.resume();
       response.writeHead(404, { "content-type": "application/json" });
@@ -417,6 +471,9 @@ async function proxyTo(behind: LoopbackServer): Promise<Proxy> {
     url: `http://127.0.0.1:${address.port}`,
     release: () => {
       released = true;
+    },
+    answerFetchReturn: (result) => {
+      fetchReturnResult = result;
     },
     close: () =>
       new Promise((closed) => {
@@ -465,5 +522,6 @@ describe("a server from before returns", () => {
       stdout: "",
       stderr: `politburo: refused: route_unknown\n${FETCH_RETURN_ROUTE_UNKNOWN}\n`,
     });
+    expect(FETCH_RETURN_ROUTE_UNKNOWN).toContain("POLITBURO_URL or --url does not name a Politburo server");
   });
 });
