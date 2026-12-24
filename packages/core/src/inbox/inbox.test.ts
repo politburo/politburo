@@ -895,7 +895,8 @@ describe("the inbox's projector", () => {
         await core.projectEvents(tx, { projectors: [core.inboxProjector], events });
         const pages: InboxPage[] = [];
         for (const mailbox of MAILBOXES) pages.push(await core.readInbox(tx, { mailbox, after: 0, limit: 100 }));
-        for (const mailbox of MAILBOXES) pages.push(await core.readOpenDeliveries(tx, { mailbox, after: 0, limit: 100 }));
+        for (const mailbox of MAILBOXES)
+          pages.push(await core.readOpenDeliveries(tx, { mailbox, after: 0, limit: 100 }));
         // The relied grant is in no inbox answer, so the directives a plan reads are compared too.
         const directives: OpenDirective[][] = [];
         for (const position of [LEAD, WORKER]) directives.push([...(await readOpenDirectives(tx, position))]);
