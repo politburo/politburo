@@ -834,8 +834,9 @@ describe("command ids", () => {
   });
 
   // An ack's retry repeats what it first sent, so another outcome under the
-  // same id comes only from a person typing it: a new ack, as before #296.
-  it("judges a processing ack id given again with another outcome as a new ack", async () => {
+  // same id comes only from a person typing it: judged again, as before #296,
+  // and refused, so no second ack is recorded.
+  it("judges a processing ack id given again with another outcome again, and refuses it", async () => {
     const { lead, worker } = await staffed();
     const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
     resultOf(await fetchMail(as(worker.token), delivery));

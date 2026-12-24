@@ -349,7 +349,8 @@ export function sessionOwnerOf(caller: PersonCaller | SessionCaller): CommandOwn
  * passes the outcome a request names, and `finished` when it names none
  * (#296): a retry repeats what it first sent, so it finds its stored answer,
  * every id stored before #296 stays where it was, and the same id given with
- * another outcome is a new ack, judged afresh.
+ * another outcome is judged again and refused as
+ * `delivery_processing_already_acked`, so no second ack is recorded.
  *
  * 64 hex digits, which the id syntax admits. Throws when a part holds a colon.
  */

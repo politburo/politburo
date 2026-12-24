@@ -10,9 +10,9 @@ import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 // `politburo ack <delivery>`: acks receipt of a delivery, saying this session,
 // or with `--as-person` this person, has its message; with `--done`, acks
 // that it is done with the message instead, so a later session is not handed
-// it when it reports in. It says nothing of the work the message asked for, which goes in the
-// system of record. Each is one call to one route under a command id of its
-// own.
+// it when it reports in. It says nothing of the work the message asked for,
+// which goes in the system of record. Each is one call to one route under a
+// command id of its own.
 
 const SHOWN = { ...MAIL_OPTIONS, done: { type: "boolean" } } as const;
 
