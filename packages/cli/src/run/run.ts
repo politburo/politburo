@@ -75,12 +75,11 @@ const SESSION_SECTIONS: readonly Section[] = [
             After the listener's "server failing:" line, run it about
             every 15 minutes until it lists, empty or not, or the
             listener prints a notice or a "returned:" line, which only a
-            receive brings. Its "server answering:" line says only that
-            the server answered, not that mail moves, and so do
-            "draining:" and "charter changed:", which can come before a
-            receive works; a listener armed again counts afresh, so it
-            may never say so. A refusal from inbox does not end the wait
-            for mail. inbox keeps no cursor unless
+            receive brings. None of "server answering:", "draining:"
+            and "charter changed:" shows that mail moves, since each can
+            come before a receive works; and a listener armed again
+            counts afresh, so it may never print "server answering:". A
+            refusal from inbox does not end the wait for mail. inbox keeps no cursor unless
             given --advance, so the listener may print again what it
             lists: read and ack each notice once, and read each return
             once with fetch-return.
