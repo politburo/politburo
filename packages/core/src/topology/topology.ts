@@ -656,7 +656,7 @@ export class Topology {
   /**
    * Every check an apply makes before it decides its event, in order: the
    * owner, the base, the document, its name, the keys to terminate, the
-   * plan's hash, the ids the command names as removed and added back, then
+   * ids the command names as removed and added back, the plan's hash, then
    * each change of the diff, the keys added back held as `holdsOf` says. When
    * all pass, the normalised document, the keys removed with their ids, and
    * the keys to terminate.
@@ -680,11 +680,6 @@ export class Topology {
       command.terminate,
     );
     if (!terminating.ok) return terminating;
-    if (command.planHash !== undefined) {
-      const { currentHash } = judgement;
-      if (currentHash === undefined) throw new Error("ApplyTopology names a plan hash, and was judged with none");
-      if (currentHash !== command.planHash) return err({ code: "topology_plan_stale", current: currentHash });
-    }
     // The operation named the ids from its own read of the topology, before
     // the command's transaction. They differ only when another apply came
     // between, so the version it read is not the one loaded now, though the
@@ -701,6 +696,14 @@ export class Topology {
     const namedBack = command.addingBack;
     if (addedBack.length !== namedBack.length || addedBack.some(({ id }, index) => namedBack[index] !== id)) {
       return err({ code: "topology_version_moved" });
+    }
+    // After the ids: the hash covers whether a session holds each key
+    // removed, which the handler reads from the positions the command names,
+    // so it can be judged only once they are the loaded version's (#259).
+    if (command.planHash !== undefined) {
+      const { currentHash } = judgement;
+      if (currentHash === undefined) throw new Error("ApplyTopology names a plan hash, and was judged with none");
+      if (currentHash !== command.planHash) return err({ code: "topology_plan_stale", current: currentHash });
     }
     if (before !== undefined) {
       const holds = holdsOf(addedBack);

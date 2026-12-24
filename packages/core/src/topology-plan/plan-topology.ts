@@ -7,7 +7,7 @@ import { readOpenDirectives } from "../inbox/inbox.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import type { MessageSender } from "../message-party/message-party.ts";
 import { load } from "../model/model.ts";
-import type { RemovalEnding } from "../position/position.ts";
+import { Position, type RemovalEnding } from "../position/position.ts";
 import { type PositionHolding, readDrains, readHoldings } from "../position-holdings/position-holdings.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { type DrainingEntry, readDraining } from "../position-list/position-list.ts";
@@ -15,7 +15,7 @@ import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
-import { type PlanHash, planHash } from "../topology/plan-hash.ts";
+import { heldKeys, type PlanHash, planHash } from "../topology/plan-hash.ts";
 import {
   addedBackHolds,
   reapplyRefusal,
@@ -174,7 +174,9 @@ export type TopologyPlanError =
  * its send was authorised by (see `grantStands`). A directive from or to a
  * position the document removes is not judged here: a removed position's mail
  * is the rule for removing positions. The hash covers the base version, the
- * document applied at it and the new document alone (see `planHash`).
+ * document applied at it, the new document, the keys to terminate and the
+ * keys removed a session holds, with its generation for a key to terminate
+ * (see `planHash`).
  */
 export function planTopology(
   host: Pick<Host, "storage">,
@@ -198,6 +200,13 @@ export function planTopology(
     const keyOf = new Map(before.positions.map(({ key, id }) => [id, key]));
     const grants = grantSet(document.value);
     const holdings = await readHoldings(tx, before.positions);
+    // Each position removed, read as the apply's handler reads it, so the plan's hash and the apply's agree.
+    const removedPositions = new Map<PositionId, Position>();
+    for (const { id } of applied.removedBy({ document: given })) {
+      removedPositions.set(id, (await load(tx, Position, id)).model);
+    }
+    const held = heldKeys(applied.removedBy({ document: given }), terminating.value, (id) => removedPositions.get(id));
+    if (held === undefined) throw new Error(`The plan of topology ${topology} read no position for a key it removes`);
     // A key added back is refused while its earlier position drains, as the apply refuses it.
     const holds = addedBackHolds(await readDrains(tx, applied.addedBackBy({ document: given })));
     const positions: PlannedPosition[] = [];
@@ -231,6 +240,7 @@ export function planTopology(
         applied: before.document,
         document: document.value,
         terminated: terminating.value,
+        held,
       }),
       changes: topologyDiff(before.document, document.value).map((change) => ({
         ...change,

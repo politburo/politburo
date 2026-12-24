@@ -1676,6 +1676,7 @@ describe("an apply that names a plan's hash", () => {
       ...(applied === undefined ? {} : { applied: made(normaliseTopology(applied)) }),
       document: made(normaliseTopology(document)),
       terminated: [],
+      held: [],
     });
 
   it("goes through when the hash is the one its document has on the current version", async () => {

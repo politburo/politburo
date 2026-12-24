@@ -775,3 +775,84 @@ describe("an apply through the boundary that names the plan's hash", () => {
     }
   });
 });
+
+describe("an apply that names a plan's hash, when a session binds or is replaced between the plan and the apply (#259)", () => {
+  /** TEAM with one worker: it removes `payments/worker-2`. */
+  const SHRUNK = {
+    topology: "build",
+    teams: { payments: { lead: { role: "lead" }, worker: { role: "worker", count: 1 } } },
+  };
+  const REMOVED = "payments/worker-2";
+
+  async function plannedShrunk(terminate?: readonly string[]): Promise<TopologyPlanAnswer> {
+    return topologyPlanAnswer.parse(
+      resultOf(await plan(ADA, { document: SHRUNK, ...(terminate === undefined ? {} : { terminate }) })),
+    );
+  }
+
+  function applyShrunk(planHash: string, terminate?: readonly string[]): Promise<Answer> {
+    return world.post(
+      "apply_topology",
+      {
+        commandId: "shrink",
+        topology: "build",
+        baseVersion: 1,
+        document: SHRUNK,
+        planHash,
+        ...(terminate === undefined ? {} : { terminate }),
+      },
+      ADA,
+    );
+  }
+
+  /** Expects `answer` to be refused as a changed plan, carrying the hash a plan made now gives, with nothing appended. */
+  async function refusedAsStale(
+    answer: () => Promise<Answer>,
+    terminate: readonly string[] | undefined,
+  ): Promise<void> {
+    // One call at a time: two harness calls at once lock the SQLite file.
+    const before = await world.log();
+    const refused = refusal(await answer());
+    const current = (await plannedShrunk(terminate)).hash;
+
+    expect(refused).toEqual({ status: 409, body: { error: { code: "topology_plan_stale", current } } });
+    expect(await world.log()).toEqual(before);
+  }
+
+  it("refuses a session bound to a key to terminate after the plan, which showed none", async () => {
+    const answer = await applied();
+    const { hash } = await plannedShrunk([REMOVED]);
+    await reportIn(idOf(answer, REMOVED), "joined");
+
+    await refusedAsStale(() => applyShrunk(hash, [REMOVED]), [REMOVED]);
+  });
+
+  it("refuses a key to terminate whose session was replaced after the plan, which showed another session", async () => {
+    const answer = await applied();
+    await reportIn(idOf(answer, REMOVED), "first");
+    const { hash } = await plannedShrunk([REMOVED]);
+    await reportIn(idOf(answer, REMOVED), "second");
+
+    await refusedAsStale(() => applyShrunk(hash, [REMOVED]), [REMOVED]);
+  });
+
+  it("refuses a session bound after the plan to a key the plan said would retire", async () => {
+    const answer = await applied();
+    const { hash, consequences } = await plannedShrunk();
+    expect(consequences.positions.find(({ key }) => key === REMOVED)).toMatchObject({ bound: false });
+    await reportIn(idOf(answer, REMOVED), "joined");
+
+    await refusedAsStale(() => applyShrunk(hash), undefined);
+  });
+
+  it("goes through for a drained key whose session was replaced after the plan, since a drain is for whichever session is there", async () => {
+    const answer = await applied();
+    await reportIn(idOf(answer, REMOVED), "first");
+    const { hash } = await plannedShrunk();
+    await reportIn(idOf(answer, REMOVED), "second");
+
+    const done = appliedTopologyAnswer.parse(resultOf(await applyShrunk(hash)));
+
+    expect(done.version).toBe(2);
+  });
+});

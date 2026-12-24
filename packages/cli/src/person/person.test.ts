@@ -21,7 +21,12 @@ import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { ISSUE_CODE_SENTENCES, PERSON_SENTENCES, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
-import { contentCommandId, TOPOLOGY_FILE_MAX_BYTES, YAML_ALIAS_APPEARANCES_MAX } from "./apply.ts";
+import {
+  contentCommandId,
+  TERMINATE_NEEDS_PLAN_HASH,
+  TOPOLOGY_FILE_MAX_BYTES,
+  YAML_ALIAS_APPEARANCES_MAX,
+} from "./apply.ts";
 import { SOURCE_VERSION, when } from "./issue-code.ts";
 
 // A person's commands, `apply`, `plan`, `issue-code`, `bind-role` and `unbind-role`,
@@ -227,6 +232,13 @@ async function mailTo(position: string): Promise<void> {
   expect(sent.status).toBe(200);
 }
 
+/** The hash on the last line plan printed. */
+function hashIn(stdout: string): string {
+  const [, hash] = /\nPlan hash: ([0-9a-f]{64})\n$/.exec(stdout) ?? [];
+  if (hash === undefined) throw new Error(`No hash in ${stdout}`);
+  return hash;
+}
+
 describe("apply", () => {
   it("applies a YAML file to the topology it names, as Ada, and prints the version and each position", async () => {
     const path = file("team.yaml", YAML_TEAM);
@@ -380,8 +392,19 @@ describe("apply", () => {
     const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
 
     const planned = await cli(["plan", removed, "--terminate", "payments/worker"]);
-    const ran = await cli(["apply", removed, "--base-version", "1", "--terminate", "payments/worker"]);
-    const json = await cli(["apply", removed, "--base-version", "1", "--terminate", "payments/worker", "--json"]);
+    const hash = hashIn(planned.stdout);
+    const terminating = [
+      "apply",
+      removed,
+      "--base-version",
+      "1",
+      "--terminate",
+      "payments/worker",
+      "--plan-hash",
+      hash,
+    ];
+    const ran = await cli(terminating);
+    const json = await cli([...terminating, "--json"]);
 
     expect(bodyOf(callsTo("plan_topology")[0]).terminate).toEqual(["payments/worker"]);
     expect(planned.stdout).toContain("\nKeys to terminate: payments/worker.\n");
@@ -393,12 +416,9 @@ describe("apply", () => {
       baseVersion: 1,
       document: { topology: "build", teams: { payments: { lead: { role: "lead" } } } },
     };
-    expect(bodyOf(callsTo("apply_topology")[1])).toEqual({
-      commandId: contentCommandId({ ...request, terminate: ["payments/worker"] }),
-      ...request,
-      terminate: ["payments/worker"],
-    });
-    expect(contentCommandId({ ...request, terminate: ["payments/worker"] })).not.toBe(contentCommandId(request));
+    const sent = { ...request, planHash: hash, terminate: ["payments/worker"] };
+    expect(bodyOf(callsTo("apply_topology")[1])).toEqual({ commandId: contentCommandId(sent), ...sent });
+    expect(contentCommandId(sent)).not.toBe(contentCommandId({ ...request, planHash: hash }));
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toBe(
       [
@@ -422,7 +442,15 @@ describe("apply", () => {
     const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
 
     const planned = await cli(["plan", removed, "--terminate-removed"]);
-    const ran = await cli(["apply", removed, "--base-version", "1", "--terminate-removed"]);
+    const ran = await cli([
+      "apply",
+      removed,
+      "--base-version",
+      "1",
+      "--terminate-removed",
+      "--plan-hash",
+      hashIn(planned.stdout),
+    ]);
 
     expect(bodyOf(callsTo("plan_topology")[0]).terminate).toBe("removed");
     expect(planned.stdout).toContain("\nKeys to terminate: payments/worker.\n");
@@ -452,7 +480,14 @@ describe("apply", () => {
     const result = { topology: "build", version: 2, positions: [], terminated: ["payments/worker"], unreturned: 2 };
     interceptions.push(() => ({ kind: "answer", status: 200, body: JSON.stringify({ result }) }));
 
-    const ran = await cli(["apply", file("team.yaml", YAML_TEAM), "--terminate-removed", ...options]);
+    const ran = await cli([
+      "apply",
+      file("team.yaml", YAML_TEAM),
+      "--terminate-removed",
+      "--plan-hash",
+      "a".repeat(64),
+      ...options,
+    ]);
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toContain(
@@ -474,7 +509,16 @@ describe("apply", () => {
     const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
 
     const planned = await cli(["plan", removed, "--terminate", "payments/lead"]);
-    const ran = await cli(["apply", removed, "--base-version", "1", "--terminate", "payments/lead"]);
+    const ran = await cli([
+      "apply",
+      removed,
+      "--base-version",
+      "1",
+      "--terminate",
+      "payments/lead",
+      "--plan-hash",
+      "a".repeat(64),
+    ]);
 
     const refusal = `politburo: refused: topology_terminate_not_removed {"key":"payments/lead"}\n${REFUSAL_SENTENCES.topology_terminate_not_removed}\n`;
     expect([planned.exit, planned.stdout, planned.stderr]).toEqual([EXIT.refused, "", refusal]);
@@ -495,7 +539,27 @@ describe("apply", () => {
   });
 
   it.each([
-    ["apply", ["--base-version", "1"], "nothing was applied"],
+    ["--terminate", ["--terminate", "payments/worker"]],
+    ["--terminate-removed", ["--terminate-removed"]],
+  ])(
+    "refuses an apply with %s and no --plan-hash as a usage error that says to plan first, before calling the server (#259)",
+    async (_name, options) => {
+      const path = file("team.yaml", YAML_TEAM);
+
+      const ran = await cli(["apply", path, "--base-version", "1", ...options]);
+      const json = await cli(["apply", path, "--base-version", "1", ...options, "--json"]);
+
+      expect([ran.exit, ran.stdout, ran.stderr]).toEqual([EXIT.usage, "", `politburo: ${TERMINATE_NEEDS_PLAN_HASH}\n`]);
+      expect([json.exit, JSON.parse(json.stderr)]).toEqual([
+        EXIT.usage,
+        { error: { code: "usage", message: TERMINATE_NEEDS_PLAN_HASH } },
+      ]);
+      expect(server.seen).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["apply", ["--base-version", "1", "--plan-hash", "a".repeat(64)], "nothing was applied"],
     ["plan", [], "nothing was planned"],
   ])(
     "tells a %s with --terminate that a server from before #259 is older, which refuses the key itself",
@@ -761,13 +825,6 @@ describe("apply", () => {
 
 describe("plan", () => {
   const GROWN = `${YAML_TEAM}    reviewer: { role: worker }\n`;
-
-  /** The hash on the last line plan printed. */
-  function hashIn(stdout: string): string {
-    const [, hash] = /\nPlan hash: ([0-9a-f]{64})\n$/.exec(stdout) ?? [];
-    if (hash === undefined) throw new Error(`No hash in ${stdout}`);
-    return hash;
-  }
 
   it("prints each change, each position of the applied version and the hash, sending no command id and storing nothing", async () => {
     await applied();

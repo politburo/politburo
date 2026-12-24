@@ -70,6 +70,13 @@ export async function apply(io: PrintingIo, args: readonly string[]): Promise<Ex
   if (!planHash.ok) return failUsage(io, { json, message: planHash.error.message });
   const terminate = terminationFrom(values);
   if (!terminate.ok) return failUsage(io, { json, message: terminate.error.message });
+  // Terminating cuts a session off for good, so it goes only on a plan the
+  // owner has read: the hash covers which keys removed a session holds, and
+  // the session at each key to terminate (#259). The server leaves the hash
+  // optional, so this rule is the CLI's.
+  if (terminate.value !== undefined && planHash.value === undefined) {
+    return failUsage(io, { json, message: TERMINATE_NEEDS_PLAN_HASH });
+  }
   const document = await topologyDocumentFrom(path);
   if (!document.ok) return failUsage(io, { json, message: document.error.message });
   const owner = await openOwner(io, values);
@@ -159,6 +166,9 @@ export function contentCommandId(request: {
  * that the server is older than the option.
  */
 export type Termination = "removed" | readonly string[];
+
+export const TERMINATE_NEEDS_PLAN_HASH =
+  "--terminate and --terminate-removed need --plan-hash: run politburo plan on the same file with the same --terminate or --terminate-removed, read what it would cut off, and give the hash it prints.";
 
 export function terminationFrom(values: {
   readonly terminate?: readonly string[] | undefined;

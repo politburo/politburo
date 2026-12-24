@@ -285,12 +285,17 @@ const PERSON_SECTIONS: readonly Section[] = [
               --base-version <n>   The version it replaces. Default: 0.
               --terminate <key>    Terminate this key removed rather than
                                    leave it to drain; give it once for
-                                   each key. Default: none.
-              --terminate-removed  Terminate every key the file removes.
+                                   each key, with --plan-hash. Default:
+                                   none.
+              --terminate-removed  Terminate every key the file removes,
+                                   with --plan-hash.
               --plan-hash <hash>   The hash plan printed: the apply is
-                                   refused if the topology or the file
-                                   has changed since. Default: none, and
-                                   no such check.
+                                   refused if the topology, the file or
+                                   a session at a key it removes has
+                                   changed since. Needed to terminate,
+                                   from a plan run with the same
+                                   --terminate or --terminate-removed.
+                                   Default: none, and no such check.
               --fresh              Send a new command id, for a re-run
                                    after a refusal whose cause is put
                                    right. Without it the id is made from

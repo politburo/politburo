@@ -11,7 +11,7 @@ import { ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
-import { type PlanHash, planHash } from "./plan-hash.ts";
+import { heldKeys, type PlanHash, planHash } from "./plan-hash.ts";
 import { type ApplyTopology, Topology, type TopologyError, topologyError } from "./topology.ts";
 import { applyPositionVersions, bindFirstOwner, createPositions, retirePositions } from "./topology-policies.ts";
 
@@ -45,7 +45,7 @@ const applyTopologyHandler: Handler<ApplyTopology, TopologyError> = {
     for (const id of command.removing) removing.set(id, (await models.load(Position, id)).model);
     const addingBack = new Map<PositionId, Position>();
     for (const id of command.addingBack) addingBack.set(id, (await models.load(Position, id)).model);
-    const currentHash = await currentPlanHash(topology, command);
+    const currentHash = await currentPlanHash(topology, command, removing);
     return topology.apply(command, {
       bindings,
       context,
@@ -135,20 +135,28 @@ function retiredBy(outcome: readonly StoredEvent[]): readonly PositionId[] {
 /**
  * The hash the command's document has on the topology's current version, for
  * a command that names a plan's hash; undefined for one that names none, or
- * whose document does not read or names a key to terminate that it does not
- * remove, which the decision refuses first.
+ * whose document does not read, names a key to terminate that it does not
+ * remove, or names other positions as removed than the version's, which the
+ * decision refuses first.
  */
-async function currentPlanHash(topology: Topology, command: ApplyTopology): Promise<PlanHash | undefined> {
+async function currentPlanHash(
+  topology: Topology,
+  command: ApplyTopology,
+  removing: ReadonlyMap<PositionId, Position>,
+): Promise<PlanHash | undefined> {
   if (command.planHash === undefined) return undefined;
   const document = normaliseTopology(command.document);
   if (!document.ok) return undefined;
   const terminated = topology.terminating(command);
   if (!terminated.ok) return undefined;
+  const held = heldKeys(topology.removedBy(command), terminated.value, (id) => removing.get(id));
+  if (held === undefined) return undefined;
   const applied = topology.at(topology.version)?.document;
   return planHash({
     baseVersion: topology.version,
     ...(applied === undefined ? {} : { applied }),
     document: document.value,
     terminated: terminated.value,
+    held,
   });
 }
