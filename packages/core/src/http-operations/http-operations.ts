@@ -1459,11 +1459,12 @@ export const OPERATIONS: Operations = {
 /**
  * What each route does with the token of a session whose position drains (23
  * Dec 2026, #257). A draining session may only do what lets it hand over:
- * receive, read and ack its own mail and fetch its returns, under its session token or its
- * listener's, and renew the listener's token, since receiving is all that
- * token is good for; send its heartbeat; fetch its charter, at the version
- * it keeps; list the positions it may inform; send, which the send itself
- * judges, an inform to a supervisor alone; and declare its hand-over, which
+ * receive, read and ack its own mail and fetch its returns, under its
+ * session token or its listener's, and renew the listener's token, since
+ * receiving is all that token is good for; send its heartbeat; fetch its
+ * charter, at the version it keeps; list the positions it may inform;
+ * send, which the send itself judges, an inform to a supervisor alone; and
+ * declare its hand-over, which
  * ends the drain. Every other route a session's token
  * can reach is refused as `position_draining` by its caller rule, before the
  * operation runs, a person's routes included, whose rule refuses any other
