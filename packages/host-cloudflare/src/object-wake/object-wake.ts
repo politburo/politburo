@@ -65,7 +65,8 @@ export class ObjectWake implements Wake {
    * platform's own retry of the alarm would then find no time and do nothing,
    * so work the call had not yet done, or not yet asked to be called for,
    * would wait for good. What is asked for until {@link settle} is kept
-   * beside it; a retry that spends again keeps what an earlier call was asked.
+   * beside it; a retry that spends again keeps what an earlier call was asked,
+   * but for an ask at or before `now`, which this spend has just spent.
    */
   async spend(now: Instant, retry: Instant): Promise<"spent" | "nothing_due"> {
     const waiting = await this.#storage.get<number>(WAKE_AT_KEY);
@@ -74,6 +75,8 @@ export class ObjectWake implements Wake {
       await this.#storage.setAlarm(waiting);
       return "nothing_due";
     }
+    const asked = await this.#storage.get<number>(WAKE_ASKED_KEY);
+    if (asked !== undefined && asked <= now) await this.#storage.delete(WAKE_ASKED_KEY);
     await this.#storage.put(WAKE_RETRY_KEY, retry);
     await this.#storage.put(WAKE_AT_KEY, retry);
     await this.#storage.setAlarm(Math.max(retry, ALARM_EARLIEST));
