@@ -264,6 +264,46 @@ describe("the entry point", () => {
     30_000,
   );
 
+  it.skipIf(!existsSync("/dev/full"))(
+    "ends a network failure with its own exit code when standard error is lost too, and a command that calls no server as before (#293)",
+    async () => {
+      const port = await new Promise<number>((resolve) => {
+        const server = createServer().listen(0, "127.0.0.1", () => {
+          const address = server.address();
+          server.close(() => resolve(typeof address === "object" && address !== null ? address.port : 0));
+        });
+      });
+      const file = join(folder, "build.yaml");
+      writeFileSync(file, "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+      const env = {
+        PATH: process.env.PATH ?? "",
+        HOME: join(folder, "user-home"),
+        POLITBURO_URL: `http://127.0.0.1:${port}`,
+        POLITBURO_WORKSPACE: "acme",
+        POLITBURO_TOPOLOGY: "build",
+        POLITBURO_OWNER_TOKEN: "owner-token-for-the-spawned-test-5be20c7a",
+      };
+      const lost = (argv: string, streams: string): Promise<number> =>
+        new Promise((resolve) => {
+          execFile(
+            "/bin/sh",
+            ["-c", `exec "$0" "$1" ${argv} ${streams}`, process.execPath, MAIN],
+            { env, timeout: 30_000 },
+            (error) => resolve(error === null ? 0 : typeof error.code === "number" ? error.code : -1),
+          );
+        });
+
+      // Told on a lost standard error, the failure still ends with 4, not the 1 of a refusal.
+      expect(await lost(`plan '${file}'`, "2>/dev/full")).toBe(EXIT.fault);
+      expect(await lost(`plan '${file}'`, "> /dev/full 2>&1")).toBe(EXIT.fault);
+      // A command that calls no server is not given the listener: its lost usage line still ends it loudly.
+      expect(await lost("unknown-command", "2>/dev/full")).not.toBe(EXIT.usage);
+      expect(await lost("unknown-command", "")).toBe(EXIT.usage);
+      // Four processes, each starting Node and stripping the types: seconds under a full run's load.
+    },
+    30_000,
+  );
+
   it("ends issue-code with its own exit code when standard output closes early, not an unhandled error (#239)", async () => {
     const server = await serve();
     const token = "owner-token-for-the-spawned-test-7c41d0b9";

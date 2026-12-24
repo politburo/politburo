@@ -78,6 +78,17 @@ switch (launch.kind) {
     // prints this way writes nothing to standard output any other way.
     let printing = false;
     let quietStderr = false;
+    // A command that calls the server tells a failure before any print, a
+    // network failure or a fault, on standard error and ends with its own
+    // code; when standard error is lost too, its error would end the process
+    // with 1 first, which reads as a refusal (#293). Every other command still
+    // ends loudly when it loses standard error.
+    const quietStderrNow = (): void => {
+      if (quietStderr) return;
+      quietStderr = true;
+      process.stderr.on("error", () => {});
+    };
+    if (callsServer(process.argv[2])) quietStderrNow();
     process.exitCode = await run(
       {
         argv: process.argv.slice(2),
@@ -96,10 +107,7 @@ switch (launch.kind) {
               // The command now tells the loss on standard error, which may be the same
               // lost place (`2>&1`); its error must not end the process before the
               // command ends with its own code (#239).
-              if (!quietStderr) {
-                quietStderr = true;
-                process.stderr.on("error", () => {});
-              }
+              quietStderrNow();
               resolve({ unwritten: errorCode(error) });
             });
           });
