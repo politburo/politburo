@@ -22,8 +22,9 @@ describe("the listener's charter lines and the standing instructions", () => {
 
     expect(bullet).toContain(`When the line says ${UNREAD}`);
     expect(answer).toContain(
-      "report in again as the line says and then read it with `politburo charter --position p-1`",
+      "no command runs, the listener included, until you report in again as the line says; then read it with `politburo charter --position p-1`",
     );
+    expect(bullet).toContain("charter changed:` says your role charter changed, and needs no ack.");
     expect(answer).not.toContain("with `politburo fetch-charter");
   });
 

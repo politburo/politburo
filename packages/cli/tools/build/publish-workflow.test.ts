@@ -814,6 +814,9 @@ describe("running the published version", () => {
       ["an empty cache path", ""],
       ["a cache path of spaces", "   "],
       ["the root as the cache path", "/"],
+      ["the root's dot as the cache path", "/."],
+      ["the root's parent as the cache path", "/.."],
+      ["a cache path with a parent segment", "/tmp/../"],
       ["a relative cache path", "npm-cache"],
     ] as const)
       it(`leaves ${what} alone, saying the clean-up failed, and goes on waiting`, async () => {

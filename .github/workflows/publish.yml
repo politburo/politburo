@@ -174,9 +174,10 @@ jobs:
               # A kill can stop npm between unpacking the CLI and linking its command, which it then never
               # rolls back: the next `npx` would find the folder, skip the install and fail to find the command.
               # A clean-up that fails is told as a warning, since the run can still pass, and the wait goes on,
-              # since the step runs under `bash -e`. A cache path that is not absolute, or is the root, is left
-              # alone: an empty one would remove `/_npx`, and one of spaces a folder under the working directory.
-              cache=$(npm config get cache) && case "$cache" in /*[!/]*) true ;; *) false ;; esac && rm -rf "$cache/_npx" ||
+              # since the step runs under `bash -e`. A cache path that is not absolute, is the root, or holds a
+              # `.` or `..` segment is left alone: an empty one, `/.` or `/..` would remove `/_npx`, and one of
+              # spaces a folder under the working directory.
+              cache=$(npm config get cache) && case "$cache/" in */./* | */../*) false ;; /*[!/]*) true ;; *) false ;; esac && rm -rf "$cache/_npx" ||
                 echo "::warning::npx's cache could not be cleared after a try past its bound, so a later try may fail to find the command."
             else
               case "$out" in
