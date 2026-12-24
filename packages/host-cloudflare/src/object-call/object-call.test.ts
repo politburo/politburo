@@ -207,6 +207,7 @@ describe("the Worker's call to the object", () => {
     expect(answer.status).toBe(503);
     expect(made).toBe(1);
     expect(notices).toHaveBeenCalledTimes(1);
+    expect(notices.mock.calls[0]?.at(-1)).toBe(FAULT_POINTER);
     expect(faults).not.toHaveBeenCalled();
   });
 
