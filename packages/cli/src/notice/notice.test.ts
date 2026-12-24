@@ -82,6 +82,8 @@ describe("the listener's server failing: line and the standing instructions", ()
       "until its first answer, empty or not, or a notice from the listener says the server answers again",
     );
     expect(bullet).toContain("read and ack each notice once");
+    // CodeRabbit on PR #320: the line can come from a spent token's refusal before a renewal that fails.
+    expect(bullet).toContain("says the server answered again, not that mail moves");
     expect(bullet).not.toMatch(/ended the outage|ended its outage/);
   });
 });
