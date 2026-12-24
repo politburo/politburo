@@ -160,7 +160,7 @@ function events(scenario: Scenario): readonly NewEvent[] {
     const keys = keysOf(document);
     return {
       type: "TopologyApplied",
-      v: 3,
+      v: 4,
       stream: { kind: "topology", id: "build" },
       assertedBy: { kind: "control_plane" },
       occurredAt: made(instant(500 + version)),
@@ -178,6 +178,7 @@ function events(scenario: Scenario): readonly NewEvent[] {
             : keysOf(first)
                 .filter((key) => !keptKeys.includes(key))
                 .map((key) => ({ key, id: idOf(key) })),
+        terminated: [],
         appliedBy: { kind: "person", id: "ada" },
       },
     };

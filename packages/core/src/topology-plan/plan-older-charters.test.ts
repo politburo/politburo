@@ -103,7 +103,7 @@ async function givenApplied(world: HttpWorld, document: object): Promise<void> {
   const keys = normalised.value.positions.map((position) => position.key);
   const applied: TopologyApplied = {
     type: "TopologyApplied",
-    v: 3,
+    v: 4,
     stream: { kind: "topology", id: "build" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(30_000)),
@@ -119,6 +119,7 @@ async function givenApplied(world: HttpWorld, document: object): Promise<void> {
       retired: before.positions
         .filter(({ key }) => !keys.some((each) => each === key))
         .map(({ key, id }) => ({ key: made(parsePositionKey(key)), id: made(positionId(id)) })),
+      terminated: [],
       appliedBy: before.appliedBy,
     },
   };

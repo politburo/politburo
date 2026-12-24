@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 import { grantSet } from "../grant-set/grant-set.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
-import { upcastTopologyAppliedV1, upcastTopologyAppliedV2 } from "./topology-upcasters.ts";
+import { upcastTopologyAppliedV1, upcastTopologyAppliedV2, upcastTopologyAppliedV3 } from "./topology-upcasters.ts";
 
 // A version 1 apply read as version 2: a first apply, the only kind version 1
 // recorded, so every key of its map is added and none is kept. A version 2
 // apply read as version 3: no apply that wrote it could take a key away, so
-// it retired none.
+// it retired none. A version 3 apply read as version 4: no apply that wrote
+// it could terminate a position, so it terminated none.
 
 function made<T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false }): T {
   if (!result.ok) throw new Error("The given value does not parse");
@@ -65,6 +66,32 @@ describe("upcasting TopologyApplied version 2", () => {
       added: ["payments/lead"],
       kept: [],
       retired: [],
+    });
+  });
+});
+
+describe("upcasting TopologyApplied version 3", () => {
+  it("terminates nothing, leaving the rest as it was, the keys it retired included", () => {
+    const first = v1({ payments: { lead: { role: "lead" }, workers: { role: "worker", count: 2 } } });
+    const [lead, ...workers] = first.positions;
+    if (lead === undefined) throw new Error("The document has no positions");
+    const old = { ...first, version: 2, positions: [lead], added: [], kept: [lead.key], retired: workers };
+
+    const upcast = upcastTopologyAppliedV3(old);
+
+    expect(upcast).toEqual({ ...old, terminated: [] });
+    expect(Object.keys(upcast).sort()).toEqual([...Object.keys(old), "terminated"].sort());
+  });
+
+  it("reads a version 1 apply, upcast through each version, as a first apply that retired and terminated nothing", () => {
+    const old = v1({ payments: { lead: { role: "lead" } } });
+
+    expect(upcastTopologyAppliedV3(upcastTopologyAppliedV2(upcastTopologyAppliedV1(old)))).toEqual({
+      ...old,
+      added: ["payments/lead"],
+      kept: [],
+      retired: [],
+      terminated: [],
     });
   });
 });

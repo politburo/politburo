@@ -82,7 +82,7 @@ function applied(version: 1 | 2): TopologyApplied {
   const keys = at.positions.map((each) => each.key);
   return {
     type: "TopologyApplied",
-    v: 3,
+    v: 4,
     stream: { kind: "topology", id: "build" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(500 + version)),
@@ -96,6 +96,7 @@ function applied(version: 1 | 2): TopologyApplied {
       kept: version === 1 ? [] : keys,
       // The apply that drops the second dev lists it, as every apply that drops a key does.
       retired: version === 1 ? [] : [entry(keyed("payments/cards/dev-2"))],
+      terminated: [],
       appliedBy: { kind: "person", id: "ada" },
     },
   };

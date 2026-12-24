@@ -336,7 +336,7 @@ describe("who may receive", () => {
       [
         {
           type: "TopologyApplied",
-          v: 3,
+          v: 4,
           stream: { kind: "topology", id: "build" },
           assertedBy: control,
           occurredAt: at,
@@ -349,6 +349,7 @@ describe("who may receive", () => {
             added: [],
             kept: [lead],
             retired: [{ key: worker, id: WORKER }],
+            terminated: [],
             appliedBy: { kind: "person", id: "ada" },
           },
         } satisfies TopologyApplied,

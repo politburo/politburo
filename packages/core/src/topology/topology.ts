@@ -22,7 +22,7 @@ import {
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import { type PlanHash, storedPlanHash } from "./plan-hash.ts";
-import { upcastTopologyAppliedV1, upcastTopologyAppliedV2 } from "./topology-upcasters.ts";
+import { upcastTopologyAppliedV1, upcastTopologyAppliedV2, upcastTopologyAppliedV3 } from "./topology-upcasters.ts";
 
 // The structure of one topology, as applied versions in its own stream. Each
 // apply records what it decided and what it computed: the normalised
@@ -58,11 +58,19 @@ export type TopologyAppliedPayload = {
    * removes no key.
    */
   readonly retired: readonly PositionIdEntry[];
+  /**
+   * The keys of `retired` whose positions this apply terminates rather than
+   * leaves to drain, in `retired`'s order (24 Dec 2026, #259). A key with no
+   * session bound retires either way, so naming it here changes nothing but
+   * this list. Empty when the apply terminates none, as every apply before
+   * version 4 did.
+   */
+  readonly terminated: readonly PositionKey[];
   readonly appliedBy: Applier;
 };
 
 /** Asserted by the control plane: applying is its own decision about its own records. */
-export type TopologyApplied = NewEvent<"TopologyApplied", 3, TopologyAppliedPayload>;
+export type TopologyApplied = NewEvent<"TopologyApplied", 4, TopologyAppliedPayload>;
 export type TopologyEvent = TopologyApplied;
 
 const storedPositionIdEntries = z.array(
@@ -78,7 +86,7 @@ const storedPositionIdEntries = z.array(
 );
 
 const SPLIT_REFUSED =
-  "added and kept are not exactly the map's keys, each once, in its order, or retired repeats a key or holds one of the map's";
+  "added and kept are not exactly the map's keys, each once, in its order, or retired repeats a key or holds one of the map's, or terminated is not keys of retired, each once, in its order";
 
 const storedApplier = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("person"), id: z.string().min(1) }),
@@ -100,11 +108,11 @@ const topologyEvents = z.discriminatedUnion("type", [
       })
       .transform((body) => ({
         type: body.type,
-        v: 3 as const,
-        payload: upcastTopologyAppliedV2(upcastTopologyAppliedV1(body.payload)),
+        v: 4 as const,
+        payload: upcastTopologyAppliedV3(upcastTopologyAppliedV2(upcastTopologyAppliedV1(body.payload))),
       }))
-      // The upcast event is held to the split a version 3 event must make,
-      // so a version 1 map that repeats a key is refused as version 3's is.
+      // The upcast event is held to the split a version 4 event must make,
+      // so a version 1 map that repeats a key is refused as version 4's is.
       .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
     z
       .strictObject({
@@ -120,11 +128,32 @@ const topologyEvents = z.discriminatedUnion("type", [
           appliedBy: storedApplier,
         }),
       })
-      .transform((body) => ({ type: body.type, v: 3 as const, payload: upcastTopologyAppliedV2(body.payload) }))
+      .transform((body) => ({
+        type: body.type,
+        v: 4 as const,
+        payload: upcastTopologyAppliedV3(upcastTopologyAppliedV2(body.payload)),
+      }))
+      .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
+    z
+      .strictObject({
+        type: z.literal("TopologyApplied"),
+        v: z.literal(3),
+        payload: z.strictObject({
+          version: z.int().min(1),
+          document: storedNormalisedTopology,
+          grants: storedGrantSet,
+          positions: storedPositionIdEntries,
+          added: z.array(storedPositionKey),
+          kept: z.array(storedPositionKey),
+          retired: storedPositionIdEntries,
+          appliedBy: storedApplier,
+        }),
+      })
+      .transform((body) => ({ type: body.type, v: 4 as const, payload: upcastTopologyAppliedV3(body.payload) }))
       .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
     z.strictObject({
       type: z.literal("TopologyApplied"),
-      v: z.literal(3),
+      v: z.literal(4),
       payload: z
         .strictObject({
           version: z.int().min(1),
@@ -134,6 +163,7 @@ const topologyEvents = z.discriminatedUnion("type", [
           added: z.array(storedPositionKey),
           kept: z.array(storedPositionKey),
           retired: storedPositionIdEntries,
+          terminated: z.array(storedPositionKey),
           appliedBy: storedApplier,
         })
         .refine(splitsTheMap, { message: SPLIT_REFUSED }),
@@ -144,21 +174,31 @@ const topologyEvents = z.discriminatedUnion("type", [
 /**
  * Whether `added` and `kept` split the map's keys, and `retired` stands apart
  * from both: every key of the map in exactly one of `added` and `kept`,
- * nothing else in either, each in the map's order, and each key retired once
- * and not in the map. Whether a key retired was the version before's, under
- * its id and in its order, needs that version, so the fold checks it.
+ * nothing else in either, each in the map's order, each key retired once and
+ * not in the map, and each key terminated one of `retired`, once, in its
+ * order. Whether a key retired was the version before's, under its id and in
+ * its order, needs that version, so the fold checks it.
  */
 function splitsTheMap(payload: {
   readonly positions: readonly { readonly key: string }[];
   readonly added: readonly string[];
   readonly kept: readonly string[];
   readonly retired: readonly { readonly key: string }[];
+  readonly terminated: readonly string[];
 }): boolean {
   const keys = payload.positions.map((entry) => entry.key);
   const added = new Set(payload.added);
   const kept = new Set(payload.kept);
   const mapped = new Set(keys);
   const retired = new Set(payload.retired.map((entry) => entry.key));
+  // Each of `list` is one of `among`, once, in its order. `among` holds each
+  // key once, so `expected` holds each key of `list` it has once, and a key
+  // listed twice or not among them leaves a place in `list` past its end.
+  const inOrderOf = (among: readonly string[], list: readonly string[]) => {
+    const named = new Set(list);
+    const expected = among.filter((key) => named.has(key));
+    return list.every((key, index) => key === expected[index]);
+  };
   const inOrder = (list: readonly string[], set: ReadonlySet<string>) => {
     const expected = keys.filter((key) => set.has(key));
     return list.length === expected.length && list.every((key, index) => key === expected[index]);
@@ -170,7 +210,11 @@ function splitsTheMap(payload: {
     inOrder(payload.added, added) &&
     inOrder(payload.kept, kept) &&
     retired.size === payload.retired.length &&
-    payload.retired.every(({ key }) => !mapped.has(key))
+    payload.retired.every(({ key }) => !mapped.has(key)) &&
+    inOrderOf(
+      payload.retired.map(({ key }) => key),
+      payload.terminated,
+    )
   );
 }
 
@@ -511,20 +555,23 @@ export class Topology {
       // version's order, under its id: a removal the check above took, so no
       // session was ever bound to its position, and a policy retires it.
       retired: (before?.positions ?? []).filter(({ key }) => !kept.has(key)).map(({ key, id }) => ({ key, id })),
+      // No apply terminates a position yet: the option comes with the apply
+      // that drains a key a session holds (#259).
+      terminated: [],
       // Copied field by field: the event's schema is strict, and a key the
       // caller's object happened to carry would make the stream unloadable.
       appliedBy: { kind: "person", id: command.appliedBy.id },
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 3, payload });
+    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 4, payload });
     if (!readBack.success) {
       throw new Error(`ApplyTopology decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "TopologyApplied",
-        v: 3,
+        v: 4,
         stream: Topology.stream(command.topology),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,

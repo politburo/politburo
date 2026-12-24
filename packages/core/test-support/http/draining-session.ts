@@ -150,7 +150,7 @@ function drainEvents(ids: DrainIds, when: number): readonly NewEvent[] {
   const control = { kind: "control_plane" } as const;
   const applied: TopologyApplied = {
     type: "TopologyApplied",
-    v: 3,
+    v: 4,
     stream: { kind: "topology", id: "build" },
     assertedBy: control,
     occurredAt: at,
@@ -163,6 +163,7 @@ function drainEvents(ids: DrainIds, when: number): readonly NewEvent[] {
       added: [],
       kept: [lead, ...keptOthers.map((other) => other.key)],
       retired: [{ key: made(parsePositionKey("payments/worker")), id: made(positionId(ids.worker)) }],
+      terminated: [],
       appliedBy: { kind: "person", id: "ada" },
     },
   };
