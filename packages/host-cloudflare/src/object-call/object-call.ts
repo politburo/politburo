@@ -98,7 +98,11 @@ export async function callObject(given: {
         logFault("the Worker", second);
         return faultResponse();
       }
-      logNotice(`the workspace's object was cut off again during ${operation}; answered 503`, second);
+      logNotice(
+        `the workspace's object was cut off again during ${operation}; answered 503`,
+        second,
+        "points_to_readme",
+      );
       return unavailableResponse();
     }
   }

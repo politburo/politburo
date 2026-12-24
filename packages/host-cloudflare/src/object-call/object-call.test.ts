@@ -237,6 +237,10 @@ describe("the Worker's call to the object", () => {
     expect(answer).toEqual({ status: 503, retryAfter: "1", body: { error: { code: "host_unavailable" } } });
     expect(tries.made()).toBe(2);
     expect(notices).toHaveBeenCalledTimes(2);
+    // Only the line that says the call was answered 503 points to the README:
+    // the first try's notice is followed by a second try that may succeed.
+    expect(notices.mock.calls[0]?.at(-1)).not.toBe(FAULT_POINTER);
+    expect(notices.mock.calls[1]?.at(-1)).toBe(FAULT_POINTER);
     expect(faults).not.toHaveBeenCalled();
   });
 

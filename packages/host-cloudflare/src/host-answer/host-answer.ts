@@ -51,10 +51,16 @@ export function logFault(where: string, error: unknown): void {
 /**
  * Logs, as a notice rather than a fault, something the platform did that the
  * host answered as it should: what happened, and the error's name, message
- * and marks, without its stack. Never the request.
+ * and marks, without its stack. Never the request. A notice of a call the
+ * host answered 503 ends with `FAULT_POINTER` too, since a platform that
+ * refuses every call with the mark that asks for a retry is answered so on
+ * every call.
  */
-export function logNotice(what: string, error: unknown): void {
-  console.info(`Politburo: a notice from the Worker: ${what}`, JSON.stringify(detailOf(error, "without_stack")));
+export function logNotice(what: string, error: unknown, ending?: "points_to_readme"): void {
+  const detail = JSON.stringify(detailOf(error, "without_stack"));
+  if (ending === "points_to_readme")
+    console.info(`Politburo: a notice from the Worker: ${what}`, detail, FAULT_POINTER);
+  else console.info(`Politburo: a notice from the Worker: ${what}`, detail);
 }
 
 // The marks the platform documents on an error a Durable Object's stub throws.
