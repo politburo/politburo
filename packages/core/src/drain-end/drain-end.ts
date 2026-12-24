@@ -253,7 +253,8 @@ function handledForAnother(command: HandOver | EndDrainAs): Error {
 // read where the first still stands. What is left takes both: that alarm
 // spends the first ask before the commit, and the run is then cut off before
 // the second ask; either alone leaves a time waiting. Such a mark waits for an
-// owner's end of the drain.
+// owner's end of the drain, or for the next time wake is asked for in the
+// workspace, whose alarm finds it due.
 function returnsDueAt(context: CallContext): Instant {
   return addDuration(context.now, DUE_RETRY);
 }

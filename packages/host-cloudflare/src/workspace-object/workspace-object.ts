@@ -108,8 +108,9 @@ export class WorkspaceObject extends DurableObject {
    * for. Once that time is due it spends it and calls the core's `runDue`,
    * which does what has fallen due and asks wake for the next time (#297). It
    * tolerates firing late or more than once: with no time waiting it does
-   * nothing, and before the time waiting, which the platform never fires, it
-   * sets the alarm for that time again. Spending leaves a retry's time
+   * nothing, and before the time waiting, which the platform's own retry of a
+   * failed alarm, or an alarm left from before, can meet, it sets the alarm
+   * for that time again. Spending leaves a retry's time
    * waiting, a minute on, with its alarm, so a call cut off by a throw or by a
    * reset, which runs no `catch`, is called again; once `runDue` is done, the
    * earliest time asked for since replaces the retry, and with none nothing
