@@ -2,6 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { appliedTopologyAnswer } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FAULT_POINTER } from "../host-answer/host-answer.ts";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 
 // The Worker as a client meets it: every request goes through its default
@@ -202,6 +203,8 @@ describe("a fault", () => {
 
     expect(answer).toEqual({ status: 500, body: { error: { code: "fault" } } });
     expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged.mock.calls[0]?.at(0)).toBe("Politburo: a fault in the workspace object");
+    expect(logged.mock.calls[0]?.at(-1)).toBe(FAULT_POINTER);
     const text = JSON.stringify(logged.mock.calls);
     expect(text).toContain("command_outcomes");
     for (const secret of [ownerToken(), env.DEPLOYMENT_SECRET ?? ""]) {

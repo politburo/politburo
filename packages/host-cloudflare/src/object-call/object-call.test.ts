@@ -1,5 +1,6 @@
 import { REQUEST_BODY_MAX_BYTES } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FAULT_POINTER } from "../host-answer/host-answer.ts";
 import { WAIT_SPENT_HEADER } from "../wait-spent/wait-spent.ts";
 import { afterThrow, callObject, type ObjectStub } from "./object-call.ts";
 
@@ -251,7 +252,8 @@ describe("the Worker's call to the object", () => {
     expect(tries.made()).toBe(1);
     expect(notices).not.toHaveBeenCalled();
     expect(faults).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(faults.mock.calls)).toContain("a fault in the Worker");
+    expect(faults.mock.calls[0]?.at(0)).toBe("Politburo: a fault in the Worker");
+    expect(faults.mock.calls[0]?.at(-1)).toBe(FAULT_POINTER);
     expect(JSON.stringify(faults.mock.calls)).toContain('\\"overloaded\\":true');
   });
 

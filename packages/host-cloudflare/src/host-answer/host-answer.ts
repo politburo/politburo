@@ -26,15 +26,26 @@ export function unavailableResponse(): Response {
 }
 
 /**
+ * The sentence that ends every fault line, the same whatever the fault.
+ * A platform's limit and a bug reach the host alike, with no mark to tell
+ * them apart (issue #222), so the line never claims a cause: it points the
+ * person who runs the host at the README's section on what to check when
+ * every call fails.
+ */
+export const FAULT_POINTER =
+  "If every call fails like this, see 'When every call fails' in Politburo's README: https://github.com/politburo/politburo#when-every-call-fails";
+
+/**
  * Logs a fault for the deployment's operator: where it was met, and the
  * error's name, message and stack, or only the type of a thrown value that
  * is not an `Error`, with the marks the platform documents on an error a
- * stub throws, when it has them. Never the request: its headers carry
- * credentials. No message the host or the core throws holds a secret's
- * value, and a `Secret` prints as "redacted" if one ever were passed.
+ * stub throws, when it has them, and then `FAULT_POINTER`. Never the
+ * request: its headers carry credentials. No message the host or the core
+ * throws holds a secret's value, and a `Secret` prints as "redacted" if one
+ * ever were passed.
  */
 export function logFault(where: string, error: unknown): void {
-  console.error(`Politburo: a fault in ${where}`, JSON.stringify(detailOf(error, "with_stack")));
+  console.error(`Politburo: a fault in ${where}`, JSON.stringify(detailOf(error, "with_stack")), FAULT_POINTER);
 }
 
 /**
