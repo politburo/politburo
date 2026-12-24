@@ -834,9 +834,9 @@ describe("command ids", () => {
   });
 
   // An ack's retry repeats what it first sent, so another outcome under the
-  // same id comes only from a person typing it: judged again, as before #296,
-  // and refused, so no second ack is recorded.
-  it("judges a processing ack id given again with another outcome again, and refuses it", async () => {
+  // same id comes only from a person typing it: judged afresh, as before
+  // #296. Once the first ack was recorded it is refused, so no second ack is.
+  it("refuses a processing ack id given again with another outcome once the first was recorded", async () => {
     const { lead, worker } = await staffed();
     const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
     resultOf(await fetchMail(as(worker.token), delivery));
@@ -844,6 +844,26 @@ describe("command ids", () => {
     resultOf(await ackProcessing(as(worker.token), delivery, "same", "declined"));
 
     expect(refusal(await ackProcessing(as(worker.token), delivery, "same", "blocked"))).toEqual({
+      status: 409,
+      error: { code: "delivery_processing_already_acked" },
+    });
+  });
+
+  // The first ack under the id was refused, so nothing was recorded, and the
+  // same id with another outcome is judged afresh and recorded.
+  it("records a processing ack id given again with another outcome when the first was refused", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    resultOf(await fetchMail(as(worker.token), delivery));
+    expect(refusal(await ackProcessing(as(worker.token), delivery, "same", "declined"))).toEqual({
+      status: 409,
+      error: { code: "delivery_receipt_not_acked" },
+    });
+    resultOf(await ackReceipt(as(worker.token), delivery));
+
+    resultOf(await ackProcessing(as(worker.token), delivery, "same", "blocked"));
+
+    expect(refusal(await ackProcessing(as(worker.token), delivery, "other", "blocked"))).toEqual({
       status: 409,
       error: { code: "delivery_processing_already_acked" },
     });
