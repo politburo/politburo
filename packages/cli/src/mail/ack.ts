@@ -1,4 +1,4 @@
-import { ackedAnswer, deliveryId, unreachable } from "@politburo/core";
+import { type AckProcessingRequest, ackedAnswer, deliveryId, unreachable } from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import type { ExitCode } from "../exit-code/exit-code.ts";
@@ -18,6 +18,9 @@ const SHOWN = { ...MAIL_OPTIONS, done: { type: "boolean" } } as const;
 
 // The options an older kit told sessions to give, kept so those sessions do
 // not fail: each acks as `--done` does, and help no longer names them (#296).
+// No two of these and `--done` are given together, as before #296, since an
+// old option is sent as the word it names, which a server from before #296
+// records, and two would leave one of them unsaid.
 const OPTIONS = {
   ...SHOWN,
   finished: { type: "boolean" },
@@ -29,12 +32,12 @@ const OPTIONS = {
 export const ACK_OPTIONS: Options = SHOWN;
 
 const OLD = ["finished", "declined", "blocked"] as const;
+const DONE = ["done", ...OLD] as const;
 
 /**
  * What an ack prints. A script written for a kit before #296 gives one old
  * option alone and reads `acked: "processing"` with its `outcome`, so that
- * call prints as it did; `--done`, or old options given together, which were
- * refused before, print done.
+ * call prints as it did; `--done` prints done.
  */
 function printed(delivery: string, kind: "receipt" | "done" | (typeof OLD)[number]) {
   switch (kind) {
@@ -68,15 +71,10 @@ export async function ack(io: PrintingIo, args: readonly string[]): Promise<Exit
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const { values, argument } = options.value;
-  const old = OLD.filter((option) => values[option] === true);
-  const [onlyOld] = old;
-  const kind =
-    values.done !== true && old.length === 1 && onlyOld !== undefined
-      ? onlyOld
-      : values.done === true || old.length > 0
-        ? "done"
-        : "receipt";
-  const done = kind !== "receipt";
+  const [kind = "receipt", ...others] = DONE.filter((option) => values[option] === true);
+  if (others.length > 0) {
+    return failUsage(io, { json, message: "Give at most one of --done, --finished, --declined and --blocked." });
+  }
   const delivery = deliveryId(argument);
   // Not repeated: what was given may be a secret pasted in the wrong place.
   if (!delivery.ok)
@@ -91,16 +89,25 @@ export async function ack(io: PrintingIo, args: readonly string[]): Promise<Exit
   // A server from before #296 requires an outcome and refuses a processing ack
   // without one as request_invalid, and a CLI from main meets servers older
   // than itself. Such a server records the outcome in the session's
-  // ProcessingAcked, so an old option given alone sends its own word, the one
-  // the command prints, and `--done` sends `finished`. One from #296 on records
-  // nothing of it and scopes the stored command id by it, so a retry sends the
-  // same word and finds its answer. It goes once no server from before #296
-  // needs reaching.
-  const processing = { ...named, outcome: kind === "done" ? "finished" : kind } as const;
+  // ProcessingAcked, so an old option sends its own word, the one the command
+  // prints, and `--done` sends `finished`. One from #296 on records nothing of
+  // it and scopes the stored command id by it, so a retry sends the same word
+  // and finds its answer. It goes once no server from before #296 needs
+  // reaching.
   const result = await callRetrying(
-    done
-      ? { server, operation: "ack_processing", body: processing, credential, answer: ackedAnswer }
-      : { server, operation: "ack_receipt", body: named, credential, answer: ackedAnswer },
+    kind === "receipt"
+      ? { server, operation: "ack_receipt", body: named, credential, answer: ackedAnswer }
+      : {
+          server,
+          operation: "ack_processing",
+          // The command id is the client's own text, which the server brands as it parses.
+          body: { ...named, outcome: kind === "done" ? "finished" : kind } satisfies Omit<
+            AckProcessingRequest,
+            "commandId"
+          >,
+          credential,
+          answer: ackedAnswer,
+        },
     io.sleep,
   );
   if (result.kind !== "ok") return failMailCall(io, mailbox.value, { json, failure: result });

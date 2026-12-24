@@ -965,8 +965,6 @@ describe("ack", () => {
     [["--finished"], "processing of {d}: finished", "finished"],
     [["--declined"], "processing of {d}: declined", "declined"],
     [["--blocked"], "processing of {d}: blocked", "blocked"],
-    [["--done", "--blocked"], "{d} as done", "finished"],
-    [["--finished", "--declined"], "{d} as done", "finished"],
   ])("acks with %j, which help no longer names, sending the outcome it prints", async (options, said, outcome) => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
@@ -982,6 +980,35 @@ describe("ack", () => {
     expect(bodyOf(callsTo("ack_processing").at(-1))).toMatchObject({ outcome });
     expect(help.stdout).toContain("--done");
     expect(help.stdout).not.toMatch(/--finished|--declined|--blocked/);
+  });
+
+  // Each old option is sent as its own word, which a server from before #296
+  // records, so two given together would leave one unsaid; before #296 the
+  // old ones together were refused too.
+  it.each([
+    ["--done", "--finished"],
+    ["--done", "--declined"],
+    ["--done", "--blocked"],
+    ["--finished", "--declined"],
+    ["--finished", "--blocked"],
+    ["--declined", "--blocked"],
+  ])("is a usage error, calling nothing, for %s and %s together", async (one, other) => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+    await worker.as(["ack", delivery]);
+    const before = server.seen.length;
+
+    const ran = await worker.as(["ack", delivery, one, other]);
+
+    expect([ran.exit, ran.stdout, ran.stderr, server.seen.length]).toEqual([
+      EXIT.usage,
+      "",
+      "politburo: Give at most one of --done, --finished, --declined and --blocked.\n",
+      before,
+    ]);
   });
 
   /**
@@ -1025,7 +1052,6 @@ describe("ack", () => {
     [["--declined"], { acked: "processing", outcome: "declined" }],
     [["--blocked"], { acked: "processing", outcome: "blocked" }],
     [["--done"], { acked: "done" }],
-    [["--done", "--finished"], { acked: "done" }],
   ])("prints with %j and --json what it printed before #296", async (options, printed) => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
