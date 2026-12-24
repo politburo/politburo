@@ -70,13 +70,13 @@ describe("the listener's returned: line and the standing instructions", () => {
 describe("the listener's server failing: line and the standing instructions", () => {
   // The second review of PR #320: a monitor's end during an outage arms a listener that counts afresh and may never
   // say the server is back, so the bullet gives a way to find out, and the probe's condition is not that line's.
-  it("have an agent that saw it run inbox until it answers, whatever server answering: says, and point to inbox's help", () => {
+  it("have an agent that saw it run inbox until it lists, whatever server answering: says, and point to inbox's help", () => {
     const bullet = standingInstructions("politburo", "p-1")
       .split("\n")
       .find((line) => line.startsWith("- Lines that begin `server failing:`"));
 
     expect(bullet).toContain(
-      "Once you have seen `server failing:`, also run `politburo inbox --position p-1` about every 15 minutes, whatever `server answering:` says, until it answers or the listener prints a line of another kind",
+      "Once you have seen `server failing:`, also run `politburo inbox --position p-1` about every 15 minutes, whatever `server answering:` says, until it lists, empty or not, or the listener prints a line of another kind",
     );
     expect(bullet).toContain("as `politburo inbox --help --position p-1` says");
     expect(bullet).not.toContain("no `server answering:` since");

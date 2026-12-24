@@ -247,7 +247,7 @@ describe("help", () => {
 
     // The outage probe: when it ends, and what does not end it (the second review of PR #320).
     expect(inbox).toContain(
-      'After the listener\'s "server failing:" line, run it about every 15 minutes until it answers',
+      'After the listener\'s "server failing:" line, run it about every 15 minutes until it lists, empty or not',
     );
     expect(inbox).toContain('or the listener prints a line other than "server failing:" or "server answering:"');
     expect(inbox).toContain("says only that the server answered, not that mail moves");

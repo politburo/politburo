@@ -73,7 +73,7 @@ const SESSION_SECTIONS: readonly Section[] = [
               --advance   Keep the cursor after what was listed.
               --all       List from the start instead.
             After the listener's "server failing:" line, run it about
-            every 15 minutes until it answers, empty or not, or the
+            every 15 minutes until it lists, empty or not, or the
             listener prints a line other than "server failing:" or
             "server answering:". The second says only that the server
             answered, not that mail moves, and a listener armed again
@@ -189,7 +189,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             did: deal with it, or tell whoever directs you it is
             unfinished. Keep the listener armed until you run
             hand-over, and never again after; a later "draining:" line
-            asks nothing more.
+            asks nothing more. A session that holds several positions
+            gives each of these commands the same position as here.
 `,
   },
   {
