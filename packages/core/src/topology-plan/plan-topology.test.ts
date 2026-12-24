@@ -529,27 +529,17 @@ describe("the plan's marks", () => {
             },
             ADA,
           );
-          // What was drawn to hold each key of the base, read from the draw,
-          // not from the plan: a session first, then mail.
-          const drawnBy = new Map(
-            applied.positions.map(({ key }, index): [string, "session" | "mail" | undefined] => {
-              const drawn = held[index] ?? "none";
-              return [key, drawn === "session" || drawn === "both" ? "session" : drawn === "mail" ? "mail" : undefined];
-            }),
-          );
-          // A key removed is marked by what was drawn to hold its position.
+          // A key removed is taken whatever was drawn to hold its position,
+          // since a session's is drained and mail goes back once it retires.
           for (const change of plan.changes) {
             if (change.change !== "position_removed") continue;
-            expect(change.mark).toBe(drawnBy.get(change.key ?? "") === undefined ? "taken" : "refused");
+            expect(change.mark).toBe("taken");
           }
           const refused = plan.changes.find(({ mark }) => mark === "refused");
           if (refused === undefined) {
             expect(answer.status).toBe(200);
           } else {
-            const { mark: _mark, ...change } = refused;
-            // A key removed is refused for what was drawn to hold it.
-            const detail =
-              change.change === "position_removed" ? { ...change, heldBy: drawnBy.get(change.key ?? "") } : change;
+            const { mark: _mark, ...detail } = refused;
             expect({ status: answer.status, body: answer.body }).toEqual({
               status: 409,
               body: { error: { code: "topology_reapply_not_supported", detail } },
@@ -562,7 +552,7 @@ describe("the plan's marks", () => {
     );
   }, 240_000);
 
-  it("marks a key removed refused while a session was bound to it or it holds mail, and taken while neither", async () => {
+  it("marks a key removed taken whether a session was bound to it, it holds mail, or neither", async () => {
     const answer = await applied(GROWN);
     await reportIn(idOf(answer, "payments/worker-1"), "worker-1");
     await sent(
@@ -578,17 +568,17 @@ describe("the plan's marks", () => {
     const marks = (await planned({ topology: "build", teams: { payments: { lead: { role: "lead" } } } })).changes;
 
     expect(marks).toEqual([
-      { change: "position_removed", key: "payments/worker-1", mark: "refused" },
-      { change: "position_removed", key: "payments/worker-2", mark: "refused" },
+      { change: "position_removed", key: "payments/worker-1", mark: "taken" },
+      { change: "position_removed", key: "payments/worker-2", mark: "taken" },
       { change: "position_removed", key: "payments/worker-3", mark: "taken" },
       { change: "memberships", mark: "taken" },
       { change: "roles", mark: "taken" },
     ]);
   });
 
-  it("marks a key added and a charter's sources taken, and a key removed or its role changed refused", async () => {
+  it("marks a key added, a key removed and a charter's sources taken, and a key whose role changed refused", async () => {
     const answer = await applied();
-    // A session holds the second worker, so its removal is refused.
+    // A session holds the second worker, whose removal drains it.
     await reportIn(idOf(answer, "payments/worker-2"), "worker-2");
     const changed = {
       topology: "build",
@@ -605,7 +595,7 @@ describe("the plan's marks", () => {
       ["position_added", "taken"],
       ["position_added", "taken"],
       ["position_role_changed", "refused"],
-      ["position_removed", "refused"],
+      ["position_removed", "taken"],
       ["teams", "taken"],
       ["memberships", "taken"],
       ["roles", "taken"],

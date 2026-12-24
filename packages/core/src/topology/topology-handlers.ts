@@ -1,17 +1,18 @@
+import { returnUncollected, uncollectedAt } from "../delivery-return/delivery-return.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle } from "../handler/handler.ts";
+import type { Host } from "../host/host.ts";
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
-import { readDrains, readHoldings } from "../position-holdings/position-holdings.ts";
-import type { PositionId } from "../position-id/position-id.ts";
-import { err, ok, type Result } from "../result/result.ts";
+import { type PositionId, positionId } from "../position-id/position-id.ts";
+import { ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
-import type { Storage, StorageTransaction } from "../storage/storage.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
 import { type PlanHash, planHash } from "./plan-hash.ts";
-import { type ApplyTopology, removalHolds, Topology, type TopologyError, topologyError } from "./topology.ts";
+import { type ApplyTopology, Topology, type TopologyError, topologyError } from "./topology.ts";
 import { applyPositionVersions, bindFirstOwner, createPositions, retirePositions } from "./topology-policies.ts";
 
 // Thin: declare the topology's stream, its role bindings and the position of
@@ -19,8 +20,9 @@ import { applyPositionVersions, bindFirstOwner, createPositions, retirePositions
 // decide, the bindings telling it who owns it and each position whether a
 // session holds it. The kernel appends what it returns, then, in the same
 // transaction, creates the positions the apply adds, binds the first owner of
-// a first apply, carries the positions it keeps to its version and retires
-// each key it removes, through the policies, in that order. A command that
+// a first apply, carries the positions it keeps to its version and drains,
+// terminates or retires each key it removes, through the policies, in that
+// order. A command that
 // names a plan's hash is given the hash its document has on the current
 // version, taken here since a digest is asynchronous and the decision is not.
 const applyTopologyHandler: Handler<ApplyTopology, TopologyError> = {
@@ -55,91 +57,98 @@ const applyTopologyHandler: Handler<ApplyTopology, TopologyError> = {
   policies: [createPositions, bindFirstOwner, applyPositionVersions, retirePositions],
 };
 
+/** What an apply did: its stored events, and how many deliveries its retired positions still hold uncollected. */
+export type AppliedTopology = {
+  readonly events: readonly StoredEvent[];
+  /**
+   * The deliveries still uncollected at the positions the apply retired, once
+   * its returns ran: 0 unless a return was refused by a race, which the
+   * same apply sent again, or an owner's end of a drain, runs once more.
+   */
+  readonly unreturned: number;
+};
+
 /**
- * Applies a topology document: looks first, then handles the command.
+ * Applies a topology document: looks first, handles the command, then
+ * returns the uncollected mail of each position the apply retired.
  *
  * The look, in a transaction of its own, reads the topology and names in the
- * command the position of each key its document removes, since the handler
- * declares their streams before it loads anything. It then reads what holds
- * each, by the function the plan reads by, and refuses a removal held by mail
- * as the decision would order it, storing nothing, so the same command goes
- * through once the mail is acked. Mail is not the topology's rule: the
- * refusal lasts only until step 8c returns what a retired position holds,
- * which takes the look away (ruled on #247, 23 Dec 2026). A message that
- * lands between the look and the command stays with the retired position;
- * that race is accepted. Mail there before the look is not: when the look
- * stops at a refusal it leaves to the decision while a key removed holds
- * mail, it marks the command `mailUnjudged`, and the decision refuses it if
- * that refusal is gone by then (23 Dec 2026). A command id with an outcome
- * stored is not looked at: `handle` replays it whatever the command holds.
+ * command the position of each key its document removes and the earlier
+ * position of each key it adds back, since the handler declares their
+ * streams before it loads anything. A command id with an outcome stored is
+ * not looked at: `handle` replays it whatever the command holds.
+ *
+ * The returns follow the command, one each, since no handler writes several
+ * delivery streams (#259, 24 Dec 2026): a position retired with no session
+ * gives its mail back as `no_session`, and one terminated as `owner_ended`,
+ * each reading its reason from the position. They run after a replay too, so
+ * the same apply sent again finishes a run cut off partway.
  */
 export async function applyTopology(
-  storage: Storage,
+  host: Pick<Host, "storage">,
   call: {
-    readonly command: Omit<ApplyTopology, "removing" | "addingBack" | "mailUnjudged">;
+    readonly command: Omit<ApplyTopology, "removing" | "addingBack">;
     readonly context: CallContext;
   },
-): Promise<Result<readonly StoredEvent[], TopologyError>> {
+): Promise<Result<AppliedTopology, TopologyError>> {
+  const { storage } = host;
   const looked = await storage.transaction((tx) => look(tx, call.command));
-  if (!looked.ok) return looked;
-  return handle(storage, {
+  const handled = await handle(storage, {
     handler: applyTopologyHandler,
-    command: { ...call.command, ...looked.value },
+    command: { ...call.command, ...looked },
     context: call.context,
   });
+  if (!handled.ok) return handled;
+  let unreturned = 0;
+  // One after another: each return is a command of its own.
+  for (const position of retiredBy(handled.value)) {
+    await returnUncollected(host, { position, context: call.context });
+    unreturned += await storage.transaction(async (tx) => uncollectedAt(tx, position));
+  }
+  return ok({ events: handled.value, unreturned });
 }
 
-/** What the look names in the command, or a removal's refusal for the mail it holds. */
-type Looked = Pick<ApplyTopology, "removing" | "addingBack" | "mailUnjudged">;
-
-/** The ids the command removes and whether mail was left unjudged, or a removal's refusal for the mail it holds. */
+/** The ids the command removes and adds back, as the topology read now names them. */
 async function look(
   tx: StorageTransaction,
-  command: Omit<ApplyTopology, "removing" | "addingBack" | "mailUnjudged">,
-): Promise<Result<Looked, TopologyError>> {
-  if ((await readOutcome(tx, command.commandId)) !== undefined) return ok({ removing: [], addingBack: [] });
+  command: Omit<ApplyTopology, "removing" | "addingBack">,
+): Promise<Pick<ApplyTopology, "removing" | "addingBack">> {
+  if ((await readOutcome(tx, command.commandId)) !== undefined) return { removing: [], addingBack: [] };
   const { model: topology } = await load(tx, Topology, command.topology);
-  const { model: bindings } = await load(tx, RoleBindings, command.topology);
-  const removed = topology.removedBy(command);
-  const addedBack = topology.addedBackBy(command);
-  const named: ApplyTopology = {
-    ...command,
-    removing: removed.map(({ id }) => id),
-    addingBack: addedBack.map(({ id }) => id),
+  return {
+    removing: topology.removedBy(command).map(({ id }) => id),
+    addingBack: topology.addedBackBy(command).map(({ id }) => id),
   };
-  const holds = removalHolds(await readHoldings(tx, removed), await readDrains(tx, addedBack));
-  const currentHash = await currentPlanHash(topology, named);
-  const refusal = topology.refusal(named, {
-    bindings,
-    holds,
-    ...(currentHash === undefined ? {} : { currentHash }),
-  });
-  // Every other refusal is the decision's to give and store.
-  if (refusal?.code === "topology_reapply_not_supported" && refusal.detail?.change === "position_removed") {
-    if ("heldBy" in refusal.detail && refusal.detail.heldBy === "mail") return err(refusal);
-  }
-  // A key removed held mail, and yet the look gave no refusal of mail's: a
-  // refusal of another kind came first, so the mail was not judged. The
-  // decision, which is given no mail, must not retire on it should that
-  // refusal be gone by the command.
-  const unjudged = [...holds.values()].includes("mail");
-  const { removing, addingBack } = named;
-  return ok(unjudged ? { removing, addingBack, mailUnjudged: true } : { removing, addingBack });
+}
+
+/** Each position an apply's outcome retired, in its order: those its policy retired or terminated. */
+function retiredBy(outcome: readonly StoredEvent[]): readonly PositionId[] {
+  return outcome
+    .filter((event) => event.stream.kind === Position.streamKind && event.type === "PositionRetired")
+    .map((event) => {
+      const id = positionId(event.stream.id);
+      if (!id.ok) throw new Error(`An apply retired a position whose id does not parse: ${event.stream.id}`);
+      return id.value;
+    });
 }
 
 /**
  * The hash the command's document has on the topology's current version, for
  * a command that names a plan's hash; undefined for one that names none, or
- * whose document does not read, which the decision refuses first.
+ * whose document does not read or names a key to terminate that it does not
+ * remove, which the decision refuses first.
  */
 async function currentPlanHash(topology: Topology, command: ApplyTopology): Promise<PlanHash | undefined> {
   if (command.planHash === undefined) return undefined;
   const document = normaliseTopology(command.document);
   if (!document.ok) return undefined;
+  const terminated = topology.terminating(command);
+  if (!terminated.ok) return undefined;
   const applied = topology.at(topology.version)?.document;
   return planHash({
     baseVersion: topology.version,
     ...(applied === undefined ? {} : { applied }),
     document: document.value,
+    terminated: terminated.value,
   });
 }

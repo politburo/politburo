@@ -441,16 +441,11 @@ describe("callers", () => {
 describe("refusals", () => {
   it("passes an operation's refusal through with its status and its own fields", async () => {
     await apply();
-    // A session holds the lead, so removing it is refused until a position can be drained.
-    resultOf(await reportIn(await codeFor()));
 
-    const removed = { topology: "build", teams: { payments: { boss: { role: "lead" } } } };
-    expect(refusal(await apply(ADA, { commandId: "again", baseVersion: 1, document: removed }))).toEqual({
-      status: 409,
-      error: {
-        code: "topology_reapply_not_supported",
-        detail: { change: "position_removed", key: "payments/lead", heldBy: "session" },
-      },
+    // The document keeps the lead, so naming it to terminate is refused, with the key named.
+    expect(refusal(await apply(ADA, { commandId: "again", baseVersion: 1, terminate: ["payments/lead"] }))).toEqual({
+      status: 422,
+      error: { code: "topology_terminate_not_removed", key: "payments/lead" },
     });
     expect(refusal(await apply(ADA, { commandId: "conflict", baseVersion: 3 }))).toEqual({
       status: 409,
@@ -618,6 +613,7 @@ describe("refusals", () => {
       | "topology_name_mismatch"
       | "topology_plan_stale"
       | "topology_plan_not_owner"
+      | "topology_terminate_not_removed"
       | "enrolment_code_not_owner"
       | "position_unknown"
       | "position_retired"

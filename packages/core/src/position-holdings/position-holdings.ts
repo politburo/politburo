@@ -1,25 +1,35 @@
 import { countOpenDeliveries } from "../inbox/inbox.ts";
+import { lastHeardFrom } from "../last-heard/last-heard.ts";
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
+import type { Instant } from "../time/time.ts";
 import type { PositionKey } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // What positions of a topology's version hold, in the caller's transaction: a
-// session, from each position's own stream, and outstanding mail, from the
-// inbox. A plan lists it for every position, and the operation that applies
-// reads it for each key the document removes, before the command, so both
-// judge a removal from one reading by one function (`removalHolds`, beside
-// the topology). The topology's decision reads neither: it is given the
-// positions it removes, loaded from their streams, and judges the session alone.
+// session, from each position's own stream, when it was last heard from, and
+// outstanding mail, from the inbox. A plan lists it for every position, so an
+// owner sees what removing one would drain, cut off or give back (#259). The
+// topology's decision reads none of it: it is given the positions it removes,
+// loaded from their streams.
 
 /**
  * What a position holds: whether a session was ever bound to it, which, since
  * nothing unbinds yet, is whether one is, and how many of its deliveries have
  * no processing ack, a receipt ack alone still holding one.
  */
-export type PositionHolding = { readonly bound: boolean; readonly outstanding: number };
+export type PositionHolding = {
+  readonly bound: boolean;
+  readonly outstanding: number;
+  /**
+   * When the bound session was last heard from: absent for a position with
+   * no session bound, and for one whose session has made no contact since it
+   * was bound, an earlier session's contact saying nothing of it.
+   */
+  readonly lastHeardAt?: Instant;
+};
 
 /** What each of `positions` holds, by key. */
 export async function readHoldings(
@@ -30,10 +40,11 @@ export async function readHoldings(
   // One after another: calls on one storage transaction are never made together.
   for (const { key, id } of positions) {
     const { model } = await load(tx, Position, id);
-    holdings.set(key, {
-      bound: boundOf(model, key),
-      outstanding: await countOpenDeliveries(tx, { kind: "position", position: id }),
-    });
+    const bound = boundOf(model, key);
+    const outstanding = await countOpenDeliveries(tx, { kind: "position", position: id });
+    const heard = model.state.status === "bound" ? await lastHeardFrom(tx, id) : undefined;
+    const current = model.state.status === "bound" && heard?.generation === model.state.session.generation;
+    holdings.set(key, { bound, outstanding, ...(current && heard !== undefined ? { lastHeardAt: heard.at } : {}) });
   }
   return holdings;
 }
@@ -60,7 +71,7 @@ function boundOf(position: Position, key: PositionKey): boolean {
 
 /**
  * Whether the earlier position of each key added back drains, by key, as the
- * plan and the operation's look judge it. Only a key's latest earlier
+ * plan judges it. Only a key's latest earlier
  * position can (see `Topology.addedBackBy`). One retired, which a drain that
  * ended leaves too, does not; any other state is a bug elsewhere, and throws.
  */

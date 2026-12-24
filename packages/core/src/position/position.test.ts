@@ -32,6 +32,7 @@ import {
   type PositionHandOverDeclared,
   type PositionRetired,
   type PositionVersionApplied,
+  type RemovePosition,
   type RetirePosition,
   type SessionBound,
 } from "./position.ts";
@@ -1941,6 +1942,187 @@ describe("deciding an owner's end of a drain", () => {
 
   it("is still refused to an apply's retirement, which never ends a drain", () => {
     expect(draining().retire(retire(4), at(1_000))).toEqual({ ok: false, error: { code: "position_draining" } });
+  });
+});
+
+function remove(topologyVersion: number, ending: RemovePosition["ending"]): RemovePosition {
+  return {
+    commandId: command("remove"),
+    position: id("position-1"),
+    topologyVersion,
+    ending,
+    appliedBy: { kind: "person", id: "ada" },
+  };
+}
+
+describe("deciding a removal by an apply (#259)", () => {
+  const ENDINGS = ["drain", "terminate"] as const;
+
+  it("retires a position with no session bound, asserted by the control plane, however the apply ends it", () => {
+    const position = Position.fromEvents(stored([created("position-1")]));
+    for (const ending of ENDINGS) {
+      expect(position.remove(remove(2, ending), at(9_000))).toEqual(
+        position.retire({ ...retire(2), commandId: command("remove") }, at(9_000)),
+      );
+    }
+    expect(position.remove(remove(2, "terminate"), at(9_000))).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "PositionRetired",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: 9_000,
+          commandId: "remove",
+          payload: { topologyVersion: 2 },
+        },
+      ],
+    });
+  });
+
+  it("drains a position with a session bound, recorded for that session, when the apply drains it", () => {
+    const position = Position.fromEvents(
+      stored([created("position-1"), bound("position-1", 1), bound("position-1", 2)]),
+    );
+
+    expect(position.remove(remove(2, "drain"), at(9_000))).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "PositionDrainApplied",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: 9_000,
+          commandId: "remove",
+          payload: { topologyVersion: 2, generation: 2 },
+        },
+      ],
+    });
+  });
+
+  it("drains a position with a session bound and ends the drain at once, asserted by the owner who applied, when the apply terminates it", () => {
+    const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
+
+    expect(position.remove(remove(2, "terminate"), at(9_000))).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "PositionDrainApplied",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: 9_000,
+          commandId: "remove",
+          payload: { topologyVersion: 2, generation: 1 },
+        },
+        {
+          type: "PositionRetired",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "person", id: "ada" },
+          occurredAt: 9_000,
+          commandId: "remove",
+          payload: { topologyVersion: 2 },
+        },
+      ],
+    });
+  });
+
+  it("leaves a terminated position retired by the owner's end of its drain, with its last session's generation", () => {
+    const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
+    const decided = position.remove(remove(2, "terminate"), at(9_000));
+    if (!decided.ok) throw new Error(decided.error.code);
+
+    const after = Position.fromEvents(stored([created("position-1"), bound("position-1", 1), ...decided.value]));
+
+    expect(after.state).toMatchObject({
+      status: "retired",
+      retiredBy: "drain_end",
+      retiredIn: 2,
+      lastGeneration: 1,
+      drainEndedBy: "owner",
+    });
+  });
+
+  it("copies the owner into the retirement field by field, so a key the command happened to carry never reaches it", () => {
+    const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
+    const appliedBy = { kind: "person", id: "ada", session: "carried" } as const;
+
+    const decided = position.remove({ ...remove(2, "terminate"), appliedBy }, at(9_000));
+
+    if (!decided.ok) throw new Error(decided.error.code);
+    expect(Object.keys(decided.value[1]?.assertedBy ?? {})).toEqual(["kind", "id"]);
+  });
+
+  it("refuses a version at or below the position's own with position_version_not_later, for every state it takes", () => {
+    const states: readonly (readonly PositionEvent[])[] = [
+      [created("position-1", { topologyVersion: 2 })],
+      [created("position-1", { topologyVersion: 2 }), bound("position-1", 1)],
+    ];
+    for (const events of states) {
+      const position = Position.fromEvents(stored(events));
+      for (const ending of ENDINGS) {
+        expect([1, 2, 3].map((version) => position.remove(remove(version, ending), at(9_000)).ok)).toEqual([
+          false,
+          false,
+          true,
+        ]);
+        expect(position.remove(remove(2, ending), at(9_000))).toEqual({
+          ok: false,
+          error: { code: "position_version_not_later" },
+        });
+      }
+    }
+  });
+
+  it("refuses a position never created, retired or draining already, as a retirement does", () => {
+    const positions: readonly (readonly [readonly PositionEvent[], string])[] = [
+      [[], "position_unknown"],
+      [[created("position-1"), retired("position-1", 2)], "position_retired"],
+      [[created("position-1"), bound("position-1", 1), drained("position-1", 2, 1)], "position_draining"],
+    ];
+    for (const [events, code] of positions) {
+      for (const ending of ENDINGS) {
+        expect(Position.fromEvents(stored(events)).remove(remove(3, ending), at(9_000))).toEqual({
+          ok: false,
+          error: { code },
+        });
+      }
+    }
+  });
+});
+
+describe("why a retired position's uncollected mail goes back (#259)", () => {
+  it("reads no reason while the position is not retired", () => {
+    const positions: readonly (readonly PositionEvent[])[] = [
+      [],
+      [created("position-1")],
+      [created("position-1"), bound("position-1", 1)],
+      [created("position-1"), bound("position-1", 1), drained("position-1", 2, 1)],
+    ];
+    for (const events of positions) {
+      expect(Position.fromEvents(stored(events)).returnReason()).toBeUndefined();
+    }
+  });
+
+  it("reads hand_over or owner_ended for a drain's end, and no_session for a position an apply retired with no session", () => {
+    const drainEnd = (handOver: boolean): Position =>
+      Position.fromEvents(
+        stored([
+          created("position-1"),
+          bound("position-1", 1),
+          drained("position-1", 2, 1),
+          ...(handOver ? [declared("position-1", 1)] : []),
+          retired("position-1", 2),
+        ]),
+      );
+    expect(drainEnd(true).returnReason()).toBe("hand_over");
+    expect(drainEnd(false).returnReason()).toBe("owner_ended");
+    expect(Position.fromEvents(stored([created("position-1"), retired("position-1", 2)])).returnReason()).toBe(
+      "no_session",
+    );
   });
 });
 

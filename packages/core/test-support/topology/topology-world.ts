@@ -16,6 +16,7 @@ import type {
 import type { Storage } from "../../src/storage/storage.ts";
 import { type Instant, instant } from "../../src/time/time.ts";
 import type { ApplyTopology, Topology, TopologyError } from "../../src/topology/topology.ts";
+import type { AppliedTopology } from "../../src/topology/topology-handlers.ts";
 import type { TopologyName } from "../../src/topology-document/topology-names.ts";
 import { createHarness } from "../harness.ts";
 
@@ -31,11 +32,16 @@ export interface TopologyWorld {
   given(...events: readonly NewEvent[]): Promise<void>;
   /** Appends events to their streams, recorded at the time given. */
   record(events: readonly NewEvent[], recordedAt: Instant): Promise<void>;
-  /** Applies one `ApplyTopology` through the core's own operation, which names what it removes. */
+  /** Applies one `ApplyTopology` through the core's own operation, which names what it removes: its events alone. */
   when(
     command: Omit<ApplyTopology, "removing" | "addingBack">,
     context: CallContext,
   ): Promise<Result<readonly StoredEvent[], TopologyError>>;
+  /** Applies one `ApplyTopology` as `when` does, with what its returns left uncollected. */
+  applied(
+    command: Omit<ApplyTopology, "removing" | "addingBack">,
+    context: CallContext,
+  ): Promise<Result<AppliedTopology, TopologyError>>;
   /** Handles one `BindRole` through the core's own handler. */
   bind(command: BindRole, context: CallContext): Promise<Result<readonly StoredEvent[], RoleBindingsError>>;
   /** Handles one `UnbindRole` through the core's own handler. */
@@ -95,7 +101,11 @@ export function topologyWorld(): TopologyWorld {
   return {
     given: (...events) => record(events, GIVEN_AT),
     record,
-    when: (command, context) => call((loaded, storage) => loaded.applyTopology(storage, { command, context })),
+    when: async (command, context) => {
+      const applied = await call((loaded, storage) => loaded.applyTopology({ storage }, { command, context }));
+      return applied.ok ? { ok: true, value: applied.value.events } : applied;
+    },
+    applied: (command, context) => call((loaded, storage) => loaded.applyTopology({ storage }, { command, context })),
     bind: (command, context) =>
       call((loaded, storage) => loaded.handle(storage, { handler: loaded.bindRole, command, context })),
     unbind: (command, context) =>

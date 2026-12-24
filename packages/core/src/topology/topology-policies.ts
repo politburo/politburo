@@ -6,7 +6,7 @@ import {
   type CreatePosition,
   Position,
   type PositionEvent,
-  type RetirePosition,
+  type RemovePosition,
 } from "../position/position.ts";
 import { ok } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
@@ -125,13 +125,15 @@ export const applyPositionVersions: Policy<EventBody<TopologyEvent>> = {
 };
 
 /**
- * Retires the position of each key an apply retires, with one PositionRetired
- * each, in the order the apply records them, the version before's order of
- * keys. A retired position is not carried to the apply's version: its
+ * Takes away the position of each key an apply took away, in the order the
+ * apply records them, the version before's order of keys (#259): a position no
+ * session holds retires, with one PositionRetired; one a session holds drains,
+ * with one PositionDrainApplied, and when its key is in `terminated` its drain
+ * ends at once too, with a PositionRetired the applying owner asserts. A
+ * position taken away is not carried to the apply's version: its drain or
  * retirement records the version that no longer holds its key. It follows the
  * other policies, so the sequence of no event they write moves. The apply
- * retires only a key whose position no session was ever bound to and that
- * holds no mail, so a refusal here is a bug, and throws.
+ * judged every key it took away, so a refusal here is a bug, and throws.
  */
 export const retirePositions: Policy<EventBody<TopologyEvent>> = {
   name: "RetirePositions",
@@ -153,7 +155,7 @@ export const retirePositions: Policy<EventBody<TopologyEvent>> = {
         // One after another: calls on one storage transaction are never made together.
         for (const command of retirements(event)) {
           const { model: position } = await models.load(Position, command.position);
-          const decided = position.retire(command, context);
+          const decided = position.remove(command, context);
           if (!decided.ok) return decided;
           retired.push(...decided.value);
         }
@@ -165,13 +167,19 @@ export const retirePositions: Policy<EventBody<TopologyEvent>> = {
   },
 };
 
-/** One RetirePosition per key the apply retires, in its order, under the apply's command id. */
-function retirements(event: StoredEvent<TopologyApplied>): readonly RetirePosition[] {
+/**
+ * One RemovePosition per key the apply took away, in its order, under the
+ * apply's command id: a key in `terminated` ends at once, any other drains,
+ * or retires when no session holds it.
+ */
+function retirements(event: StoredEvent<TopologyApplied>): readonly RemovePosition[] {
   const { payload } = event;
-  return payload.retired.map(({ id }) => ({
+  return payload.retired.map(({ key, id }) => ({
     commandId: event.commandId,
     position: id,
     topologyVersion: payload.version,
+    ending: payload.terminated.includes(key) ? "terminate" : "drain",
+    appliedBy: payload.appliedBy,
   }));
 }
 

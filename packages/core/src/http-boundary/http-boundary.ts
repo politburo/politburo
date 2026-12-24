@@ -79,6 +79,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   topology_name_mismatch: { status: 422 },
   topology_plan_stale: { status: 409 },
   topology_plan_not_owner: { status: 403 },
+  topology_terminate_not_removed: { status: 422 },
   enrolment_code_not_owner: { status: 403 },
   position_unknown: { status: 404 },
   position_retired: { status: 409 },

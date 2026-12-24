@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ReturnReason } from "../delivery/delivery.ts";
 import { type EnrolmentCodeId, enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
@@ -403,10 +404,25 @@ export type RetirePosition = Command & { readonly position: PositionId } & Posit
 /**
  * Begin the drain of `position` for the apply that made `topologyVersion` of
  * its topology and no longer holds its key, while a session is bound to it.
- * The drain is recorded for the session bound now. Nothing issues it yet: a
- * re-apply's policy will, once an apply may remove a key a session holds.
+ * The drain is recorded for the session bound now. An apply's policy issues
+ * {@link RemovePosition}, which drains through the same decision.
  */
 export type DrainPosition = Command & { readonly position: PositionId; readonly topologyVersion: number };
+
+/** How an apply ends a position whose key it removes: see {@link Position.remove}. */
+export type RemovalEnding = "drain" | "terminate";
+
+/**
+ * Remove `position` for the apply that made `topologyVersion` of its topology
+ * and no longer holds its key, ending it as `ending` says, for the owner
+ * `appliedBy` names. Issued by the topology's policy, never by a caller.
+ */
+export type RemovePosition = Command & {
+  readonly position: PositionId;
+  readonly topologyVersion: number;
+  readonly ending: RemovalEnding;
+  readonly appliedBy: { readonly kind: "person"; readonly id: string };
+};
 
 /**
  * Declare that the draining session of `generation` has handed over
@@ -722,6 +738,32 @@ export class Position {
   }
 
   /**
+   * Remove the position for an apply that no longer holds its key (24 Dec
+   * 2026, #259). A position with no session bound is retired, whatever the
+   * apply asked, since there is no session to drain or cut off. A bound one
+   * drains, recorded for its session; terminated, its drain also ends at
+   * once, by a retirement asserted by the owner who applied, as an owner's
+   * end of a drain is. Refused as a retirement is otherwise.
+   */
+  remove(command: RemovePosition, context: CallContext): Decision {
+    if (this.state.status !== "bound") return this.retire(command, context);
+    const drained = this.drain(command, context);
+    if (!drained.ok || command.ending === "drain") return drained;
+    // Field by field, so a key the command happened to carry cannot reach the event.
+    const appliedBy = { kind: "person", id: command.appliedBy.id } as const;
+    return ok([
+      ...drained.value,
+      endOfDrain({
+        command,
+        drainAppliedIn: command.topologyVersion,
+        assertedBy: appliedBy,
+        context,
+        decidedBy: "RemovePosition",
+      }),
+    ]);
+  }
+
+  /**
    * Record the draining session's hand-over, and end the drain: the
    * declaration, asserted by the position, then the retirement, asserted by
    * the control plane, which leaves the position with no session. Only the
@@ -816,13 +858,15 @@ export class Position {
   }
 
   /**
-   * How this position's drain ended, once it has: absent while it has not
-   * retired, and for a position an apply retired, which had no session and
-   * so no drain. What the return of its uncollected mail is read from.
+   * Why the mail no session of this retired position collected goes back to
+   * its senders: how its drain ended, or `no_session` for a position an
+   * apply retired with no session bound (24 Dec 2026, #259). Absent while it
+   * has not retired, when nothing goes back.
    */
-  drainEnd(): DrainEndedBy | undefined {
+  returnReason(): ReturnReason | undefined {
     const { state } = this;
-    return state.status === "retired" && state.retiredBy === "drain_end" ? state.drainEndedBy : undefined;
+    if (state.status !== "retired") return undefined;
+    return state.retiredBy === "apply" ? "no_session" : RETURN_REASONS[state.drainEndedBy];
   }
 
   /**
@@ -1011,6 +1055,12 @@ export class Position {
     }
   }
 }
+
+/** The reason a return gives for each way a drain ends. */
+const RETURN_REASONS: { readonly [Ended in DrainEndedBy]: ReturnReason } = {
+  hand_over: "hand_over",
+  owner: "owner_ended",
+};
 
 /** The generation the next binding takes: 1 for a position never bound, else one past the bound session's. */
 function nextGeneration(state: Exclude<PositionState, { readonly status: "absent" | "draining" | "retired" }>): number {

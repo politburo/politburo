@@ -7,7 +7,6 @@ import {
   resultOf,
 } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
-import type { NewEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Storage } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
@@ -26,8 +25,9 @@ import {
 // first builder outstanding, when the owner applies the file with two
 // builders through the HTTP boundary, then the third builder is retired in
 // the apply's command, and the kept positions, their bindings and their mail
-// are as they were; and a key a session was bound to, or that holds mail, is
-// still refused, saying which holds it (#247).
+// are as they were; a key a session holds drains, or ends at once when the
+// owner names it to terminate, and the mail of a key that retires goes back
+// to its senders (#247, #259).
 
 let world: HttpWorld;
 beforeEach(() => {
@@ -96,59 +96,6 @@ async function running(): Promise<Running> {
   return { ids, lead, first, second };
 }
 
-/**
- * Records that `position`'s session at generation 1 was handed `delivery` and
- * acked it, up to its receipt or through its processing, as if it had, and
- * has the inbox rebuilt by the next call: a removed key's mail acked without
- * a session bound to it, which would hold the key itself.
- */
-async function acked(position: string, delivery: string, upTo: "receipt" | "processing"): Promise<void> {
-  const at = made(instant(REAPPLIED_AT));
-  const stream = { kind: "delivery", id: delivery } as const;
-  const by = { kind: "position", id: position } as const;
-  const events: NewEvent[] = [
-    {
-      type: "DeliveryHandedOver",
-      v: 1,
-      stream,
-      assertedBy: { kind: "control_plane" },
-      occurredAt: at,
-      commandId: command("handed"),
-      payload: { route: "receive", generation: 1 },
-    },
-    {
-      type: "ReceiptAcked",
-      v: 1,
-      stream,
-      assertedBy: by,
-      occurredAt: at,
-      commandId: command("receipt"),
-      payload: { generation: 1 },
-    },
-    ...(upTo === "processing"
-      ? [
-          {
-            type: "ProcessingAcked",
-            v: 1,
-            stream,
-            assertedBy: by,
-            occurredAt: at,
-            commandId: command("processing"),
-            payload: { outcome: "finished", generation: 1 },
-          },
-        ]
-      : []),
-  ];
-  await world.core(async (core, host) => {
-    await host.storage.transaction(async (tx) => {
-      const appended = await core.appendEvents(tx, { stream, expectedVersion: 1, recordedAt: at, events });
-      if (!appended.ok) throw new Error(`Acks not appended: ${appended.error.code}`);
-      // Appended events reach no projector; the next call's opening rebuilds the inbox.
-      await tx.exec("DELETE FROM projector_versions WHERE projector = 'inbox'", []);
-    });
-  }, REAPPLIED_AT);
-}
-
 /** The one delivery a send made. */
 function only({ deliveries }: SentAnswer): string {
   const [delivery] = deliveries;
@@ -162,63 +109,136 @@ function idOf(ids: ReadonlyMap<string, string>, key: string): string {
   return found;
 }
 
-describe("dropping a count over a running workspace, while the key removed is held", () => {
-  it("refuses it as a session's while a session was bound to it, appending nothing and storing the refusal", async () => {
-    const { ids } = await running();
-    await reportIn(idOf(ids, "politburo/builders-3"), "builders-3");
+/**
+ * Each event the log holds past `before`, as its type, stream id, asserter
+ * and return reason, but for the kept positions' PositionVersionApplied,
+ * which every re-apply writes whatever it removes.
+ */
+async function since(before: readonly unknown[]): Promise<readonly (readonly unknown[])[]> {
+  const after = (await world.log()).slice(before.length);
+  return after
+    .filter(({ type }) => type !== "PositionVersionApplied")
+    .map((event) => [
+      event.type,
+      event.stream.id,
+      event.assertedBy.kind,
+      ...(event.type === "DeliveryReturned" && typeof event.payload === "object" && event.payload !== null
+        ? [Reflect.get(event.payload, "reason")]
+        : []),
+    ]);
+}
+
+const READS_CHARTER = { "politburo-charter": "reads" } as const;
+
+function terminating(commandId: string, terminate: unknown): Promise<Answer> {
+  return world.post(
+    "apply_topology",
+    { commandId, topology: "build", baseVersion: 1, document: builders(2), terminate },
+    { ...ADA, now: REAPPLIED_AT, headers: READS_CHARTER },
+  );
+}
+
+describe("dropping a count over a running workspace, by what holds the key removed (#259)", () => {
+  it("drains a key a session holds, leaving its mail outstanding and its session bound until it hands over", async () => {
+    const { ids, lead } = await running();
+    const third = idOf(ids, "politburo/builders-3");
+    const session = await reportIn(third, "builders-3");
+    await direct({ authorization: `Bearer ${lead.token}` }, third, "to-builders-3");
+    const before = await world.log();
+
+    const answer = appliedTopologyAnswer.parse(resultOf(await apply("drop", 1, builders(2))));
+
+    expect(answer.version).toBe(2);
+    expect(await since(before)).toEqual([
+      ["TopologyApplied", "build", "control_plane"],
+      ["PositionDrainApplied", third, "control_plane"],
+    ]);
+    // The draining session still speaks for the position.
+    expect((await world.post("heartbeat", {}, as(session))).status).toBe(200);
+  });
+
+  it("terminates a key a session holds when it is named, retiring it as the owner and returning its mail as owner_ended", async () => {
+    const { ids, lead } = await running();
+    const third = idOf(ids, "politburo/builders-3");
+    const session = await reportIn(third, "builders-3");
+    const sent = only(await direct({ authorization: `Bearer ${lead.token}` }, third, "to-builders-3"));
+    const before = await world.log();
+
+    const answer = await terminating("drop", ["politburo/builders-3"]);
+
+    expect(appliedTopologyAnswer.parse(resultOf(answer))).toMatchObject({
+      version: 2,
+      terminated: ["politburo/builders-3"],
+      unreturned: 0,
+    });
+    expect(await since(before)).toEqual([
+      ["TopologyApplied", "build", "control_plane"],
+      ["PositionDrainApplied", third, "control_plane"],
+      ["PositionRetired", third, "person"],
+      ["DeliveryReturned", sent, "control_plane", "owner_ended"],
+    ]);
+    expect((await world.post("heartbeat", {}, as(session))).status).not.toBe(200);
+  });
+
+  for (const [named, terminate] of [
+    ["not named", undefined],
+    ["named", ["politburo/builders-3"]],
+    ["named as removed", "removed"],
+  ] as const) {
+    it(`retires a key no session holds and returns its mail as no_session, ${named} to terminate`, async () => {
+      const { ids } = await running();
+      const third = idOf(ids, "politburo/builders-3");
+      const sent = only(await direct(ADA, third, "to-builders-3"));
+      const before = await world.log();
+
+      const answer = await terminating("drop", terminate);
+
+      // A key no session holds is no session cut off, so it is never recorded as terminated.
+      expect(appliedTopologyAnswer.parse(resultOf(answer))).toMatchObject({
+        version: 2,
+        terminated: [],
+        unreturned: 0,
+      });
+      expect(await since(before)).toEqual([
+        ["TopologyApplied", "build", "control_plane"],
+        ["PositionRetired", third, "control_plane"],
+        ["DeliveryReturned", sent, "control_plane", "no_session"],
+      ]);
+    });
+  }
+
+  it("refuses as topology_terminate_not_removed a key named that the document keeps, appending nothing and storing the refusal", async () => {
+    await running();
     const before = await world.log();
     const outcomesBefore = await world.outcomeIds();
 
-    const answer = await apply("drop", 1, builders(2));
+    const answer = await terminating("drop", ["politburo/builders-3", "politburo/builders-2"]);
 
     expect({ status: answer.status, body: answer.body }).toEqual({
-      status: 409,
-      body: {
-        error: {
-          code: "topology_reapply_not_supported",
-          detail: { change: "position_removed", key: "politburo/builders-3", heldBy: "session" },
-        },
-      },
+      status: 422,
+      body: { error: { code: "topology_terminate_not_removed", key: "politburo/builders-2" } },
     });
     expect(await world.log()).toEqual(before);
-    // The decision's refusal is stored as the command's outcome, unlike mail's,
-    // which the look gives before the command and which stores nothing.
     expect(await world.outcomeIds()).toHaveLength(outcomesBefore.length + 1);
+    // Stored, so the same command id replays it whatever the second call names.
+    expect((await terminating("drop", "removed")).body).toEqual(answer.body);
   });
 
-  it("refuses it as mail's while it holds mail, though no session was ever bound to it", async () => {
+  it("answers terminated and unreturned only to a client that says it reads the charter", async () => {
     const { ids } = await running();
-    await direct(ADA, idOf(ids, "politburo/builders-3"), "to-builders-3");
-    const before = await world.log();
+    await reportIn(idOf(ids, "politburo/builders-3"), "builders-3");
+    const body = { commandId: "drop", topology: "build", baseVersion: 1, document: builders(2), terminate: "removed" };
 
-    const answer = await apply("drop", 1, builders(2));
+    const plain = await world.post("apply_topology", body, { ...ADA, now: REAPPLIED_AT });
+    const reading = await world.post("apply_topology", body, { ...ADA, now: REAPPLIED_AT, headers: READS_CHARTER });
 
-    expect(answer.body).toEqual({
-      error: {
-        code: "topology_reapply_not_supported",
-        detail: { change: "position_removed", key: "politburo/builders-3", heldBy: "mail" },
-      },
-    });
-    expect(await world.log()).toEqual(before);
+    // The CLI up to 0.4.1 reads the answer with a strict schema.
+    expect(Object.keys(Object(resultOf(plain))).sort()).toEqual(["positions", "topology", "version"]);
+    expect(resultOf(reading)).toMatchObject({ terminated: ["politburo/builders-3"], unreturned: 0 });
   });
 
-  it("stores nothing for mail's refusal, not even an outcome, so the same command id is a new command", async () => {
-    const { ids } = await running();
-    await direct(ADA, idOf(ids, "politburo/builders-3"), "to-builders-3");
-    const before = await world.everyValue();
-
-    expect((await apply("drop", 1, builders(2))).status).toBe(409);
-
-    expect(await world.everyValue()).toEqual(before);
-    // A refusal stored under "drop" would be replayed here; an apply that
-    // removes nothing goes through under it instead.
-    const grown = appliedTopologyAnswer.parse(resultOf(await apply("drop", 1, builders(4))));
-    expect(grown.version).toBe(2);
-  });
-
-  it("replays a refusal stored before the key came to hold mail, under the same command id", async () => {
-    // The lead's role changed, after the third builder in the order of keys:
-    // the decision refuses the role change, since the third holds nothing yet.
+  it("replays a refusal stored before the key removed came to hold mail, under the same command id", async () => {
+    // The lead's role changed, which the decision refuses whatever the third builder holds.
     const { ids } = await running();
     const changed = {
       topology: "build",
@@ -234,27 +254,6 @@ describe("dropping a count over a running workspace, while the key removed is he
     await direct(ADA, idOf(ids, "politburo/builders-3"), "to-builders-3");
 
     expect((await apply("mixed", 1, changed)).body).toEqual(refusal);
-    expect((await apply("fresh", 1, changed)).body).toEqual({
-      error: {
-        code: "topology_reapply_not_supported",
-        detail: { change: "position_removed", key: "politburo/builders-3", heldBy: "mail" },
-      },
-    });
-  });
-
-  it("is still refused as mail's while the mail's receipt alone is acked", async () => {
-    const { ids } = await running();
-    const third = idOf(ids, "politburo/builders-3");
-    await acked(third, only(await direct(ADA, third, "to-builders-3")), "receipt");
-
-    const answer = await apply("drop", 1, builders(2));
-
-    expect(answer.body).toEqual({
-      error: {
-        code: "topology_reapply_not_supported",
-        detail: { change: "position_removed", key: "politburo/builders-3", heldBy: "mail" },
-      },
-    });
   });
 });
 
@@ -283,7 +282,7 @@ describe("the topology moving between the apply's look and its command", () => {
   const applied =
     (baseVersion: number, document: object): Between =>
     async (core, host, context) => {
-      const between = await core.applyTopology(host.storage, {
+      const between = await core.applyTopology(host, {
         command: applying(core, { commandId: "between", baseVersion, document }),
         context,
       });
@@ -334,10 +333,13 @@ describe("the topology moving between the apply's look and its command", () => {
           return host.storage.transaction(work);
         },
       };
-      const answer = await core.applyTopology(storage, {
-        command: applying(core, { ...raced, commandId: "raced" }),
-        context,
-      });
+      const answer = await core.applyTopology(
+        { storage },
+        {
+          command: applying(core, { ...raced, commandId: "raced" }),
+          context,
+        },
+      );
       return { answer, transactions };
     }, REAPPLIED_AT);
   }
@@ -356,7 +358,7 @@ describe("the topology moving between the apply's look and its command", () => {
     // The decision's refusal is stored, so the same command id replays it.
     const again = await world.core(
       (core, host) =>
-        core.applyTopology(host.storage, {
+        core.applyTopology(host, {
           command: {
             commandId: command("raced"),
             topology: made(core.topologyName("build")),
@@ -379,32 +381,38 @@ describe("the topology moving between the apply's look and its command", () => {
     expect(answer).toEqual({ ok: false, error: { code: "topology_version_conflict", current: 2 } });
   });
 
-  // The look stops at a refusal it leaves to the decision before it judges
-  // the mail of a key removed. Mail there before the look is not the race
-  // accepted, so a refusal gone by the command must not retire it.
-  it("refuses as topology_version_moved a key removed that held mail when the look stopped at a conflict the apply between ended", async () => {
+  // The look names the ids removed and judges nothing a key holds, so an
+  // apply or a binding between that leaves those ids as they were leaves the
+  // command to the decision, which retires the key and returns its mail.
+  it("retires a key removed that holds mail, returning it, when the look stopped at a conflict the apply between ended", async () => {
     // The look reads version 1, where base 2 is not current; the apply
     // between makes version 2 with the same keys, so the ids named still match.
     const { ids } = await running();
     const third = idOf(ids, "politburo/builders-3");
-    await direct(ADA, third, "to-builders-3");
+    const sent = only(await direct(ADA, third, "to-builders-3"));
 
     const { answer, transactions } = await race({ baseVersion: 2, document: builders(2) }, applied(1, builders(3)));
 
-    expect(transactions).toBe(2);
-    expect(answer).toEqual({ ok: false, error: { code: "topology_version_moved" } });
-    expect((await world.log()).filter((event) => event.type === "PositionRetired")).toEqual([]);
+    expect(transactions).toBeGreaterThanOrEqual(2);
+    expect(answer).toMatchObject({ ok: true, value: { unreturned: 0 } });
+    expect((await world.log()).slice(-2)).toMatchObject([
+      { type: "PositionRetired", stream: { id: third } },
+      { type: "DeliveryReturned", stream: { id: sent }, payload: { reason: "no_session" } },
+    ]);
   });
 
-  it("refuses as topology_version_moved a key removed that held mail when the look found the caller no owner and one was bound between", async () => {
+  it("retires a key removed that holds mail, returning it, when the look found the caller no owner and one was bound between", async () => {
     const { ids } = await running();
     const third = idOf(ids, "politburo/builders-3");
-    await direct(ADA, third, "to-builders-3");
+    const sent = only(await direct(ADA, third, "to-builders-3"));
 
     const { answer } = await race({ baseVersion: 1, document: builders(2), by: "bob" }, bound("bob"));
 
-    expect(answer).toEqual({ ok: false, error: { code: "topology_version_moved" } });
-    expect((await world.log()).filter((event) => event.type === "PositionRetired")).toEqual([]);
+    expect(answer).toMatchObject({ ok: true, value: { unreturned: 0 } });
+    expect((await world.log()).slice(-2)).toMatchObject([
+      { type: "PositionRetired", stream: { id: third } },
+      { type: "DeliveryReturned", stream: { id: sent }, payload: { reason: "no_session" } },
+    ]);
   });
 
   it("retires a key removed that held no mail when the look found the caller no owner and one was bound between", async () => {
@@ -465,19 +473,6 @@ describe("dropping a count over a running workspace, while nothing holds the key
       expect(answer.status).toBe(409);
       expect(answer.body).toEqual({ error: { code: "message_recipient_retired" } });
     }
-  });
-
-  it("goes through under the command id mail refused, once that mail's processing is acked", async () => {
-    const { ids } = await running();
-    const third = idOf(ids, "politburo/builders-3");
-    const delivery = only(await direct(ADA, third, "to-builders-3"));
-    expect((await apply("drop", 1, builders(2))).status).toBe(409);
-    await acked(third, delivery, "processing");
-
-    const applied = appliedTopologyAnswer.parse(resultOf(await apply("drop", 1, builders(2))));
-
-    expect(applied.version).toBe(2);
-    expect((await world.log()).at(-1)).toMatchObject({ type: "PositionRetired", stream: { id: third } });
   });
 
   it("leaves the kept sessions' tokens accepted and the first builder's mail outstanding", async () => {

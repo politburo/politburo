@@ -200,7 +200,8 @@ export async function endDrain(
   if (!handled.ok) {
     const { position, endedBy, ...error } = handled.error;
     if (position !== command.position || endedBy !== command.endedBy.id) throw handledForAnother(command);
-    // Only a position whose drain ended has mail to return: one an apply retired returns nothing.
+    // A retired position's uncollected mail goes back however it retired, so an end refused as
+    // already done finishes a run of returns cut off partway, an apply's included.
     if (error.code === "position_retired") await returnUncollected(host, { position, context });
     return err(error);
   }
