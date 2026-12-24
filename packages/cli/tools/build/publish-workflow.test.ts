@@ -584,7 +584,18 @@ describe("running the published version", () => {
       readonly killSeconds?: number;
       /** Whether `rm` fails, as it may on a folder a process that outlived the kill still writes in. */
       readonly failingRemove?: boolean;
-    }): Promise<{ readonly status: number; readonly stdout: string; readonly seconds: number }> {
+      /**
+       * Whether `npm config get cache` prints an empty path, with `rm` recording what it was given, so a test
+       * sees that the clean-up never removes `/_npx`.
+       */
+      readonly emptyCache?: boolean;
+    }): Promise<{
+      readonly status: number;
+      readonly stdout: string;
+      readonly seconds: number;
+      /** What the fake `rm` of `emptyCache` was given, a line per run, or undefined when it never ran. */
+      readonly removed: string | undefined;
+    }> {
       const home = mkdtempSync(join(scratch, "fake-"));
       const bin = join(home, "bin");
       mkdirSync(bin);
@@ -596,6 +607,15 @@ describe("running the published version", () => {
           join(bin, "rm"),
           '#!/usr/bin/env bash\necho "rm: cannot remove: Device or resource busy" >&2\nexit 1\n',
         );
+        chmodSync(join(bin, "rm"), 0o755);
+      }
+      if (given.emptyCache === true) {
+        writeFileSync(
+          join(bin, "npm"),
+          '#!/usr/bin/env bash\nif [ "$*" = "config get cache" ]; then echo; exit 0; fi\nexit 1\n',
+        );
+        writeFileSync(join(bin, "rm"), '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/removed"\n');
+        chmodSync(join(bin, "npm"), 0o755);
         chmodSync(join(bin, "rm"), 0o755);
       }
       given.answers.forEach((answer, i) => {
@@ -655,7 +675,12 @@ describe("running the published version", () => {
             resolve({ status: error === null ? 0 : typeof error.code === "number" ? error.code : -1, stdout }),
         );
       });
-      return { ...ended, seconds: (performance.now() - started) / 1000 };
+      const removed = join(bin, "removed");
+      return {
+        ...ended,
+        seconds: (performance.now() - started) / 1000,
+        removed: existsSync(removed) ? readFileSync(removed, "utf8") : undefined,
+      };
     }
 
     const ran: Answer = { out: "0.9.0\n", code: 0 };
@@ -777,14 +802,32 @@ describe("running the published version", () => {
       });
 
       expect(ended.stdout).toMatch(
-        /^::error::npx's cache could not be cleared after a try past its bound, so a later try may fail to find the command\.$/m,
+        /^::warning::npx's cache could not be cleared after a try past its bound, so a later try may fail to find the command\.$/m,
+      );
+      expect(ended.stdout).not.toMatch(/^::error::/m);
+      expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.0 ran from the registry, /m);
+      expect(ended.status).toBe(0);
+    }, 60_000);
+
+    it("leaves an empty cache path alone, saying the clean-up failed, and goes on waiting", async () => {
+      const ended = await runFake({
+        answers: [{ out: "", code: 0, sleep: 5 }, ran],
+        wait: 30,
+        trySeconds: 1,
+        emptyCache: true,
+      });
+
+      expect(ended.removed).toBeUndefined();
+      expect(ended.stdout).toMatch(
+        /^::warning::npx's cache could not be cleared after a try past its bound, so a later try may fail to find the command\.$/m,
       );
       expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.0 ran from the registry, /m);
       expect(ended.status).toBe(0);
     }, 60_000);
 
-    it("reads a 124 as the bound's whatever the clock says, since only the bound gives it", async () => {
-      // Exits 124 at once, as `timeout` would after its bound with the clock set back past the try's start.
+    it("waits out a 124 the command itself gives, which timeout passes through, whatever the clock says", async () => {
+      // Exits 124 at once, before any bound: the step reads it as a try past its bound, as it reads the 124 that
+      // `timeout` gives once its bound has passed, held by the test of a try that runs past its bound.
       const ended = await runFake({ answers: [{ out: "", code: 124 }, ran], wait: 30, trySeconds: 30 });
 
       expect(ended.stdout).toMatch(
