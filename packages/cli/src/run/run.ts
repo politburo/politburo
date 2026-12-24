@@ -276,12 +276,13 @@ const PERSON_SECTIONS: readonly Section[] = [
             apply may add positions, keeping every one there and its id,
             remove positions, and change the teams, memberships and
             roles; changing a position's role is refused, not built yet.
-            A key removed that no session holds retires at once, its mail
-            going back to its senders. One a session holds is left to
-            drain, its session handing its mail over, unless it is
-            terminated: its session is then cut off from the server and
-            its mail goes back, but its process runs on until stopped
-            where it runs. A key removed and added again gets a new id.
+            A key removed that no session holds retires at once, the mail
+            no session collected going back to its senders. One a session
+            holds is left to drain, its session handing its mail over and
+            what it has not collected going back once it ends, unless it
+            is terminated: its session is then cut off from the server and
+            the mail it has not collected goes back, but its process runs
+            on until stopped where it runs. A key removed and added again gets a new id.
               --base-version <n>   The version it replaces. Default: 0.
               --terminate <key>    Terminate this key removed rather than
                                    leave it to drain; give it once for

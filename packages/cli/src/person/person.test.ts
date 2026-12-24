@@ -379,7 +379,7 @@ describe("apply", () => {
     expect(planned.stdout).toContain("  payments/worker removed: taken\n");
     expect(planned.stdout).not.toContain("Keys to terminate");
     expect(planned.stdout).toContain(
-      `  payments/worker removed, a session bound, 0 deliveries open, left to drain, its session handing its mail over, its session last heard 12s ago at ${when(10_000)}\n`,
+      `  payments/worker removed, a session bound, 0 deliveries open, left to drain, its session handing its mail over and what it has not collected by the end going back to its senders, its session last heard 12s ago at ${when(10_000)}\n`,
     );
     expect(bodyOf(callsTo("plan_topology")[0])).not.toHaveProperty("terminate");
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
@@ -437,6 +437,102 @@ describe("apply", () => {
     expect(log.filter(({ type }) => type === "DeliveryReturned").map(({ payload }) => payload)).toEqual([
       expect.objectContaining({ reason: "owner_ended" }),
     ]);
+  });
+
+  it("says which of a removed key's open mail goes back: only what no session collected (#326)", async () => {
+    const positions = await applied();
+    const worker = positions["payments/worker"] ?? "";
+    const world = server.world("acme");
+    for (const each of ["taken", "left"]) {
+      const sent = await world.post(
+        "send",
+        {
+          commandId: `to-${each}`,
+          topology: "build",
+          to: { kind: "position", position: worker },
+          kind: "direct",
+          body: each,
+        },
+        { person: ADA_TOKEN },
+      );
+      expect(sent.status).toBe(200);
+    }
+    // Report-in hands both over; the session acks the receipt of the first alone, so only the second goes back.
+    const reported = await world.post("report_in", { commandId: "report-worker", code: await issued(worker) });
+    const { token, mail } = reportedInAnswer.parse(resultIn(reported.body));
+    secrets.add(token);
+    const [taken, left] = mail.notices;
+    if (taken === undefined || left === undefined) throw new Error("Report-in handed over fewer than two deliveries");
+    const acked = await world.post(
+      "ack_receipt",
+      { commandId: "receipt-taken", topology: "build", delivery: taken.delivery },
+      { authorization: `Bearer ${token}` },
+    );
+    expect(acked.status).toBe(200);
+    const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+
+    const drained = await cli(["plan", removed]);
+    const planned = await cli(["plan", removed, "--terminate", "payments/worker"]);
+    const ran = await cli([
+      "apply",
+      removed,
+      "--base-version",
+      "1",
+      "--terminate",
+      "payments/worker",
+      "--plan-hash",
+      hashIn(planned.stdout),
+    ]);
+
+    expect(drained.stdout).toContain(
+      "  payments/worker removed, a session bound, 2 deliveries open, left to drain, its session handing its mail over and what it has not collected by the end going back to its senders, ",
+    );
+    expect(planned.stdout).toContain(
+      "  payments/worker removed, a session bound, 2 deliveries open, terminated at once, its session cut off, its 2 deliveries open, 1 not collected and going back to its sender, ",
+    );
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const log = await world.log();
+    expect(log.filter(({ type }) => type === "DeliveryReturned").map(({ stream }) => stream.id)).toEqual([
+      left.delivery,
+    ]);
+  });
+
+  it.each([
+    [
+      "no count, as a server from before #326",
+      {},
+      "its session cut off, what of its open mail no session collected going back to its senders\n",
+    ],
+    ["none collected", { uncollected: 2 }, "its session cut off, its 2 deliveries open going back to their senders\n"],
+    [
+      "all collected",
+      { uncollected: 0 },
+      "its session cut off, its 2 deliveries open, all collected and none going back\n",
+    ],
+  ])("words what goes back with %s (#326)", async (_name, count, said) => {
+    const position = {
+      key: "payments/worker",
+      fate: "removed",
+      bound: true,
+      outstanding: 2,
+      ending: "terminate",
+      ...count,
+    };
+    const result = {
+      topology: "build",
+      baseVersion: 1,
+      hash: "a".repeat(64),
+      changes: [],
+      consequences: { positions: [position], olderCharters: [] },
+    };
+    interceptions.push(() => ({ kind: "answer", status: 200, body: JSON.stringify({ result }) }));
+
+    const planned = await cli(["plan", file("team.yaml", YAML_TEAM)]);
+
+    expect([planned.exit, planned.stderr]).toEqual([EXIT.ok, ""]);
+    expect(planned.stdout).toContain(
+      `  payments/worker removed, a session bound, 2 deliveries open, terminated at once, ${said}`,
+    );
   });
 
   it("sends --terminate-removed as every key removed, and retires a key no session holds at once, its mail going back (#259)", async () => {

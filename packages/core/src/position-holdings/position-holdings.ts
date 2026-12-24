@@ -1,4 +1,4 @@
-import { countOpenDeliveries } from "../inbox/inbox.ts";
+import { countOpenDeliveries, countUncollectedDeliveries } from "../inbox/inbox.ts";
 import { lastHeardFrom } from "../last-heard/last-heard.ts";
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
@@ -24,6 +24,11 @@ export type PositionHolding = {
   readonly bound: boolean;
   readonly outstanding: number;
   /**
+   * How many of those no session collected, acking its receipt: the mail
+   * that goes back to its senders once the position retires (#326).
+   */
+  readonly uncollected: number;
+  /**
    * When the bound session was last heard from: absent for a position with
    * no session bound, and for one whose session has made no contact since it
    * was bound, an earlier session's contact saying nothing of it.
@@ -41,10 +46,17 @@ export async function readHoldings(
   for (const { key, id } of positions) {
     const { model } = await load(tx, Position, id);
     const bound = boundOf(model, key);
-    const outstanding = await countOpenDeliveries(tx, { kind: "position", position: id });
+    const mailbox = { kind: "position", position: id } as const;
+    const outstanding = await countOpenDeliveries(tx, mailbox);
+    const uncollected = await countUncollectedDeliveries(tx, mailbox);
     const heard = model.state.status === "bound" ? await lastHeardFrom(tx, id) : undefined;
     const current = model.state.status === "bound" && heard?.generation === model.state.session.generation;
-    holdings.set(key, { bound, outstanding, ...(current && heard !== undefined ? { lastHeardAt: heard.at } : {}) });
+    holdings.set(key, {
+      bound,
+      outstanding,
+      uncollected,
+      ...(current && heard !== undefined ? { lastHeardAt: heard.at } : {}),
+    });
   }
   return holdings;
 }

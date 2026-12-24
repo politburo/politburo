@@ -59,9 +59,10 @@ export type PlannedFate = "kept" | "removed";
 /**
  * A position of the version applied, with what the apply would do to it and
  * what it holds now: whether a session is bound, when that session was last
- * heard from, and how many of its deliveries have no processing ack, which
- * a removed position with no session bound, or one terminated, gives back to
- * their senders. `ending` says, for a position the apply removes, whether it
+ * heard from, how many of its deliveries have no processing ack, and how
+ * many of those no session collected, which a removed position gives back to
+ * their senders once it retires: at once with no session bound, or
+ * terminated, and at the end of its drain otherwise (#326). `ending` says, for a position the apply removes, whether it
  * drains or is terminated, as the apply would take the command's `terminate`;
  * a position with no session retires either way, its mail returned.
  */

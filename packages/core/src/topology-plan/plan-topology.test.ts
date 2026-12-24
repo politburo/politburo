@@ -238,12 +238,20 @@ describe("an owner plans an apply", () => {
     );
 
     const result = await planned(TEAM);
+    const reading = topologyPlanAnswer.parse(
+      resultOf(await plan({ ...ADA, headers: { "politburo-charter": "reads" } }, { document: TEAM })),
+    );
 
+    // Of the two open, the one acked as received was collected; the other, only handed over, was not (#326).
     expect(result.consequences.positions.find((position) => position.key === "payments/worker-1")).toEqual({
       key: "payments/worker-1",
       fate: "kept",
       bound: true,
       outstanding: 2,
+    });
+    expect(reading.consequences.positions.find((position) => position.key === "payments/worker-1")).toMatchObject({
+      outstanding: 2,
+      uncollected: 1,
     });
   });
 

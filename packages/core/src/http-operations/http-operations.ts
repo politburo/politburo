@@ -1217,6 +1217,13 @@ export type TopologyPlanAnswer = {
        */
       readonly outstanding: number;
       /**
+       * How many of its open deliveries no session collected, which go back
+       * to their senders once it retires (#326). Sent only to a client that
+       * reads the charter header, as `ending` is: a server from before #326
+       * gives none, so a client words what goes back without a number.
+       */
+      readonly uncollected?: number;
+      /**
        * For a position removed, whether the apply would leave it to drain or
        * terminate it, and when its session was last heard from (#259). Sent
        * only to a client that reads the charter header, as `draining` is.
@@ -1283,6 +1290,7 @@ export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = answerObject({
         fate: z.enum(FATES),
         bound: z.boolean(),
         outstanding: z.int().min(0),
+        uncollected: z.int().min(0).exactOptional(),
         ending: z.enum(ENDINGS).exactOptional(),
         lastHeardAt: z.int().exactOptional(),
       }),
@@ -1313,7 +1321,7 @@ const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
       ...(input.terminate === undefined ? {} : { terminate: input.terminate }),
     };
     const plan = await planTopology(host, { request });
-    // `draining`, and a position's `ending` and `lastHeardAt`, came after the
+    // `draining`, and a position's `uncollected`, `ending` and `lastHeardAt`, came after the
     // released CLI 0.4.1, which reads this answer with a strict schema and
     // would refuse the keys: they go only to a client whose request says it
     // reads the charter header, as the owners' list's `drainingSince` does.
@@ -1322,7 +1330,7 @@ const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
   answer: (plan: TopologyPlan | ReleasedPlan): TopologyPlanAnswer => plan,
 });
 
-/** A plan as the released CLI 0.4.1 reads it: without the positions that drain, or how each removed one ends. */
+/** A plan as the released CLI 0.4.1 reads it: without the positions that drain, how each removed one ends, or what it has not collected. */
 type ReleasedPlan = Omit<TopologyPlan, "consequences"> & {
   readonly consequences: Omit<TopologyPlan["consequences"], "draining" | "positions"> & {
     readonly positions: readonly ReleasedPosition[];
