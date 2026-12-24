@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -163,6 +163,16 @@ async function joinAs(session: Enrolled): Promise<Ran> {
 
 /** Enrols a session to the position with a code of its own, so each call is a report-in of a new session. */
 async function enrol(session: Enrolled, argv: readonly string[] = []): Promise<Ran> {
+  return enrolWith(session, await codeFor(session), argv);
+}
+
+/** Enrols with the code given, so a second call with the same code gives the same session back. */
+function enrolWith(session: Enrolled, code: string, argv: readonly string[] = []): Promise<Ran> {
+  return cli(session.home, ["enrol", ...argv], { POLITBURO_ENROLMENT_CODE: code });
+}
+
+/** A code of its own for the session's position. */
+async function codeFor(session: Enrolled): Promise<string> {
   codes += 1;
   const issued = issuedEnrolmentCodeAnswer.parse(
     resultOf(
@@ -175,7 +185,7 @@ async function enrol(session: Enrolled, argv: readonly string[] = []): Promise<R
         ),
     ),
   );
-  return cli(session.home, ["enrol", ...argv], { POLITBURO_ENROLMENT_CODE: issued.code });
+  return issued.code;
 }
 
 /** The lead directs the worker, and the worker hands over without acking it, so the message comes back. */
@@ -447,7 +457,7 @@ describe("a return", () => {
     expect(JSON.parse(listed.stdout).returns).toEqual([]);
   });
 
-  it("past report-in's first page are named to inbox --all by enrol when the read past it fails", {
+  it("past report-in's first page are read by enrol once the new session's state is kept, and when the read fails a report-in again is named", {
     timeout: 120_000,
   }, async () => {
     const { lead, worker } = await enrolled();
@@ -457,13 +467,23 @@ describe("a return", () => {
     }
     expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
     await fromAda(lead);
+    const stateFile = join(lead.home, "sessions", "acme", `${lead.position}.json`);
+    const generationOf = (): unknown => JSON.parse(readFileSync(stateFile, "utf8")).generation;
+    const earlier = generationOf();
+    let kept: unknown;
+    proxy.beforeOnce("receive", () => {
+      kept = generationOf();
+    });
     proxy.refuseOnce("receive", "receive_cursor_invalid");
 
     const ran = await enrol(lead);
 
     expect(ran.exit).toBe(EXIT.ok);
+    // The state the first extra receive found is the new session's, kept before it.
+    expect(kept).not.toBe(earlier);
+    expect(kept).toBe(generationOf());
     expect(ran.stdout).toContain(
-      `${INBOX_PAGE_MAX} messages this session's position sent have come back, and more after them, which could not be read now: inbox --all lists them`,
+      `${INBOX_PAGE_MAX} messages this session's position sent have come back, and more after them, which could not be read now: enrol or join again with the same code or invite reads them`,
     );
   });
 
@@ -512,21 +532,86 @@ describe("returns past a page", () => {
     expect(lines.map((line) => line.split(" ")[1])).toEqual(listed.slice(0, INBOX_PAGE_MAX));
     expect(JSON.parse(inbox.stdout).returns.map((each: Return) => each.delivery)).toEqual(listed);
   });
+
+  it("past report-in's next and before the cursor kept are listed by enrol for the same session given back, and none after it", async () => {
+    const { lead, code } = await givenBackPastTheCursor();
+
+    const ran = await enrolWith(lead, code);
+    const listened = await cli(lead.home, ["listen", "--once", "--wait", "1000"]);
+
+    const delivered = (text: string): readonly string[] =>
+      text
+        .split("\n")
+        .filter((line) => line.startsWith("returned: "))
+        .map((line) => line.split(" ")[1] ?? "");
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(`${KEPT_PAST} messages this session's position sent have come back, since`);
+    expect(ran.stdout).toContain("the listener will not print them");
+    expect(ran.stdout).not.toContain("and more after them");
+    // Every return up to the cursor kept, the one at it too, and none the listener gives after it.
+    expect(delivered(ran.stdout)).toEqual(PAST_NEXT.slice(0, KEPT_PAST));
+    expect(delivered(listened.stdout)).toEqual(PAST_NEXT.slice(KEPT_PAST));
+  });
+
+  it("past report-in's first page are read by enrol only until a receive leaves the cursor where it was", async () => {
+    const { lead, code } = await givenBackPastTheCursor();
+    proxy.answerOnce("receive", { notices: [], returns: [], next: 10_000 + INBOX_PAGE_MAX });
+    const before = proxy.calls("receive");
+
+    const ran = await enrolWith(lead, code);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(proxy.calls("receive") - before).toBe(1);
+    expect(ran.stdout).toContain(`${INBOX_PAGE_MAX} messages this session's position sent have come back, since`);
+  });
+
+  it("past report-in's first page are read by enrol once the state is kept, and a stop met there is kept and ends it", async () => {
+    const { lead, code } = await givenBackPastTheCursor();
+    proxy.stopOnce("receive", "session_replaced");
+
+    const ran = await enrolWith(lead, code);
+
+    expect(ran.exit).toBe(EXIT.stop);
+    const stop = JSON.parse(readFileSync(join(lead.home, "sessions", "acme", `${lead.position}.stop.json`), "utf8"));
+    expect(stop).toMatchObject({ code: "session_replaced", position: lead.position });
+  });
 });
+
+const KEPT_PAST = INBOX_PAGE_MAX + 50;
+const PAST_NEXT = Array.from({ length: KEPT_PAST + 2 }, (_, index) => `returned-${index + 1}`);
+
+/**
+ * The lead enrolled, with more returns than a page past report-in's `next`,
+ * which its listener has passed, and two more after the cursor it kept: a
+ * report-in again with the same code gives the same session back, with a
+ * cursor kept past report-in's `next`.
+ */
+async function givenBackPastTheCursor(): Promise<{ readonly lead: Enrolled; readonly code: string }> {
+  const { lead } = await enrolled();
+  const code = await codeFor(lead);
+  const first = await enrolWith(lead, code);
+  expect([first.exit, first.stderr]).toEqual([EXIT.ok, ""]);
+  await listReturns(lead.position, PAST_NEXT.slice(0, KEPT_PAST));
+  for (let heard = 0; heard < 2; heard += 1) {
+    expect((await cli(lead.home, ["listen", "--once", "--wait", "1000"])).exit).toBe(EXIT.ok);
+  }
+  await listReturns(lead.position, PAST_NEXT.slice(KEPT_PAST), 10_000 + KEPT_PAST);
+  return { lead, code };
+}
 
 /**
  * Lists returns in a position's mailbox, as the inbox's projector would for
  * mail it sent that came back, each a row of its own, with cursors past any
  * the log gives here.
  */
-async function listReturns(position: string, deliveries: readonly string[]): Promise<void> {
+async function listReturns(position: string, deliveries: readonly string[], after = 10_000): Promise<void> {
   await server.world("acme").core((_core, host) =>
     host.storage.transaction(async (tx) => {
       for (const [index, delivery] of deliveries.entries()) {
         await tx.exec(
           "INSERT INTO inbox_returns (sequence, delivery_id, mailbox, message_id, recipient, sender, kind, reason, returned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
           [
-            10_000 + index + 1,
+            after + index + 1,
             delivery,
             JSON.stringify(["position", position]),
             `message-of-${delivery}`,
@@ -576,6 +661,12 @@ type Proxy = {
   answerOnce(route: string, result: unknown): void;
   /** Refuses the next call to the route with this code instead of the server's answer. */
   refuseOnce(route: string, code: string): void;
+  /** Refuses the next call to the route with this code as a stop. */
+  stopOnce(route: string, code: string): void;
+  /** Runs the step when the next call to the route arrives, before anything answers it. */
+  beforeOnce(route: string, step: () => void): void;
+  /** How many calls to the route have arrived. */
+  calls(route: string): number;
   readonly close: () => Promise<void>;
 };
 
@@ -583,8 +674,16 @@ async function proxyTo(behind: LoopbackServer): Promise<Proxy> {
   const base = new URL(behind.url);
   let released = false;
   const answers = new Map<string, { readonly status: number; readonly body: unknown }>();
+  const steps = new Map<string, () => void>();
+  const counts = new Map<string, number>();
   const proxied = http.createServer((request, response) => {
     const route = request.url?.split("/v1/").at(-1) ?? "";
+    counts.set(route, (counts.get(route) ?? 0) + 1);
+    const step = steps.get(route);
+    if (step !== undefined) {
+      steps.delete(route);
+      step();
+    }
     const answer = answers.get(route);
     if (answer !== undefined) {
       answers.delete(route);
@@ -624,6 +723,13 @@ async function proxyTo(behind: LoopbackServer): Promise<Proxy> {
     refuseOnce: (route, code) => {
       answers.set(route, { status: 400, body: { error: { code } } });
     },
+    stopOnce: (route, code) => {
+      answers.set(route, { status: 409, body: { error: { code, stop: true } } });
+    },
+    beforeOnce: (route, step) => {
+      steps.set(route, step);
+    },
+    calls: (route) => counts.get(route) ?? 0,
     close: () =>
       new Promise((closed) => {
         proxied.closeAllConnections();

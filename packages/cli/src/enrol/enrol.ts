@@ -40,27 +40,33 @@ export const ENROL_OPTIONS: Options = OPTIONS;
 // can read. A second enrol for the same position replaces its state.
 
 /**
- * Report-in's answer with every return before its `next` listed. Report-in
- * lists the first page of returns alone, and keeps `next` where its
- * deliveries leave it, so a return past that page and before `next` is one
- * the listener never prints and inbox, from the cursor kept, never lists.
- * Enrol reads on, since a receive from the last return listed gives the
- * returns after it, and stops at `next`, past which the listener gives them.
- * The receive hands over again the deliveries it meets, which report-in has
- * already handed over and which change nothing. A receive that fails leaves
- * `moreReturns` true, and the lines then say to list them with `inbox --all`.
+ * Report-in's answer with every return up to `upTo` listed. Report-in lists
+ * the first page of returns alone, so a return past that page and before the
+ * cursor kept is one the listener never prints and inbox, from that cursor,
+ * never lists. `upTo` is the later of report-in's `next` and the cursor kept:
+ * a session given back keeps its listener's cursor, which may be past returns
+ * report-in's `next` is not, and past `upTo` the listener gives them. Enrol
+ * reads on, since a receive from the last return listed gives the returns
+ * after it. The read is not free: each receive hands over every delivery it
+ * meets, those acked as done long since included, and the log keeps a
+ * `DeliveryHandedOver` for each, at every report-in that reads on; a read of
+ * returns alone in the core is #259's part 3c. A receive that fails leaves
+ * `moreReturns` true, and the lines then say a report-in again reads them;
+ * a stop it meets is given back, for the caller to keep and end with.
  */
 async function withEveryReturn(
   io: PrintingIo,
-  given: { readonly server: Server; readonly answer: SessionAnswer },
-): Promise<SessionAnswer> {
-  const { server, answer } = given;
+  given: { readonly server: Server; readonly answer: SessionAnswer; readonly upTo: number },
+): Promise<
+  { readonly kind: "read"; readonly answer: SessionAnswer } | { readonly kind: "stop"; readonly code: string }
+> {
+  const { server, answer, upTo } = given;
   const { mail } = answer;
   const topology = answer.charters[0]?.topology;
-  if (mail.returns === undefined || !mail.moreReturns || topology === undefined) return answer;
+  if (mail.returns === undefined || !mail.moreReturns || topology === undefined) return { kind: "read", answer };
   const returns = [...mail.returns];
   let after = returns.at(-1)?.cursor ?? 0;
-  while (after < mail.next) {
+  while (after < upTo) {
     const result = await callRetrying(
       {
         server,
@@ -71,13 +77,14 @@ async function withEveryReturn(
       },
       io.sleep,
     );
-    if (result.kind !== "ok") return { ...answer, mail: { ...mail, returns } };
-    returns.push(...(result.value.returns ?? []).filter((returned) => returned.cursor <= mail.next));
+    if (result.kind === "stop") return { kind: "stop", code: result.code };
+    if (result.kind !== "ok") return { kind: "read", answer: { ...answer, mail: { ...mail, returns } } };
+    returns.push(...(result.value.returns ?? []).filter((returned) => returned.cursor <= upTo));
     // A page with nothing in it leaves the cursor where it was.
     if (result.value.next <= after) break;
     after = result.value.next;
   }
-  return { ...answer, mail: { ...mail, returns, moreReturns: false } };
+  return { kind: "read", answer: { ...answer, mail: { ...mail, returns, moreReturns: false } } };
 }
 
 /** Report-in's answer with both tokens wrapped as they are read, so nothing after can print one by mistake. */
@@ -432,7 +439,9 @@ export async function redeem(
   if (result.kind !== "ok") {
     return ended(failCall(io, { json, failure: result, caller: "session", sentences: REPORT_IN_SENTENCES }));
   }
-  const answer = await withEveryReturn(io, { server, answer: result.value });
+  // The returns past report-in's first page are read once the state is kept, so a session cut off while they
+  // are read still holds its tokens and charter.
+  const answer = result.value;
 
   // Each membership has its charter, naming the topology; report-in gives one today.
   const topology = answer.charters[0]?.topology;
@@ -608,6 +617,15 @@ export async function redeem(
       if (!(await dropRetired(io, { home, server, position, json }))) break;
     }
   }
+  const read = await withEveryReturn(io, {
+    server,
+    answer,
+    upTo: Math.max(answer.mail.next, keeping.cursor),
+  });
+  if (read.kind === "stop") {
+    await keepStopTold(io, { home, session: keeping, code: read.code, json });
+    return ended(failCall(io, { json, failure: { kind: "stop", code: read.code }, caller: "session" }));
+  }
   // Told after the report-in's stop and its state are past, so a run they end writes only its ending (a record or
   // a print that fails later still ends with 4 after it); named through `io.cli`, since a session that joined from an
   // invite runs the CLI through npx, where `politburo` is no command; and never told to unset it, since a cloud session would then send the very address a person set `none` to withhold.
@@ -640,7 +658,7 @@ export async function redeem(
   }
   return {
     kind: "enrolled",
-    answer,
+    answer: read.answer,
     state: keeping,
     home,
     file,
@@ -707,9 +725,10 @@ function deliveryLines(mail: SessionAnswer["mail"], cursorKept: number): readonl
 // The mail this session's position sent that came back, which a server from
 // before returns never gives: a count, then one line each as the listener
 // prints a return, read with fetch-return and never acked. Enrol and join
-// list every return before `next` at each report-in, reading on past
-// report-in's first page, and keep no cursor for them, so `next` may be
-// before some, which the listener then gives again.
+// list every return up to the later of `next` and the cursor kept at each
+// report-in, reading on past report-in's first page, and keep no cursor for
+// them, so the cursor kept may be before some, which the listener then gives
+// again.
 function returnedLines(mail: SessionAnswer["mail"], cursorKept: number): readonly string[] {
   const returns = mail.returns ?? [];
   const last = returns.at(-1);
@@ -721,7 +740,7 @@ function returnedLines(mail: SessionAnswer["mail"], cursorKept: number): readonl
       ? `the listener will not print ${them}`
       : `the listener may print ${count === 1 ? "it" : "some or all of them"} too: read each once`;
   return [
-    `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them, which could not be read now: inbox --all lists them" : ""}, since no session of the recipient's position said it had ${them}; ${listener}. Read each with fetch-return; a return needs no ack, and enrol and join list every return again at each report-in, so one already read needs no second read. One line each, as the listener prints a return:`,
+    `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them, which could not be read now: enrol or join again with the same code or invite reads them" : ""}, since no session of the recipient's position said it had ${them}; ${listener}. Read each with fetch-return; a return needs no ack, and enrol and join list every return again at each report-in, so one already read needs no second read. One line each, as the listener prints a return:`,
     ...returns.map(returnedLine),
   ];
 }
