@@ -115,6 +115,13 @@ export type ReturnEntry = {
   readonly returnedAt: Instant;
 };
 
+/** A return as {@link readReturn} reads it: the entry, and when the message was sent and what it referred to. */
+export type ReturnedEntry = ReturnEntry & {
+  /** When its delivery was created, as the inbox row recorded it. */
+  readonly sentAt: Instant;
+  readonly reference?: string;
+};
+
 /** One read of a sender's returns: those after the cursor given, in order, and the cursor to read the next page from. */
 export type ReturnPage = { readonly entries: readonly ReturnEntry[]; readonly next: number };
 
@@ -354,6 +361,37 @@ export async function lastReturnCursor(tx: StorageTransaction, mailbox: Mailbox)
     [mailboxKey(mailbox)],
   );
   return rows.map(parseReturnRow).at(0)?.cursor ?? 0;
+}
+
+/**
+ * One return in the sender's mailbox `mailbox`, with what its delivery's
+ * row recorded of the send, or `undefined` when no return of that delivery
+ * is in that mailbox: one that does not exist and one in another sender's
+ * mailbox read alike, so a caller learns nothing of returns that are not
+ * its own.
+ *
+ * Throws on a row that does not parse, as {@link readReturns} does, and on a
+ * return whose delivery has no row of its own, which the projector always
+ * keeps.
+ */
+export async function readReturn(
+  tx: StorageTransaction,
+  read: { readonly mailbox: Mailbox; readonly delivery: DeliveryId },
+): Promise<ReturnedEntry | undefined> {
+  const { mailbox, delivery } = read;
+  const rows = await tx.query(
+    `SELECT ${RETURN_COLUMNS.join(", ")} FROM inbox_returns WHERE delivery_id = ? AND mailbox = ?`,
+    [delivery, mailboxKey(mailbox)],
+  );
+  const entry = rows.map(parseReturnRow).at(0);
+  if (entry === undefined) return undefined;
+  const sent = await tx.query("SELECT created_at, reference FROM inbox WHERE delivery_id = ?", [delivery]);
+  const parsed = sentRow.safeParse(sent.at(0));
+  if (!parsed.success) {
+    throw new Error(`The inbox row of returned delivery ${delivery} does not parse:\n${z.prettifyError(parsed.error)}`);
+  }
+  const { created_at: sentAt, reference } = parsed.data;
+  return { ...entry, sentAt, ...(reference === null ? {} : { reference }) };
 }
 
 /** One read of a mailbox: from the cursor `after`, at most `limit` deliveries. */
@@ -610,6 +648,8 @@ const returnRow = z.object({
   reason: z.enum(RETURN_REASONS),
   returned_at: storedInstant,
 });
+
+const sentRow = z.object({ created_at: storedInstant, reference: z.union([z.null(), storedMessageReference]) });
 
 function parseReturnRow(row: StorageRow): ReturnEntry {
   const parsed = returnRow.safeParse(row);

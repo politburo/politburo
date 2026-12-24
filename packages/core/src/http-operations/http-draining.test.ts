@@ -46,6 +46,7 @@ const EXPECTED: { readonly [Name in OperationName]: DrainingSessionCall } = {
   send: "allowed",
   receive: "allowed",
   fetch: "allowed",
+  fetch_return: "allowed",
   ack_receipt: "allowed",
   ack_processing: "allowed",
   issue_mailbox_token: "allowed",
@@ -147,6 +148,25 @@ describe("a draining session told to hand over (#257)", () => {
     );
     const [delivery] = sent.deliveries;
     if (delivery === undefined) throw new Error("The send made no delivery");
+    // A return in the worker's own mailbox, as the inbox's projector would list mail it sent that came back.
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec(
+          "INSERT INTO inbox_returns (sequence, delivery_id, mailbox, message_id, recipient, sender, kind, reason, returned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          [
+            10_000,
+            delivery,
+            JSON.stringify(["position", worker.position]),
+            sent.message,
+            lead.position,
+            JSON.stringify({ kind: "position", position: worker.position, generation: 1 }),
+            "direct",
+            "hand_over",
+            10_000,
+          ],
+        ),
+      ),
+    );
     // A body each route serves, in an order that serves each, the acks after the receive: a refusal tells nothing.
     const calls: readonly (readonly [OperationName, object, string])[] = [
       ["heartbeat", {}, worker.token],
@@ -155,6 +175,7 @@ describe("a draining session told to hand over (#257)", () => {
       ["list_positions", { topology: "build", after: 0 }, worker.token],
       ["receive", { topology: "build", after: 0 }, worker.mailboxToken],
       ["fetch", { topology: "build", delivery }, worker.token],
+      ["fetch_return", { topology: "build", delivery }, worker.token],
       ["ack_receipt", { commandId: "receipt", topology: "build", delivery }, worker.token],
       ["ack_processing", { commandId: "processing", topology: "build", delivery, outcome: "finished" }, worker.token],
       [
