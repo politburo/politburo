@@ -379,7 +379,7 @@ describe("apply", () => {
     expect(planned.stdout).toContain("  payments/worker removed: taken\n");
     expect(planned.stdout).not.toContain("Keys to terminate");
     expect(planned.stdout).toContain(
-      `  payments/worker removed, a session bound, 0 deliveries open, left to drain, its session handing its mail over, its session last heard 12s ago at ${when(10_000)}\n`,
+      `  payments/worker removed, a session bound, 0 deliveries open, left to drain, its session handing its mail over and what it has not collected by the end going back to its senders, its session last heard 12s ago at ${when(10_000)}\n`,
     );
     expect(bodyOf(callsTo("plan_topology")[0])).not.toHaveProperty("terminate");
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
@@ -524,9 +524,9 @@ describe("apply", () => {
       "1 delivery open, terminated at once, its session cut off, what of its open mail no session collected going back to its senders\n",
     ],
     [
-      "a drain whose mail was all collected",
+      "a drain whose mail was all collected, which may still take mail",
       { outstanding: 2, uncollected: 0, ending: "drain" },
-      "2 deliveries open, left to drain, its session handing its mail over\n",
+      "2 deliveries open, left to drain, its session handing its mail over and what it has not collected by the end going back to its senders, none not collected now\n",
     ],
     [
       "a drain with no count",

@@ -176,9 +176,10 @@ function terminationLines(positions: readonly ListedPosition[], terminate: Termi
 // going back, unless it is named to terminate, when its session is cut off
 // and its uncollected mail goes back at once. Only mail no session collected,
 // acking its receipt, goes back (#326), so where some open mail was collected
-// the line gives both counts, and a drain whose mail was all collected says
-// nothing goes back: a removed key takes no new mail, and mail collected
-// stays so. A server from before #326 gives no count of uncollected mail,
+// the line gives both counts. A draining position still takes mail, from a
+// supervisor whose grant reaches it and from the owners (#257), so its line
+// always says that what is not collected by the end goes back, with how much
+// is not collected now beside it. A server from before #326 gives no count of uncollected mail,
 // and then the line says so without a number, as it does for a count above
 // the open count, which no server should give. A server from before #259
 // gives no ending, and then nothing is said. A kept position is not ended.
@@ -211,13 +212,14 @@ function goingBack(outstanding: number, uncollected: number | undefined): string
 }
 
 // The part of a draining position's line that says what of its mail goes
-// back at the end of its drain: nothing where none is open or all of it was
-// collected, and otherwise what its session has not collected by then, with
-// how much that is now where the server counts it.
+// back at the end of its drain: what its session has not collected by then,
+// whatever is open now, since mail sent to it during the drain goes back too
+// if it is not collected, with how much is not collected now where the
+// server counts it and some mail is open.
 function leftOver(outstanding: number, uncollected: number | undefined): string {
-  if (outstanding === 0 || uncollected === 0) return "";
   const back = " and what it has not collected by the end going back to its senders";
-  return uncollected === undefined ? back : `${back}, ${uncollected} not collected now`;
+  if (outstanding === 0 || uncollected === undefined) return back;
+  return `${back}, ${uncollected === 0 ? "none" : uncollected} not collected now`;
 }
 
 // The version it would replace, the changes, each marked, whether an apply
