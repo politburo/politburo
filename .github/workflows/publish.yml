@@ -162,18 +162,20 @@ jobs:
             # registry not answering. Anything else, such as a dependency not found or the command exiting
             # with an error, ends the job at once.
             # A try past its bound may be the registry not answering or the command itself hanging, which
-            # no line of the try's output tells apart: it is waited out, and the last line names both. `timeout`
-            # gives 124 only once its own bound has passed, so 124 needs no check of the time, which follows the
-            # wall clock and can move back. A 137 is the kill's only once the bound has passed: `npx` killed by
+            # no line of the try's output tells apart: it is waited out, and the last line names both. A 124
+            # comes from `timeout` once its own bound has passed, or from the command itself, whose code `timeout`
+            # passes through; either is waited out with no check of the time, which follows the wall clock and
+            # can move back. A 137 is the kill's only once the bound has passed: `npx` killed by
             # anything else, such as the out-of-memory killer, also gives 137, and ends the job below.
             if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $((SECONDS - started)) -ge "$TRY_SECONDS" ]; }; then
               hung=yes
               reason="did not finish within $TRY_SECONDS seconds, as the registry did not answer or the command itself hung"
               # A kill can stop npm between unpacking the CLI and linking its command, which it then never
               # rolls back: the next `npx` would find the folder, skip the install and fail to find the command.
-              # A clean-up that fails is told and the wait goes on, since the step runs under `bash -e`.
+              # A clean-up that fails is told as a warning, since the run can still pass, and the wait goes on,
+              # since the step runs under `bash -e`. An empty cache path is left alone, or `/_npx` would go.
               cache=$(npm config get cache) && [ -n "$cache" ] && rm -rf "$cache/_npx" ||
-                echo "::error::npx's cache could not be cleared after a try past its bound, so a later try may fail to find the command."
+                echo "::warning::npx's cache could not be cleared after a try past its bound, so a later try may fail to find the command."
             else
               case "$out" in
                 *"No matching version found for @politburo/cli@$version."* | *"'@politburo/cli@$version' is not in this registry."* | *"'@politburo/cli@http"*"-$version.tgz' is not in this registry."* | *"The requested resource '@politburo/cli@$version' could not be found"* | *"The requested resource '@politburo/cli@http"*"-$version.tgz' could not be found"*)

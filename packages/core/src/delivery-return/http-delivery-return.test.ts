@@ -108,7 +108,7 @@ async function outstandingOfWorker(): Promise<readonly string[]> {
   return world.core((core, host) =>
     host.storage.transaction(async (tx) => {
       const mailbox = { kind: "position", position: made(positionId(worker.position)) } as const;
-      const page = await core.readOutstanding(tx, { mailbox, after: 0, limit: 100 });
+      const page = await core.readOpenDeliveries(tx, { mailbox, after: 0, limit: 100 });
       return page.entries.map((entry) => entry.delivery);
     }),
   );

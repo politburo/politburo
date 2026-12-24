@@ -1,4 +1,4 @@
-import { countOutstanding } from "../inbox/inbox.ts";
+import { countOpenDeliveries } from "../inbox/inbox.ts";
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
@@ -32,7 +32,7 @@ export async function readHoldings(
     const { model } = await load(tx, Position, id);
     holdings.set(key, {
       bound: boundOf(model, key),
-      outstanding: await countOutstanding(tx, { kind: "position", position: id }),
+      outstanding: await countOpenDeliveries(tx, { kind: "position", position: id }),
     });
   }
   return holdings;

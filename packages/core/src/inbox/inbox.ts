@@ -82,7 +82,7 @@ export type InboxEntry = {
  * says it was sent under. Only a plan reads it, to judge whether that grant
  * outlives an apply; no inbox answer carries the grant.
  */
-export type OutstandingDirective = {
+export type OpenDirective = {
   readonly delivery: DeliveryId;
   readonly message: MessageId;
   readonly sender: MessageSender;
@@ -198,7 +198,7 @@ export function readInbox(tx: StorageTransaction, read: InboxRead): Promise<Inbo
 const NOT_RETURNED = ` AND state <> '${"returned" satisfies StoredState}'`;
 
 /**
- * The outstanding mail in `mailbox` after `after`: its deliveries with no
+ * The open mail in `mailbox` after `after`: its deliveries with no
  * processing ack, whatever else they have, in the order of their
  * `DeliveryCreated` sequence numbers, at most `limit`, read and paged as
  * {@link readInbox} reads and pages. A page's `next` is the cursor of its
@@ -208,7 +208,7 @@ const NOT_RETURNED = ` AND state <> '${"returned" satisfies StoredState}'`;
  *
  * Throws as {@link readInbox} does.
  */
-export function readOutstanding(tx: StorageTransaction, read: InboxRead): Promise<InboxPage> {
+export function readOpenDeliveries(tx: StorageTransaction, read: InboxRead): Promise<InboxPage> {
   // The state is a constant of the code written into the text, not a bound
   // value, so SQLite can match the condition of the partial index
   // `inbox_open` when it prepares the statement, on any build.
@@ -223,12 +223,12 @@ export function readOutstanding(tx: StorageTransaction, read: InboxRead): Promis
  *
  * Throws on a row that does not parse.
  */
-export async function readOutstandingDirectives(
+export async function readOpenDirectives(
   tx: StorageTransaction,
   position: PositionId,
-): Promise<readonly OutstandingDirective[]> {
+): Promise<readonly OpenDirective[]> {
   // The state and the kind are constants of the code written into the text,
-  // as readOutstanding writes the state, so the partial index serves the read.
+  // as readOpenDeliveries writes the state, so the partial index serves the read.
   const rows = await tx.query(
     `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}'${NOT_RETURNED} AND kind = '${DIRECT}' ORDER BY sequence`,
     [mailboxKey({ kind: "position", position })],
@@ -262,21 +262,21 @@ export async function lastCursor(tx: StorageTransaction, mailbox: Mailbox): Prom
 }
 
 /**
- * How many deliveries in `mailbox` are outstanding: those with no processing
- * ack, whatever else they have, as {@link readOutstanding} reads them.
+ * How many deliveries in `mailbox` are open: those with no processing
+ * ack, whatever else they have, as {@link readOpenDeliveries} reads them.
  *
  * Throws on a row that does not parse.
  */
-export async function countOutstanding(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
-  // The state is written into the text as readOutstanding writes it, so the partial index serves the count.
+export async function countOpenDeliveries(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
+  // The state is written into the text as readOpenDeliveries writes it, so the partial index serves the count.
   const rows = await tx.query(
-    `SELECT COUNT(*) AS outstanding FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}'${NOT_RETURNED}`,
+    `SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}'${NOT_RETURNED}`,
     [mailboxKey(mailbox)],
   );
-  return countRow.parse(rows[0]).outstanding;
+  return countRow.parse(rows[0]).open;
 }
 
-const countRow = z.strictObject({ outstanding: z.int().min(0) });
+const countRow = z.strictObject({ open: z.int().min(0) });
 
 /**
  * The mail in a position's mailbox that the session now bound has not read:
