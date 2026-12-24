@@ -528,6 +528,109 @@ describe("an owner sees whether each position's mail is read", () => {
   });
 });
 
+describe("an owner is given the link of each position's session", () => {
+  const LINK = "https://example.test/code/session_lead";
+  const LINKED = { "politburo-session-link": LINK } as const;
+
+  /** Reports in over HTTP with the session's link in its header, as {@link reportIn} does; returns the session token. */
+  async function reportInLinked(position: string, name: string, link: string = LINK): Promise<string> {
+    const code = await codeFor(position, `issue-${name}`);
+    const answer = await world.post(
+      "report_in",
+      { commandId: `report-${name}`, code },
+      { now: REPORTED_AT, headers: { "politburo-session-link": link } },
+    );
+    return reportedInAnswer.parse(resultOf(answer)).token;
+  }
+
+  async function lead(): Promise<string> {
+    const [position] = (await applied()).positions;
+    if (position === undefined) throw new Error("The apply made no position");
+    return position.id;
+  }
+
+  it("gives the link report-in carried, and none for a position whose session gave none", async () => {
+    const id = await lead();
+    await reportInLinked(id, "lead");
+
+    const answer = await listed(REPORTED_AT);
+
+    expect(answer.positions.map((each) => each.link)).toEqual([LINK, undefined, undefined]);
+    expect(answer.positions.slice(1).map((each) => Object.hasOwn(each, "link"))).toEqual([false, false]);
+  });
+
+  it("gives the link a later call carried, under a session token or a listener's mailbox token", async () => {
+    const id = await lead();
+    const { token, listener } = await reportInListening(id, "lead");
+    expect(Object.hasOwn(await listedOne(id, REPORTED_AT), "link")).toBe(false);
+
+    await world.post("heartbeat", {}, { authorization: `Bearer ${token}`, now: REPORTED_AT + 1, headers: LINKED });
+    expect((await listedOne(id, REPORTED_AT + 1)).link).toBe(LINK);
+
+    const other = "https://example.test/code/session_again";
+    await world.post(
+      "receive",
+      { topology: "build", after: 0 },
+      { authorization: `Bearer ${listener}`, now: REPORTED_AT + 2, headers: { "politburo-session-link": other } },
+    );
+    expect((await listedOne(id, REPORTED_AT + 2)).link).toBe(other);
+  });
+
+  it("passes over a header that does not check, and serves the call as before", async () => {
+    const id = await lead();
+    const token = await reportIn(id, "lead");
+
+    const answer = await world.post(
+      "heartbeat",
+      {},
+      {
+        authorization: `Bearer ${token}`,
+        now: REPORTED_AT + 60_000,
+        headers: { "politburo-session-link": "http://example.test/" },
+      },
+    );
+
+    expect(answer.status).toBe(200);
+    expect(await listedOne(id, REPORTED_AT + 60_000)).toMatchObject({ lastHeardAt: REPORTED_AT + 60_000 });
+    expect(Object.hasOwn(await listedOne(id, REPORTED_AT + 60_000), "link")).toBe(false);
+  });
+
+  it("does not give an earlier session's link as the current binding's", async () => {
+    const id = await lead();
+    await reportInLinked(id, "first");
+    await boundUnheard(id, "second");
+
+    const position = await listedOne(id, REPORTED_AT);
+
+    expect(position).toMatchObject({ generation: 2 });
+    expect(Object.hasOwn(position, "link")).toBe(false);
+  });
+
+  it("does not give it to a request that does not say it reads the charter header, which 0.4.1 would refuse", async () => {
+    const id = await lead();
+    await reportInLinked(id, "lead");
+
+    const released = await list({ ...ADA, now: REPORTED_AT });
+
+    expect(resultOf(released)).toMatchObject({ positions: [{ id }, {}, {}] });
+    expect(
+      listedPositionsAnswer.parse(resultOf(released)).positions.map((each) => Object.hasOwn(each, "link")),
+    ).toEqual([false, false, false]);
+  });
+
+  it("is not given to a session, which lists the positions it may send to", async () => {
+    const id = await lead();
+    const token = await reportInLinked(id, "lead");
+
+    const answer = listedPositionsAnswer.parse(
+      resultOf(await list({ authorization: `Bearer ${token}`, now: REPORTED_AT, headers: READS_CHARTER })),
+    );
+
+    expect(answer.positions.find((each) => each.id === id)).toMatchObject({ addressing: "self" });
+    expect(answer.positions.map((each) => Object.hasOwn(each, "link"))).toEqual(answer.positions.map(() => false));
+  });
+});
+
 describe("refusals", () => {
   const NOT_OWNER = { status: 403, body: { error: { code: "position_list_not_owner" } } };
 

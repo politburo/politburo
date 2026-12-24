@@ -1,7 +1,7 @@
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { Secret } from "@politburo/core";
 import type { Options } from "../arguments/arguments.ts";
-import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
+import { ENV, linked, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { claimLine, dropClaim, redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
@@ -70,7 +70,8 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
   });
 
   const redeemed = await redeem(io, {
-    server: invite.value.server,
+    // The invite names the server; the environment, the session's own link, which report-in carries.
+    server: { ...invite.value.server, ...linked(io.env) },
     code: invite.value.code,
     json: false,
     topology: invite.value.topology,

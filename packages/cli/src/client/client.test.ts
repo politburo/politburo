@@ -5,7 +5,10 @@ import {
   CHARTER_HEADER,
   CHARTER_READS,
   issuedMailboxTokenAnswer,
+  SESSION_LINK_HEADER,
   Secret,
+  type SessionLink,
+  sessionLink,
 } from "@politburo/core";
 import {
   type Interception,
@@ -95,6 +98,29 @@ describe("the client", () => {
     await issue({ kind: "none" });
 
     expect(server.seen.map((seen) => seen.headers.authorization)).toEqual(["Bearer session-token", undefined]);
+  });
+
+  it("sends a session's link in its header with a token or none, never with an owner's, and the body as it was", async () => {
+    const checked = sessionLink("https://example.test/code/session_one");
+    if (!checked.ok) throw new Error("The link checks");
+    const link: SessionLink = checked.value;
+    intercept = () => answerWith(200, JSON.stringify({ result: { text: "t", validUntil: 1 } }));
+    const issue = (credential: Parameters<typeof call>[0]["credential"], linked: "linked" | "unlinked") =>
+      call({
+        server: linked === "linked" ? { ...acme(), link } : acme(),
+        operation: "issue_mailbox_token",
+        body: { kept: "as it was" },
+        credential,
+        answer: issuedMailboxTokenAnswer,
+      });
+
+    await issue({ kind: "bearer", token: new Secret("session-token") }, "linked");
+    await issue({ kind: "none" }, "linked");
+    await issue({ kind: "owner", token: new Secret("owner-token") }, "linked");
+    await issue({ kind: "bearer", token: new Secret("session-token") }, "unlinked");
+
+    expect(server.seen.map((seen) => seen.headers[SESSION_LINK_HEADER])).toEqual([link, link, undefined, undefined]);
+    expect(server.seen.map((seen) => seen.body)).toEqual(Array(4).fill(JSON.stringify({ kept: "as it was" })));
   });
 
   it("keeps a path in the base and drops nothing else", async () => {

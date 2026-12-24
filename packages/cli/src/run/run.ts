@@ -347,7 +347,9 @@ const PERSON_SECTIONS: readonly Section[] = [
             returns any mail a cut-off end of its drain left. A position
             whose drain ended is listed as retired until an apply adds
             its key again, and one draining with no session present
-            names end-drain.
+            names end-drain. Last comes the web address the position's
+            session gave, when it gave one, which the server keeps as
+            the session's own word and does not check.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
               --waiting            Only the positions whose mail waits
                                    with nobody listening; a server that
@@ -406,6 +408,12 @@ const SESSION_OPTIONS_TEXT = `Options for a command a session runs:
 `;
 
 const ENDING = `State is kept in POLITBURO_HOME, else ~/.politburo.
+
+A session's calls carry its web address, for an owner's list: from
+POLITBURO_SESSION_LINK, an https:// address of visible ASCII, at most
+2048 characters, with no user name, password or backslash, else, in a Claude Code cloud session, the address its
+id gives. Set it to a value that does not check, such as none, to send
+none; enrol and join then say so in one line.
 
 Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except

@@ -15,6 +15,7 @@ import {
 } from "../http-operations/http-operations.ts";
 import { MAILBOX_TOKEN_LIFETIME } from "../mailbox-token/mailbox-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
+import { SESSION_LINK_MAX_LENGTH, sessionLink } from "../session-link/session-link.ts";
 import type { SqlValue } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
 import {
@@ -38,6 +39,8 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 const POSITION = made(positionId("position-1"));
+const LINK = "https://example.test/code/session_one";
+const OTHER_LINK = "https://example.test/code/session_two";
 
 function heard(generation: number, at: number, position: PositionId = POSITION): LastHeard {
   return { position, generation, at: made(instant(at)) };
@@ -49,10 +52,17 @@ function record(contact: LastHeard): Promise<void> {
 }
 
 function recordAs(contact: LastHeard, kind: Contact["kind"]): Promise<void> {
-  const { position, generation, at } = contact;
+  const { position, generation, at, link } = contact;
   return world.core((core, host) =>
-    host.storage.transaction((tx) => core.recordContact(tx, { position, generation, at, kind })),
+    host.storage.transaction((tx) =>
+      core.recordContact(tx, { position, generation, at, kind, ...(link === undefined ? {} : { link }) }),
+    ),
   );
+}
+
+/** A contact as `heard` gives it, carrying a session's link. */
+function linked(generation: number, at: number, text: string, position: PositionId = POSITION): LastHeard {
+  return { ...heard(generation, at, position), link: made(sessionLink(text)) };
 }
 
 /** A receive's contact, which records an ask for mail as well. */
@@ -77,7 +87,9 @@ function insertRow(row: readonly SqlValue[]): Promise<void> {
       tx.exec(
         row.length === 3
           ? "INSERT INTO last_heard (position_id, generation, heard_at) VALUES (?, ?, ?)"
-          : "INSERT INTO last_heard (position_id, generation, heard_at, asked_at) VALUES (?, ?, ?, ?)",
+          : row.length === 4
+            ? "INSERT INTO last_heard (position_id, generation, heard_at, asked_at) VALUES (?, ?, ?, ?)"
+            : "INSERT INTO last_heard (position_id, generation, heard_at, asked_at, link) VALUES (?, ?, ?, ?, ?)",
         row,
       ),
     ),
@@ -296,6 +308,92 @@ describe("the table", () => {
     expect(await lastHeard()).toEqual(heard(2, 5_000));
   });
 
+  it("keeps the link a contact carries, and none for a contact that carries none", async () => {
+    await record(heard(1, 5_000));
+    const unlinked = await lastHeard();
+
+    await record(linked(1, 65_000, LINK));
+
+    expect(unlinked !== undefined && Object.hasOwn(unlinked, "link")).toBe(false);
+    expect(await lastHeard()).toEqual(linked(1, 65_000, LINK));
+  });
+
+  it("writes a link that differs from the one kept at once, whatever the granularity, and moves the time kept to it", async () => {
+    await record(linked(1, 5_000, LINK));
+
+    await record(linked(1, 5_001, OTHER_LINK));
+
+    expect(await lastHeard()).toEqual(linked(1, 5_001, OTHER_LINK));
+  });
+
+  it("keeps a later link when a contact from before it comes late with an older one", async () => {
+    await record(linked(1, 5_000, LINK));
+    await record(linked(1, 30_000, OTHER_LINK));
+
+    await record(linked(1, 20_000, LINK));
+
+    expect(await lastHeard()).toEqual(linked(1, 30_000, OTHER_LINK));
+  });
+
+  it("takes a link from a contact at the very time kept", async () => {
+    await record(linked(1, 5_000, LINK));
+
+    await record(linked(1, 5_000, OTHER_LINK));
+
+    expect(await lastHeard()).toEqual(linked(1, 5_000, OTHER_LINK));
+  });
+
+  it("writes a first link at once, though the contact moves no time", async () => {
+    await asked(heard(1, 5_000));
+
+    await record(linked(1, 4_000, LINK));
+
+    expect(await lastHeard()).toEqual({ ...heardAsked(1, 5_000, 5_000), link: made(sessionLink(LINK)) });
+  });
+
+  it("changes nothing for the same link again within the granularity", async () => {
+    await record(linked(1, 5_000, LINK));
+
+    await record(linked(1, 64_999, LINK));
+
+    expect(await lastHeard()).toEqual(linked(1, 5_000, LINK));
+  });
+
+  it("keeps the link for its generation when a later contact of it carries none, as a hook's or a shell's may", async () => {
+    await record(linked(1, 5_000, LINK));
+
+    await record(heard(1, 65_000));
+    await asked(heard(1, 500_000));
+
+    expect(await lastHeard()).toEqual({ ...heardAsked(1, 500_000, 500_000), link: made(sessionLink(LINK)) });
+  });
+
+  it("drops an earlier generation's link at a later one's contact that carries none", async () => {
+    await record(linked(1, 5_000, LINK));
+
+    await record(heard(2, 6_000));
+
+    const kept = await lastHeard();
+    expect(kept).toEqual(heard(2, 6_000));
+    expect(kept !== undefined && Object.hasOwn(kept, "link")).toBe(false);
+  });
+
+  it("takes a later generation's own link", async () => {
+    await record(linked(1, 5_000, LINK));
+
+    await record(linked(2, 4_000, OTHER_LINK));
+
+    expect(await lastHeard()).toEqual(linked(2, 4_000, OTHER_LINK));
+  });
+
+  it("writes no link for an earlier generation's contact", async () => {
+    await record(linked(2, 5_000, LINK));
+
+    await record(linked(1, 500_000, OTHER_LINK));
+
+    expect(await lastHeard()).toEqual(linked(2, 5_000, LINK));
+  });
+
   it.each([
     ["a generation of 0", ["position-1", 0, 5_000]],
     ["a generation that is not an integer", ["position-1", 1.5, 5_000]],
@@ -303,6 +401,12 @@ describe("the table", () => {
     ["a time stored as text", ["position-1", 1, new TextEncoder().encode("5000")]],
     ["an ask that is not an integer", ["position-1", 1, 5_000, 5_000.5]],
     ["an ask stored as text", ["position-1", 1, 5_000, new TextEncoder().encode("5000")]],
+    ["a link that is not https", ["position-1", 1, 5_000, null, "http://example.test/"]],
+    [
+      "a link past the bound",
+      ["position-1", 1, 5_000, null, `https://example.test/${"a".repeat(SESSION_LINK_MAX_LENGTH)}`],
+    ],
+    ["a link stored as a number", ["position-1", 1, 5_000, null, 5]],
   ] satisfies readonly (readonly [string, readonly SqlValue[]])[])(
     "throws when a stored row does not parse: %s",
     async (_name, row) => {
@@ -498,6 +602,8 @@ describe("a workspace written before the ask was kept", () => {
           "CREATE INDEX inbox_outstanding ON inbox (mailbox, sequence) WHERE state <> 'processing_acked'",
           [],
         );
+        // Step 16's column too, the session's link.
+        await tx.exec("ALTER TABLE last_heard DROP COLUMN link", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 10", []);
       }),
     );

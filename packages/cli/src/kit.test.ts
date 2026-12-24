@@ -1048,6 +1048,118 @@ describe("positions --as-person", () => {
     expect(JSON.parse(call?.body ?? "")).toEqual({ topology: "build", after: 0 });
   });
 
+  it("shows last the link a session gave when it reported in and since, which no person's call carries (#309)", async () => {
+    const { enrol, issue, positionOf } = await workspace();
+    await enrol("payments/lead");
+    const link = "https://example.test/code/session_worker";
+    const code = await issue("payments/worker");
+    const home = join(root, "linked-worker");
+    const before = server.seen.length;
+    const enrolled = await cli(home, ["enrol"], {
+      env: { POLITBURO_ENROLMENT_CODE: code, POLITBURO_SESSION_LINK: link },
+    });
+    expect([enrolled.exit, enrolled.stderr]).toEqual([EXIT.ok, ""]);
+    noteTokens(join(home, "sessions", "acme", `${positionOf("payments/worker")}.json`));
+    const [reported] = callsTo("report_in", before);
+    expect(reported?.headers["politburo-session-link"]).toBe(link);
+    expect(Object.keys(JSON.parse(reported?.body ?? "")).sort()).toEqual(["code", "commandId"]);
+
+    const listedFrom = server.seen.length;
+    const ran = await asAda(["positions", "--as-person"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const [leadLine, workerLine] = ran.stdout.split("\n");
+    expect(leadLine).not.toContain("link");
+    expect(
+      workerLine?.startsWith(
+        `payments/worker  team payments  role worker  id ${positionOf("payments/worker")}  generation 1  present`,
+      ),
+    ).toBe(true);
+    expect(workerLine?.endsWith(`  not listening  link ${link}`)).toBe(true);
+    expect(callsTo("list_positions", listedFrom)[0]?.headers["politburo-session-link"]).toBe(undefined);
+  });
+
+  it("tells enrol's caller of a POLITBURO_SESSION_LINK that does not check, in a line or as a warning, and sends no link (#309)", async () => {
+    const { issue } = await workspace();
+    const line =
+      "politburo: POLITBURO_SESSION_LINK is not an address the server takes (politburo --help gives the rule), so the report-in carried none. If none was meant, nothing need change.";
+    for (const json of [false, true]) {
+      const before = server.seen.length;
+      const enrolled = await cli(join(root, `unread-link-${json}`), json ? ["enrol", "--json"] : ["enrol"], {
+        env: { POLITBURO_ENROLMENT_CODE: await issue("payments/worker"), POLITBURO_SESSION_LINK: "none" },
+      });
+
+      expect(enrolled.exit).toBe(EXIT.ok);
+      const told = enrolled.stderr
+        .split("\n")
+        .filter((each) => each.includes("POLITBURO_SESSION_LINK") || each.includes("session_link"));
+      expect(told).toEqual([json ? JSON.stringify({ warning: { code: "session_link_not_sent" } }) : line]);
+      expect(enrolled.stderr).not.toContain("unset");
+      expect(callsTo("report_in", before)[0]?.headers["politburo-session-link"]).toBe(undefined);
+    }
+  });
+
+  it("writes one error object, and no word of the link, when an enrol --json with a link that does not check is refused (#309)", async () => {
+    const { issue } = await workspace();
+    const code = await issue("payments/worker");
+    const env = { POLITBURO_ENROLMENT_CODE: code, POLITBURO_SESSION_LINK: "none" };
+    expect((await cli(join(root, "first-link"), ["enrol"], { env })).exit).toBe(EXIT.ok);
+
+    const refused = await cli(join(root, "second-link"), ["enrol", "--json"], { env });
+
+    expect(refused.exit).toBe(EXIT.refused);
+    expect(refused.stderr.endsWith("\n")).toBe(true);
+    const lines = refused.stderr.slice(0, -1).split("\n");
+    expect(lines.length).toBe(1);
+    expect(JSON.parse(lines[0] ?? "")).toMatchObject({ error: { code: "enrolment_code_used" } });
+  });
+
+  it("writes only the stop, and no word of the link, when an old code run again with a link that does not check meets a later session (#309)", async () => {
+    const { issue } = await workspace();
+    const home = join(root, "replaced-link");
+    const first = await issue("payments/worker");
+    const env = (code: string) => ({ POLITBURO_ENROLMENT_CODE: code, POLITBURO_SESSION_LINK: "none" });
+    expect((await cli(home, ["enrol"], { env: env(first) })).exit).toBe(EXIT.ok);
+    expect((await cli(home, ["enrol"], { env: env(await issue("payments/worker")) })).exit).toBe(EXIT.ok);
+
+    const old = await cli(home, ["enrol", "--json"], { env: env(first) });
+
+    expect([old.exit, old.stderr]).toEqual([EXIT.stop, '{"error":{"code":"session_replaced","stop":true}}\n']);
+  });
+
+  it("shows the control characters in a session's link, which is its text", async () => {
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                positions: [
+                  {
+                    id: "p-1",
+                    key: "a/b",
+                    team: "a",
+                    role: "b",
+                    present: false,
+                    link: "https://a\u001b[2J\u009b\u007f/",
+                  },
+                ],
+                next: 1,
+                more: false,
+              },
+            }),
+          }
+        : undefined,
+    );
+
+    const ran = await asAda(["positions", "--as-person"]);
+
+    expect(ran.stdout).toBe(
+      "a/b  team a  role b  id p-1  unbound  not present  never heard from  link https://a\\x1b[2J\\u009b\\x7f/\n",
+    );
+  });
+
   it("prints present as the server gave it, and never a negative age", async () => {
     const { enrol } = await workspace();
     await enrol("payments/lead");

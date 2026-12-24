@@ -5,6 +5,7 @@ import type { CallerName, CallerRule, DrainingSessionCall } from "../http-caller
 import type { JsonObject } from "../json/json.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
+import { type SessionLink, sessionLinkOf } from "../session-link/session-link.ts";
 import type { Duration } from "../time/time.ts";
 
 // One operation as an HTTP route: its caller worked out, its body read within
@@ -133,6 +134,8 @@ export type RouteCall<C, I> = {
   readonly readsCharter: boolean;
   /** Whether the request says, by {@link RETURNS_HEADER}, that its client reads returns. */
   readonly readsReturns: boolean;
+  /** The calling session's link, from `SESSION_LINK_HEADER`; absent when the request carries none that checks. */
+  readonly sessionLink?: SessionLink;
 };
 
 /**
@@ -167,7 +170,16 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       if (!input.success) return err({ code: "request_invalid", path: firstPath(input.error) });
       const readsCharter = request.headers.get(CHARTER_HEADER) === CHARTER_READS;
       const readsReturns = request.headers.get(RETURNS_HEADER) === RETURNS_READS;
-      const call = { operation, caller: caller.value.caller, input: input.data, context, readsCharter, readsReturns };
+      const link = sessionLinkOf(request);
+      const call = {
+        operation,
+        caller: caller.value.caller,
+        input: input.data,
+        context,
+        readsCharter,
+        readsReturns,
+        ...(link === undefined ? {} : { sessionLink: link }),
+      };
       const done = await definition.run(host, call);
       if (!done.ok) return done;
       const wait = definition.wait?.(done.value);

@@ -87,6 +87,10 @@ import type { MigrationStep } from "../storage/migrations.ts";
  *
  * Step 15 moves the inbox's partial index to `done`, the word the inbox's
  * version 5 writes where it wrote `processing_acked` (#296). See `inbox`.
+ *
+ * Step 16 adds to each `last_heard` row the web address its binding's
+ * session gave, NULL until it gives one and for every row written before the
+ * step (#309). See `last-heard`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -301,6 +305,16 @@ END`,
       // runs this step (#296).
       "DROP INDEX inbox_outstanding",
       "CREATE INDEX inbox_open ON inbox (mailbox, sequence) WHERE state <> 'done'",
+    ],
+  },
+  {
+    step: 16,
+    name: "last_heard_link",
+    statements: [
+      // The web address the binding's session gave with its calls, where its
+      // harness has one: NULL until it gives one, for a session that gives
+      // none, and for every row written before the step (#309).
+      "ALTER TABLE last_heard ADD COLUMN link TEXT",
     ],
   },
 ];

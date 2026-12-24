@@ -115,7 +115,8 @@ export async function positions(io: PrintingIo, args: readonly string[]): Promis
 // drains and since when or retired in which version, presence
 // and when it was last heard from; then, for a session, how it may address
 // it, or for an owner whether its mail is read and, for a drain with no
-// session present, that an owner may end it.
+// session present, that an owner may end it; last, for an owner, the link
+// its session gave, where it gave one.
 function lineOf(position: Position, now: number): string {
   const named = [position.key, `team ${position.team}`, `role ${position.role}`, `id ${position.id}`].map(visibleLine);
   const bound = position.generation === undefined ? "unbound" : `generation ${position.generation}`;
@@ -142,7 +143,9 @@ function lineOf(position: Position, now: number): string {
       : `last heard ${age(now - position.lastHeardAt)} ago at ${when(position.lastHeardAt)}`;
   const addressed = position.addressing === undefined ? [] : [addressingText(position.addressing)];
   const mail = position.mail === undefined ? [] : mailText(position, position.mail, now);
-  return [...named, bound, ...draining, present, heard, ...addressed, ...mail, ...endable].join("  ");
+  // The session's own web address, which only an owner is given: a session's text, so shown escaped (#309).
+  const link = position.link === undefined ? [] : [`link ${visibleLine(position.link)}`];
+  return [...named, bound, ...draining, present, heard, ...addressed, ...mail, ...endable, ...link].join("  ");
 }
 
 /**

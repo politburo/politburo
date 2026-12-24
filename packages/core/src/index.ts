@@ -434,6 +434,13 @@ export {
 } from "./runner/runner.ts";
 export { Secret } from "./secret/secret.ts";
 export type { Secrets, SecretsError } from "./secrets/secrets.ts";
+export {
+  SESSION_LINK_HEADER,
+  SESSION_LINK_MAX_LENGTH,
+  type SessionLink,
+  type SessionLinkError,
+  sessionLink,
+} from "./session-link/session-link.ts";
 export { type MigrationStep, migrate } from "./storage/migrations.ts";
 export {
   refuseTransactionControl,

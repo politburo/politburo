@@ -5,7 +5,7 @@ import { type ReportedInAnswer, reportedInAnswer, Secret, type TopologyName } fr
 import type { z } from "zod";
 import { type Options, parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
-import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
+import { ENV, type Server, serverFrom, sessionLinkUnread, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { POSITION_RETIRED, sessionCommand } from "../hook/standing-instructions.ts";
@@ -566,6 +566,16 @@ export async function redeem(
         continue;
       if (!(await dropRetired(io, { home, server, position, json }))) break;
     }
+  }
+  // Told after the report-in's stop and its state are past, so a run they end writes only its ending (a record or
+  // a print that fails later still ends with 4 after it); named through `io.cli`, since a session that joined from an
+  // invite runs the CLI through npx, where `politburo` is no command; and never told to unset it, since a cloud session would then send the very address a person set `none` to withhold.
+  if (sessionLinkUnread(io.env)) {
+    io.stderr(
+      json
+        ? `${JSON.stringify({ warning: { code: "session_link_not_sent" } })}\n`
+        : `politburo: ${ENV.sessionLink} is not an address the server takes (${io.cli} --help gives the rule), so the report-in carried none. If none was meant, nothing need change.\n`,
+    );
   }
   // The claim the next tool-use hook binds the state with, when the session
   // that runs this command is an agent's and the kit's hooks run: they find

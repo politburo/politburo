@@ -79,6 +79,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "parsePlainJson",
   "parsePlainJsonObject",
   "positionId",
+  "sessionLink",
   "topologyName",
   // `Result` and exhaustiveness helpers.
   "err",

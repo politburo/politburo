@@ -12,6 +12,8 @@ npx -y @politburo/cli@<version> help
 
 `help` lists every command and its options, and `<command> --help` prints the part about one. Every command that calls a server reads where it is from `POLITBURO_URL` and `POLITBURO_WORKSPACE`, or from `--url` and `--workspace`.
 
+A session's calls carry its web address, which an owner's `positions --as-person` shows, from `POLITBURO_SESSION_LINK`: an `https://` address of visible ASCII with no user name, password or backslash. Unset, a Claude Code cloud session sends its own address to the server it reports in to; set it to a value that does not check, such as `none`, to send none, which `enrol` and `join` then say in one line.
+
 ## What is published
 
 The package holds the CLI with the core bundled in, built from the repository's source by its release workflow and published with npm provenance, so the registry links each version to the commit and workflow that built it. Its two runtime dependencies are pinned exactly, and its shrinkwrap fixes the tree that is installed.

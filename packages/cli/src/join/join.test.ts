@@ -425,6 +425,37 @@ describe("join", () => {
     expect(server.seen).toEqual([]);
   });
 
+  it("carries the session's link to report-in in its header, from the environment the invite does not name (#309)", async () => {
+    const { invite } = await workspaceWithTopology();
+    const id = "016TxJKszmWu6w2SgZNVSk2h";
+
+    const ran = await cli(["join", await invite("payments/lead")], {
+      env: { CLAUDE_CODE_REMOTE_SESSION_ID: `cse_${id}` },
+    });
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const [call] = server.seen;
+    expect(call?.path).toBe("/w/acme/v1/report_in");
+    expect(call?.headers["politburo-session-link"]).toBe(`https://claude.ai/code/session_${id}`);
+    expect(Object.keys(JSON.parse(call?.body ?? "")).sort()).toEqual(["code", "commandId"]);
+  });
+
+  it("says in one line that a POLITBURO_SESSION_LINK that does not check sends no link, and still joins (#309)", async () => {
+    const { invite } = await workspaceWithTopology();
+
+    const ran = await cli(["join", await invite("payments/lead")], {
+      env: { POLITBURO_SESSION_LINK: "https:example.test/x", CLAUDE_CODE_REMOTE_SESSION_ID: "cse_abc" },
+    });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stderr).toBe(
+      `politburo: POLITBURO_SESSION_LINK is not an address the server takes (${CLI} --help gives the rule), so the report-in carried none. If none was meant, nothing need change.\n`,
+    );
+    // The command it names is the one the answer's own lines name, which a session that joined from an invite runs.
+    expect(ran.stdout).toContain(`${CLI} `);
+    expect(server.seen[0]?.headers["politburo-session-link"]).toBe(undefined);
+  });
+
   it("joins with POLITBURO_URL, POLITBURO_WORKSPACE and POLITBURO_TOPOLOGY set to what the invite names, or set empty", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     const env = { POLITBURO_URL: `${server.url}/`, POLITBURO_WORKSPACE: "acme", POLITBURO_TOPOLOGY: "build" };
