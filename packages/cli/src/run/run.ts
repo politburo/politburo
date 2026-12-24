@@ -337,13 +337,15 @@ const PERSON_SECTIONS: readonly Section[] = [
             waited past the window with no listener asking, with what
             to do: tell a session still present to listen, open one
             that is gone again, give a position no session holds one
-            with an invite, or, for one retired, nothing. A position
+            with an invite, or, for one retired, run end-drain, which
+            returns any mail a cut-off end of its drain left. A position
             whose drain ended is listed as retired until an apply adds
             its key again, and one draining with no session present
             names end-drain.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
               --waiting            Only the positions whose mail waits
-                                   with nobody listening.
+                                   with nobody listening; a server that
+                                   does not report it ends with 1.
 `,
   },
   {

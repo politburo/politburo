@@ -10,7 +10,7 @@ import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
-import { failMailCall, MAIL_OPTIONS, openMailbox } from "../mail/mailbox.ts";
+import { callerOf, failMailCall, MAIL_OPTIONS, openMailbox } from "../mail/mailbox.ts";
 import { printAnswer } from "../output/output.ts";
 import { when } from "../person/issue-code.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
@@ -42,16 +42,17 @@ export async function positions(io: PrintingIo, args: readonly string[]): Promis
   const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
-  const acting = await openMailbox(io, options.value);
-  if (!acting.ok) return failUsage(io, { json, message: acting.error.message });
-  const { server, credential, topology } = acting.value;
   const waiting = options.value.waiting === true;
-  if (waiting && acting.value.caller !== "person") {
+  // Judged from the options before the mailbox opens, which for a session would refuse first and name a session's ways.
+  if (waiting && callerOf(options.value) !== "person") {
     return failUsage(io, {
       json,
       message: "--waiting is for --as-person: an owner's list is the one that says whose mail waits.",
     });
   }
+  const acting = await openMailbox(io, options.value);
+  if (!acting.ok) return failUsage(io, { json, message: acting.error.message });
+  const { server, credential, topology } = acting.value;
 
   const listed: Position[] = [];
   let next = 0;
@@ -75,6 +76,17 @@ export async function positions(io: PrintingIo, args: readonly string[]): Promis
       more = true;
       break;
     }
+  }
+
+  // A server from before #256 sends an owner no `mail`, and a row without it says nothing of whether its mail waits:
+  // read as not waiting, it would give an all-clear the server never gave.
+  if (waiting && listed.some((position) => position.mail === undefined)) {
+    const message =
+      "this server does not report whose mail waits, so --waiting cannot say: list the positions without it.";
+    io.stderr(
+      json ? `${JSON.stringify({ error: { code: "mail_not_reported", message } })}\n` : `politburo: ${message}\n`,
+    );
+    return EXIT.refused;
   }
 
   const now = io.now();
@@ -160,7 +172,9 @@ function mailText(position: Position, mail: MailWatchAnswer, now: number): reado
 
 /** What a person can do for a position whose mail waits with nobody listening. */
 function unattendedText(position: Position): string {
-  if (position.retiredIn !== undefined) return "it is retired, so no session will take it";
+  // Mail a cut-off end of its drain left uncollected goes back on an owner's `end-drain`, refused as it is; mail a
+  // session took keeps the mark too, and which a row holds waits for #259's part 3c.
+  if (position.retiredIn !== undefined) return "it is retired: `end-drain` returns any mail a cut-off end left";
   if (position.generation === undefined) return "no session holds it, give it one with an invite";
   if (position.present) return "its session is present, tell it to listen";
   // A drain's line goes on to name end-drain, so this names the other way out, which hands its work over.

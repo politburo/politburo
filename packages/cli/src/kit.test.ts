@@ -1212,7 +1212,9 @@ describe("positions --as-person", () => {
     expect(filtered.stdout).toMatch(
       /a\/empty .*mail waiting, no listener: no session holds it, give it one with an invite\n/,
     );
-    expect(filtered.stdout).toMatch(/a\/over .*mail waiting, no listener: it is retired, so no session will take it\n/);
+    expect(filtered.stdout).toMatch(
+      /a\/over .*mail waiting, no listener: it is retired: `end-drain` returns any mail a cut-off end left\n/,
+    );
     expect(filtered.stdout).toMatch(
       /a\/drain .*mail waiting, no listener: its session is not present, open it again to hand over {2}no session present to hand over: an owner may end its drain with `end-drain`\n/,
     );
@@ -1224,7 +1226,7 @@ describe("positions --as-person", () => {
   });
 
   it("says with --waiting past the page bound only that none of the pages read waits", async () => {
-    pagesUntil(POSITIONS_PAGES_MAX + 1);
+    pagesUntil(POSITIONS_PAGES_MAX + 1, { unread: 0, listening: false, unattended: false });
 
     const ran = await asAda(["positions", "--as-person", "--waiting"]);
 
@@ -1291,6 +1293,55 @@ describe("positions --as-person", () => {
       /^payments\/lead .*1 unread.*not listening {2}mail waiting, no listener: its session is not present, open it again$/,
     );
     expect(past.filtered).toBe(`${marked[0]}\n`);
+  });
+
+  it("refuses with --waiting to answer from a server that does not report whose mail waits, and ends 1 (#309)", async () => {
+    // A server from before #256 sends an owner no `mail`; a row without it is not a row whose mail does not wait.
+    const row = (id: string) => ({ id, key: `a/${id}`, team: "a", role: "b", present: false });
+    const reported = {
+      ...row("told"),
+      mail: { unread: 1, oldestUnreadAt: now - 30 * MINUTE, listening: false, unattended: true },
+    };
+    let listed: readonly object[] = [row("old"), row("older")];
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: { positions: listed, next: 2, more: false } }) }
+        : undefined,
+    );
+    const said =
+      "this server does not report whose mail waits, so --waiting cannot say: list the positions without it.";
+
+    const plain = await asAda(["positions", "--as-person", "--waiting"]);
+    const json = await asAda(["positions", "--as-person", "--waiting", "--json"]);
+    const whole = await asAda(["positions", "--as-person"]);
+    listed = [reported, row("old")];
+    const mixed = await asAda(["positions", "--as-person", "--waiting"]);
+
+    expect([plain.exit, plain.stdout, plain.stderr]).toEqual([EXIT.refused, "", `politburo: ${said}\n`]);
+    expect([json.exit, json.stdout, JSON.parse(json.stderr)]).toEqual([
+      EXIT.refused,
+      "",
+      { error: { code: "mail_not_reported", message: said } },
+    ]);
+    // Without --waiting the list claims nothing of mail, and is printed as before.
+    expect([whole.exit, whole.stdout.split("\n").length - 1]).toEqual([EXIT.ok, 2]);
+    // One row the server reported does not vouch for the others.
+    expect([mixed.exit, mixed.stdout, mixed.stderr]).toEqual([EXIT.refused, "", `politburo: ${said}\n`]);
+  });
+
+  it("refuses --waiting without --as-person in a home with no session, naming --as-person, before calling", async () => {
+    const before = server.seen.length;
+
+    const bare = await asAda(["positions", "--waiting"]);
+    const named = await asAda(["positions", "--waiting", "--topology", "build"]);
+
+    for (const ran of [bare, named]) {
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+      expect(ran.stderr).toBe(
+        "politburo: --waiting is for --as-person: an owner's list is the one that says whose mail waits.\n",
+      );
+    }
+    expect(server.seen.length).toBe(before);
   });
 
   it("refuses --waiting for a session, before calling: it is an owner's list", async () => {
@@ -1433,7 +1484,7 @@ describe("positions --as-person", () => {
   });
 
   // Pages the test answers itself: page n holds one position, and says more follow while n < last.
-  function pagesUntil(last: number): void {
+  function pagesUntil(last: number, mail?: object): void {
     interceptions.push((seen) => {
       if (!seen.path.endsWith("/list_positions")) return undefined;
       const after = Number(JSON.parse(seen.body).after);
@@ -1443,7 +1494,16 @@ describe("positions --as-person", () => {
         status: 200,
         body: JSON.stringify({
           result: {
-            positions: [{ id: `p-${page}`, key: `t/r-${page}`, team: "t", role: "r", present: false }],
+            positions: [
+              {
+                id: `p-${page}`,
+                key: `t/r-${page}`,
+                team: "t",
+                role: "r",
+                present: false,
+                ...(mail === undefined ? {} : { mail }),
+              },
+            ],
             next: page,
             more: page < last,
           },
