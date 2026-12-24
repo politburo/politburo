@@ -17,10 +17,12 @@ import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 const SHOWN = { ...MAIL_OPTIONS, done: { type: "boolean" } } as const;
 
 // The options an older kit told sessions to give, kept so those sessions do
-// not fail: each acks as `--done` does, and help no longer names them (#296).
-// No two of these and `--done` are given together, as before #296, since an
-// old option is sent as the word it names, which a server from before #296
-// records, and two would leave one of them unsaid.
+// not fail, and no longer named in help (#296): each acks that the session is
+// done, as `--done` does, and is sent as the word it names, which a server
+// from before #296 records, where `--done` is sent as `finished`. So at most
+// one of the four is given: two of the old ones together were refused before
+// #296 too, and `--done` beside one is refused from the start, since no
+// released CLI took `--done`.
 const OPTIONS = {
   ...SHOWN,
   finished: { type: "boolean" },
