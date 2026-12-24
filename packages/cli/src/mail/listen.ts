@@ -12,7 +12,15 @@ import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { CALL_TIMEOUT_DEFAULT, type CallResult, call } from "../client/client.ts";
 import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
-import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
+import {
+  type CallFailure,
+  type CallTiming,
+  failCall,
+  failUsage,
+  lineStart,
+  timingFields,
+  utcSecond,
+} from "../failure/failure.ts";
 import { type Printed, type PrintingIo, STARTER_GONE, STDERR_LOST } from "../io/io.ts";
 import {
   charterChangedLine,
@@ -24,7 +32,11 @@ import {
   type Mail,
   mailInOrder,
   noticeLine,
+  OUTAGE_AFTER_MS,
+  OUTAGE_ASK_EVERY_MS,
   returnedLine,
+  SERVER_ANSWERING_LINE,
+  SERVER_FAILING_LINE,
 } from "../notice/notice.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
@@ -42,7 +54,9 @@ import { openSession, SESSION_OPTIONS, type Session } from "./session.ts";
 // line and keeping its cursor, when that one line is printed again. It gets a
 // new mailbox token with the session token when its own runs out, ends with
 // the stop code when told to stop, and waits longer each time after a failure
-// or an empty answer that did not hold.
+// or an empty answer that did not hold. Once every call has failed for ten
+// minutes it says so once and asks every five minutes, until the server
+// answers again, which it says too (24 Dec 2026, #222).
 
 const OPTIONS = {
   ...SESSION_OPTIONS,
@@ -162,6 +176,14 @@ class Listener {
   // passing, so a receive comes between two such fetches and mail is not held
   // behind it.
   #receiveOwed = false;
+  // When the first of the calls failing in a row began, by this machine's
+  // clock, while every call fails with a fault or on the network; absent once
+  // the server answers. Every kind of call counts, a renewal and a charter's
+  // fetch as well as a receive, since each is a call the server did not answer.
+  #failingSince: number | undefined = undefined;
+  // Whether this outage's line was printed, which makes the wait between asks
+  // the outage's own, and is told again once the server answers.
+  #failingTold = false;
 
   constructor(
     io: PrintingIo,
@@ -309,6 +331,8 @@ class Listener {
       signal: this.#io.interrupt,
     });
     if (result.kind !== "ok") return this.#failed(result, { timing: this.#timing(started), counter: "receive" });
+    const answered = await this.#answered();
+    if (answered !== undefined) return answered;
     // A drain the renewal's answer told is said before the token is kept, since a token that cannot be kept ends
     // the run before any receive could tell it.
     if (result.drainTold === true) {
@@ -346,10 +370,13 @@ class Listener {
     if (result.kind !== "ok") {
       if (result.kind === "refused" && result.code === "mailbox_token_invalid" && !fresh) {
         this.#refused = true;
-        return AGAIN;
+        return (await this.#answered()) ?? AGAIN;
       }
       return this.#failed(result, { timing, counter: "receive" });
     }
+    // Said before anything the answer brings, so a reader knows mail can move again.
+    const answered = await this.#answered();
+    if (answered !== undefined) return answered;
     const { notices, returns, next } = result.value;
     // The drain before the charter, which can end the turn before anything
     // else is printed: telling it takes no fetch, and a charter that cannot
@@ -431,6 +458,8 @@ class Listener {
       case "failed":
         return this.#failed(obtained.failure, { timing: this.#timing(started), counter: "charter" });
       case "obtained": {
+        const answered = await this.#answered();
+        if (answered !== undefined) return answered;
         // A drain the fetch's answer told is said before the charter's line, which may end the run: a charter
         // already due that cannot be kept ends every run here, before any receive could tell it. An output that
         // closed on the drain's line ends the run there, or the charter's line meets it and says it closed again.
@@ -533,6 +562,7 @@ class Listener {
           exit: failCall(this.#io, { json: this.#json, failure: result, caller: "session", timing }),
         };
       case "fault":
+        this.#failingSince ??= timing.at - timing.ran;
         return this.#backOff({
           code: "fault",
           line: `the server failed: ${result.reason}`,
@@ -541,6 +571,7 @@ class Listener {
           counter,
         });
       case "network":
+        this.#failingSince ??= timing.at - timing.ran;
         return this.#backOff({ code: "network", line: result.reason, failure: result, timing, counter });
       default:
         return unreachable(result);
@@ -572,7 +603,18 @@ class Listener {
     readonly timing: CallTiming;
     readonly counter: "receive" | "charter";
   }): Promise<Turn> {
-    const milliseconds = this.#counted(why.counter);
+    const counted = this.#counted(why.counter);
+    // An answer that did not hold is an answer, which ended any outage, so only a fault or a network failure finds one.
+    const since = this.#failingSince;
+    if (since !== undefined && !this.#failingTold && why.timing.at - since >= OUTAGE_AFTER_MS) {
+      const line = this.#json
+        ? visibleJson({ server: { failing: true, since: utcSecond(since) } })
+        : SERVER_FAILING_LINE;
+      const printed = await this.#io.print(`${line}\n`);
+      if (printed !== "written") return this.#unwritten(printed.unwritten);
+      this.#failingTold = true;
+    }
+    const milliseconds = since !== undefined && this.#failingTold ? OUTAGE_ASK_EVERY_MS : counted;
     const failure = why.failure?.kind === "fault" ? { status: why.failure.status, reason: why.failure.reason } : {};
     const network = why.failure?.kind === "network" ? { reason: why.failure.reason } : {};
     this.#io.stderr(
@@ -583,6 +625,19 @@ class Listener {
     await this.#promise(milliseconds);
     await this.#io.sleep(milliseconds);
     return AGAIN;
+  }
+
+  // The server answered a call: an outage, if one was running, is over, and
+  // said to be once its line was printed. Returns the end of the run when
+  // that line could not be written.
+  async #answered(): Promise<Turn | undefined> {
+    this.#failingSince = undefined;
+    if (!this.#failingTold) return undefined;
+    const line = this.#json ? visibleJson({ server: { answering: true } }) : SERVER_ANSWERING_LINE;
+    const printed = await this.#io.print(`${line}\n`);
+    if (printed !== "written") return this.#unwritten(printed.unwritten);
+    this.#failingTold = false;
+    return undefined;
   }
 
   #notKept(kept: Exclude<StateKept, { readonly kind: "kept" }>, what: string): Turn {

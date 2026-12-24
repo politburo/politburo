@@ -40,8 +40,8 @@ export function timingFields(
   return { at: utcSecond(timing.at), ranSeconds: wholeSeconds(timing.ran) };
 }
 
-// ISO 8601 in UTC, to the second: what a host's log can be searched for.
-function utcSecond(at: number): string {
+/** A time in ISO 8601 in UTC, to the second: what a host's log can be searched for. */
+export function utcSecond(at: number): string {
   return `${new Date(at).toISOString().slice(0, 19)}Z`;
 }
 
@@ -120,13 +120,24 @@ export function failCall(
       io.stderr(
         json
           ? `${JSON.stringify({ ...timed, error: failure.kind === "fault" ? { code: "fault", status: failure.status, reason: failure.reason } : { code: "network", reason: failure.reason } })}\n`
-          : `${start}${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${RERUN[rerun]}\n`,
+          : `${start}${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${RERUN[rerun]}${failure.kind === "fault" && caller === "person" ? ` ${FAULT_POINTER}` : ""}\n`,
       );
       return EXIT.fault;
     default:
       return unreachable(failure);
   }
 }
+
+/**
+ * The sentence a person's fault line ends with, as the host's fault line
+ * does: a person is likely the one who runs the deployment, and a platform
+ * that refuses every call at a limit is answered as a fault the CLI cannot
+ * tell from any other, so it points to the README's section on what to
+ * check (24 Dec 2026, #222). A session's lines leave it out, and `listen`
+ * says it in a line of its own once every call has failed for a while.
+ */
+export const FAULT_POINTER =
+  "If every call fails like this, see 'When every call fails' in Politburo's README: https://github.com/politburo/politburo#when-every-call-fails";
 
 const RERUN: Readonly<Record<Rerun, string>> = {
   safe: "Running the command again is safe.",

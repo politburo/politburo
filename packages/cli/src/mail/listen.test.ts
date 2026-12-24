@@ -32,6 +32,7 @@ import { CALL_TIMEOUT_DEFAULT } from "../client/client.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import { type Io, STARTER_GONE, STDERR_LOST } from "../io/io.ts";
 import { type Machine, thisMachine } from "../machine/machine.ts";
+import { OUTAGE_AFTER_MS, OUTAGE_ASK_EVERY_MS, SERVER_ANSWERING_LINE, SERVER_FAILING_LINE } from "../notice/notice.ts";
 import { REFUSAL_SENTENCES, REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { LISTENER_GRACE_MS, LISTENER_REARM_MS } from "../state/kept-listener.ts";
@@ -1754,6 +1755,211 @@ describe("listen", () => {
       expect(callsTo("issue_mailbox_token")).toHaveLength(2);
       expect(callsTo("receive")).toHaveLength(1);
       expect(lines(heard.stdout)).toHaveLength(1);
+    });
+  });
+
+  describe("an outage (#222)", () => {
+    const fault: Interception = { kind: "answer", status: 500, body: JSON.stringify({ error: { code: "fault" } }) };
+    /**
+     * Answers each call to `operation` in turn from `steps`: a fault once the
+     * clock is moved to the step's time from the test's start, or the server's
+     * own answer for one marked `pass`, and the server's own past the last; a step's
+     * `fail` answers it otherwise than with a fault, and its `ran` moves the clock on while it is answered.
+     */
+    const outage =
+      (
+        operation: string,
+        steps: readonly {
+          readonly at: number;
+          readonly ran?: number;
+          readonly pass?: true;
+          readonly fail?: Interception;
+        }[],
+      ) =>
+      (seen: SeenRequest): Interception | undefined => {
+        if (!seen.path.endsWith(`/${operation}`)) return undefined;
+        const step = steps[callsTo(operation).length - 1];
+        if (step === undefined) return undefined;
+        clock = START + step.at + (step.ran ?? 0);
+        return step.pass === true ? undefined : (step.fail ?? fault);
+      };
+
+    it("says once, when every call has failed for ten minutes from the first's start, that the server fails, then asks every five", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      // The first fault runs 5 s, so a count from its end would reach ten minutes only 5 s later.
+      interceptions.push(
+        outage("receive", [
+          { at: 0, ran: 5_000 },
+          { at: OUTAGE_AFTER_MS - 1 },
+          { at: OUTAGE_AFTER_MS },
+          { at: OUTAGE_AFTER_MS + OUTAGE_ASK_EVERY_MS },
+        ]),
+      );
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(heard.waits).toEqual([1_000, 2_000, OUTAGE_ASK_EVERY_MS, OUTAGE_ASK_EVERY_MS]);
+      const [failing, answering, notice] = heard.stdout.trimEnd().split("\n");
+      expect([failing, answering]).toEqual([SERVER_FAILING_LINE, SERVER_ANSWERING_LINE]);
+      expect(notice).toMatch(/^[\w-]+ [\w-]+ [0-9]+$/);
+      expect(heard.stdout.trimEnd().split("\n")).toHaveLength(3);
+      expect(heard.stderr.trimEnd().split("\n").at(-1)).toMatch(/; asking again in 300 s\.$/);
+    });
+
+    it("names the README's section, so the person who runs the host knows where to look", () => {
+      expect(SERVER_FAILING_LINE).toMatch(/^server failing: every call to the server has failed for 10 minutes, /);
+      expect(SERVER_FAILING_LINE).toContain(
+        "'When every call fails' in Politburo's README says: https://github.com/politburo/politburo#when-every-call-fails",
+      );
+      expect([OUTAGE_AFTER_MS, OUTAGE_ASK_EVERY_MS]).toEqual([600_000, 300_000]);
+    });
+
+    it("counts the ten minutes afresh after any answer, an empty one that did not hold included", async () => {
+      const { worker } = await team();
+      const interrupt = new AbortController();
+      // The second receive is answered at once with no mail, ten minutes into the outage, and the next two fail.
+      interceptions.push(
+        outage("receive", [
+          { at: 0 },
+          { at: OUTAGE_AFTER_MS, pass: true },
+          { at: OUTAGE_AFTER_MS },
+          { at: 2 * OUTAGE_AFTER_MS - 1 },
+        ]),
+      );
+
+      const heard = await worker.as(["listen"], {
+        interrupt,
+        onSleep: (waits) => {
+          if (waits.length === 4) interrupt.abort();
+        },
+      });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(heard.stdout).toBe("");
+      expect(heard.waits).not.toContain(OUTAGE_ASK_EVERY_MS);
+    });
+
+    it("takes a renewed mailbox token as the server answering, and its next failure as a new outage", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      const validUntil = stateIn(worker.file).mailboxToken.validUntil;
+      // Told at the second fault, which also moves the clock to the token's end, so the next turn renews it.
+      interceptions.push(outage("receive", [{ at: 0 }, { at: validUntil - START }, { at: validUntil - START }]));
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(callsTo("issue_mailbox_token").length).toBeGreaterThan(0);
+      expect(heard.stdout.trimEnd().split("\n").slice(0, 2)).toEqual([SERVER_FAILING_LINE, SERVER_ANSWERING_LINE]);
+      expect(heard.waits[1]).toBe(OUTAGE_ASK_EVERY_MS);
+      expect(heard.waits[2]).toBeLessThan(OUTAGE_ASK_EVERY_MS);
+    });
+
+    it("counts a network failure as it counts a fault", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      interceptions.push(
+        outage("receive", [
+          { at: 0, fail: { kind: "drop" } },
+          { at: OUTAGE_AFTER_MS, fail: { kind: "drop" } },
+        ]),
+      );
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(heard.waits).toEqual([1_000, OUTAGE_ASK_EVERY_MS]);
+      expect(heard.stdout.trimEnd().split("\n").slice(0, 2)).toEqual([SERVER_FAILING_LINE, SERVER_ANSWERING_LINE]);
+    });
+
+    it("takes a refusal of a mailbox token it has used as the server answering", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      const stale: Interception = {
+        kind: "answer",
+        status: 401,
+        body: JSON.stringify({ error: { code: "mailbox_token_invalid" } }),
+      };
+      interceptions.push(outage("receive", [{ at: 0 }, { at: OUTAGE_AFTER_MS }, { at: OUTAGE_AFTER_MS, fail: stale }]));
+      // The renewal that refusal asks for fails, which starts a new outage rather than going on with the old.
+      interceptions.push(outage("issue_mailbox_token", [{ at: OUTAGE_AFTER_MS }]));
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(heard.stdout.trimEnd().split("\n").slice(0, 2)).toEqual([SERVER_FAILING_LINE, SERVER_ANSWERING_LINE]);
+      expect(heard.waits.slice(0, 2)).toEqual([1_000, OUTAGE_ASK_EVERY_MS]);
+      expect(heard.waits[2]).toBeLessThan(OUTAGE_ASK_EVERY_MS);
+    });
+
+    it("takes a fetched charter as the server answering", async () => {
+      const { worker } = await team();
+      writeFileSync(dueFile(worker), "{}\n");
+      interceptions.push(
+        outage("fetch_charter", [{ at: 0 }, { at: OUTAGE_AFTER_MS }, { at: OUTAGE_AFTER_MS, pass: true }]),
+      );
+      // The receive after the fetch fails, which starts a new outage rather than going on with the old.
+      interceptions.push(outage("receive", [{ at: OUTAGE_AFTER_MS }]));
+      const interrupt = new AbortController();
+
+      const heard = await worker.as(["listen"], {
+        interrupt,
+        onSleep: (waits) => {
+          if (waits.length === 3) interrupt.abort();
+        },
+      });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(heard.stdout.trimEnd().split("\n").slice(0, 2)).toEqual([SERVER_FAILING_LINE, SERVER_ANSWERING_LINE]);
+      expect(heard.waits).toEqual([1_000, OUTAGE_ASK_EVERY_MS, 1_000]);
+    });
+
+    it("says both as JSON objects with --json, the outage's start in UTC to the second", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      interceptions.push(outage("receive", [{ at: 0 }, { at: OUTAGE_AFTER_MS }]));
+
+      const heard = await worker.as(["listen", "--once", "--json"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      const [failing, answering] = heard.stdout
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect([failing, answering]).toEqual([
+        { server: { failing: true, since: "1970-01-01T00:00:10Z" } },
+        { server: { answering: true } },
+      ]);
+    });
+
+    it("ends a five-minute wait at an interrupt, with its cursor kept", async () => {
+      const { worker } = await team();
+      const interrupt = new AbortController();
+      interceptions.push(outage("receive", [{ at: 0 }, { at: OUTAGE_AFTER_MS }]));
+
+      const heard = await worker.as(["listen"], {
+        interrupt,
+        onSleep: (waits) => {
+          if (waits.at(-1) === OUTAGE_ASK_EVERY_MS) interrupt.abort();
+        },
+      });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(heard.waits).toEqual([1_000, OUTAGE_ASK_EVERY_MS]);
+      expect(callsTo("receive")).toHaveLength(2);
+    });
+
+    it("ends the run when the line cannot be written, as for any line it prints", async () => {
+      const { worker } = await team();
+      interceptions.push(outage("receive", [{ at: 0 }, { at: OUTAGE_AFTER_MS }]));
+
+      const heard = await worker.as(["listen"], { printsBeforeClosing: 0 });
+
+      expect(heard.exit).not.toBe(EXIT.ok);
+      expect(heard.waits).toEqual([1_000]);
+      expect(callsTo("receive")).toHaveLength(2);
     });
   });
 

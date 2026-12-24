@@ -109,3 +109,31 @@ export function charterUnreadLine(version: number): string {
 export function charterStandingLine(version: number): string {
   return `charter changed: a later charter, at topology version ${version}, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; ${REPORT_IN_AGAIN}, then read the charter with the charter command`;
 }
+
+/**
+ * How long every call the listener makes must have failed, in milliseconds,
+ * from when the first of them began, before it says so and asks less often:
+ * ten minutes, as the owners ruled (24 Dec 2026, #222).
+ */
+export const OUTAGE_AFTER_MS = 600_000;
+
+/** How often the listener asks once it has said every call failed, in milliseconds: every five minutes. */
+export const OUTAGE_ASK_EVERY_MS = 300_000;
+
+/**
+ * The line the listener prints, once an outage, when every call it made has
+ * failed for {@link OUTAGE_AFTER_MS}, from when the first of them
+ * began: from then on it asks {@link OUTAGE_ASK_EVERY_MS} until
+ * the server answers. It points to the README's section on what to check,
+ * since a host whose platform refuses every call at a limit is answered as a
+ * fault no client can tell from any other (24 Dec 2026, #222). It begins with
+ * a word, never a delivery id's shape, so no reader takes it for a notice.
+ */
+export const SERVER_FAILING_LINE: string = `server failing: every call to the server has failed for ${OUTAGE_AFTER_MS / 60_000} minutes, so the listener asks every ${OUTAGE_ASK_EVERY_MS / 60_000} minutes until it answers; a host can fail every call for hours when its platform reaches a limit, and the person who runs it can check, as 'When every call fails' in Politburo's README says: https://github.com/politburo/politburo#when-every-call-fails`;
+
+/**
+ * The line the listener prints when the server answers again after it
+ * printed {@link SERVER_FAILING_LINE}, once an outage: it then asks as it did
+ * before. It begins with a word, never a delivery id's shape.
+ */
+export const SERVER_ANSWERING_LINE = "server answering: the server answers again, so the listener asks as before";
