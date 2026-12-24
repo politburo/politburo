@@ -357,7 +357,14 @@ describe("the rows a call writes", () => {
     );
     await runInDurableObject(stub, (_instance, state) => state.storage.put(WAKE_AT_KEY, 1));
     await measure("the alarm it asked for, a minute on", () => runDurableObjectAlarm(stub));
-    await measure("an alarm with nothing waiting", () => runDurableObjectAlarm(stub));
+    // The settle above deleted the alarm, so the platform's alarm is set again, with no time waiting, for the
+    // handler to run at all.
+    await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(Date.now()));
+    let ran = false;
+    await measure("an alarm with nothing waiting", async () => {
+      ran = await runDurableObjectAlarm(stub);
+    });
+    expect(ran).toBe(true);
 
     expect(measured).toEqual({
       // The ask before the command puts the time and sets the alarm; the ask after it finds that time waiting.
@@ -366,7 +373,8 @@ describe("the rows a call writes", () => {
       // alarm. The seventh is the test pool's own delete of the alarm before it runs the handler, which a deployed
       // alarm's firing does not make.
       "the alarm it asked for, a minute on": { due: 0, wake: 7 },
-      "an alarm with nothing waiting": { due: 0, wake: 0 },
+      // Only the test pool's own delete of the alarm: the handler finds no time waiting and writes nothing.
+      "an alarm with nothing waiting": { due: 0, wake: 1 },
     });
   });
 });

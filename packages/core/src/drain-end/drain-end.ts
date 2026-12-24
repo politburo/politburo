@@ -250,9 +250,10 @@ function handledForAnother(command: HandOver | EndDrainAs): Error {
 // asked again once the command is stored, since wake keeps one time: an
 // earlier time waiting absorbs the first ask, and its alarm, coming before the
 // command commits, finds no mark and asks for nothing. The second ask costs a
-// read where the first still stands. What is left is that alarm coming
-// between the first ask and the commit, and a cut-off between the commit and
-// the second ask: such a mark waits for an owner's end of the drain.
+// read where the first still stands. What is left takes both: that alarm
+// spends the first ask before the commit, and the run is then cut off before
+// the second ask; either alone leaves a time waiting. Such a mark waits for an
+// owner's end of the drain.
 function returnsDueAt(context: CallContext): Instant {
   return addDuration(context.now, DUE_RETRY);
 }
