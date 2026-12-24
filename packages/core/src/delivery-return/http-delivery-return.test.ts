@@ -878,6 +878,29 @@ describe("a return fetched by its sender", () => {
     expect(await fetchReturn(asSession(lead), waiting)).toEqual(await fetchReturn(asSession(lead), "no-such-delivery"));
   });
 
+  // A store whose rows disagree is a bug, not a return that never came:
+  // answered as delivery_unknown, it would hide the fault from the sender.
+  const corrupt = (sql: string, params: readonly string[]) =>
+    world.core((_core, host) => host.storage.transaction((tx) => tx.exec(sql, params)));
+
+  it("throws on a return whose delivery has no row of its own, a corrupt store", async () => {
+    const { fromLead } = await returnedMail();
+    await corrupt("DELETE FROM inbox WHERE delivery_id = ?", [fromLead]);
+
+    await expect(fetchReturn(asSession(lead), fromLead)).rejects.toThrow(
+      `The inbox row of returned delivery ${fromLead} does not parse`,
+    );
+  });
+
+  it("throws on a return whose message has no body, a corrupt store", async () => {
+    const { fromLead } = await returnedMail();
+    await corrupt("DELETE FROM message_bodies", []);
+
+    await expect(fetchReturn(asSession(lead), fromLead)).rejects.toThrow(
+      `of returned delivery ${fromLead} has no body`,
+    );
+  });
+
   it("hands nothing over and stores nothing", async () => {
     const { fromLead, fromOwner } = await returnedMail();
     const log = await world.log();
