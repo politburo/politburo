@@ -27,8 +27,8 @@ import { upcastTopologyAppliedV1, upcastTopologyAppliedV2, upcastTopologyApplied
 // The structure of one topology, as applied versions in its own stream. Each
 // apply records what it decided and what it computed: the normalised
 // document, the grant set worked out from it, the id of every position key
-// and which keys the apply added, kept, retired and terminated. Replay reads them all from
-// the event and never works them out again. It keeps every version it
+// and which keys the apply added, kept, retired and terminated. Replay reads
+// them all from the event and never works them out again. It keeps every version it
 // applied, not only the latest, since a session bound at one version is given
 // that version's charter after another applies.
 
@@ -59,16 +59,18 @@ export type TopologyAppliedPayload = {
    */
   readonly retired: readonly PositionIdEntry[];
   /**
-   * The keys of `retired` whose sessions this apply cut off, in `retired`'s
-   * order (24 Dec 2026, #259): each one an owner named to terminate whose
-   * position had a session bound when the apply was decided, which the
-   * apply drains and ends at once rather than leaves to drain. A key the
-   * owner named whose position had no session is not here, since it retires
-   * as any key with no session does, so one apply is logged one way and a
-   * key here is always a session ended early. The fold cannot check that,
-   * since it holds no position's state; the decision that writes the list
-   * does. Empty when the apply cut off none, as every apply before version 4
-   * did.
+   * The keys of `retired` whose positions this apply terminated, in
+   * `retired`'s order (24 Dec 2026, #259). To terminate a position is to cut
+   * off the session bound to it: the apply ends that session at once rather
+   * than leaving the position to drain. So a key is here only when an owner
+   * named it to terminate and its position had a session bound when the
+   * apply was decided; a key named whose position had no session is not,
+   * since it is treated as any removed key with no session is, so one apply
+   * is logged one way and a key here is always a session ended early. The
+   * fold cannot check that, since it holds no position's state; the decision
+   * that writes the list will hold it to this once an apply can cut a session
+   * off (#259). Until then every apply writes it empty, as every apply
+   * before version 4 recorded none.
    */
   readonly terminated: readonly PositionKey[];
   readonly appliedBy: Applier;

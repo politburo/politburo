@@ -13,7 +13,9 @@ import { at, command, made, type TopologyWorld, topologyWorld } from "./topology
 // document gives every shape a document can hold: a team with a parent and
 // one without, a numbered position, a declared role beside the built-in ones,
 // and grants with and without recipient roles. The payload's lists are those
-// of a first apply, so `retired` and `terminated` are empty in every fixture;
+// of a first apply, so `retired` and `terminated` are empty in every fixture
+// as it is read through its upcasters, though the older fixtures, never
+// rewritten, lack the keys their versions did not record;
 // a list that holds keys is shown by the model's tests, since a fixture is
 // never rewritten, and `terminated` stays empty in what the code writes until
 // an apply can cut a session off (#259).
