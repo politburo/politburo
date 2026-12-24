@@ -78,6 +78,10 @@ describe("the listener's server failing: line and the standing instructions", ()
 
     expect(bullet).toContain("counts afresh and may say nothing when the server is back");
     expect(bullet).toContain("also run `politburo inbox --position p-1` about every 15 minutes");
+    expect(bullet).toContain(
+      "until its first answer, empty or not, or a notice from the listener says the server answers again",
+    );
+    expect(bullet).toContain("read and ack each notice once");
     expect(bullet).not.toMatch(/ended the outage|ended its outage/);
   });
 });
