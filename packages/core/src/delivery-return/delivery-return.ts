@@ -72,7 +72,6 @@ export async function returnUncollected(
   const { position, context } = call;
   const uncollected = await host.storage.transaction((tx) => readUncollected(tx, position));
   const returned: DeliveryId[] = [];
-  const told = new Set<PositionId>();
   for (const delivery of uncollected) {
     const handled = await handle(host.storage, {
       handler: returnHandler,
@@ -82,13 +81,12 @@ export async function returnUncollected(
     if (!handled.ok) continue;
     returned.push(delivery);
     // After the return's commit, as a send tells its recipient, so a sender's
-    // held receive ends and its next answer carries the return (#259). Once
-    // per sender: a notice is a hint, and one is enough for every return.
+    // held receive ends and its next answer carries the return (#259). After
+    // every return, not once per sender: the first notice ends the hold the
+    // sender had, and a hold it takes again before a later return commits
+    // would hear nothing of that return until its limit.
     const sender = senderOf(handled.value);
-    if (sender.kind === "position" && !told.has(sender.position)) {
-      told.add(sender.position);
-      await host.notify.mailWaiting(sender.position);
-    }
+    if (sender.kind === "position") await host.notify.mailWaiting(sender.position);
   }
   return returned;
 }

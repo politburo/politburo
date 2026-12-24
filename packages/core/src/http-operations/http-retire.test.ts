@@ -518,7 +518,7 @@ describe("the notices an apply that retires sends, after its commit (#259)", () 
   /** The positions notified since `before` notices had been sent. */
   const noticesSince = (before: number): readonly string[] => world.host.notify.sent.slice(before);
 
-  it("tells a position terminated, so its held receive ends, then the sender of each delivery that goes back, once", async () => {
+  it("tells a position terminated, so its held receive ends, then the sender after each delivery that goes back", async () => {
     const { ids, lead } = await running();
     const third = idOf(ids, "politburo/builders-3");
     await reportIn(third, "builders-3");
@@ -528,7 +528,9 @@ describe("the notices an apply that retires sends, after its commit (#259)", () 
 
     expect((await terminating("drop", ["politburo/builders-3"])).status).toBe(200);
 
-    expect(noticesSince(before)).toEqual([third, lead.position]);
+    // Once per return: a hold the sender takes again after the first notice
+    // would otherwise hear nothing of the second return until its limit.
+    expect(noticesSince(before)).toEqual([third, lead.position, lead.position]);
   });
 
   it("tells a drained position nothing, its session learning the drain from its next answer", async () => {
