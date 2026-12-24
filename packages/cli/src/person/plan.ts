@@ -172,8 +172,8 @@ function terminationLines(positions: readonly ListedPosition[], terminate: Termi
 // What an apply would do to a position it removes, as the apply decides it: a
 // key no session holds retires at once, named to terminate or not, and its
 // uncollected mail goes back to its senders; one a session holds drains, its
-// session handing its mail over and what it has not collected by the end
-// going back, unless it is named to terminate, when its session is cut off and
+// session handing its mail over and, where it has mail open, what it has not
+// collected by the end going back, unless it is named to terminate, when its session is cut off and
 // its uncollected mail goes back at once. Only mail no session collected,
 // acking its receipt, goes back (#326), so where some open mail was collected
 // the line gives both counts; a server from before #326 gives no count of
@@ -187,8 +187,9 @@ function endingOf({ fate, bound, outstanding, uncollected, ending, lastHeardAt }
   const heard =
     lastHeardAt === undefined ? "" : `, its session last heard ${age(now - lastHeardAt)} ago at ${when(lastHeardAt)}`;
   if (!bound) return `, retired at once${back}`;
+  const leftOver = outstanding === 0 ? "" : " and what it has not collected by the end going back to its senders";
   return ending === "drain"
-    ? `, left to drain, its session handing its mail over and what it has not collected by the end going back to its senders${heard}`
+    ? `, left to drain, its session handing its mail over${leftOver}${heard}`
     : `, terminated at once, its session cut off${back}${heard}`;
 }
 
@@ -202,7 +203,8 @@ function goingBack(outstanding: number, uncollected: number | undefined): string
   const open = outstanding === 1 ? "its 1 delivery open" : `its ${outstanding} deliveries open`;
   const senders = uncollected === 1 ? "its sender" : "their senders";
   if (uncollected === outstanding) return `, ${open} going back to ${senders}`;
-  if (uncollected === 0) return `, ${open}, all collected and none going back`;
+  if (uncollected === 0)
+    return `, ${open}, ${outstanding === 1 ? "collected and not going back" : "all collected and none going back"}`;
   return `, ${open}, ${uncollected} not collected and going back to ${senders}`;
 }
 

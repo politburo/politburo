@@ -379,7 +379,7 @@ describe("apply", () => {
     expect(planned.stdout).toContain("  payments/worker removed: taken\n");
     expect(planned.stdout).not.toContain("Keys to terminate");
     expect(planned.stdout).toContain(
-      `  payments/worker removed, a session bound, 0 deliveries open, left to drain, its session handing its mail over and what it has not collected by the end going back to its senders, its session last heard 12s ago at ${when(10_000)}\n`,
+      `  payments/worker removed, a session bound, 0 deliveries open, left to drain, its session handing its mail over, its session last heard 12s ago at ${when(10_000)}\n`,
     );
     expect(bodyOf(callsTo("plan_topology")[0])).not.toHaveProperty("terminate");
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
@@ -500,21 +500,29 @@ describe("apply", () => {
   it.each([
     [
       "no count, as a server from before #326",
-      {},
-      "its session cut off, what of its open mail no session collected going back to its senders\n",
+      { outstanding: 2 },
+      "2 deliveries open, terminated at once, its session cut off, what of its open mail no session collected going back to its senders\n",
     ],
-    ["none collected", { uncollected: 2 }, "its session cut off, its 2 deliveries open going back to their senders\n"],
+    [
+      "none collected",
+      { outstanding: 2, uncollected: 2 },
+      "2 deliveries open, terminated at once, its session cut off, its 2 deliveries open going back to their senders\n",
+    ],
     [
       "all collected",
-      { uncollected: 0 },
-      "its session cut off, its 2 deliveries open, all collected and none going back\n",
+      { outstanding: 2, uncollected: 0 },
+      "2 deliveries open, terminated at once, its session cut off, its 2 deliveries open, all collected and none going back\n",
+    ],
+    [
+      "its one delivery collected",
+      { outstanding: 1, uncollected: 0 },
+      "1 delivery open, terminated at once, its session cut off, its 1 delivery open, collected and not going back\n",
     ],
   ])("words what goes back with %s (#326)", async (_name, count, said) => {
     const position = {
       key: "payments/worker",
       fate: "removed",
       bound: true,
-      outstanding: 2,
       ending: "terminate",
       ...count,
     };
@@ -530,9 +538,7 @@ describe("apply", () => {
     const planned = await cli(["plan", file("team.yaml", YAML_TEAM)]);
 
     expect([planned.exit, planned.stderr]).toEqual([EXIT.ok, ""]);
-    expect(planned.stdout).toContain(
-      `  payments/worker removed, a session bound, 2 deliveries open, terminated at once, ${said}`,
-    );
+    expect(planned.stdout).toContain(`  payments/worker removed, a session bound, ${said}`);
   });
 
   it("sends --terminate-removed as every key removed, and retires a key no session holds at once, its mail going back (#259)", async () => {

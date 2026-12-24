@@ -1217,8 +1217,9 @@ export type TopologyPlanAnswer = {
        */
       readonly outstanding: number;
       /**
-       * How many of its open deliveries no session collected, which go back
-       * to their senders once it retires (#326). Sent only to a client that
+       * How many of its open deliveries no session collected: for a
+       * position the apply removes, the mail that goes back to its senders
+       * once it retires (#326); a position kept returns none. Sent only to a client that
        * reads the charter header, as `ending` is: a server from before #326
        * gives none, so a client words what goes back without a number.
        */

@@ -282,7 +282,8 @@ const PERSON_SECTIONS: readonly Section[] = [
             what it has not collected going back once it ends, unless it
             is terminated: its session is then cut off from the server and
             the mail it has not collected goes back, but its process runs
-            on until stopped where it runs. A key removed and added again gets a new id.
+            on until stopped where it runs. A key removed and added again
+            gets a new id.
               --base-version <n>   The version it replaces. Default: 0.
               --terminate <key>    Terminate this key removed rather than
                                    leave it to drain; give it once for

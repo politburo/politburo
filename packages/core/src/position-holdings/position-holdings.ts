@@ -25,7 +25,7 @@ export type PositionHolding = {
   readonly outstanding: number;
   /**
    * How many of those no session collected, acking its receipt: the mail
-   * that goes back to its senders once the position retires (#326).
+   * that goes back to its senders if the position retires (#326).
    */
   readonly uncollected: number;
   /**
