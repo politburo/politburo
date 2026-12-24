@@ -7,15 +7,24 @@ import { readOpenDirectives } from "../inbox/inbox.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import type { MessageSender } from "../message-party/message-party.ts";
 import { load } from "../model/model.ts";
-import { readDrains, readHoldings } from "../position-holdings/position-holdings.ts";
+import { Position, type RemovalEnding } from "../position/position.ts";
+import { type PositionHolding, readDrains, readHoldings } from "../position-holdings/position-holdings.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { type DrainingEntry, readDraining } from "../position-list/position-list.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
-import { type PlanHash, planHash } from "../topology/plan-hash.ts";
-import { reapplyRefusal, removalHolds, Topology, type TopologyChange, topologyDiff } from "../topology/topology.ts";
+import { heldKeys, type PlanHash, planHash } from "../topology/plan-hash.ts";
+import {
+  addedBackHolds,
+  reapplyRefusal,
+  type Termination,
+  Topology,
+  type TopologyChange,
+  type TopologyError,
+  topologyDiff,
+} from "../topology/topology.ts";
 import {
   type NormalisedPosition,
   normaliseTopology,
@@ -36,6 +45,8 @@ export type PlanTopology = {
   readonly caller: Extract<Caller, { readonly kind: "person" }>;
   /** The topology file's parsed form, as an apply takes it. */
   readonly document: unknown;
+  /** The keys removed that the apply would terminate, as the apply takes them: absent for none. */
+  readonly terminate?: Termination;
 };
 
 /**
@@ -45,15 +56,19 @@ export type PlanTopology = {
  */
 export type PlannedFate = "kept" | "removed";
 
-/** A position of the version applied, with what the apply would do to it and what it holds now. */
-export type PlannedPosition = {
-  readonly key: PositionKey;
-  readonly fate: PlannedFate;
-  /** Whether a session is bound to the position, which, since nothing unbinds yet, is whether one ever was. */
-  readonly bound: boolean;
-  /** How many of its deliveries have no processing ack. */
-  readonly outstanding: number;
-};
+/**
+ * A position of the version applied, with what the apply would do to it and
+ * what it holds now: whether a session is bound, when that session was last
+ * heard from, and how many of its deliveries have no processing ack, which
+ * a removed position with no session bound, or one terminated, gives back to
+ * their senders. `ending` says, for a position the apply removes, whether it
+ * drains or is terminated, as the apply would take the command's `terminate`;
+ * a position with no session retires either way, its mail returned.
+ */
+export type PlannedPosition = PositionHolding & { readonly key: PositionKey } & (
+    | { readonly fate: "kept" }
+    | { readonly fate: "removed"; readonly ending: RemovalEnding }
+  );
 
 /**
  * A session the apply would leave holding a charter whose words differ from
@@ -129,7 +144,9 @@ export type TopologyPlanError =
   | { readonly code: "topology_plan_not_owner" }
   | TopologyInvalid
   /** The document names another topology than the one planned. */
-  | { readonly code: "topology_name_mismatch" };
+  | { readonly code: "topology_name_mismatch" }
+  /** The plan names a key to terminate that the document does not remove, as the apply refuses it. */
+  | Extract<TopologyError, { readonly code: "topology_terminate_not_removed" }>;
 
 /**
  * A plan of applying the request's document over its topology's current
@@ -157,13 +174,15 @@ export type TopologyPlanError =
  * its send was authorised by (see `grantStands`). A directive from or to a
  * position the document removes is not judged here: a removed position's mail
  * is the rule for removing positions. The hash covers the base version, the
- * document applied at it and the new document alone (see `planHash`).
+ * document applied at it, the new document, the keys to terminate and the
+ * keys removed a session holds, with its generation for a key to terminate
+ * (see `planHash`).
  */
 export function planTopology(
   host: Pick<Host, "storage">,
   call: { readonly request: PlanTopology },
 ): Promise<Result<TopologyPlan, TopologyPlanError>> {
-  const { topology, caller, document: given } = call.request;
+  const { topology, caller, document: given, terminate } = call.request;
   return host.storage.transaction(async (tx) => {
     const { model: bindings } = await load(tx, RoleBindings, topology);
     if (!bindings.holds(caller.id, "owner")) return err({ code: "topology_plan_not_owner" });
@@ -174,12 +193,22 @@ export function planTopology(
     const document = normaliseTopology(given);
     if (!document.ok) return document;
     if (document.value.topology !== topology) return err({ code: "topology_name_mismatch" });
+    const terminating = applied.terminating({ document: given, ...(terminate === undefined ? {} : { terminate }) });
+    if (!terminating.ok) return terminating;
+    const terminated = new Set(terminating.value);
     const kept = new Map(document.value.positions.map((position) => [position.key, position]));
     const keyOf = new Map(before.positions.map(({ key, id }) => [id, key]));
     const grants = grantSet(document.value);
     const holdings = await readHoldings(tx, before.positions);
+    // Each position removed, read as the apply's handler reads it, so the plan's hash and the apply's agree.
+    const removedPositions = new Map<PositionId, Position>();
+    for (const { id } of applied.removedBy({ document: given })) {
+      removedPositions.set(id, (await load(tx, Position, id)).model);
+    }
+    const held = heldKeys(applied.removedBy({ document: given }), terminating.value, (id) => removedPositions.get(id));
+    if (held === undefined) throw new Error(`The plan of topology ${topology} read no position for a key it removes`);
     // A key added back is refused while its earlier position drains, as the apply refuses it.
-    const holds = removalHolds(holdings, await readDrains(tx, applied.addedBackBy({ document: given })));
+    const holds = addedBackHolds(await readDrains(tx, applied.addedBackBy({ document: given })));
     const positions: PlannedPosition[] = [];
     const standingDirectives: StandingDirective[] = [];
     const olderCharters: OlderCharter[] = [];
@@ -188,7 +217,11 @@ export function planTopology(
     for (const { key, id } of before.positions) {
       const holding = holdings.get(key);
       if (holding === undefined) throw new Error(`The holdings of topology ${topology} leave out ${key}`);
-      positions.push({ key, fate: kept.has(key) ? "kept" : "removed", ...holding });
+      positions.push(
+        kept.has(key)
+          ? { key, fate: "kept", ...holding }
+          : { key, fate: "removed", ending: terminated.has(key) ? "terminate" : "drain", ...holding },
+      );
       const recipient = kept.get(key);
       if (recipient === undefined) continue;
       const older = await sessionHoldingOlder(tx, {
@@ -202,7 +235,13 @@ export function planTopology(
     return ok({
       topology,
       baseVersion: applied.version,
-      hash: await planHash({ baseVersion: applied.version, applied: before.document, document: document.value }),
+      hash: await planHash({
+        baseVersion: applied.version,
+        applied: before.document,
+        document: document.value,
+        terminated: terminating.value,
+        held,
+      }),
       changes: topologyDiff(before.document, document.value).map((change) => ({
         ...change,
         mark: reapplyRefusal(change, holds) === undefined ? "taken" : "refused",

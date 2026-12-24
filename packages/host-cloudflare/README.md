@@ -32,6 +32,8 @@ pnpm --dir packages/host-cloudflare run deploy-worker ~/politburo-deploy/politbu
 
 This is `wrangler deploy src/index.ts --config <file>`: the script names the Worker's entry point, so the file needs no `main` and can sit anywhere. Give the file's path absolute (a `~/` path is, once the shell expands it): the script runs in the package's folder, so a relative path is read from there, not from where you typed it. Anything after the file is passed to Wrangler. Add `--dry-run` to build the Worker and list its bindings without an account or an upload. Use `pnpm run deploy-worker`, not `pnpm deploy`, which is a pnpm command of its own.
 
+A deployment goes forward only: once a release that adds a schema step or a new version of an event has run, an earlier release cannot open what it wrote, so fix a fault after a deploy by deploying a fix, never by deploying an earlier release again. The design's [rule for deploying](../../docs/design.md#deploying-the-cloudflare-host) says why, and its Decisions table dates it (24 Dec 2026, the owners' ruling on #259).
+
 ### 3. Set the two secrets
 
 Each secret is set with `wrangler secret put`, which reads the value from its input, so the value never appears in a command line, a shell history or a file in the repository. Wrangler trims the newline that `openssl` ends its output with. Setting a secret takes effect at once, as a new version of the deployed Worker.

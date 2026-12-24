@@ -274,21 +274,34 @@ const PERSON_SECTIONS: readonly Section[] = [
             and print the version and a line per position: id, key.
             Over an applied topology, give its version as the base: the
             apply may add positions, keeping every one there and its id,
-            remove a position no session was ever bound to and that holds
-            no mail, which retires it, and change the teams, memberships
-            and roles; removing a position a session was bound to or that
-            holds mail, or changing a position's role, is refused, not
-            built yet. A key removed and added again gets a new id.
+            remove positions, and change the teams, memberships and
+            roles; changing a position's role is refused, not built yet.
+            A key removed that no session holds retires at once, its mail
+            going back to its senders. One a session holds is left to
+            drain, its session handing its mail over, unless it is
+            terminated: its session is then cut off from the server and
+            its mail goes back, but its process runs on until stopped
+            where it runs. A key removed and added again gets a new id.
               --base-version <n>   The version it replaces. Default: 0.
+              --terminate <key>    Terminate this key removed rather than
+                                   leave it to drain; give it once for
+                                   each key, with --plan-hash. Default:
+                                   none.
+              --terminate-removed  Terminate every key the file removes,
+                                   with --plan-hash.
               --plan-hash <hash>   The hash plan printed: the apply is
-                                   refused if the topology or the file
-                                   has changed since. Default: none, and
-                                   no such check.
+                                   refused if the topology, the file or
+                                   a session at a key it removes has
+                                   changed since. Needed to terminate,
+                                   from a plan run with the same
+                                   --terminate or --terminate-removed.
+                                   Default: none, and no such check.
               --fresh              Send a new command id, for a re-run
                                    after a refusal whose cause is put
                                    right. Without it the id is made from
-                                   the file, the base and the plan hash
-                                   when one is given, so a re-run of the
+                                   the file, the base, the plan hash and
+                                   the keys to terminate when they are
+                                   given, so a re-run of the
                                    same file with the same hash is a
                                    retry, and a refusal comes back as
                                    it was the first time, its current
@@ -307,6 +320,13 @@ const PERSON_SECTIONS: readonly Section[] = [
             done, the directives no grant in the file covers,
             which still stand, the positions draining and since when, and
             the plan's hash to give apply. A read: nothing is stored.
+            Each position removed says whether it retires at once, drains
+            or is terminated, with the mail that goes back and when its
+            session was last heard from.
+              --terminate <key>    Plan the apply that terminates this key
+                                   removed; give it once for each key.
+              --terminate-removed  Plan the apply that terminates every
+                                   key the file removes.
 `,
   },
   {

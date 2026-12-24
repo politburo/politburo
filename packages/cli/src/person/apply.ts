@@ -5,6 +5,7 @@ import {
   appliedTopologyAnswer,
   ok,
   parsePlainJson,
+  parsePositionKey,
   REQUEST_BODY_MAX_BYTES,
   type Result,
   type TopologyName,
@@ -15,7 +16,7 @@ import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
 import type { ExitCode } from "../exit-code/exit-code.ts";
-import { failCall, failUsage } from "../failure/failure.ts";
+import { type CallFailure, failCall, failUsage } from "../failure/failure.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { errorCode } from "../state/state.ts";
@@ -35,6 +36,8 @@ const OPTIONS = {
   "base-version": { type: "string" },
   "plan-hash": { type: "string" },
   fresh: { type: "boolean" },
+  terminate: { type: "string", multiple: true },
+  "terminate-removed": { type: "boolean" },
 } as const;
 
 /** The options the command parses, which its help is made from. */
@@ -65,6 +68,15 @@ export async function apply(io: PrintingIo, args: readonly string[]): Promise<Ex
   if (!baseVersion.ok) return failUsage(io, { json, message: baseVersion.error.message });
   const planHash = planHashFrom(values["plan-hash"]);
   if (!planHash.ok) return failUsage(io, { json, message: planHash.error.message });
+  const terminate = terminationFrom(values);
+  if (!terminate.ok) return failUsage(io, { json, message: terminate.error.message });
+  // Terminating cuts a session off for good, so it goes only on a plan the
+  // owner has read: the hash covers which keys removed a session holds, and
+  // the session at each key to terminate (#259). The server leaves the hash
+  // optional, so this rule is the CLI's.
+  if (terminate.value !== undefined && planHash.value === undefined) {
+    return failUsage(io, { json, message: TERMINATE_NEEDS_PLAN_HASH });
+  }
   const document = await topologyDocumentFrom(path);
   if (!document.ok) return failUsage(io, { json, message: document.error.message });
   const owner = await openOwner(io, values);
@@ -75,6 +87,7 @@ export async function apply(io: PrintingIo, args: readonly string[]): Promise<Ex
     baseVersion: baseVersion.value,
     document: document.value.json,
     ...(planHash.value === undefined ? {} : { planHash: planHash.value }),
+    ...(terminate.value === undefined ? {} : { terminate: terminate.value }),
   };
   const result = await callRetrying(
     {
@@ -92,10 +105,13 @@ export async function apply(io: PrintingIo, args: readonly string[]): Promise<Ex
       failure: result,
       caller: "person",
       rerun: values.fresh === true ? "fresh_apply" : "safe",
+      ...olderServerSentence({ failure: result, terminate: terminate.value, what: "nothing was applied" }),
     });
   const applied = result.value;
   return printAnswer(io, {
-    text: json ? `${visibleJson(applied)}\n` : describe(applied),
+    text: json
+      ? `${visibleJson(applied)}\n`
+      : describe(applied, { ran: values.fresh === true ? "fresh" : "same_again", terminate: terminate.value }),
     json,
     taken: {
       said:
@@ -129,11 +145,70 @@ export function contentCommandId(request: {
   readonly baseVersion: number;
   readonly document: unknown;
   readonly planHash?: string;
+  readonly terminate?: Termination;
 }): string {
-  const sent = [request.topology, request.baseVersion, request.document];
-  return createHash("sha256")
-    .update(JSON.stringify(request.planHash === undefined ? sent : [...sent, request.planHash]))
-    .digest("hex");
+  const sent = [
+    request.topology,
+    request.baseVersion,
+    request.document,
+    ...(request.planHash === undefined ? [] : [request.planHash]),
+    // In an object of its own, so `removed` never reads as a plan's hash.
+    ...(request.terminate === undefined ? [] : [{ terminate: request.terminate }]),
+  ];
+  return createHash("sha256").update(JSON.stringify(sent)).digest("hex");
+}
+
+/**
+ * The keys removed that an apply or a plan terminates rather than leaves to
+ * drain: `removed` for every key the file removes, or each key given, in the
+ * order given (24 Dec 2026, #259). A key is checked here, so one mistyped is a
+ * usage error and a server's refusal of `terminate` as a whole means only
+ * that the server is older than the option.
+ */
+export type Termination = "removed" | readonly string[];
+
+export const TERMINATE_NEEDS_PLAN_HASH =
+  "--terminate and --terminate-removed need --plan-hash: run politburo plan on the same file with the same --terminate or --terminate-removed, read what it would cut off, and give the hash it prints.";
+
+export function terminationFrom(values: {
+  readonly terminate?: readonly string[] | undefined;
+  readonly "terminate-removed"?: boolean | undefined;
+}): Result<Termination | undefined, UsageError> {
+  const keys = values.terminate ?? [];
+  if (values["terminate-removed"] === true) {
+    return keys.length === 0
+      ? ok("removed")
+      : usage("Give --terminate-removed for every key the file removes, or --terminate for each key, not both.");
+  }
+  if (keys.length === 0) return ok(undefined);
+  for (const key of keys) {
+    // The key is the person's own, but may be a paste gone wrong.
+    if (!parsePositionKey(key).ok)
+      return usage("--terminate takes a position's key, such as payments/worker, as plan prints it.");
+  }
+  return ok(keys);
+}
+
+/**
+ * A server from before #259 reads a request with a strict schema, so it
+ * refuses `terminate` itself as `request_invalid` at that one key, having
+ * applied or planned nothing. The keys were checked before the call, so a
+ * server that takes the option does not refuse them there.
+ */
+export function olderServerSentence(given: {
+  readonly failure: CallFailure;
+  readonly terminate: Termination | undefined;
+  readonly what: string;
+}): { readonly sentences?: Readonly<Record<string, string>> } {
+  const { failure, terminate, what } = given;
+  if (terminate === undefined || failure.kind !== "refused" || failure.code !== "request_invalid") return {};
+  const path = failure.fields.path;
+  if (!Array.isArray(path) || path.length !== 1 || path[0] !== "terminate") return {};
+  return {
+    sentences: {
+      request_invalid: `The server is older than this CLI and takes no --terminate or --terminate-removed, so ${what}: on that server, leave both out, and every key the file removes that a session holds is left to drain.`,
+    },
+  };
 }
 
 /**
@@ -262,11 +337,36 @@ async function readAtMost(path: string, max: number): Promise<Read> {
   }
 }
 
-// The version, then a line per position: its id, which issue-code takes, and its key.
-function describe(applied: AppliedTopologyAnswer): string {
+// The version, then a line per position: its id, which issue-code takes, and
+// its key; then the keys terminated, and the mail still to go back, when there
+// are any. A server from before #259 gives neither, and terminates none.
+// Given --terminate-removed, an apply that terminated nothing says so, since
+// the option named every key removed and none had a session to cut off.
+function describe(
+  applied: AppliedTopologyAnswer,
+  { ran, terminate }: { readonly ran: "fresh" | "same_again"; readonly terminate: Termination | undefined },
+): string {
+  const terminated = applied.terminated ?? [];
+  const unreturned = applied.unreturned ?? 0;
   return [
     `Applied topology ${visibleLine(applied.topology)} at version ${applied.version}.`,
     ...applied.positions.map((position) => `${visibleLine(position.id)} ${visibleLine(position.key)}`),
+    ...(terminated.length === 0
+      ? terminate === "removed" && applied.terminated !== undefined
+        ? ["Terminated: none, as no key the file removes had a session bound."]
+        : []
+      : [
+          `Terminated: ${terminated.map(visibleLine).join(", ")}. The server no longer takes a call from ${terminated.length === 1 ? "its session" : "their sessions"}, but nothing stops ${terminated.length === 1 ? "that session's process" : "those sessions' processes"}: stop ${terminated.length === 1 ? "it" : "them"} where ${terminated.length === 1 ? "it runs" : "they run"}.`,
+        ]),
+    ...(unreturned === 0
+      ? []
+      : [
+          `${unreturned === 1 ? "1 delivery" : `${unreturned} deliveries`} at the positions retired ${unreturned === 1 ? "is" : "are"} still to go back to ${unreturned === 1 ? "its sender" : "their senders"}: ${
+            ran === "same_again"
+              ? "run this same apply again, which applies nothing more and sends them back."
+              : "an apply run with --fresh cannot be run again as a retry, so run politburo end-drain on each position retired, which sends its mail back."
+          }`,
+        ]),
     "",
   ].join("\n");
 }

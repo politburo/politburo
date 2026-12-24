@@ -21,8 +21,13 @@ import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { ISSUE_CODE_SENTENCES, PERSON_SENTENCES, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
-import { contentCommandId, TOPOLOGY_FILE_MAX_BYTES, YAML_ALIAS_APPEARANCES_MAX } from "./apply.ts";
-import { SOURCE_VERSION } from "./issue-code.ts";
+import {
+  contentCommandId,
+  TERMINATE_NEEDS_PLAN_HASH,
+  TOPOLOGY_FILE_MAX_BYTES,
+  YAML_ALIAS_APPEARANCES_MAX,
+} from "./apply.ts";
+import { SOURCE_VERSION, when } from "./issue-code.ts";
 
 // A person's commands, `apply`, `plan`, `issue-code`, `bind-role` and `unbind-role`,
 // run in-process against the core over real HTTP on the loopback, with the
@@ -87,6 +92,8 @@ type Given = {
   readonly stdoutClosed?: boolean;
   /** The CLI's own version, as its manifest names it. */
   readonly version?: string;
+  /** The CLI's clock, 10 000 unless given: the server's, as the world serves it. */
+  readonly now?: number;
 };
 
 /** Runs the CLI in-process as Ada, with her owner token in the environment unless `given.env` says otherwise. */
@@ -129,7 +136,7 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
     sleep: () => Promise.resolve(),
-    now: () => 10_000,
+    now: () => given.now ?? 10_000,
     interrupt: new AbortController().signal,
     cli: "politburo",
     machine: thisMachine(),
@@ -209,6 +216,29 @@ async function issued(position: string, ...argv: string[]): Promise<string> {
   const ran = await cli(["issue-code", position, "--topology", "build", ...argv]);
   expect(ran.exit).toBe(EXIT.ok);
   return inviteIn(ran.stdout).code;
+}
+
+/** Sends a directive to `position` through the world, as Ada. */
+async function mailTo(position: string): Promise<void> {
+  const sent = await server.world("acme").post(
+    "send",
+    {
+      commandId: `to-${position}`,
+      topology: "build",
+      to: { kind: "position", position },
+      kind: "direct",
+      body: "Ship it.",
+    },
+    { person: ADA_TOKEN },
+  );
+  expect(sent.status).toBe(200);
+}
+
+/** The hash on the last line plan printed. */
+function hashIn(stdout: string): string {
+  const [, hash] = /\nPlan hash: ([0-9a-f]{64})\n$/.exec(stdout) ?? [];
+  if (hash === undefined) throw new Error(`No hash in ${stdout}`);
+  return hash;
 }
 
 describe("apply", () => {
@@ -337,21 +367,230 @@ describe("apply", () => {
     expect(new Set(ids).size).toBe(3);
   });
 
-  it("refuses a re-apply that removes a position a session was bound to, with the change it names and a sentence", async () => {
+  it("leaves a removed key a session holds to drain, and plan says so with when its session was last heard from (#259)", async () => {
     const positions = await applied();
     await reportedIn(positions["payments/worker"] ?? "");
     const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
 
-    const planned = await cli(["plan", removed]);
+    // Twelve seconds after the contact by the CLI's clock, so the line tells the age as the owner's list does.
+    const planned = await cli(["plan", removed], { now: 22_000 });
     const ran = await cli(["apply", removed, "--base-version", "1"]);
 
-    expect(planned.stdout).toContain("  payments/worker removed: refused, a session was bound to it\n");
-    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
-      EXIT.refused,
-      "",
-      `politburo: refused: topology_reapply_not_supported {"detail":{"change":"position_removed","key":"payments/worker","heldBy":"session"}}\n${REFUSAL_SENTENCES.topology_reapply_not_supported}\n`,
+    expect(planned.stdout).toContain("  payments/worker removed: taken\n");
+    expect(planned.stdout).not.toContain("Keys to terminate");
+    expect(planned.stdout).toContain(
+      `  payments/worker removed, a session bound, 0 deliveries open, left to drain, its session handing its mail over, its session last heard 12s ago at ${when(10_000)}\n`,
+    );
+    expect(bodyOf(callsTo("plan_topology")[0])).not.toHaveProperty("terminate");
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(`Applied topology build at version 2.\n${positions["payments/lead"]} payments/lead\n`);
+    expect(bodyOf(callsTo("apply_topology")[1])).not.toHaveProperty("terminate");
+  });
+
+  it("terminates a removed key a session holds when --terminate names it, sends its mail back, and says the process still runs (#259)", async () => {
+    const positions = await applied();
+    const worker = positions["payments/worker"] ?? "";
+    await reportedIn(worker);
+    await mailTo(worker);
+    const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+
+    const planned = await cli(["plan", removed, "--terminate", "payments/worker"]);
+    const hash = hashIn(planned.stdout);
+    const terminating = [
+      "apply",
+      removed,
+      "--base-version",
+      "1",
+      "--terminate",
+      "payments/worker",
+      "--plan-hash",
+      hash,
+    ];
+    const ran = await cli(terminating);
+    const json = await cli([...terminating, "--json"]);
+
+    expect(bodyOf(callsTo("plan_topology")[0]).terminate).toEqual(["payments/worker"]);
+    expect(planned.stdout).toContain("\nKeys to terminate: payments/worker.\n");
+    expect(planned.stdout).toContain(
+      `  payments/worker removed, a session bound, 1 delivery open, terminated at once, its session cut off, its 1 delivery open going back to its sender, its session last heard 0s ago at ${when(10_000)}\n`,
+    );
+    const request = {
+      topology: "build",
+      baseVersion: 1,
+      document: { topology: "build", teams: { payments: { lead: { role: "lead" } } } },
+    };
+    const sent = { ...request, planHash: hash, terminate: ["payments/worker"] };
+    expect(bodyOf(callsTo("apply_topology")[1])).toEqual({ commandId: contentCommandId(sent), ...sent });
+    expect(contentCommandId(sent)).not.toBe(contentCommandId({ ...request, planHash: hash }));
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(
+      [
+        "Applied topology build at version 2.",
+        `${positions["payments/lead"]} payments/lead`,
+        "Terminated: payments/worker. The server no longer takes a call from its session, but nothing stops that session's process: stop it where it runs.",
+        "",
+      ].join("\n"),
+    );
+    // The same command again is a retry, which gives the same answer.
+    expect(JSON.parse(json.stdout)).toMatchObject({ version: 2, terminated: ["payments/worker"], unreturned: 0 });
+    const log = await server.world("acme").log();
+    expect(log.filter(({ type }) => type === "DeliveryReturned").map(({ payload }) => payload)).toEqual([
+      expect.objectContaining({ reason: "owner_ended" }),
     ]);
   });
+
+  it("sends --terminate-removed as every key removed, and retires a key no session holds at once, its mail going back (#259)", async () => {
+    const positions = await applied();
+    await mailTo(positions["payments/worker"] ?? "");
+    const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+
+    const planned = await cli(["plan", removed, "--terminate-removed"]);
+    const ran = await cli([
+      "apply",
+      removed,
+      "--base-version",
+      "1",
+      "--terminate-removed",
+      "--plan-hash",
+      hashIn(planned.stdout),
+    ]);
+
+    expect(bodyOf(callsTo("plan_topology")[0]).terminate).toBe("removed");
+    expect(planned.stdout).toContain("\nKeys to terminate: payments/worker.\n");
+    expect(planned.stdout).toContain(
+      "  payments/worker removed, no session bound, 1 delivery open, retired at once, its 1 delivery open going back to its sender\n",
+    );
+    expect(bodyOf(callsTo("apply_topology")[1]).terminate).toBe("removed");
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    // No session held it, so none was terminated, which the run says.
+    expect(ran.stdout).toBe(
+      `Applied topology build at version 2.\n${positions["payments/lead"]} payments/lead\nTerminated: none, as no key the file removes had a session bound.\n`,
+    );
+    const log = await server.world("acme").log();
+    expect(log.filter(({ type }) => type === "DeliveryReturned").map(({ payload }) => payload)).toEqual([
+      expect.objectContaining({ reason: "no_session" }),
+    ]);
+  });
+
+  it.each([
+    ["the same apply again", [], "run this same apply again, which applies nothing more and sends them back."],
+    [
+      "end-drain after --fresh",
+      ["--fresh"],
+      "an apply run with --fresh cannot be run again as a retry, so run politburo end-drain on each position retired, which sends its mail back.",
+    ],
+  ])("says how much mail is still to go back, and to run %s (#259)", async (_name, options, advice) => {
+    const result = { topology: "build", version: 2, positions: [], terminated: ["payments/worker"], unreturned: 2 };
+    interceptions.push(() => ({ kind: "answer", status: 200, body: JSON.stringify({ result }) }));
+
+    const ran = await cli([
+      "apply",
+      file("team.yaml", YAML_TEAM),
+      "--terminate-removed",
+      "--plan-hash",
+      "a".repeat(64),
+      ...options,
+    ]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(
+      `\n2 deliveries at the positions retired are still to go back to their senders: ${advice}\n`,
+    );
+  });
+
+  it("says --terminate-removed names no key when the file removes none (#259)", async () => {
+    await applied();
+
+    const planned = await cli(["plan", file("team.yaml", YAML_TEAM), "--terminate-removed"]);
+
+    expect([planned.exit, planned.stderr]).toEqual([EXIT.ok, ""]);
+    expect(planned.stdout).toContain("\nKeys to terminate: none, as the file removes none.\n");
+  });
+
+  it("refuses --terminate of a key the file keeps, in plan and apply, with a sentence (#259)", async () => {
+    await applied();
+    const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+
+    const planned = await cli(["plan", removed, "--terminate", "payments/lead"]);
+    const ran = await cli([
+      "apply",
+      removed,
+      "--base-version",
+      "1",
+      "--terminate",
+      "payments/lead",
+      "--plan-hash",
+      "a".repeat(64),
+    ]);
+
+    const refusal = `politburo: refused: topology_terminate_not_removed {"key":"payments/lead"}\n${REFUSAL_SENTENCES.topology_terminate_not_removed}\n`;
+    expect([planned.exit, planned.stdout, planned.stderr]).toEqual([EXIT.refused, "", refusal]);
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([EXIT.refused, "", refusal]);
+  });
+
+  it.each([
+    ["both options", ["--terminate", "payments/worker", "--terminate-removed"], "not both"],
+    ["a key that is no key", ["--terminate", "worker"], "--terminate takes a position's key"],
+  ])("refuses %s as a usage error, before calling the server", async (_name, options, said) => {
+    const path = file("team.yaml", YAML_TEAM);
+
+    const ran = [await cli(["apply", path, ...options]), await cli(["plan", path, ...options])];
+
+    expect(ran.map(({ exit }) => exit)).toEqual([EXIT.usage, EXIT.usage]);
+    for (const each of ran) expect(each.stderr).toContain(said);
+    expect(server.seen).toEqual([]);
+  });
+
+  it.each([
+    ["--terminate", ["--terminate", "payments/worker"]],
+    ["--terminate-removed", ["--terminate-removed"]],
+  ])(
+    "refuses an apply with %s and no --plan-hash as a usage error that says to plan first, before calling the server (#259)",
+    async (_name, options) => {
+      const path = file("team.yaml", YAML_TEAM);
+
+      const ran = await cli(["apply", path, "--base-version", "1", ...options]);
+      const json = await cli(["apply", path, "--base-version", "1", ...options, "--json"]);
+
+      expect([ran.exit, ran.stdout, ran.stderr]).toEqual([EXIT.usage, "", `politburo: ${TERMINATE_NEEDS_PLAN_HASH}\n`]);
+      expect([json.exit, JSON.parse(json.stderr)]).toEqual([
+        EXIT.usage,
+        { error: { code: "usage", message: TERMINATE_NEEDS_PLAN_HASH } },
+      ]);
+      expect(server.seen).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["apply", ["--base-version", "1", "--plan-hash", "a".repeat(64)], "nothing was applied"],
+    ["plan", [], "nothing was planned"],
+  ])(
+    "tells a %s with --terminate that a server from before #259 is older, which refuses the key itself",
+    async (command, options, what) => {
+      const sentence = `The server is older than this CLI and takes no --terminate or --terminate-removed, so ${what}: on that server, leave both out, and every key the file removes that a session holds is left to drain.`;
+      interceptions.push(() => ({
+        kind: "answer",
+        status: 400,
+        body: JSON.stringify({ error: { code: "request_invalid", path: ["terminate"] } }),
+      }));
+      const path = file("team.yaml", YAML_TEAM);
+
+      const ran = await cli([command, path, ...options, "--terminate-removed"]);
+      const without = await cli([command, path, ...options]);
+      const json = await cli([command, path, ...options, "--terminate-removed", "--json"]);
+
+      expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+        EXIT.refused,
+        "",
+        `politburo: refused: request_invalid {"path":["terminate"]}\n${sentence}\n`,
+      ]);
+      // Without the option, the same refusal is the server's own, said as ever.
+      expect(without.stderr).toBe(
+        `politburo: refused: request_invalid {"path":["terminate"]}\n${REFUSAL_SENTENCES.request_invalid}\n`,
+      );
+      expect(JSON.parse(json.stderr)).toEqual({ error: { code: "request_invalid", path: ["terminate"] } });
+    },
+  );
 
   it("says what ends the refusal of a key added back while its earlier position drains, in the plan and the apply's sentence (#257)", async () => {
     await applied();
@@ -398,27 +637,6 @@ describe("apply", () => {
     expect(drain).toContain("the same file goes through, applied with --fresh");
     expect(drain).toContain("its session runs politburo hand-over or an owner runs politburo end-drain");
     expect(drain.slice(0, drain.indexOf(". Shown as a removal"))).not.toContain("not built yet");
-  });
-
-  it("names mail as what holds a position no session was bound to, in the plan", async () => {
-    const positions = await applied();
-    const sent = await server.world("acme").post(
-      "send",
-      {
-        commandId: "to-worker",
-        topology: "build",
-        to: { kind: "position", position: positions["payments/worker"] ?? "" },
-        kind: "direct",
-        body: "Ship it.",
-      },
-      { person: ADA_TOKEN },
-    );
-    expect(sent.status).toBe(200);
-    const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
-
-    const planned = await cli(["plan", removed]);
-
-    expect(planned.stdout).toContain("  payments/worker removed: refused, it holds mail\n");
   });
 
   it("shows a replayed conflict's version as at the first run, plan the version now, and --fresh a new try whose sentence does not call it the first run's", async () => {
@@ -611,13 +829,6 @@ describe("apply", () => {
 describe("plan", () => {
   const GROWN = `${YAML_TEAM}    reviewer: { role: worker }\n`;
 
-  /** The hash on the last line plan printed. */
-  function hashIn(stdout: string): string {
-    const [, hash] = /\nPlan hash: ([0-9a-f]{64})\n$/.exec(stdout) ?? [];
-    if (hash === undefined) throw new Error(`No hash in ${stdout}`);
-    return hash;
-  }
-
   it("prints each change, each position of the applied version and the hash, sending no command id and storing nothing", async () => {
     await applied();
     const before = await server.world("acme").log();
@@ -698,7 +909,7 @@ describe("plan", () => {
         "",
       ].join("\n"),
     );
-    expect(ran.stdout).toContain("  payments/worker removed, no session bound, 0 deliveries open\n");
+    expect(ran.stdout).toContain("  payments/worker removed, no session bound, 0 deliveries open, retired at once\n");
     expect(same.stdout).toContain("over version 1.\nNo change.\nPositions of that version:\n");
   });
 

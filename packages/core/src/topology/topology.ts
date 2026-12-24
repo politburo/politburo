@@ -6,7 +6,6 @@ import type { Command } from "../handler/handler.ts";
 import type { Caller } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import type { Position } from "../position/position.ts";
-import type { PositionHolding } from "../position-holdings/position-holdings.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
@@ -28,9 +27,9 @@ import { upcastTopologyAppliedV1, upcastTopologyAppliedV2, upcastTopologyApplied
 // apply records what it decided and what it computed: the normalised
 // document, the grant set worked out from it, the id of every position key
 // and which keys the apply added, kept, retired and terminated. Replay reads
-// them all from the event and never works them out again. It keeps every version it
-// applied, not only the latest, since a session bound at one version is given
-// that version's charter after another applies.
+// them all from the event and never works them out again. It keeps every
+// version it applied, not only the latest, since a session bound at one
+// version is given that version's charter after another applies.
 
 /** Who applied a topology: a person the host identified. */
 export type Applier = Extract<Caller, { readonly kind: "person" }>;
@@ -67,10 +66,10 @@ export type TopologyAppliedPayload = {
    * apply was decided; a key named whose position had no session is not,
    * since it is treated as any removed key with no session is, so one apply
    * is logged one way and a key here is always a session ended early. The
-   * fold cannot check that, since it holds no position's state; the decision
-   * that writes the list will hold it to this once an apply can cut a session
-   * off (#259). Until then every apply writes it empty, as every apply
-   * before version 4 recorded none.
+   * fold cannot check that, since it holds no position's state; the apply's
+   * decision holds the list to it, writing the keys named to terminate that
+   * its loaded positions show bound. Every apply before version 4 recorded
+   * none.
    */
   readonly terminated: readonly PositionKey[];
   readonly appliedBy: Applier;
@@ -246,23 +245,30 @@ export type TopologyError =
   /**
    * The topology moved while the operation read it before the command, so the
    * apply was not judged as it now stands: another apply came between, so
-   * the keys the command names as removed are another version's, or the read
-   * stopped at a refusal that is gone by the command, an owner bound or a
-   * base made current, before it judged the mail of a key removed (see
-   * {@link ApplyTopology.mailUnjudged}). Its own code, since a conflict would
-   * carry as current the base the command sent (#247, 23 Dec 2026).
+   * the keys the command names as removed or added back are another
+   * version's. Its own code, since a conflict would carry as current the base
+   * the command sent (#247, 23 Dec 2026). A refusal stored before #259 may
+   * also have been given to a command whose read had not judged the mail of
+   * a key removed, which no apply refuses since.
    */
   | { readonly code: "topology_version_moved" }
   /**
+   * The apply names a key to terminate that its document does not remove from
+   * the version applied, which this names: the first such of the keys named,
+   * in their order (#259, 24 Dec 2026). A plan gives it too, so an owner
+   * meets it before the apply.
+   */
+  | { readonly code: "topology_terminate_not_removed"; readonly key: PositionKey }
+  /**
    * The base is current, but the apply changes what a re-apply cannot take yet:
-   * a key removed whose position a session was bound to or holds mail, or a
-   * kept key's role. The detail names the first change of the diff a plan
+   * a kept key's role, or a key added back whose earlier position drains. The detail names the first change of the diff a plan
    * lists (see {@link topologyDiff}) that a re-apply refuses (see
    * {@link reapplyRefusal}), so a plan and the refusal never disagree. It is
    * absent only from a refusal stored before re-apply was built, when every
    * re-apply was refused, names the teams, the memberships or the roles only
    * in one stored before those were taken (#207), and names a key removed
-   * without what holds it only in one stored before a removal was taken (#247).
+   * only in one stored before every removal was taken (#259): without what
+   * held it before #247, with it after.
    */
   | { readonly code: "topology_reapply_not_supported"; readonly detail?: ReapplyDetail }
   /**
@@ -275,40 +281,32 @@ export type TopologyError =
   | { readonly code: "topology_name_mismatch" };
 
 /**
- * What keeps a removed key's position from being retired: `session`, a
- * session was bound to it, which nothing yet unbinds, or `mail`, no session
- * ever was and it holds deliveries with no processing ack. A position with
- * both is held by its session. No version holds a draining one's key, so
- * neither reading meets it (#257). The
- * topology's decision refuses only a session's hold, judged from the
- * position's own stream; mail is the operation's look before the command,
- * until step 8c returns what a retired position holds (ruled on #247, 23 Dec
- * 2026).
+ * What held a removed key's position in a refusal stored between #247 and
+ * #259: `session`, a session was bound to it, or `mail`, no session ever was
+ * and it held deliveries with no processing ack. Since #259 an apply takes
+ * every removal, draining or terminating a position a session holds and
+ * retiring one that none does, its mail returned to its senders (24 Dec 2026).
  */
 export type RemovalHold = "session" | "mail";
 
 /**
- * What holds a key's position, as {@link reapplyRefusal} judges it: for a key
- * removed, a {@link RemovalHold} or `none`; for a key added back, `drain`
+ * What holds a key added back, as {@link reapplyRefusal} judges it: `drain`
  * while the key's latest earlier position drains, or `none` (#257, 23 Dec
  * 2026).
  */
-export type PositionHold = RemovalHold | "drain" | "none";
+export type AddedBackHold = "drain" | "none";
 
 /**
- * What holds the position of each key a re-apply removes, and the earlier
- * position of each key it adds back, by key. A key added that no version held
- * before is not in it.
+ * What holds the earlier position of each key a re-apply adds back, by key. A
+ * key added that no version held before is not in it.
  */
-export type RemovalHolds = ReadonlyMap<PositionKey, PositionHold>;
+export type AddedBackHolds = ReadonlyMap<PositionKey, AddedBackHold>;
 
 /**
  * What a re-apply holds that is not taken yet. A key names its team, so a
  * position moved to another team is a key removed and another added.
  */
 export type RefusedChange =
-  /** A key of the version applied that the document does not hold, whose position cannot be retired yet. */
-  | { readonly change: "position_removed"; readonly key: PositionKey; readonly heldBy: RemovalHold }
   /** A key the document keeps with another role: moving a kept key to another role comes later. */
   | { readonly change: "position_role_changed"; readonly key: PositionKey }
   /**
@@ -319,11 +317,15 @@ export type RefusedChange =
    */
   | { readonly change: "position_added"; readonly key: PositionKey; readonly heldBy: "drain" };
 
+/** A key of the version applied that the document does not hold. */
+export type PositionRemoved = { readonly change: "position_removed"; readonly key: PositionKey };
+
 /**
- * A key removed, as a refusal stored before #247 names it: every removal was
- * refused then, so it says nothing of what held the position.
+ * A key removed, as a refusal stored before #259 names it: before #247 every
+ * removal was refused, so it says nothing of what held the position; from
+ * #247 one held by a session or mail was, and it says which.
  */
-export type RemovalRefusedBefore = { readonly change: "position_removed"; readonly key: PositionKey };
+export type RemovalRefusedBefore = PositionRemoved & { readonly heldBy?: RemovalHold };
 
 /**
  * A change to a charter's sources that a re-apply takes (#207): the teams,
@@ -345,8 +347,7 @@ export type CharterSourceChange =
 /**
  * The detail of a refused re-apply: a change a re-apply refuses, or, in a
  * refusal stored before #207, one of a charter's sources, which were refused
- * then, or, in one stored before #247, a key removed with nothing said of what
- * held it. A refusal is stored against its command id and replays as stored.
+ * then, or, in one stored before #259, a key removed. A refusal is stored against its command id and replays as stored.
  */
 export type ReapplyDetail = RefusedChange | RemovalRefusedBefore | CharterSourceChange;
 
@@ -358,7 +359,7 @@ export type ReapplyDetail = RefusedChange | RemovalRefusedBefore | CharterSource
  */
 export type TopologyChange =
   | { readonly change: "position_added"; readonly key: PositionKey }
-  | RemovalRefusedBefore
+  | PositionRemoved
   | { readonly change: "position_role_changed"; readonly key: PositionKey }
   | CharterSourceChange;
 
@@ -372,8 +373,8 @@ export const topologyError: z.ZodType<TopologyError> = z.union([
     detail: z
       .discriminatedUnion("change", [
         // One member for both shapes of a key removed, since a discriminated
-        // union takes one per value: what holds it is absent only from a
-        // refusal stored before #247.
+        // union takes one per value: no apply refuses a removal since #259,
+        // and what held it is absent only from a refusal stored before #247.
         z.strictObject({
           change: z.literal("position_removed"),
           key: storedPositionKey,
@@ -389,7 +390,15 @@ export const topologyError: z.ZodType<TopologyError> = z.union([
   }),
   z.strictObject({ code: z.literal("topology_name_mismatch") }),
   z.strictObject({ code: z.literal("topology_plan_stale"), current: storedPlanHash }),
+  z.strictObject({ code: z.literal("topology_terminate_not_removed"), key: storedPositionKey }),
 ]);
+
+/**
+ * Which keys an apply removes it terminates rather than leaves to drain:
+ * `removed`, every key it removes, or the keys named, each of which it must
+ * remove (#259, 24 Dec 2026).
+ */
+export type Termination = "removed" | readonly PositionKey[];
 
 /**
  * Apply a topology document. `topology` is the topology being applied, which
@@ -426,15 +435,15 @@ export type ApplyTopology = Command & {
    */
   readonly addingBack: readonly PositionId[];
   /**
-   * Set by that operation when its read stopped at a refusal it leaves to the
-   * decision, such as a caller not an owner or a base not current, while a
-   * key removed held mail, which it then never judged. The decision is given
-   * no mail, so once every other check passes it refuses such a command as
-   * `topology_version_moved` rather than retire a position that held mail
-   * before the read (#247, 23 Dec 2026). Absent for a command whose mail the
-   * read judged, or whose keys removed held none.
+   * The keys removed whose sessions the apply ends at once, a drain with its
+   * end, rather than leaves to drain: absent for none. A key named that the
+   * document does not remove is `topology_terminate_not_removed`. A key named
+   * whose position no session holds retires as it would unnamed, and is left
+   * out of the event's `terminated`. Ending a session's position does not
+   * stop the session's process: it is told, as a drained one is, when it
+   * next calls.
    */
-  readonly mailUnjudged?: true;
+  readonly terminate?: Termination;
 };
 
 /**
@@ -451,18 +460,6 @@ export type ApplyJudgement = {
   readonly removing: ReadonlyMap<PositionId, Position>;
   /** The position of each id the command names as added back, loaded from its own stream. */
   readonly addingBack: ReadonlyMap<PositionId, Position>;
-  readonly currentHash?: PlanHash;
-};
-
-/**
- * What the operation's look before the command judges an apply with: as
- * {@link ApplyJudgement}, but what holds each key removed is given, read
- * with its mail, and so is whether each key added back drains, and no id is
- * made.
- */
-export type ApplyLook = {
-  readonly bindings: RoleBindings;
-  readonly holds: RemovalHolds;
   readonly currentHash?: PlanHash;
 };
 
@@ -523,14 +520,10 @@ export class Topology {
    */
   apply(command: ApplyTopology, judgement: ApplyJudgement): Decision {
     const { context } = judgement;
-    const judged = this.#judge(
-      command,
-      judgement,
-      (removed, addedBack) =>
-        new Map([...sessionHolds(removed, judgement.removing), ...drainHolds(addedBack, judgement.addingBack)]),
-    );
+    const judged = this.#judge(command, judgement, (addedBack) => drainHolds(addedBack, judgement.addingBack));
     if (!judged.ok) return judged;
-    const document = judged.value;
+    const { document, removed, terminating } = judged.value;
+    const bound = boundKeys(removed, judgement.removing);
     const current = this.version;
     const before = this.at(current);
     // A key the version before holds keeps its id; only a new key gets one,
@@ -559,12 +552,13 @@ export class Topology {
       added: positions.filter(({ key }) => !held.has(key)).map(({ key }) => key),
       kept: positions.filter(({ key }) => held.has(key)).map(({ key }) => key),
       // Each key of the version before that the document drops, in that
-      // version's order, under its id: a removal the check above took, so no
-      // session was ever bound to its position, and a policy retires it.
+      // version's order, under its id: a policy drains its position when a
+      // session holds it and retires it when none does.
       retired: (before?.positions ?? []).filter(({ key }) => !kept.has(key)).map(({ key, id }) => ({ key, id })),
-      // No apply terminates a position yet: the option comes with the apply
-      // that drains a key a session holds (#259).
-      terminated: [],
+      // Only the sessions the apply cuts off: a key named whose position no
+      // session holds retires as any such key does, so the log records it one
+      // way, whether or not it was named (#259).
+      terminated: terminating.filter((key) => bound.has(key)),
       // Copied field by field: the event's schema is strict, and a key the
       // caller's object happened to carry would make the stream unloadable.
       appliedBy: { kind: "person", id: command.appliedBy.id },
@@ -589,15 +583,19 @@ export class Topology {
   }
 
   /**
-   * The refusal an apply of `command` would give were each key it removes
-   * held as `look.holds` says, or undefined when it would get past every
-   * check. Pure, and it makes no id: the operation that applies asks it
-   * before the command, with each removed key's mail, which the decision is
-   * never given, and refuses a removal held by mail without storing anything.
+   * The keys the apply of `command` terminates, in the current version's
+   * order of keys, as its plan hash covers them: each key it removes for
+   * `removed`, the keys named for a list, and none when it names none; or the
+   * refusal of a key named that its document does not remove. A document
+   * that does not read removes nothing.
    */
-  refusal(command: ApplyTopology, look: ApplyLook): TopologyError | undefined {
-    const judged = this.#judge(command, look, () => look.holds);
-    return judged.ok ? undefined : judged.error;
+  terminating(
+    command: Pick<ApplyTopology, "document" | "terminate">,
+  ): Result<readonly PositionKey[], Extract<TopologyError, { code: "topology_terminate_not_removed" }>> {
+    return resolveTermination(
+      this.removedBy(command).map(({ key }) => key),
+      command.terminate,
+    );
   }
 
   /**
@@ -657,19 +655,17 @@ export class Topology {
 
   /**
    * Every check an apply makes before it decides its event, in order: the
-   * owner, the base, the document, its name, the plan's hash, the ids the
-   * command names as removed and added back, each change of the diff, held
-   * as `holdsOf` says for the keys removed and the keys added back, then mail the read before the command left
-   * unjudged. The normalised document when all pass.
+   * owner, the base, the document, its name, the keys to terminate, the
+   * ids the command names as removed and added back, the plan's hash, then
+   * each change of the diff, the keys added back held as `holdsOf` says. When
+   * all pass, the normalised document, the keys removed with their ids, and
+   * the keys to terminate.
    */
   #judge(
     command: ApplyTopology,
     judgement: { readonly bindings: RoleBindings; readonly currentHash?: PlanHash },
-    holdsOf: (
-      removed: readonly { readonly key: PositionKey; readonly id: PositionId }[],
-      addedBack: readonly { readonly key: PositionKey; readonly id: PositionId }[],
-    ) => RemovalHolds,
-  ): Result<NormalisedTopology, TopologyError> {
+    holdsOf: (addedBack: readonly { readonly key: PositionKey; readonly id: PositionId }[]) => AddedBackHolds,
+  ): Result<Judged, TopologyError> {
     const { bindings } = judgement;
     const current = this.version;
     if (current > 0 && !bindings.holds(command.appliedBy.id, "owner")) return err({ code: "topology_not_owner" });
@@ -677,13 +673,13 @@ export class Topology {
     const document = normaliseTopology(command.document);
     if (!document.ok) return document;
     if (document.value.topology !== command.topology) return err({ code: "topology_name_mismatch" });
-    if (command.planHash !== undefined) {
-      const { currentHash } = judgement;
-      if (currentHash === undefined) throw new Error("ApplyTopology names a plan hash, and was judged with none");
-      if (currentHash !== command.planHash) return err({ code: "topology_plan_stale", current: currentHash });
-    }
     const before = this.at(current);
     const removed = before === undefined ? [] : removedFrom(before, document.value);
+    const terminating = resolveTermination(
+      removed.map(({ key }) => key),
+      command.terminate,
+    );
+    if (!terminating.ok) return terminating;
     // The operation named the ids from its own read of the topology, before
     // the command's transaction. They differ only when another apply came
     // between, so the version it read is not the one loaded now, though the
@@ -701,18 +697,22 @@ export class Topology {
     if (addedBack.length !== namedBack.length || addedBack.some(({ id }, index) => namedBack[index] !== id)) {
       return err({ code: "topology_version_moved" });
     }
+    // After the ids: the hash covers whether a session holds each key
+    // removed, which the handler reads from the positions the command names,
+    // so it can be judged only once they are the loaded version's (#259).
+    if (command.planHash !== undefined) {
+      const { currentHash } = judgement;
+      if (currentHash === undefined) throw new Error("ApplyTopology names a plan hash, and was judged with none");
+      if (currentHash !== command.planHash) return err({ code: "topology_plan_stale", current: currentHash });
+    }
     if (before !== undefined) {
-      const holds = holdsOf(removed, addedBack);
+      const holds = holdsOf(addedBack);
       for (const change of topologyDiff(before.document, document.value)) {
         const detail = reapplyRefusal(change, holds);
         if (detail !== undefined) return err({ code: "topology_reapply_not_supported", detail });
       }
     }
-    // The read before the command stopped short of a key removed that held
-    // mail, at a refusal gone since: the topology moved under it, and its
-    // mail was never judged, so nothing is retired on its word.
-    if (command.mailUnjudged === true) return err({ code: "topology_version_moved" });
-    return ok(document.value);
+    return ok({ document: document.value, removed, terminating: terminating.value });
   }
 
   /** Every position id a version of this topology gave, a key retired since included. */
@@ -836,26 +836,18 @@ export function topologyDiff(before: NormalisedTopology, after: NormalisedTopolo
 
 /**
  * The refusal a re-apply gives a change, or undefined when it takes it: a
- * kept key's role changed is refused, for now, and so is a key removed whose
- * position something holds (ruled on #247, 22 Dec 2026), naming what; a key
- * removed that nothing holds is taken, and its position retired. A key added
- * back whose earlier position drains is refused as held by `drain` (#257).
- * `holds` says what holds the position of each key removed, and `drain` for
- * each key added back that drains. The one rule an apply
- * and its operation's look refuse by, which a plan reads to mark each change,
- * so the three cannot disagree. The decision gives it a session's hold and a
- * drain; the look and the plan give mail's too.
+ * kept key's role changed is refused, for now, and so is a key added back
+ * whose earlier position drains, as held by `drain` (#257). Every key removed
+ * is taken (#259, 24 Dec 2026): its position drains when a session holds it,
+ * ends at once when terminated, and retires when none does, its mail going
+ * back to its senders. `holds` says, for each key added back, whether its
+ * earlier position drains. The one rule an apply refuses by, which a plan
+ * reads to mark each change, so the two cannot disagree.
  */
-export function reapplyRefusal(change: TopologyChange, holds: RemovalHolds): RefusedChange | undefined {
+export function reapplyRefusal(change: TopologyChange, holds: AddedBackHolds): RefusedChange | undefined {
   switch (change.change) {
-    case "position_removed": {
-      const heldBy = holds.get(change.key);
-      if (heldBy === undefined)
-        throw new Error(`A re-apply removes ${change.key} and was told nothing of what holds it`);
-      if (heldBy === "drain")
-        throw new Error(`A re-apply removes ${change.key} and was told it drains, which only a key added back can`);
-      return heldBy === "none" ? undefined : { change: "position_removed", key: change.key, heldBy };
-    }
+    case "position_removed":
+      return undefined;
     case "position_role_changed":
       return change;
     case "position_added":
@@ -872,24 +864,37 @@ export function reapplyRefusal(change: TopologyChange, holds: RemovalHolds): Ref
   }
 }
 
-/**
- * What holds each position of `holdings`, by key, as the plan and the
- * operation's look before an apply judge a key removed: a session first,
- * since a position a session holds stays its own, then mail, then none; and
- * for each key added back, by `drains`, whether its earlier position drains.
- */
-export function removalHolds(
-  holdings: ReadonlyMap<PositionKey, PositionHolding>,
-  drains: ReadonlyMap<PositionKey, boolean>,
-): RemovalHolds {
-  return new Map([
-    ...[...holdings].map(([key, { bound, outstanding }]): [PositionKey, PositionHold] => [
-      key,
-      bound ? "session" : outstanding > 0 ? "mail" : "none",
-    ]),
-    ...[...drains].map(([key, draining]): [PositionKey, PositionHold] => [key, draining ? "drain" : "none"]),
-  ]);
+/** What holds each key added back, by `drains`, as a plan judges it: whether its earlier position drains. */
+export function addedBackHolds(drains: ReadonlyMap<PositionKey, boolean>): AddedBackHolds {
+  return new Map(
+    [...drains].map(([key, draining]): [PositionKey, AddedBackHold] => [key, draining ? "drain" : "none"]),
+  );
 }
+
+/**
+ * The keys of `removed` that `terminate` names, in `removed`'s order, once
+ * each, or the refusal of the first key it names that `removed` does not
+ * hold.
+ */
+function resolveTermination(
+  removed: readonly PositionKey[],
+  terminate: Termination | undefined,
+): Result<readonly PositionKey[], Extract<TopologyError, { code: "topology_terminate_not_removed" }>> {
+  if (terminate === undefined) return ok([]);
+  if (terminate === "removed") return ok(removed);
+  const removing = new Set(removed);
+  const stray = terminate.find((key) => !removing.has(key));
+  if (stray !== undefined) return err({ code: "topology_terminate_not_removed", key: stray });
+  const named = new Set(terminate);
+  return ok(removed.filter((key) => named.has(key)));
+}
+
+/** What the apply's checks give once all pass. */
+type Judged = {
+  readonly document: NormalisedTopology;
+  readonly removed: readonly { readonly key: PositionKey; readonly id: PositionId }[];
+  readonly terminating: readonly PositionKey[];
+};
 
 /** Each key of `before` that `document` does not hold, with its id, in `before`'s order of keys. */
 function removedFrom(
@@ -901,25 +906,23 @@ function removedFrom(
 }
 
 /**
- * A session's hold on each key removed, from its position loaded from its own
- * stream: held while a session is bound, which, since nothing unbinds yet, is
- * whether one ever was. A position of a key the version applied holds that is
+ * The keys removed whose position a session holds, from each position loaded
+ * from its own stream. A position of a key the version applied holds that is
  * not there, or retired or draining already, which an earlier apply removed,
  * is a bug elsewhere, and throws.
  */
-function sessionHolds(
+function boundKeys(
   removed: readonly { readonly key: PositionKey; readonly id: PositionId }[],
   positions: ReadonlyMap<PositionId, Position>,
-): RemovalHolds {
-  const holds = new Map<PositionKey, PositionHold>();
+): ReadonlySet<PositionKey> {
+  const bound = new Set<PositionKey>();
   for (const { key, id } of removed) {
     const status = positions.get(id)?.state.status;
     switch (status) {
       case "bound":
-        holds.set(key, "session");
+        bound.add(key);
         break;
       case "created":
-        holds.set(key, "none");
         break;
       // No version holds a draining position's key: it drains only for an
       // apply that no longer holds it, and a key added back while it drains is refused.
@@ -932,7 +935,7 @@ function sessionHolds(
         return unreachable(status);
     }
   }
-  return holds;
+  return bound;
 }
 
 /** The roles held in each team, as one text: sorted, without repeats. */
@@ -958,9 +961,9 @@ function newPositionId(context: CallContext): PositionId {
 function drainHolds(
   addedBack: readonly { readonly key: PositionKey; readonly id: PositionId }[],
   loaded: ReadonlyMap<PositionId, Position>,
-): RemovalHolds {
+): AddedBackHolds {
   return new Map(
-    addedBack.map(({ key, id }): [PositionKey, PositionHold] => {
+    addedBack.map(({ key, id }): [PositionKey, AddedBackHold] => {
       const status = loaded.get(id)?.state.status;
       switch (status) {
         case "draining":

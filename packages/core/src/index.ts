@@ -478,7 +478,7 @@ export {
   type TopologyEvent,
   type TopologyState,
 } from "./topology/topology.ts";
-export { applyTopology } from "./topology/topology-handlers.ts";
+export { type AppliedTopology, applyTopology } from "./topology/topology-handlers.ts";
 export {
   type NormalisedPosition,
   type NormalisedTeam,
@@ -491,6 +491,7 @@ export {
 export {
   type PositionKey,
   type PositionName,
+  parsePositionKey,
   type RoleName,
   type TeamName,
   type TeamPath,

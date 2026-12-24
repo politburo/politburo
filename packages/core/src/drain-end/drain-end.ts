@@ -158,7 +158,7 @@ const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
  * another session, which throws, is a bug.
  */
 export async function handOver(
-  host: Pick<Host, "storage">,
+  host: Pick<Host, "storage" | "notify">,
   call: { readonly command: HandOver; readonly context: CallContext },
 ): Promise<Result<HandedOver, HandOverRefusal>> {
   const { command, context } = call;
@@ -192,7 +192,7 @@ export async function handOver(
  * position, so at the boundary such a retry is a bug.
  */
 export async function endDrain(
-  host: Pick<Host, "storage">,
+  host: Pick<Host, "storage" | "notify">,
   call: { readonly command: EndDrainAs; readonly context: CallContext },
 ): Promise<Result<DrainEnded, EndDrainRefusal>> {
   const { command, context } = call;
@@ -200,7 +200,8 @@ export async function endDrain(
   if (!handled.ok) {
     const { position, endedBy, ...error } = handled.error;
     if (position !== command.position || endedBy !== command.endedBy.id) throw handledForAnother(command);
-    // Only a position whose drain ended has mail to return: one an apply retired returns nothing.
+    // A retired position's uncollected mail goes back however it retired, so an end refused as
+    // already done finishes a run of returns cut off partway, an apply's included.
     if (error.code === "position_retired") await returnUncollected(host, { position, context });
     return err(error);
   }

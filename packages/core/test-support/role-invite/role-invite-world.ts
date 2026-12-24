@@ -1,5 +1,6 @@
 import type { CommandId, NewEvent, StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
+import type { Host } from "../../src/host/host.ts";
 import type { Loaded } from "../../src/model/model.ts";
 import type { Position } from "../../src/position/position.ts";
 import type { PositionId } from "../../src/position-id/position-id.ts";
@@ -80,7 +81,10 @@ export function roleInviteWorld(...given: readonly [] | readonly [ReadonlyMap<st
   });
 
   function call<T>(
-    run: (loaded: Loaded_, host: Parameters<Loaded_["invites"]["issueRoleInvite"]>[0]) => Promise<T>,
+    run: (
+      loaded: Loaded_,
+      host: Parameters<Loaded_["invites"]["issueRoleInvite"]>[0] & Pick<Host, "notify">,
+    ) => Promise<T>,
   ): Promise<T> {
     return harness.call(modules, async (loaded, host) => {
       await loaded.core.openWorkspace(host.storage, { at: GIVEN_AT });
@@ -107,17 +111,22 @@ export function roleInviteWorld(...given: readonly [] | readonly [ReadonlyMap<st
 
   return {
     apply: (document = TEAM) =>
-      call(({ core }, { storage }) =>
-        core.applyTopology(storage, {
-          command: {
-            commandId: command("apply"),
-            topology: made(core.topologyName("build")),
-            baseVersion: 0,
-            document,
-            appliedBy: { kind: "person", id: "ada" },
-          },
-          context: positionsAt(500),
-        }),
+      call(({ core }, { storage, notify }) =>
+        core
+          .applyTopology(
+            { storage, notify },
+            {
+              command: {
+                commandId: command("apply"),
+                topology: made(core.topologyName("build")),
+                baseVersion: 0,
+                document,
+                appliedBy: { kind: "person", id: "ada" },
+              },
+              context: positionsAt(500),
+            },
+          )
+          .then((applied) => (applied.ok ? { ok: true as const, value: applied.value.events } : applied)),
       ),
     given: (...events) => record(events, GIVEN_AT),
     record,

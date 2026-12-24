@@ -122,6 +122,7 @@ const VALUES = [
   "openWorkspace",
   "parsePlainJson",
   "parsePlainJsonObject",
+  "parsePositionKey",
   "planTopology",
   "planTopologyRequest",
   "positionId",

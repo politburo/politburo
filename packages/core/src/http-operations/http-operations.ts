@@ -67,6 +67,7 @@ import { type SentMessage, sendMessage } from "../message/message-handlers.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
 import type { Addressee, MessageSender } from "../message-party/message-party.ts";
 import { parseEvent } from "../model/model.ts";
+import type { RemovalEnding } from "../position/position.ts";
 import { type SessionCaller, standingOf } from "../position/session-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import {
@@ -89,8 +90,9 @@ import { type IssuedRoleInvite, issueRoleInvite } from "../role-invite/role-invi
 import { Secret } from "../secret/secret.ts";
 import { type Duration, duration, type Instant } from "../time/time.ts";
 import { type PlanHash, storedPlanHash } from "../topology/plan-hash.ts";
-import { Topology, type TopologyChange, type TopologyError } from "../topology/topology.ts";
-import { applyTopology } from "../topology/topology-handlers.ts";
+import { type Termination, Topology, type TopologyChange, type TopologyError } from "../topology/topology.ts";
+import { type AppliedTopology, applyTopology } from "../topology/topology-handlers.ts";
+import { storedPositionKey } from "../topology-document/topology-document.ts";
 import {
   parseTeamPath,
   type RoleName,
@@ -102,6 +104,7 @@ import {
 import {
   type ChangeMark,
   type PlannedFate,
+  type PlannedPosition,
   planTopology,
   type TopologyPlan,
   type TopologyPlanError,
@@ -142,10 +145,18 @@ export type ApplyTopologyRequest = {
   readonly document: unknown;
   /** The hash a plan of this apply gave, so the apply is refused if the base or the document has moved since. */
   readonly planHash?: PlanHash;
+  /**
+   * The keys the document removes whose sessions the apply cuts off rather
+   * than leaves to drain: `removed` for every key removed, or the keys named.
+   * Absent for none (24 Dec 2026, #259).
+   */
+  readonly terminate?: Termination;
 };
 
 // Required, though any JSON value parses: what the document holds is the topology's to judge.
 const givenDocument = z.custom<unknown>((value) => value !== undefined);
+
+const givenTermination: z.ZodType<Termination> = z.union([z.literal("removed"), z.array(storedPositionKey)]);
 
 export const applyTopologyRequest: z.ZodType<ApplyTopologyRequest> = z.strictObject({
   commandId: givenCommandId,
@@ -153,6 +164,7 @@ export const applyTopologyRequest: z.ZodType<ApplyTopologyRequest> = z.strictObj
   baseVersion: z.int().min(0),
   document: givenDocument,
   planHash: storedPlanHash.exactOptional(),
+  terminate: givenTermination.exactOptional(),
 });
 
 /** What an apply made: the version, and each position's key with the id it was given. */
@@ -160,19 +172,29 @@ export type AppliedTopologyAnswer = {
   readonly topology: string;
   readonly version: number;
   readonly positions: readonly { readonly key: string; readonly id: string }[];
+  /**
+   * The keys of the positions the apply terminated, and how many deliveries
+   * at the positions it retired are still to go back to their senders: 0
+   * once every return ran. Sent only to a client that reads the charter
+   * header, since the released CLI 0.4.1 reads this answer strictly.
+   */
+  readonly terminated?: readonly string[];
+  readonly unreturned?: number;
 };
 
 export const appliedTopologyAnswer: z.ZodType<AppliedTopologyAnswer> = answerObject({
   topology: z.string(),
   version: z.int(),
   positions: z.array(answerObject({ key: z.string(), id: z.string() })),
+  terminated: z.array(z.string()).exactOptional(),
+  unreturned: z.int().min(0).exactOptional(),
 });
 
 const applyTopologyRoute: Route<CallerRefusal | TopologyError> = route({
   caller: PERSON,
   input: applyTopologyRequest,
-  run: async (host, { operation, caller, input, context }) =>
-    applyTopology(host.storage, {
+  run: async (host, { operation, caller, input, context, readsCharter }) => {
+    const applied = await applyTopology(host, {
       command: {
         commandId: await storedCommandId({ operation, owner: ownerOf(caller), given: input.commandId }),
         topology: input.topology,
@@ -180,19 +202,33 @@ const applyTopologyRoute: Route<CallerRefusal | TopologyError> = route({
         document: input.document,
         appliedBy: caller,
         ...(input.planHash === undefined ? {} : { planHash: input.planHash }),
+        ...(input.terminate === undefined ? {} : { terminate: input.terminate }),
       },
       context,
-    }),
+    });
+    return applied.ok ? ok({ applied: applied.value, readsCharter }) : applied;
+  },
   answer: appliedFrom,
 });
 
 // The apply's own event comes first in its outcome; the policies' follow it.
-function appliedFrom(outcome: readonly StoredEvent[]): AppliedTopologyAnswer {
-  const [first] = outcome;
+function appliedFrom(answered: {
+  readonly applied: AppliedTopology;
+  readonly readsCharter: boolean;
+}): AppliedTopologyAnswer {
+  const { applied: outcome, readsCharter } = answered;
+  const [first] = outcome.events;
   if (first?.stream.kind !== Topology.streamKind)
     throw new Error("ApplyTopology stored an outcome that does not open with its own event");
   const applied = parseEvent(Topology, first);
-  return { topology: applied.stream.id, version: applied.payload.version, positions: applied.payload.positions };
+  const answer = {
+    topology: applied.stream.id,
+    version: applied.payload.version,
+    positions: applied.payload.positions,
+  };
+  return readsCharter
+    ? { ...answer, terminated: applied.payload.terminated ?? [], unreturned: outcome.unreturned }
+    : answer;
 }
 
 // --- issue_enrolment_code ---------------------------------------------------
@@ -1139,11 +1175,17 @@ const fetchCharterRoute: Route<CallerRefusal | CharterRefusal> = route({
  * The caller is a person, whom the operation judges an owner or not. A read:
  * no command id.
  */
-export type PlanTopologyRequest = { readonly topology: TopologyName; readonly document: unknown };
+export type PlanTopologyRequest = {
+  readonly topology: TopologyName;
+  readonly document: unknown;
+  /** The keys removed the apply would terminate, as the apply takes them (#259). */
+  readonly terminate?: Termination;
+};
 
 export const planTopologyRequest: z.ZodType<PlanTopologyRequest> = z.strictObject({
   topology: idOf(topologyName),
   document: givenDocument,
+  terminate: givenTermination.exactOptional(),
 });
 
 /** A plan as the boundary answers it: keys, never ids. */
@@ -1174,6 +1216,13 @@ export type TopologyPlanAnswer = {
        * over a key it does not know but still requires this one.
        */
       readonly outstanding: number;
+      /**
+       * For a position removed, whether the apply would leave it to drain or
+       * terminate it, and when its session was last heard from (#259). Sent
+       * only to a client that reads the charter header, as `draining` is.
+       */
+      readonly ending?: RemovalEnding;
+      readonly lastHeardAt?: number;
     }[];
     readonly olderCharters: readonly { readonly key: string; readonly generation: number }[];
     /**
@@ -1217,6 +1266,9 @@ const MARKS: Readonly<Record<ChangeMark, ChangeMark>> = { taken: "taken", refuse
 /** Every fate a plan gives a position, a `Record` so the compiler finds one missing. */
 const FATES: Readonly<Record<PlannedFate, PlannedFate>> = { kept: "kept", removed: "removed" };
 
+/** Every ending a plan gives a position removed. */
+const ENDINGS: Readonly<Record<RemovalEnding, RemovalEnding>> = { drain: "drain", terminate: "terminate" };
+
 export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = answerObject({
   topology: z.string(),
   baseVersion: z.int(),
@@ -1226,7 +1278,14 @@ export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = answerObject({
   ),
   consequences: answerObject({
     positions: z.array(
-      answerObject({ key: z.string(), fate: z.enum(FATES), bound: z.boolean(), outstanding: z.int().min(0) }),
+      answerObject({
+        key: z.string(),
+        fate: z.enum(FATES),
+        bound: z.boolean(),
+        outstanding: z.int().min(0),
+        ending: z.enum(ENDINGS).exactOptional(),
+        lastHeardAt: z.int().exactOptional(),
+      }),
     ),
     olderCharters: z.array(answerObject({ key: z.string(), generation: z.int() })),
     standingDirectives: z
@@ -1247,24 +1306,40 @@ const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
   caller: PERSON,
   input: planTopologyRequest,
   run: async (host, { caller, input, readsCharter }) => {
-    const plan = await planTopology(host, { request: { topology: input.topology, caller, document: input.document } });
-    // `draining` came after the released CLI 0.4.1, which reads this answer
-    // with a strict schema and would refuse the key: it goes only to a client
-    // whose request says it reads the charter header, as the owners' list's
-    // `drainingSince` does.
+    const request = {
+      topology: input.topology,
+      caller,
+      document: input.document,
+      ...(input.terminate === undefined ? {} : { terminate: input.terminate }),
+    };
+    const plan = await planTopology(host, { request });
+    // `draining`, and a position's `ending` and `lastHeardAt`, came after the
+    // released CLI 0.4.1, which reads this answer with a strict schema and
+    // would refuse the keys: they go only to a client whose request says it
+    // reads the charter header, as the owners' list's `drainingSince` does.
     return !plan.ok || readsCharter ? plan : ok(asReleasedPlan(plan.value));
   },
   answer: (plan: TopologyPlan | ReleasedPlan): TopologyPlanAnswer => plan,
 });
 
-/** A plan as the released CLI 0.4.1 reads it: without the positions that drain. */
+/** A plan as the released CLI 0.4.1 reads it: without the positions that drain, or how each removed one ends. */
 type ReleasedPlan = Omit<TopologyPlan, "consequences"> & {
-  readonly consequences: Omit<TopologyPlan["consequences"], "draining">;
+  readonly consequences: Omit<TopologyPlan["consequences"], "draining" | "positions"> & {
+    readonly positions: readonly ReleasedPosition[];
+  };
 };
 
+type ReleasedPosition = Pick<PlannedPosition, "key" | "fate" | "bound" | "outstanding">;
+
 function asReleasedPlan(plan: TopologyPlan): ReleasedPlan {
-  const { draining: _draining, ...consequences } = plan.consequences;
-  return { ...plan, consequences };
+  const { draining: _draining, positions, ...consequences } = plan.consequences;
+  return {
+    ...plan,
+    consequences: {
+      ...consequences,
+      positions: positions.map(({ key, fate, bound, outstanding }) => ({ key, fate, bound, outstanding })),
+    },
+  };
 }
 
 // --- list_positions -----------------------------------------------------------

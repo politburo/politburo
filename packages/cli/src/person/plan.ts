@@ -6,8 +6,8 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
-import { topologyDocumentFrom } from "./apply.ts";
-import { when } from "./issue-code.ts";
+import { olderServerSentence, type Termination, terminationFrom, topologyDocumentFrom } from "./apply.ts";
+import { age, when } from "./issue-code.ts";
 import { openOwner } from "./owner.ts";
 
 // `politburo plan <file>`: reads a topology file as apply does and asks the
@@ -21,6 +21,8 @@ const OPTIONS = {
   url: { type: "string" },
   workspace: { type: "string" },
   json: { type: "boolean" },
+  terminate: { type: "string", multiple: true },
+  "terminate-removed": { type: "boolean" },
 } as const;
 
 /** The options the command parses, which its help is made from. */
@@ -32,6 +34,8 @@ export async function plan(io: PrintingIo, args: readonly string[]): Promise<Exi
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const { values, argument: path } = options.value;
 
+  const terminate = terminationFrom(values);
+  if (!terminate.ok) return failUsage(io, { json, message: terminate.error.message });
   const document = await topologyDocumentFrom(path);
   if (!document.ok) return failUsage(io, { json, message: document.error.message });
   const owner = await openOwner(io, values);
@@ -41,14 +45,27 @@ export async function plan(io: PrintingIo, args: readonly string[]): Promise<Exi
     {
       server: owner.value.server,
       operation: "plan_topology",
-      body: { topology: document.value.topology, document: document.value.json },
+      body: {
+        topology: document.value.topology,
+        document: document.value.json,
+        ...(terminate.value === undefined ? {} : { terminate: terminate.value }),
+      },
       credential: owner.value.credential,
       answer: topologyPlanAnswer,
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
-  return printAnswer(io, { text: json ? `${visibleJson(result.value)}\n` : describe(result.value), json });
+  if (result.kind !== "ok")
+    return failCall(io, {
+      json,
+      failure: result,
+      caller: "person",
+      ...olderServerSentence({ failure: result, terminate: terminate.value, what: "nothing was planned" }),
+    });
+  return printAnswer(io, {
+    text: json ? `${visibleJson(result.value)}\n` : describe(result.value, terminate.value, io.now()),
+    json,
+  });
 }
 
 /** How each change reads, after the key it names when it names one. */
@@ -139,10 +156,46 @@ function holds(change: ListedChange, positions: TopologyPlanAnswer["consequences
   return holding.outstanding > 0 ? ", it holds mail" : "";
 }
 
+type ListedPosition = TopologyPlanAnswer["consequences"]["positions"][number];
+
+// The keys an apply with these options would terminate, so an owner who gave
+// --terminate-removed sees which keys it names before applying. A key no
+// session holds is in the list too, as the apply resolves it, though it is
+// retired at once either way. Nothing is said without either option.
+function terminationLines(positions: readonly ListedPosition[], terminate: Termination | undefined): readonly string[] {
+  if (terminate === undefined) return [];
+  const keys =
+    terminate === "removed" ? positions.filter(({ fate }) => fate === "removed").map(({ key }) => key) : terminate;
+  return [`Keys to terminate: ${keys.map(visibleLine).join(", ") || "none, as the file removes none"}.`];
+}
+
+// What an apply would do to a position it removes, as the apply decides it: a
+// key no session holds retires at once, named to terminate or not, and its
+// mail goes back to its senders; one a session holds drains, its session
+// handing its mail over, unless it is named to terminate, when its session is
+// cut off and its mail goes back. A server from before #259 gives no ending,
+// and then nothing is said. A kept position is not ended. When its session
+// was last heard from reads as the owner's list of positions reads it.
+function endingOf({ fate, bound, outstanding, ending, lastHeardAt }: ListedPosition, now: number): string {
+  if (fate !== "removed" || ending === undefined) return "";
+  const back =
+    outstanding === 0
+      ? ""
+      : `, ${outstanding === 1 ? "its 1 delivery open going back to its sender" : `its ${outstanding} deliveries open going back to their senders`}`;
+  const heard =
+    lastHeardAt === undefined ? "" : `, its session last heard ${age(now - lastHeardAt)} ago at ${when(lastHeardAt)}`;
+  if (!bound) return `, retired at once${back}`;
+  return ending === "drain"
+    ? `, left to drain, its session handing its mail over${heard}`
+    : `, terminated at once, its session cut off${back}${heard}`;
+}
+
 // The version it would replace, the changes, each marked, whether an apply
 // would take them, a line per position of that version with what it holds,
-// the positions that drain, and last the hash, the one line apply needs.
-function describe(planned: TopologyPlanAnswer): string {
+// the keys to terminate it was given, as resolved against the positions the
+// file removes, the positions that drain, and last the hash, the one line
+// apply needs.
+function describe(planned: TopologyPlanAnswer, terminate: Termination | undefined, now: number): string {
   const { positions, olderCharters, standingDirectives, draining } = planned.consequences;
   const mail = (count: number) => (count === 1 ? "1 delivery open" : `${count} deliveries open`);
   return [
@@ -154,9 +207,10 @@ function describe(planned: TopologyPlanAnswer): string {
     ...verdict(planned),
     "Positions of that version:",
     ...positions.map(
-      ({ key, fate, bound, outstanding }) =>
-        `  ${visibleLine(key)} ${fate}, ${bound ? "a session bound" : "no session bound"}, ${mail(outstanding)}`,
+      (position) =>
+        `  ${visibleLine(position.key)} ${position.fate}, ${position.bound ? "a session bound" : "no session bound"}, ${mail(position.outstanding)}${endingOf(position, now)}`,
     ),
+    ...terminationLines(positions, terminate),
     `Sessions left on an older charter: ${
       olderCharters.map(({ key, generation }) => `${visibleLine(key)} (generation ${generation})`).join(", ") || "none"
     }.`,
