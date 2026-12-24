@@ -92,7 +92,7 @@ function applied(version: 1 | 2): TopologyApplied {
   const keys = at.positions.map((each) => each.key);
   return {
     type: "TopologyApplied",
-    v: 3,
+    v: 4,
     stream: { kind: "topology", id: "build" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(500 + version)),
@@ -105,6 +105,7 @@ function applied(version: 1 | 2): TopologyApplied {
       added: version === 1 ? keys : [],
       kept: version === 1 ? [] : keys,
       retired: version === 1 ? [] : [entry("cards/worker")],
+      terminated: [],
       appliedBy: { kind: "person", id: "ada" },
     },
   };

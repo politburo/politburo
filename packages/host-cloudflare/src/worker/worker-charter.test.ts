@@ -110,7 +110,7 @@ function carriedOn(workspace: string, position: string): Promise<void> {
       const { appliedBy } = first.payload;
       const applied: NewEvent = {
         type: "TopologyApplied",
-        v: 3,
+        v: 4,
         stream: { kind: "topology", id: "build" },
         assertedBy: first.assertedBy,
         occurredAt: first.occurredAt,
@@ -123,6 +123,7 @@ function carriedOn(workspace: string, position: string): Promise<void> {
           added: keys.filter((key) => key !== "payments/lead"),
           kept: ["payments/lead"],
           retired: [],
+          terminated: [],
           appliedBy: appliedBy ?? null,
         },
       };

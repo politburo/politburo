@@ -90,7 +90,7 @@ async function carriedTo(position: string, teams: object): Promise<void> {
   const keys = document.value.positions.map((each) => each.key);
   const applied: TopologyApplied = {
     type: "TopologyApplied",
-    v: 3,
+    v: 4,
     stream: { kind: "topology", id: "build" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(20_000)),
@@ -106,6 +106,7 @@ async function carriedTo(position: string, teams: object): Promise<void> {
       added: keys.filter((key) => key !== "payments/lead"),
       kept: keys.filter((key) => key === "payments/lead"),
       retired: [],
+      terminated: [],
       appliedBy: payload.appliedBy,
     },
   };
