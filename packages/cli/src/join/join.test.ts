@@ -696,7 +696,6 @@ describe("join", () => {
         `hand-over --position ${position}`,
         `fetch-return <delivery> --position ${position}`,
         `inbox --position ${position}`,
-        `inbox --help --position ${position}`,
         `positions --position ${position}`,
         `send --to <id> --position ${position}`,
         `send --to-owners --kind inform --position ${position}`,

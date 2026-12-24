@@ -249,8 +249,10 @@ describe("help", () => {
     expect(inbox).toContain(
       'After the listener\'s "server failing:" line, run it about every 15 minutes until it lists, empty or not',
     );
-    expect(inbox).toContain('or the listener prints a line other than "server failing:" or "server answering:"');
+    expect(inbox).toContain('or the listener prints a notice or a "returned:" line, which only a receive brings');
     expect(inbox).toContain("says only that the server answered, not that mail moves");
+    // The second review of PR #325: these two can come from a token's renewal or a charter left due.
+    expect(inbox).toContain('and so do "draining:" and "charter changed:", which can come before a receive works');
     expect(inbox).toContain("a listener armed again counts afresh, so it may never say so");
     expect(inbox).toContain("A refusal from inbox does not end the wait for mail");
     expect(inbox).toContain("read and ack each notice once, and read each return once with fetch-return");

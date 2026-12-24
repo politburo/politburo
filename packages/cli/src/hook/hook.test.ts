@@ -653,13 +653,20 @@ describe("hook session-start", () => {
     writeFileSync(file, JSON.stringify({ ...kept, charters: [{ ...kept.charters[0], text: charter }] }));
 
     const start = await sessionStart(home);
-    const before = start.stdout.slice(0, start.stdout.indexOf("Its role charter"));
+    // The test's server makes short ids; a deployed host's are UUIDs of 36 characters, and the text names the
+    // position at every command, so it is measured as with such an id.
+    const DEPLOYED_ID = "0123abcd-4567-89ef-0123-456789abcdef";
+    const deployed = start.stdout.replaceAll(position, DEPLOYED_ID);
+    const before = deployed.slice(0, deployed.indexOf("Its role charter"));
 
+    expect(DEPLOYED_ID).toHaveLength(36);
+    expect(position.length).toBeLessThan(DEPLOYED_ID.length);
     expect(cliRun.length).toBeGreaterThanOrEqual(200);
-    expect(before).toContain(`\`${cliRun} listen --once --position ${position}\``);
+    expect(before).toContain(`\`${cliRun} listen --once --position ${DEPLOYED_ID}\``);
     expect(BEFORE_CHARTER_MAX + CHARTER_LENGTH).toBeLessThan(HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE);
     expect(before.length).toBeLessThanOrEqual(BEFORE_CHARTER_MAX);
-    expect(start.stdout.endsWith(`Its role charter, as the control plane generated it:\n\n${charter}`)).toBe(true);
+    expect(deployed.endsWith(`Its role charter, as the control plane generated it:\n\n${charter}`)).toBe(true);
+    expect(deployed.length).toBeLessThanOrEqual(HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE);
   });
 
   it("after a heartbeat learned the session was replaced, says to stop instead of arming the listener", async () => {
@@ -1127,7 +1134,7 @@ describe("the standing instructions", () => {
       "Mail enrol or join listed is read and acked the same way, once",
       `read it once with \`${CLI} fetch-return <delivery>\`, never ack it`,
       "arm it again each time that monitor ends, whatever ended it",
-      `as \`${CLI} inbox --help\` says`,
+      "or the listener prints a notice or a `returned:` line, as `inbox --help` says",
     ]) {
       expect(text).toContain(said);
     }
