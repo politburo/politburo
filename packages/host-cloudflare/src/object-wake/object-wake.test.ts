@@ -197,6 +197,27 @@ describe("the workspace object's alarm", () => {
     expect(await stateOf(stub)).toEqual({ waiting: asked, alarm: asked });
   });
 
+  it("keeps an earlier call's ask when a retry spends again and a later ask comes before the settle", async () => {
+    // An ask kept beside the first retry is later than it and earlier than the
+    // second; an ask after the second spend, earlier than that retry, stands in
+    // its place, so the settle finds no retry waiting and must still keep the
+    // earliest of the two.
+    const stub = newObject();
+    const first = at(Date.now() + HOUR);
+    const asked = at(Date.now() + 2 * HOUR);
+    const later = at(Date.now() + 3 * HOUR);
+    const second = at(Date.now() + 4 * HOUR);
+    await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+    await inObject(stub, ({ wake }) => wake.spend(at(1_000), first));
+    await inObject(stub, ({ wake }) => wake.callAt(asked));
+    await inObject(stub, ({ wake }) => wake.spend(first, second));
+    await inObject(stub, ({ wake }) => wake.callAt(later));
+
+    await inObject(stub, ({ wake }) => wake.settle());
+
+    expect(await stateOf(stub)).toEqual({ waiting: asked, alarm: asked });
+  });
+
   it("sets the alarm again for a time kept with none, when it absorbs a later ask", async () => {
     const stub = newObject();
     const kept = at(Date.now() + HOUR);

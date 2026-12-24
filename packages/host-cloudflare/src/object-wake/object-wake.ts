@@ -84,7 +84,8 @@ export class ObjectWake implements Wake {
    * Ends the call {@link spend} began once it is done: the earliest time
    * asked for since takes the retry's place, and with none asked nothing is
    * left waiting. A time asked for that was earlier than the retry already
-   * stands in its place, with its alarm, and is kept.
+   * stands in its place, with its alarm, and is kept, unless an ask kept from
+   * before a retry spent again is earlier still: then that ask takes its place.
    */
   async settle(): Promise<void> {
     const [waiting, retry, asked] = await Promise.all([
@@ -93,7 +94,13 @@ export class ObjectWake implements Wake {
       this.#storage.get<number>(WAKE_ASKED_KEY),
     ]);
     await this.#storage.delete([WAKE_RETRY_KEY, WAKE_ASKED_KEY]);
-    if (waiting === undefined || waiting !== retry) return;
+    if (waiting === undefined) return;
+    if (waiting !== retry) {
+      if (asked === undefined || asked >= waiting) return;
+      await this.#storage.put(WAKE_AT_KEY, asked);
+      await this.#storage.setAlarm(Math.max(asked, ALARM_EARLIEST));
+      return;
+    }
     if (asked === undefined) {
       await this.#storage.delete(WAKE_AT_KEY);
       await this.#storage.deleteAlarm();
