@@ -320,8 +320,10 @@ const PERSON_SECTIONS: readonly Section[] = [
     commands: ["end-drain"],
     text: `  end-drain End the drain of a position, whatever its session has done,
             which retires it: for a session that will not hand over.
-            Mail it has not acked does not hold it back.
-              --position <id>      The draining position.
+            Mail it has not acked does not hold it back. On a position
+            already retired it is refused and ends with 1, but still
+            returns any mail a cut-off end of its drain left.
+              --position <id>      The draining position, or one retired.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },

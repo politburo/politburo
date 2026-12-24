@@ -236,6 +236,15 @@ describe("help", () => {
     expect(init).toContain("joined among a person's own is left for them to take away.");
   });
 
+  it("tells an owner that end-drain on a retired position still returns mail a cut-off end left, ending with 1", async () => {
+    // positions --as-person names end-drain on a retired row with mail waiting (#309).
+    const help = (await cli(["end-drain", "--help"])).stdout;
+
+    expect(help).toContain("already retired it is refused and ends with 1, but still");
+    expect(help).toContain("returns any mail a cut-off end of its drain left.");
+    expect(help).toContain("--position <id>      The draining position, or one retired.");
+  });
+
   it("prints only the command's own part, never another's", async () => {
     const ran = await cli(["charter", "--help"]);
 
