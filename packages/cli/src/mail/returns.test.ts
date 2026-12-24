@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -272,6 +272,25 @@ describe("a return", () => {
       stdout: `${returned.delivery} ${returned.message} ${returned.cursor} returned\n${notice.delivery} ${notice.message} ${notice.cursor}\n`,
       stderr: "",
     });
+  });
+
+  it("says, where inbox --all stops below the saved cursor, that no inbox lists the mail between", async () => {
+    const { lead } = await enrolled();
+    const listed = Array.from(
+      { length: INBOX_PAGE_MAX * INBOX_RECEIVES_MAX + 1 },
+      (_, index) => `returned-${index + 1}`,
+    );
+    await listReturns(lead.position, listed);
+    const next = 10_000 + INBOX_PAGE_MAX * INBOX_RECEIVES_MAX;
+    const saved = 10_000 + listed.length;
+    const stateFile = join(lead.home, "sessions", "acme", `${lead.position}.json`);
+    writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(readFileSync(stateFile, "utf8")), cursor: saved }));
+
+    const all = await cli(lead.home, ["inbox", "--all"]);
+
+    expect(all.stderr).toBe(
+      `politburo: more mail may wait after cursor ${next}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox without --all to read after the saved cursor, ${saved}: no inbox lists the mail between cursor ${next} and it, which the listener has passed.\n`,
+    );
   });
 
   it("fills inbox's pages as returns alone, and inbox says where it stopped and how to read on", async () => {
@@ -679,6 +698,31 @@ describe("returns past a page", () => {
     expect(proxy.calls("receive") - before.receive).toBe(0);
     expect(proxy.calls("list_returns") - before.listed).toBe(1);
   });
+
+  // Item 2 of #259's leftovers: the read counts against the claim's lifetime, so a long one printed a claim lapsed.
+  it.each([
+    ["this run's own, which is kept again from the time the read ended", false],
+    ["another's, kept since, which is left as it is", true],
+  ])(
+    "past report-in's first page are read by enrol, and the binding claim, where it is %s",
+    async (_name, replaced) => {
+      const { lead, code } = await givenBackPastTheCursor();
+      const claimFile = join(lead.home, "sessions", "acme", `${lead.position}.binding-claim.json`);
+      const early = NOW - 4 * 60_000;
+      let during: unknown;
+      proxy.beforeOnce("list_returns", () => {
+        const read = JSON.parse(readFileSync(claimFile, "utf8"));
+        during = { ...read, keptAt: early, ...(replaced ? { claim: "f".repeat(32) } : {}) };
+        writeFileSync(claimFile, JSON.stringify(during));
+      });
+
+      const ran = await enrolWith(lead, code);
+
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+      const after = JSON.parse(readFileSync(claimFile, "utf8"));
+      expect(after).toEqual(replaced ? during : { ...(during as object), keptAt: NOW });
+    },
+  );
 
   it("past report-in's first page are read by enrol once the state is kept, and a stop met there is kept and ends it", async () => {
     const { lead, code } = await givenBackPastTheCursor();

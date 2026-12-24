@@ -20,7 +20,7 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { noticeLine, returnedLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
-import { dropBindingClaim, keepBindingClaim, readBinding, toldAny } from "../state/kept-binding.ts";
+import { dropBindingClaim, keepBindingClaim, readBinding, renewBindingClaim, toldAny } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { forgetReportIn, keepReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
@@ -214,6 +214,13 @@ export async function readEveryReturn(
   const { server, answer, state, home, claim } = enrolled;
   const read = await withEveryReturn(io, { server, answer, upTo: Math.max(answer.mail.next, state.cursor) });
   if (read.kind === "read") {
+    // The read counts against the claim's lifetime, so a long one would print a claim already lapsed: it is kept
+    // again from now. One that cannot be kept again lapses at its first time, as it would have without this.
+    if (claim !== undefined) {
+      await renewBindingClaim({ home, session: state, claim, now: io.now() }).catch((error: unknown) => {
+        if (!isFileSystemError(error)) throw error;
+      });
+    }
     // Told after the report-in's stop, its state and the read's stop are past, so a run they end writes only its
     // ending (a record or a print that fails later still ends with 4 after it); named through `io.cli`, since a
     // session that joined from an invite runs the CLI through npx, where `politburo` is no command; and never told

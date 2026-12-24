@@ -54,3 +54,16 @@ describe("the listener's charter lines and the standing instructions", () => {
     expect(bullet.slice(unread, fetch)).toContain("; otherwise ");
   });
 });
+
+describe("the listener's returned: line and the standing instructions", () => {
+  // Item 5 of #259's leftovers: the report-in text said a return read from its list needs nothing more, the bullet did not.
+  it("say a return already read from the list report-in printed needs nothing more when the listener prints it", () => {
+    const bullet = standingInstructions("politburo", "p-1")
+      .split("\n")
+      .find((line) => line.startsWith("- A line that begins `returned:`"));
+
+    expect(bullet).toContain(
+      "one already read from the list enrol or join printed needs nothing more when the listener prints it",
+    );
+  });
+});
