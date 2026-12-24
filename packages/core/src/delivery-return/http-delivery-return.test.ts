@@ -7,6 +7,7 @@ import type { DeliveryState } from "../delivery/delivery.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
 import {
   appliedTopologyAnswer,
+  fetchedReturnAnswer,
   issuedEnrolmentCodeAnswer,
   issuedRoleInviteAnswer,
   receivedAnswer,
@@ -118,7 +119,12 @@ async function outstandingOfWorker(): Promise<readonly string[]> {
  * mail it sent that came back, each a row of its own, with cursors past any
  * the log gives here.
  */
-async function listReturns(target: HttpWorld, position: string, deliveries: readonly string[]): Promise<void> {
+async function listReturns(listing: {
+  readonly world: HttpWorld;
+  readonly position: string;
+  readonly deliveries: readonly string[];
+}): Promise<void> {
+  const { world: target, position, deliveries } = listing;
   await target.core((_core, host) =>
     host.storage.transaction(async (tx) => {
       const [last] = await tx.query("SELECT COALESCE(MAX(sequence), 0) AS last FROM inbox_returns", []);
@@ -388,10 +394,10 @@ describe("the senders' mailboxes after a return", () => {
     it("are listed for the first 100, saying more follow only when a 101st does", async () => {
       const inMailbox = (count: number, from: number) =>
         Array.from({ length: count }, (_, index) => `listed-${from + index}`);
-      await listReturns(world, lead.position, inMailbox(100, 1));
+      await listReturns({ world, position: lead.position, deliveries: inMailbox(100, 1) });
 
       const { mail: atBound } = await reportInAgain("reads returns", "at-bound");
-      await listReturns(world, lead.position, inMailbox(1, 101));
+      await listReturns({ world, position: lead.position, deliveries: inMailbox(1, 101) });
       const { mail: past } = await reportInAgain("reads returns", "past-bound");
 
       expect(deliveries(atBound.returns)).toEqual(inMailbox(100, 1));
@@ -419,7 +425,8 @@ describe("the senders' mailboxes after a return", () => {
           ),
         );
         const workers = applied.positions.map((position) => position.id);
-        for (const [index, position] of workers.entries()) await listReturns(other, position, [`to-${index}`]);
+        for (const [index, position] of workers.entries())
+          await listReturns({ world: other, position, deliveries: [`to-${index}`] });
         const invite = issuedRoleInviteAnswer.parse(
           resultOf(
             await other.post(
@@ -757,5 +764,151 @@ describe("a drain's end whose returns were cut off", () => {
       acked: "receipt_acked",
       fromOwner: "returned: hand_over",
     });
+  });
+});
+
+// Part 3 of #259: a sender fetches a return as a recipient fetches a
+// delivery, by its id, and is given what the return and the send recorded and
+// the body; a return in another sender's mailbox reads as one that does not
+// exist, and fetching it hands nothing over and stores nothing.
+describe("a return fetched by its sender", () => {
+  const SENT_AT = 20_000;
+  const ENDED_AT = 30_000;
+
+  async function sendAt(caller: Readonly<Record<string, string>>, id: string, extra: object = {}): Promise<string> {
+    const sent = sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          {
+            commandId: id,
+            topology: "build",
+            to: { kind: "position", position: worker.position },
+            kind: "direct",
+            body: `body of ${id}`,
+            ...extra,
+          },
+          { ...caller, now: SENT_AT },
+        ),
+      ),
+    );
+    const [delivery] = sent.deliveries;
+    if (delivery === undefined) throw new Error("The send made no delivery");
+    return delivery;
+  }
+
+  const fetchReturn = (caller: Readonly<Record<string, string>>, delivery: string) =>
+    world.post("fetch_return", { topology: "build", delivery }, caller);
+
+  async function returnedMail() {
+    const fromLead = await sendAt(asSession(lead), "from-lead", { reference: "https://tracker.example.org/1" });
+    const fromOwner = await sendAt(ADA, "from-owner");
+    const acked = await sendAt(asSession(lead), "acked");
+    await world.post("fetch", { topology: "build", delivery: acked }, asSession(worker));
+    await world.post("ack_receipt", { commandId: "receipt", topology: "build", delivery: acked }, asSession(worker));
+    expect(
+      await world.post("end_drain", { ...ending, position: worker.position }, { ...ADA, now: ENDED_AT }),
+    ).toMatchObject({ status: 200 });
+    return { fromLead, fromOwner, acked };
+  }
+
+  it("gives a session of the sender what the return and the send recorded, and the body", async () => {
+    const { fromLead } = await returnedMail();
+
+    const answer = await fetchReturn(asSession(lead), fromLead);
+
+    expect(answer).toMatchObject({ status: 200 });
+    expect(resultOf(answer)).toEqual({
+      delivery: fromLead,
+      message: expect.any(String),
+      recipient: worker.position,
+      kind: "direct",
+      reference: "https://tracker.example.org/1",
+      sentAt: SENT_AT,
+      returnedAt: ENDED_AT,
+      reason: "owner_ended",
+      body: "body of from-lead",
+    });
+  });
+
+  it("gives a person who sent it the return, with no reference when the send had none", async () => {
+    const { fromOwner } = await returnedMail();
+
+    const answer = fetchedReturnAnswer.parse(resultOf(await fetchReturn(ADA, fromOwner)));
+
+    expect(answer).toMatchObject({ delivery: fromOwner, reason: "owner_ended", body: "body of from-owner" });
+    expect(Object.hasOwn(answer, "reference")).toBe(false);
+  });
+
+  it("gives the message's own id, the one its delivery's notice named", async () => {
+    const { fromLead } = await returnedMail();
+    const listed = receivedAnswer.parse(
+      resultOf(
+        await world.post(
+          "receive",
+          { topology: "build", after: 0 },
+          { ...asSession(lead), headers: { "politburo-returns": "reads" } },
+        ),
+      ),
+    );
+
+    const answer = resultOf(await fetchReturn(asSession(lead), fromLead));
+
+    expect(answer).toMatchObject({ message: listed.returns?.find((each) => each.delivery === fromLead)?.message });
+  });
+
+  it("refuses a return in another sender's mailbox as it refuses one that does not exist", async () => {
+    const { fromLead, fromOwner } = await returnedMail();
+    const unknown = await fetchReturn(asSession(lead), "no-such-delivery");
+
+    expect(unknown).toMatchObject({ status: 404, body: { error: { code: "delivery_unknown" } } });
+    expect(await fetchReturn(asSession(lead), fromOwner)).toEqual(unknown);
+    expect(await fetchReturn(ADA, fromLead)).toEqual(await fetchReturn(ADA, "no-such-delivery"));
+  });
+
+  it("refuses a delivery its recipient acked, which was never returned, as one that does not exist", async () => {
+    const { acked } = await returnedMail();
+
+    expect(await fetchReturn(asSession(lead), acked)).toEqual(await fetchReturn(asSession(lead), "no-such-delivery"));
+  });
+
+  it("refuses a delivery before its recipient's drain ends, while it is still the recipient's", async () => {
+    const waiting = await sendAt(asSession(lead), "waiting");
+
+    expect(await fetchReturn(asSession(lead), waiting)).toEqual(await fetchReturn(asSession(lead), "no-such-delivery"));
+  });
+
+  it("hands nothing over and stores nothing", async () => {
+    const { fromLead, fromOwner } = await returnedMail();
+    const log = await world.log();
+    const outcomes = await world.outcomeIds();
+
+    await fetchReturn(asSession(lead), fromLead);
+    await fetchReturn(ADA, fromOwner);
+    await fetchReturn(asSession(lead), fromOwner);
+
+    expect(await world.log()).toEqual(log);
+    expect(await world.outcomeIds()).toEqual(outcomes);
+  });
+
+  it("judges its caller as a receive does, in the topology the request names", async () => {
+    const { fromLead, fromOwner } = await returnedMail();
+    world.host.identity.signIn("bea-credential", "bea");
+    const BEA = { person: "bea-credential" } as const;
+
+    for (const [caller, delivery] of [
+      [asSession(lead), fromLead],
+      [ADA, fromOwner],
+    ] as const) {
+      const refused = await world.post("fetch_return", { topology: "other", delivery }, caller);
+      expect(refused).toMatchObject({ status: 404 });
+      expect(refused).toEqual(await world.post("receive", { topology: "other", after: 0 }, caller));
+    }
+    expect(await fetchReturn(BEA, fromOwner)).toEqual(
+      await world.post("receive", { topology: "build", after: 0 }, BEA),
+    );
+    expect(await fetchReturn(asSession(worker), fromLead)).toEqual(
+      await world.post("receive", { topology: "build", after: 0 }, asSession(worker)),
+    );
   });
 });

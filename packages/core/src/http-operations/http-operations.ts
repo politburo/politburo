@@ -51,8 +51,10 @@ import {
   ackReceipt,
   type FetchedMessage,
   fetchMessage,
+  fetchReturn,
   type ReceivedMail,
   type ReceiveError,
+  type ReturnedMessage,
   type ReturnsRead,
   receiveMail,
 } from "../mailbox/mailbox.ts";
@@ -870,6 +872,50 @@ const fetchRoute: Route<CallerRefusal | HandOverError> = route({
   answer: (fetched: FetchedMessage): FetchedAnswer => fetched,
 });
 
+// --- fetch_return ----------------------------------------------------------
+
+/** Fetch one return in the caller's mailbox, as its sender. The caller is a person or a position's session. */
+export type FetchReturnRequest = FetchRequest;
+
+export const fetchReturnRequest: z.ZodType<FetchReturnRequest> = fetchRequest;
+
+/**
+ * A returned message as its sender fetches it: the delivery and message, the
+ * recipient whose drain ended with it uncollected, its kind, its reference
+ * when it has one, when it was sent, when and why it came back, and the
+ * body as text.
+ */
+export type FetchedReturnAnswer = {
+  readonly delivery: string;
+  readonly message: string;
+  readonly recipient: string;
+  readonly kind: string;
+  readonly reference?: string;
+  readonly sentAt: number;
+  readonly returnedAt: number;
+  readonly reason: string;
+  readonly body: string;
+};
+
+export const fetchedReturnAnswer: z.ZodType<FetchedReturnAnswer> = answerObject({
+  delivery: z.string(),
+  message: z.string(),
+  recipient: z.string(),
+  kind: z.string(),
+  reference: z.string().exactOptional(),
+  sentAt: z.int(),
+  returnedAt: z.int(),
+  reason: z.string(),
+  body: z.string(),
+});
+
+const fetchReturnRoute: Route<CallerRefusal | HandOverError> = route({
+  caller: PERSON_OR_SESSION,
+  input: fetchReturnRequest,
+  run: (host, { caller, input }) => fetchReturn(host, { request: { ...input, caller: mailboxCallerOf(caller) } }),
+  answer: (fetched: ReturnedMessage): FetchedReturnAnswer => fetched,
+});
+
 function mailboxCallerOf(caller: PersonCaller | SessionCaller): MailboxCaller {
   switch (caller.kind) {
     case "person":
@@ -1375,6 +1421,7 @@ export type Operations = {
   readonly send: Route<CallerRefusal | SendError | MessageSenderEarlierSession>;
   readonly receive: Route<ReceiverRefusal | ReceiveError>;
   readonly fetch: Route<CallerRefusal | HandOverError>;
+  readonly fetch_return: Route<CallerRefusal | HandOverError>;
   readonly ack_receipt: Route<CallerRefusal | ReceiptAckError>;
   readonly ack_processing: Route<CallerRefusal | ProcessingAckError>;
   readonly issue_mailbox_token: Route<CallerRefusal>;
@@ -1398,6 +1445,7 @@ export const OPERATIONS: Operations = {
   send: sendRoute,
   receive: receiveRoute,
   fetch: fetchRoute,
+  fetch_return: fetchReturnRoute,
   ack_receipt: ackReceiptRoute,
   ack_processing: ackProcessingRoute,
   issue_mailbox_token: issueMailboxTokenRoute,
@@ -1411,7 +1459,7 @@ export const OPERATIONS: Operations = {
 /**
  * What each route does with the token of a session whose position drains (23
  * Dec 2026, #257). A draining session may only do what lets it hand over:
- * receive, read and ack its own mail, under its session token or its
+ * receive, read and ack its own mail and fetch its returns, under its session token or its
  * listener's, and renew the listener's token, since receiving is all that
  * token is good for; send its heartbeat; fetch its charter, at the version
  * it keeps; list the positions it may inform; send, which the send itself
@@ -1433,6 +1481,7 @@ export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: Drainin
   send: "allowed",
   receive: "allowed",
   fetch: "allowed",
+  fetch_return: "allowed",
   ack_receipt: "allowed",
   ack_processing: "allowed",
   issue_mailbox_token: "allowed",

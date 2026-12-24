@@ -409,8 +409,14 @@ describe("a session replaced while its report-in hands over", () => {
    * before the report-in's `before`th transaction: the first is its reading
    * of the code's position, the second its command, the third its reading
    * of the position, the fourth the mail's, and each handover one more.
+   * `returns` says whether the report-in reads returns, given each time.
    */
-  function reportInReplacedAt(before: number, text: string, returns: ReturnsRead = "passed_over") {
+  function reportInReplacedAt(replacing: {
+    readonly before: number;
+    readonly text: string;
+    readonly returns: ReturnsRead;
+  }) {
+    const { before, text, returns } = replacing;
     return world.unopened(async (core, host) => {
       await core.openWorkspace(host.storage, { at: made(core.instant(9_000)) });
       let transactions = 0;
@@ -446,7 +452,9 @@ describe("a session replaced while its report-in hands over", () => {
     await sent("a");
     await sent("b");
 
-    const answer = reported(await reportInReplacedAt(6, await codeText("code-a")));
+    const answer = reported(
+      await reportInReplacedAt({ before: 6, text: await codeText("code-a"), returns: "passed_over" }),
+    );
 
     expect(answer.mail).toEqual({
       notices: [{ delivery: "a-2", message: "a-1", cursor: GIVEN + 2 }],
@@ -479,7 +487,9 @@ describe("a session replaced while its report-in hands over", () => {
         ],
       );
 
-      const answer = reported(await reportInReplacedAt(replacedAt, await codeText("code-a"), "given"));
+      const answer = reported(
+        await reportInReplacedAt({ before: replacedAt, text: await codeText("code-a"), returns: "given" }),
+      );
 
       expect(answer.mail).toEqual({
         notices,
@@ -494,7 +504,9 @@ describe("a session replaced while its report-in hands over", () => {
   it("returns no mail, with next 0, when replaced before its first handover", async () => {
     await sent("a");
 
-    const answer = reported(await reportInReplacedAt(5, await codeText("code-a")));
+    const answer = reported(
+      await reportInReplacedAt({ before: 5, text: await codeText("code-a"), returns: "passed_over" }),
+    );
 
     expect(answer.mail).toEqual({ notices: [], next: 0, more: true });
     expect(await handovers()).toEqual([]);

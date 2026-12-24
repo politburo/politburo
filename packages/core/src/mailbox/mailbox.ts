@@ -12,6 +12,7 @@ import {
   type ProcessingAckError,
   type ProcessingOutcome,
   type ReceiptAckError,
+  type ReturnReason,
   sessionOf,
 } from "../delivery/delivery.ts";
 import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
@@ -26,6 +27,7 @@ import {
   type Mailbox,
   readInbox,
   readOutstanding,
+  readReturn,
   readReturns,
 } from "../inbox/inbox.ts";
 import {
@@ -43,9 +45,11 @@ import type { MessageKind } from "../message-kind/message-kind.ts";
 import { type MessageSender, storedMessageSender } from "../message-party/message-party.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
+import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
+import type { Instant } from "../time/time.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
@@ -583,6 +587,68 @@ export async function fetchMessage(
       return { kind, sender, stamp, ...(reference === undefined ? {} : { reference }), body };
     }),
   );
+}
+
+/** Fetch one return in `caller`'s mailbox, as its sender, judged in `topology` as a receive is. */
+export type FetchReturn = {
+  readonly topology: TopologyName;
+  readonly caller: MailboxCaller;
+  readonly delivery: DeliveryId;
+};
+
+/**
+ * A returned message as its sender fetches it: what the return and its
+ * delivery recorded, and the body. A return says only that no session of
+ * the recipient acked receipt of the message before the recipient's drain
+ * ended, never that no one read it.
+ */
+export type ReturnedMessage = {
+  readonly delivery: DeliveryId;
+  readonly message: MessageId;
+  /** The position whose drain ended with the delivery in its mailbox. */
+  readonly recipient: PositionId;
+  readonly kind: MessageKind;
+  readonly reference?: string;
+  readonly sentAt: Instant;
+  readonly returnedAt: Instant;
+  readonly reason: ReturnReason;
+  readonly body: string;
+};
+
+/**
+ * Fetch one return in the caller's mailbox: a read, which stores nothing and
+ * takes no command id, since a return hands nothing over. The caller is
+ * judged as a receive judges it, so a position whose session is not current
+ * is refused as it would be there. A return that does not exist and one in
+ * another sender's mailbox are both `delivery_unknown`, so an id tells a
+ * caller nothing of returns that are not its own.
+ */
+export async function fetchReturn(
+  host: MailboxHost,
+  call: { readonly request: FetchReturn },
+): Promise<Result<ReturnedMessage, HandOverError>> {
+  const { topology, caller, delivery } = call.request;
+  return host.storage.transaction(async (tx) => {
+    const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
+    const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
+    if (!judged.ok) return judged;
+    const entry = await readReturn(tx, { mailbox: mailboxOf(caller), delivery });
+    if (entry === undefined) return err({ code: "delivery_unknown" });
+    const body = await readMessageBody(tx, entry.message);
+    if (body === undefined) throw new Error(`Message ${entry.message} of returned delivery ${delivery} has no body`);
+    const { message, recipient, kind, reference, sentAt, returnedAt, reason } = entry;
+    return ok({
+      delivery,
+      message,
+      recipient,
+      kind,
+      ...(reference === undefined ? {} : { reference }),
+      sentAt,
+      returnedAt,
+      reason,
+      body,
+    });
+  });
 }
 
 /** One handover, by a command of its own whose id the call context gives. */
