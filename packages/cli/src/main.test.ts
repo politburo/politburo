@@ -264,6 +264,119 @@ describe("the entry point", () => {
     30_000,
   );
 
+  // The device that refuses every write is Linux's, as above.
+  it.skipIf(!existsSync("/dev/full"))(
+    "ends a network failure with its own exit code when standard error is lost too, and a command that calls no server as before (#293)",
+    async () => {
+      const port = await new Promise<number>((resolve) => {
+        const server = createServer().listen(0, "127.0.0.1", () => {
+          const address = server.address();
+          server.close(() => resolve(typeof address === "object" && address !== null ? address.port : 0));
+        });
+      });
+      const file = join(folder, "build.yaml");
+      writeFileSync(file, "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+      const env = {
+        PATH: process.env.PATH ?? "",
+        HOME: join(folder, "user-home"),
+        POLITBURO_URL: `http://127.0.0.1:${port}`,
+        POLITBURO_WORKSPACE: "acme",
+        POLITBURO_TOPOLOGY: "build",
+        POLITBURO_OWNER_TOKEN: "owner-token-for-the-spawned-test-5be20c7a",
+      };
+      const lost = (argv: string, streams: string): Promise<number> =>
+        new Promise((resolve) => {
+          execFile(
+            "/bin/sh",
+            ["-c", `exec "$0" "$1" ${argv} ${streams}`, process.execPath, MAIN],
+            { env, timeout: 30_000 },
+            (error) => resolve(error === null ? 0 : typeof error.code === "number" ? error.code : -1),
+          );
+        });
+
+      // Told on a lost standard error, the failure still ends with 4, not the 1 of a refusal.
+      expect(await lost(`plan '${file}'`, "2>/dev/full")).toBe(EXIT.fault);
+      expect(await lost(`plan '${file}'`, "> /dev/full 2>&1")).toBe(EXIT.fault);
+      // A command that calls no server is not given the listener: its lost usage line still ends it loudly, with
+      // the 1 Node gives an unhandled error, not its own 2.
+      expect(await lost("unknown-command", "2>/dev/full")).toBe(1);
+      expect(await lost("unknown-command", "")).toBe(EXIT.usage);
+      // Four processes, each starting Node and stripping the types: seconds under a full run's load.
+    },
+    30_000,
+  );
+
+  // The device that refuses every write is Linux's, as above.
+  it.skipIf(!existsSync("/dev/full"))(
+    "ends a server command that did its work with 4 when its line on standard error was lost, and listen at once (#293)",
+    async () => {
+      let failing = false;
+      const server = await serve({
+        intercept: (seen) =>
+          failing && seen.path.endsWith("/receive")
+            ? { kind: "answer", status: 500, body: JSON.stringify({ error: { code: "fault" } }) }
+            : undefined,
+      });
+      const code = await codeFor(server);
+      const token = "owner-token-for-the-spawned-test-3f9e62a4";
+      server.world("acme").host.identity.signIn(token, "ada");
+      const env = {
+        POLITBURO_URL: server.url,
+        POLITBURO_WORKSPACE: "acme",
+        POLITBURO_TOPOLOGY: "build",
+        POLITBURO_HOME: join(folder, "state"),
+        POLITBURO_OWNER_TOKEN: token,
+      };
+      expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+      const lost = (argv: string, streams: string): Promise<{ readonly exit: number; readonly stdout: string }> =>
+        new Promise((resolve) => {
+          execFile(
+            "/bin/sh",
+            ["-c", `exec "$0" "$1" ${argv} ${streams}`, process.execPath, MAIN],
+            { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 20_000 },
+            (error, stdout) =>
+              resolve({ exit: error === null ? 0 : typeof error.code === "number" ? error.code : -1, stdout }),
+          );
+        });
+
+      // A person's inbox tells its cursor on standard error alone: read there, it ends with 0; lost, with 4, not
+      // the 0 that would say the cursor reached someone.
+      const read = await politburo(["inbox", "--as-person"], env);
+      expect([read.exit, read.stdout]).toEqual([EXIT.ok, ""]);
+      expect(read.stderr).toMatch(/^politburo: next cursor \d+: /);
+      expect(await lost("inbox --as-person", "2>/dev/full")).toEqual({ exit: EXIT.fault, stdout: "" });
+      // A refusal whose line was lost keeps its 1: only a 0 becomes 4.
+      const stranger = { ...env, POLITBURO_OWNER_TOKEN: "owner-token-no-one-signed-in-8d2c47e1" };
+      const refused = await politburo(["inbox", "--as-person"], stranger);
+      expect([refused.exit, refused.stderr === ""]).toEqual([EXIT.refused, false]);
+      const refusedLost = await new Promise<number>((resolve) => {
+        execFile(
+          "/bin/sh",
+          ["-c", `exec "$0" "$1" inbox --as-person 2>/dev/full`, process.execPath, MAIN],
+          { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...stranger }, timeout: 20_000 },
+          (error) => resolve(error === null ? 0 : typeof error.code === "number" ? error.code : -1),
+        );
+      });
+      expect(refusedLost).toBe(EXIT.refused);
+      // listen waits out a fault with a line on standard error; with it lost, it ends with 4 at once rather than
+      // listen on for no one, which would end only at the timeout, with -1.
+      failing = true;
+      // Ended for a lost line on standard error, nobody asked it to end, so it keeps the promise that it is
+      // listening, as when its starter has gone, not the ten minutes of an end it was asked for.
+      const promised = (): unknown => {
+        const sessions = join(folder, "state", "sessions", "acme");
+        const file = readdirSync(sessions).find((name) => name.endsWith(".listener.json"));
+        return file === undefined ? undefined : JSON.parse(readFileSync(join(sessions, file), "utf8")).state;
+      };
+      expect(await lost("listen", "2>/dev/full")).toEqual({ exit: EXIT.fault, stdout: "" });
+      expect(promised()).toBe("listening");
+      expect(await lost("listen", "> /dev/full 2>&1")).toEqual({ exit: EXIT.fault, stdout: "" });
+      expect(promised()).toBe("listening");
+      // Several processes, each starting Node and stripping the types: seconds under a full run's load.
+    },
+    30_000,
+  );
+
   it("ends issue-code with its own exit code when standard output closes early, not an unhandled error (#239)", async () => {
     const server = await serve();
     const token = "owner-token-for-the-spawned-test-7c41d0b9";

@@ -30,7 +30,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CALL_TIMEOUT_DEFAULT } from "../client/client.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
-import { type Io, STARTER_GONE } from "../io/io.ts";
+import { type Io, STARTER_GONE, STDERR_LOST } from "../io/io.ts";
 import { type Machine, thisMachine } from "../machine/machine.ts";
 import { REFUSAL_SENTENCES, REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
@@ -2216,6 +2216,23 @@ describe("listen", () => {
 
       expect(heard.exit).toBe(EXIT.ok);
       expect(promisedAtReceive).toBeGreaterThan(START + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS);
+      expect(listenerIn(worker)).toMatchObject({
+        until: START + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS,
+        state: "listening",
+      });
+    });
+
+    it("keeps the promise a gone starter leaves when a line on standard error was lost while it listens, so the hooks tell the session (#293)", async () => {
+      const { worker } = await team();
+      const interrupt = new AbortController();
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) interrupt.abort(STDERR_LOST);
+        return undefined;
+      });
+
+      const heard = await worker.as(["listen"], { interrupt });
+
+      expect(heard.exit).toBe(EXIT.ok);
       expect(listenerIn(worker)).toMatchObject({
         until: START + CALL_TIMEOUT_DEFAULT + LISTENER_GRACE_MS,
         state: "listening",

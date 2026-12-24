@@ -13,7 +13,9 @@ import { openOwner, topologyFrom } from "./owner.ts";
 // workspace user id, as the host's identity names them. Each run is one call
 // under a new command id: a run whose answer was lost made its change, and
 // running it again is refused as `role_binding_already_bound` or
-// `role_binding_not_bound`, which says the change is already there.
+// `role_binding_not_bound`, which says the change is already there, or, when
+// the change took the owner role from the person running it, as
+// `role_binding_not_owner`, since they are no longer an owner.
 
 const OPTIONS = {
   url: { type: "string" },

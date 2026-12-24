@@ -1289,7 +1289,7 @@ describe("a closed output (#285)", () => {
     expect([receipt.exit, receipt.stdout, receipt.stderr]).toEqual([
       EXIT.fault,
       "",
-      `politburo: the receipt of ${delivery} was acked. Acking its receipt again is refused, with 1; acking it as done with --done is still due and goes through. Its answer could not be written to standard output (EPIPE).\n`,
+      `politburo: the receipt of ${delivery} was acked. Acking its receipt again is refused, with 1; ack it as done, with --done, once you are done with the message. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect([processing.exit, processing.stdout]).toEqual([EXIT.fault, ""]);
     expect(JSON.parse(receiptJson.stderr)).toEqual({
@@ -1489,6 +1489,29 @@ describe("refusals", () => {
     // The escapes are JSON's own, so a reader of --json gets the server's text back.
     expect(JSON.parse(json.stderr)).toEqual({ error: { path: [HOSTILE], current: HOSTILE, code: "request_invalid" } });
     for (const control of CONTROLS) expect(plain.stderr + json.stderr).not.toContain(control);
+  });
+
+  it("prints the message id a send's answer names with every control character escaped, as a line and under --json (#293)", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    interceptions.push((seen) =>
+      seen.path.endsWith("/send")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: { message: HOSTILE, deliveries: [] } }) }
+        : undefined,
+    );
+
+    const plain = await lead.as(["send", "--to-owners", "--body", "x"]);
+    const json = await lead.as(["send", "--to-owners", "--body", "y", "--json"]);
+
+    expect([plain.exit, plain.stdout, plain.stderr]).toEqual([EXIT.ok, "x\\x1b\\u009b\\x7f[2J\n", ""]);
+    expect([json.exit, json.stdout, json.stderr]).toEqual([
+      EXIT.ok,
+      `{"message":"x\\u001b\\u009b\\u007f[2J","deliveries":[]}\n`,
+      "",
+    ]);
+    // The escapes are JSON's own, so a reader of --json gets the server's text back.
+    expect(JSON.parse(json.stdout)).toEqual({ message: HOSTILE, deliveries: [] });
+    for (const control of CONTROLS) expect(plain.stdout + json.stdout).not.toContain(control);
   });
 
   it("writes the message id a send's lost answer names with every control character escaped (#285, second review)", async () => {

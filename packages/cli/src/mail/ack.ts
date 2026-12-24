@@ -48,7 +48,7 @@ function printed(delivery: string, kind: "receipt" | "done" | (typeof OLD)[numbe
       return {
         fields: { delivery, acked: "receipt" },
         line: `Acked receipt of ${delivery}.`,
-        said: `the receipt of ${delivery} was acked. Acking its receipt again is refused, with 1; acking it as done with --done is still due and goes through.`,
+        said: `the receipt of ${delivery} was acked. Acking its receipt again is refused, with 1; ack it as done, with --done, once you are done with the message.`,
       };
     case "done":
       return {

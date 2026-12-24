@@ -9,6 +9,12 @@ export type Printed = "written" | { readonly unwritten: string };
  * that its listener is gone.
  */
 export const STARTER_GONE = "starter_gone";
+/**
+ * The reason `Io.interrupt` aborts with in `listen` when a line it wrote to
+ * standard error was lost (#293). Nobody asked it to stop either, and whoever
+ * read it may be gone, so it is told as {@link STARTER_GONE} is.
+ */
+export const STDERR_LOST = "stderr_lost";
 
 /**
  * What a command that calls the server is given: everything but the plain
@@ -69,7 +75,8 @@ export type Io = {
    * signal), or, in a process the CLI started again for a proxy, when the
    * process that started it ends, so `listen` ends cleanly, with its cursor
    * kept, instead of being killed in the middle of a write. The second aborts
-   * with {@link STARTER_GONE} as its reason.
+   * with {@link STARTER_GONE} as its reason. In `listen` it also aborts, with
+   * {@link STDERR_LOST}, when a line written to standard error was lost.
    */
   readonly interrupt: AbortSignal;
   /**
