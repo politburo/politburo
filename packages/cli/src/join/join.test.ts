@@ -440,6 +440,20 @@ describe("join", () => {
     expect(Object.keys(JSON.parse(call?.body ?? "")).sort()).toEqual(["code", "commandId"]);
   });
 
+  it("says in one line that a POLITBURO_SESSION_LINK that does not check sends no link, and still joins (#309)", async () => {
+    const { invite } = await workspaceWithTopology();
+
+    const ran = await cli(["join", await invite("payments/lead")], {
+      env: { POLITBURO_SESSION_LINK: "https:example.test/x", CLAUDE_CODE_REMOTE_SESSION_ID: "cse_abc" },
+    });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stderr).toBe(
+      "politburo: POLITBURO_SESSION_LINK is not an https:// address of visible ASCII with no user name, so this session sends no web address, and an owner's list shows none for it. Set it to the address a person opens the session at, or leave it unset.\n",
+    );
+    expect(server.seen[0]?.headers["politburo-session-link"]).toBe(undefined);
+  });
+
   it("joins with POLITBURO_URL, POLITBURO_WORKSPACE and POLITBURO_TOPOLOGY set to what the invite names, or set empty", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     const env = { POLITBURO_URL: `${server.url}/`, POLITBURO_WORKSPACE: "acme", POLITBURO_TOPOLOGY: "build" };

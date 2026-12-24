@@ -36,6 +36,14 @@ describe("a session's link", () => {
     ["a password", "https://ada:secret@example.test/session"],
     ["an empty password", "https://:secret@example.test/session"],
     ["no URL", "session_abc"],
+    ["no slashes after the scheme", "https:evil.example/x"],
+    ["one slash after the scheme", "https:/evil.example/x"],
+    ["three slashes after the scheme", "https:///evil.example/x"],
+    ["the scheme in capitals", "HTTPS://example.test/session"],
+    ["backslashes for slashes", "https:\\\\evil.example\\x"],
+    ["a backslash after the scheme's slashes", "https://\\evil.example/x"],
+    ["a backslash before a user name's at sign", "https://claude.ai\\@evil.example/"],
+    ["a backslash in the path", "https://example.test/a\\b"],
   ])("refuses %s", (_name, text) => {
     expect(sessionLink(text)).toEqual({ ok: false, error: { code: "session_link_not_https" } });
   });

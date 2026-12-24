@@ -1,6 +1,6 @@
 import { SESSION_LINK_MAX_LENGTH } from "@politburo/core";
 import { describe, expect, it } from "vitest";
-import { serverFrom, sessionLinkFrom, stateHome } from "./configuration.ts";
+import { serverFrom, sessionLinkFrom, sessionLinkUnread, stateHome } from "./configuration.ts";
 
 describe("the server a command calls", () => {
   const env = { POLITBURO_URL: "https://politburo.example.org", POLITBURO_WORKSPACE: "acme" };
@@ -117,6 +117,15 @@ describe("the session's link", () => {
         undefined,
       );
     }
+  });
+
+  it("is unread only when POLITBURO_SESSION_LINK is set to a value that does not check", () => {
+    expect(sessionLinkUnread({ POLITBURO_SESSION_LINK: "http://example.test/" })).toBe(true);
+    expect(sessionLinkUnread({ POLITBURO_SESSION_LINK: "https:example.test/" })).toBe(true);
+    expect(sessionLinkUnread({ POLITBURO_SESSION_LINK: "https://example.test/session" })).toBe(false);
+    expect(sessionLinkUnread({ POLITBURO_SESSION_LINK: "" })).toBe(false);
+    expect(sessionLinkUnread({ CLAUDE_CODE_REMOTE_SESSION_ID: "not an id" })).toBe(false);
+    expect(sessionLinkUnread({})).toBe(false);
   });
 
   it("is none with nothing set, and for a cloud session's id not of its shape", () => {

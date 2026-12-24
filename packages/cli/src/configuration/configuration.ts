@@ -113,6 +113,16 @@ export function sessionLinkFrom(env: Readonly<Record<string, string | undefined>
   return derived.ok ? derived.value : undefined;
 }
 
+/**
+ * Whether `POLITBURO_SESSION_LINK` is set to a value that does not check, so
+ * the session sends no link at all, not even a cloud session's: `enrol` and
+ * `join` say so in one line, since the server passes it over without a word.
+ */
+export function sessionLinkUnread(env: Readonly<Record<string, string | undefined>>): boolean {
+  const given = nonEmpty(env[ENV.sessionLink]);
+  return given !== undefined && !sessionLink(given).ok;
+}
+
 /** `{ link }` when the environment gives a session's link, for a {@link Server} built from it. */
 export function linked(env: Readonly<Record<string, string | undefined>>): { readonly link?: SessionLink } {
   const link = sessionLinkFrom(env);

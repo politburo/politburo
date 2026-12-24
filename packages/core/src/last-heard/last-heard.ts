@@ -266,9 +266,16 @@ export async function recordContact(tx: StorageTransaction, contact: Contact): P
   // compares with the time kept, and the generation is compared before it
   // changes. The WHERE writes nothing when neither time would move and no
   // link is taken. A link is taken from a contact no earlier than the time
-  // kept, which then moves to it, so a contact that comes late, such as a
-  // detached heartbeat started with an older address, never puts back the
-  // link a later one replaced; a first link is taken whenever it comes.
+  // kept, which then moves to it, so a contact stamped before the time kept
+  // does not put back the link a later one replaced; a first link is taken
+  // whenever it comes. That is all it promises. The time kept can lag the
+  // last contact by up to a minute, since a contact with the link kept may
+  // write nothing, and the time is the server's at the call, not when the
+  // process read its address, so a listener or heartbeat started with an
+  // older address that calls after the change is the later contact and
+  // writes it back, until the next contact with the newer one. Both need a
+  // session's address to change within a generation, which an address taken
+  // from a harness's session id does not.
   await tx.exec(
     `INSERT INTO last_heard (position_id, generation, heard_at, asked_at, link) VALUES (?, ?, ?, ?, ?)
 ON CONFLICT (position_id) DO UPDATE SET

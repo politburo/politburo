@@ -68,8 +68,9 @@ export type ListedPosition = {
   readonly retiredIn?: number;
   /**
    * The time kept of the current binding's session's last contact; absent when it has made none. A contact
-   * moves it only by `CONTACT_GRANULARITY` or more, unless it is a receive that moves the ask kept, which moves it
-   * by any amount forward (see `recordContact`), so the session may have been heard from up to a minute later.
+   * moves it only by `CONTACT_GRANULARITY` or more, unless it is a receive that moves the ask kept or it gives a
+   * link other than the one kept, either of which moves it by any amount forward (see `recordContact`), so the
+   * session may have been heard from up to a minute later.
    */
   readonly lastHeardAt?: Instant;
   /** Whether the time kept is within `PRESENCE_WINDOW` and a `CONTACT_GRANULARITY` more of the call's time (see `presenceOf`). */

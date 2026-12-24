@@ -5,7 +5,7 @@ import { type ReportedInAnswer, reportedInAnswer, Secret, type TopologyName } fr
 import type { z } from "zod";
 import { type Options, parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
-import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
+import { ENV, type Server, serverFrom, sessionLinkUnread, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { POSITION_RETIRED, sessionCommand } from "../hook/standing-instructions.ts";
@@ -321,6 +321,13 @@ export async function redeem(
   const { server, code, json, topology: expected, again = "enrol" } = given;
   const home = stateHome({ env: io.env, home: io.home });
   const sameAgain = `run ${again} again with the same ${again === "enrol" ? "code" : "invite"}`;
+  if (sessionLinkUnread(io.env)) {
+    io.stderr(
+      json
+        ? `${JSON.stringify({ sessionLinkUnread: ENV.sessionLink })}\n`
+        : `politburo: ${ENV.sessionLink} is not an https:// address of visible ASCII with no user name, so this session sends no web address, and an owner's list shows none for it. Set it to the address a person opens the session at, or leave it unset.\n`,
+    );
+  }
   let command: ReportInCommand;
   try {
     command = await reportInCommandId(home, { server, code, made: io.newCommandId() });

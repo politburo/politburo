@@ -1079,6 +1079,29 @@ describe("positions --as-person", () => {
     expect(callsTo("list_positions", listedFrom)[0]?.headers["politburo-session-link"]).toBe(undefined);
   });
 
+  it("tells enrol's caller of a POLITBURO_SESSION_LINK that does not check, in a line or in JSON, and sends no link (#309)", async () => {
+    const { issue } = await workspace();
+    for (const json of [false, true]) {
+      const before = server.seen.length;
+      const enrolled = await cli(join(root, `unread-link-${json}`), json ? ["enrol", "--json"] : ["enrol"], {
+        env: {
+          POLITBURO_ENROLMENT_CODE: await issue("payments/worker"),
+          POLITBURO_SESSION_LINK: "http://example.test/",
+        },
+      });
+
+      expect(enrolled.exit).toBe(EXIT.ok);
+      // With --json, the binding claim's line follows it.
+      expect(enrolled.stderr.split("\n")[0]).toBe(
+        json
+          ? JSON.stringify({ sessionLinkUnread: "POLITBURO_SESSION_LINK" })
+          : "politburo: POLITBURO_SESSION_LINK is not an https:// address of visible ASCII with no user name, so this session sends no web address, and an owner's list shows none for it. Set it to the address a person opens the session at, or leave it unset.",
+      );
+      expect(enrolled.stderr.split("\n").length).toBe(json ? 3 : 2);
+      expect(callsTo("report_in", before)[0]?.headers["politburo-session-link"]).toBe(undefined);
+    }
+  });
+
   it("shows the control characters in a session's link, which is its text", async () => {
     interceptions.push((seen) =>
       seen.path.endsWith("/list_positions")
