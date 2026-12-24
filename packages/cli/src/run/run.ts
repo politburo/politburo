@@ -334,11 +334,16 @@ const PERSON_SECTIONS: readonly Section[] = [
             session now bound has not acked receipt of, when its
             listener last asked (up to five minutes behind), whether it
             listens, and "mail waiting, no listener" when mail has
-            waited past the window with no listener asking. A
-            position whose drain ended is listed as retired until an
-            apply adds its key again, and one draining with no session
-            present names end-drain.
+            waited past the window with no listener asking, with what
+            to do: tell a session still present to listen, open one
+            that is gone again, give a position no session holds one
+            with an invite, or, for one retired, nothing. A position
+            whose drain ended is listed as retired until an apply adds
+            its key again, and one draining with no session present
+            names end-drain.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
+              --waiting            Only the positions whose mail waits
+                                   with nobody listening.
 `,
   },
   {

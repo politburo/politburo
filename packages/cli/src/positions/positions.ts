@@ -15,7 +15,7 @@ import { printAnswer } from "../output/output.ts";
 import { when } from "../person/issue-code.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 
-const OPTIONS = MAIL_OPTIONS;
+const OPTIONS = { ...MAIL_OPTIONS, waiting: { type: "boolean" } } as const;
 
 /** The options the command parses, which its help is made from. */
 export const POSITIONS_OPTIONS: Options = OPTIONS;
@@ -25,8 +25,10 @@ export const POSITIONS_OPTIONS: Options = OPTIONS;
 // server judged it at its own time. An enrolled session lists those of its
 // own topology it may send to, its own included, each saying how it may
 // address it; with `--as-person` an owner lists every position of the
-// topology named, each with its unread mail and whether a listener asks. It pages through `list_positions` from the start, up to a
-// bound.
+// topology named, each with its unread mail and whether a listener asks, and
+// with `--waiting` only those whose mail waits with nobody listening (#309).
+// It pages through `list_positions` from the start, up to a bound, and the
+// filter reads the server's own mark, so the list and the filter never differ.
 
 /**
  * The most pages one run lists: ten of at most 100 positions. It stops
@@ -43,6 +45,13 @@ export async function positions(io: PrintingIo, args: readonly string[]): Promis
   const acting = await openMailbox(io, options.value);
   if (!acting.ok) return failUsage(io, { json, message: acting.error.message });
   const { server, credential, topology } = acting.value;
+  const waiting = options.value.waiting === true;
+  if (waiting && acting.value.caller !== "person") {
+    return failUsage(io, {
+      json,
+      message: "--waiting is for --as-person: an owner's list is the one that says whose mail waits.",
+    });
+  }
 
   const listed: Position[] = [];
   let next = 0;
@@ -69,12 +78,17 @@ export async function positions(io: PrintingIo, args: readonly string[]): Promis
   }
 
   const now = io.now();
-  const printed = await printAnswer(io, {
-    text: json
-      ? `${visibleJson({ positions: listed, next, more })}\n`
-      : listed.map((position) => `${lineOf(position, now)}\n`).join(""),
-    json,
-  });
+  // The server's mark, never one worked out here, so `--waiting` lists exactly the lines the whole list marks.
+  const shown = waiting ? listed.filter((position) => position.mail?.unattended === true) : listed;
+  const text = json
+    ? `${visibleJson({ positions: shown, next, more })}\n`
+    : waiting && shown.length === 0
+      ? // Past the page bound the rest was never read, so the line says only what was.
+        more
+        ? `No position in the first ${POSITIONS_PAGES_MAX} pages has mail waiting with nobody listening.\n`
+        : "No position has mail waiting with nobody listening.\n"
+      : shown.map((position) => `${lineOf(position, now)}\n`).join("");
+  const printed = await printAnswer(io, { text, json });
   if (printed !== EXIT.ok) return printed;
   if (more && !json) {
     io.stderr(
@@ -115,16 +129,18 @@ function lineOf(position: Position, now: number): string {
       ? "never heard from"
       : `last heard ${age(now - position.lastHeardAt)} ago at ${when(position.lastHeardAt)}`;
   const addressed = position.addressing === undefined ? [] : [addressingText(position.addressing)];
-  const mail = position.mail === undefined ? [] : mailText(position.mail, now);
+  const mail = position.mail === undefined ? [] : mailText(position, position.mail, now);
   return [...named, bound, ...draining, present, heard, ...addressed, ...mail, ...endable].join("  ");
 }
 
 /**
  * What an owner's line says of a position's mail: how much waits unread and
  * since when, when its binding last asked for mail, whether it listens, and,
- * last, the mark an owner should look for.
+ * last, the mark an owner should look for, which says what to do: a session
+ * still present whose listener is gone is told to listen, and one gone is
+ * opened again (#309).
  */
-function mailText(mail: MailWatchAnswer, now: number): readonly string[] {
+function mailText(position: Position, mail: MailWatchAnswer, now: number): readonly string[] {
   const unread =
     mail.oldestUnreadAt === undefined
       ? "no unread mail"
@@ -134,7 +150,23 @@ function mailText(mail: MailWatchAnswer, now: number): readonly string[] {
       ? "never asked for mail"
       : `last asked ${age(now - mail.lastAskedAt)} ago at ${when(mail.lastAskedAt)}`;
   const listening = mail.listening ? "listening" : "not listening";
-  return [unread, asked, listening, ...(mail.unattended ? ["mail waiting, no listener"] : [])];
+  return [
+    unread,
+    asked,
+    listening,
+    ...(mail.unattended ? [`mail waiting, no listener: ${unattendedText(position)}`] : []),
+  ];
+}
+
+/** What a person can do for a position whose mail waits with nobody listening. */
+function unattendedText(position: Position): string {
+  if (position.retiredIn !== undefined) return "it is retired, so no session will take it";
+  if (position.generation === undefined) return "no session holds it, give it one with an invite";
+  if (position.present) return "its session is present, tell it to listen";
+  // A drain's line goes on to name end-drain, so this names the other way out, which hands its work over.
+  return position.drainingSince === undefined
+    ? "its session is not present, open it again"
+    : "its session is not present, open it again to hand over";
 }
 
 /** How a session may address a position, as its line says it. */
