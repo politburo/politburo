@@ -106,7 +106,7 @@ const SESSION_SECTIONS: readonly Section[] = [
             so run again it carries on from there. Runs until interrupted,
             or, started again by the CLI to use a proxy, until the process
             that started it ends, or until a line it writes to standard
-            error while it waits out a failure is lost, when it ends
+            error while it goes on listening is lost, when it ends
             with 4.
               --once          Exit after the first notices or returns.
               --wait <ms>     How long each receive may be held, from
@@ -445,7 +445,7 @@ is run again with the same --command-id. Such a command that would end with
 printed on standard output then stands, and an invite issue-code printed
 is live. listen ends with 0 when interrupted or when the process that
 started it again for a proxy ends, its cursor kept, and with 4 at once when
-a line it writes while waiting out a failure is lost; it waits out faults
+a line it writes while it goes on listening is lost; it waits out faults
 and network failures instead of ending. status ends with 1 when no session
 is kept, and with 3 when the one kept was told to
 stop, as a heartbeat that is told to stop does.
