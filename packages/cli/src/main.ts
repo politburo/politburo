@@ -10,7 +10,7 @@ import { unreachable } from "@politburo/core";
 import { EXIT } from "./exit-code/exit-code.ts";
 import { installedHere } from "./hook/installed-cli.ts";
 import { cliCommand } from "./hook/shell-word.ts";
-import { STARTER_GONE } from "./io/io.ts";
+import { STARTER_GONE, STDERR_LOST } from "./io/io.ts";
 import { thisMachine } from "./machine/machine.ts";
 import { type ProxyLaunch, proxyLaunch, RESTARTED, USE_ENV_PROXY } from "./proxy/proxy.ts";
 import { callsServer, endsOnSignal, run } from "./run/run.ts";
@@ -46,9 +46,11 @@ switch (launch.kind) {
     // Read once and taken away, so no process this one starts takes itself for one started again.
     const restarted = process.env[RESTARTED] === "1";
     delete process.env[RESTARTED];
+    // What a lost line on standard error does to `listen`: it ends, as below.
+    let stderrLostListening = (): void => {};
     if (endsOnSignal(process.argv[2])) {
       const signals = ["SIGINT", "SIGTERM"] as const;
-      const first = (reason?: typeof STARTER_GONE): void => {
+      const first = (reason?: typeof STARTER_GONE | typeof STDERR_LOST): void => {
         for (const signal of signals) process.removeListener(signal, asked);
         process.removeListener("disconnect", starterGone);
         interrupt.abort(reason);
@@ -56,6 +58,7 @@ switch (launch.kind) {
       const asked = (): void => first();
       const starterGone = (): void => first(STARTER_GONE);
       for (const signal of signals) process.on(signal, asked);
+      stderrLostListening = () => first(STDERR_LOST);
       // Started again by the branch below to use a proxy, it has a channel to
       // the process that started it, which the operating system closes however
       // that process ends, on a kill no handler sees too. A listener of the
@@ -77,20 +80,29 @@ switch (launch.kind) {
     // still ends the process loudly. Once added it stays, so a command that
     // prints this way writes nothing to standard output any other way.
     let printing = false;
-    let quietStderr = false;
     // A command that calls the server tells a failure before any print, a
     // network failure or a fault, on standard error and ends with its own
     // code; when standard error is lost too, its error would end the process
-    // with 1 first, which reads as a refusal (#293). A `listen` that loses only
-    // standard error keeps listening: its notices go through `print`, which
-    // ends it with 4 when they are lost. Every other command still ends loudly
-    // when it loses standard error.
-    const quietStderrNow = (): void => {
-      if (quietStderr) return;
-      quietStderr = true;
-      process.stderr.on("error", () => {});
+    // with 1 first, which reads as a refusal (#293). The loss of a print is told
+    // there too, which may be the same lost place (`2>&1`). One that would end
+    // with 0 ends with 4 instead, since what it says only there, such as the
+    // cursor `inbox --as-person` gives, went nowhere; `listen` ends at once,
+    // as it would at the next notice it could not print, so that the hooks do
+    // not take it for a listener someone reads. Every other command still ends
+    // loudly when it loses standard error.
+    let stderrLost = false;
+    let ran = false;
+    const faultIfStderrLost = (): void => {
+      if (ran && stderrLost && process.exitCode === EXIT.ok) process.exitCode = EXIT.fault;
     };
-    if (callsServer(process.argv[2])) quietStderrNow();
+    if (callsServer(process.argv[2])) {
+      process.stderr.on("error", () => {
+        stderrLost = true;
+        stderrLostListening();
+        // The error may come after the command has ended, a pipe's write being asynchronous.
+        faultIfStderrLost();
+      });
+    }
     process.exitCode = await run(
       {
         argv: process.argv.slice(2),
@@ -106,10 +118,6 @@ switch (launch.kind) {
           return new Promise((resolve) => {
             process.stdout.write(written, (error) => {
               if (!error) return resolve("written");
-              // The command now tells the loss on standard error, which may be the same
-              // lost place (`2>&1`); its error must not end the process before the
-              // command ends with its own code (#239).
-              quietStderrNow();
               resolve({ unwritten: errorCode(error) });
             });
           });
@@ -149,6 +157,8 @@ switch (launch.kind) {
       },
       version,
     );
+    ran = true;
+    faultIfStderrLost();
     break;
   }
   case "relaunch": {

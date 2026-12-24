@@ -264,6 +264,7 @@ describe("the entry point", () => {
     30_000,
   );
 
+  // The device that refuses every write is Linux's, as above.
   it.skipIf(!existsSync("/dev/full"))(
     "ends a network failure with its own exit code when standard error is lost too, and a command that calls no server as before (#293)",
     async () => {
@@ -301,6 +302,55 @@ describe("the entry point", () => {
       expect(await lost("unknown-command", "2>/dev/full")).toBe(1);
       expect(await lost("unknown-command", "")).toBe(EXIT.usage);
       // Four processes, each starting Node and stripping the types: seconds under a full run's load.
+    },
+    30_000,
+  );
+
+  // The device that refuses every write is Linux's, as above.
+  it.skipIf(!existsSync("/dev/full"))(
+    "ends a server command that did its work with 4 when its line on standard error was lost, and listen at once (#293)",
+    async () => {
+      let failing = false;
+      const server = await serve({
+        intercept: (seen) =>
+          failing && seen.path.endsWith("/receive")
+            ? { kind: "answer", status: 500, body: JSON.stringify({ error: { code: "fault" } }) }
+            : undefined,
+      });
+      const code = await codeFor(server);
+      const token = "owner-token-for-the-spawned-test-3f9e62a4";
+      server.world("acme").host.identity.signIn(token, "ada");
+      const env = {
+        POLITBURO_URL: server.url,
+        POLITBURO_WORKSPACE: "acme",
+        POLITBURO_TOPOLOGY: "build",
+        POLITBURO_HOME: join(folder, "state"),
+        POLITBURO_OWNER_TOKEN: token,
+      };
+      expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
+      const lost = (argv: string, streams: string): Promise<{ readonly exit: number; readonly stdout: string }> =>
+        new Promise((resolve) => {
+          execFile(
+            "/bin/sh",
+            ["-c", `exec "$0" "$1" ${argv} ${streams}`, process.execPath, MAIN],
+            { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 20_000 },
+            (error, stdout) =>
+              resolve({ exit: error === null ? 0 : typeof error.code === "number" ? error.code : -1, stdout }),
+          );
+        });
+
+      // A person's inbox tells its cursor on standard error alone: read there, it ends with 0; lost, with 4, not
+      // the 0 that would say the cursor reached someone.
+      const read = await politburo(["inbox", "--as-person"], env);
+      expect([read.exit, read.stdout]).toEqual([EXIT.ok, ""]);
+      expect(read.stderr).toMatch(/^politburo: next cursor \d+: /);
+      expect(await lost("inbox --as-person", "2>/dev/full")).toEqual({ exit: EXIT.fault, stdout: "" });
+      // listen waits out a fault with a line on standard error; with it lost, it ends with 4 at once rather than
+      // listen on for no one, which would end only at the timeout, with -1.
+      failing = true;
+      expect(await lost("listen", "2>/dev/full")).toEqual({ exit: EXIT.fault, stdout: "" });
+      expect(await lost("listen", "> /dev/full 2>&1")).toEqual({ exit: EXIT.fault, stdout: "" });
+      // Several processes, each starting Node and stripping the types: seconds under a full run's load.
     },
     30_000,
   );

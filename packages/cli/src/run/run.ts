@@ -436,13 +436,15 @@ send, which may then send the message twice, and apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
 applied). 4 also ends every command that calls the server when a call that
 succeeded could not be written to standard output, and standard error then
-says what the call did, and what running it again does where that
-matters; issue-code has then issued a code no one saw, which lapses unused unless it is run again
-with the same --command-id. listen ends with 0 when interrupted or when the
-process that started it again for a proxy ends, its cursor kept, and waits
-out faults and network failures instead of ending. status ends with 1 when
-no session is kept, and with 3 when the one kept was told to stop, as a
-heartbeat that is told to stop does.
+says what the call did, and what running it again does where that matters;
+issue-code has then issued a code no one saw, which lapses unused unless it
+is run again with the same --command-id. Such a command that would end with
+0 ends with 4 when a line it wrote to standard error was lost. listen ends
+with 0 when interrupted or when the process that started it again for a
+proxy ends, its cursor kept, and with 4 at once when standard error is lost;
+it waits out faults and network failures instead of ending. status ends
+with 1 when no session is kept, and with 3 when the one kept was told to
+stop, as a heartbeat that is told to stop does.
 `;
 
 const texts = (sections: readonly Section[]): string => sections.map((section) => section.text).join("");

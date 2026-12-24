@@ -13,7 +13,7 @@ import { CALL_TIMEOUT_DEFAULT, type CallResult, call } from "../client/client.ts
 import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
-import { type Printed, type PrintingIo, STARTER_GONE } from "../io/io.ts";
+import { type Printed, type PrintingIo, STARTER_GONE, STDERR_LOST } from "../io/io.ts";
 import {
   charterChangedLine,
   charterNotKeptLine,
@@ -207,9 +207,11 @@ class Listener {
         if (!isFileSystemError(error)) throw error;
         this.#promiseNotKept(error);
       }
-    } else if (this.#io.interrupt.reason === STARTER_GONE) {
+    } else if (this.#io.interrupt.reason === STARTER_GONE || this.#io.interrupt.reason === STDERR_LOST) {
       // Kept even by a run that had kept none yet, its starter gone while it
-      // loaded: with no file, the hooks would never tell the session. Another
+      // loaded: with no file, the hooks would never tell the session. A run
+      // that lost standard error is told the same way, since nobody asked it
+      // to stop and whoever read it may be gone (#293). Another
       // run's promise read just before the write is left, since it may be a
       // later run's; the check is no lock (#264).
       await this.#promise(CALL_TIMEOUT_DEFAULT, { state: "listening", others: "kept" });
