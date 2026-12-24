@@ -79,10 +79,10 @@ const SESSION_SECTIONS: readonly Section[] = [
             and "charter changed:" shows that mail moves, since each can
             come before a receive works; and a listener armed again
             counts afresh, so it may never print "server answering:". A
-            refusal from inbox does not end the wait for mail. inbox keeps no cursor unless
-            given --advance, so the listener may print again what it
-            lists: read and ack each notice once, and read each return
-            once with fetch-return.
+            refusal from inbox does not end the wait for mail. inbox
+            keeps no cursor unless given --advance, so the listener may
+            print again what it lists: read and ack each notice once,
+            and read each return once with fetch-return.
 `,
   },
   {
