@@ -155,7 +155,7 @@ describe("the entry point", () => {
     const delivery = listed.stdout.split(" ")[0] ?? "";
     const read = await politburo(["read", delivery], env);
     const receipt = await politburo(["ack", delivery], env);
-    const processing = await politburo(["ack", delivery, "--finished"], env);
+    const processing = await politburo(["ack", delivery, "--done"], env);
 
     expect([sent.exit, sent.stderr]).toEqual([EXIT.ok, ""]);
     expect(sent.stdout).toMatch(/^\S+\n$/);

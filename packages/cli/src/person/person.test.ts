@@ -632,8 +632,8 @@ describe("plan", () => {
         "  payments/reviewer added: taken",
         "An apply over version 1 takes every change.",
         "Positions of that version:",
-        "  payments/lead kept, no session bound, 0 deliveries outstanding",
-        "  payments/worker kept, no session bound, 0 deliveries outstanding",
+        "  payments/lead kept, no session bound, 0 deliveries open",
+        "  payments/worker kept, no session bound, 0 deliveries open",
         "Sessions left on an older charter: none.",
         "Directives that no grant in the file covers: none.",
         "Positions draining: none.",
@@ -698,7 +698,7 @@ describe("plan", () => {
         "",
       ].join("\n"),
     );
-    expect(ran.stdout).toContain("  payments/worker removed, no session bound, 0 deliveries outstanding\n");
+    expect(ran.stdout).toContain("  payments/worker removed, no session bound, 0 deliveries open\n");
     expect(same.stdout).toContain("over version 1.\nNo change.\nPositions of that version:\n");
   });
 

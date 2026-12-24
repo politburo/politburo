@@ -147,9 +147,9 @@ it("runs the package's path: apply, two codes, two enrols, a send, listen's noti
     `kind: direct\nfrom: position ${lead} (generation 1)\n\nShip the release notes.`,
   ]);
   const receipt = await as("worker", ["ack", delivery], PASTED);
-  const processed = await as("worker", ["ack", delivery, "--finished"], PASTED);
+  const processed = await as("worker", ["ack", delivery, "--done"], PASTED);
   expect([receipt.exit, receipt.stdout]).toEqual([EXIT.ok, `Acked receipt of ${delivery}.\n`]);
-  expect([processed.exit, processed.stdout]).toEqual([EXIT.ok, `Acked processing of ${delivery}: finished.\n`]);
+  expect([processed.exit, processed.stdout]).toEqual([EXIT.ok, `Acked ${delivery} as done.\n`]);
 
   // Only the CLI's own routes were called, and no token or code it was given or kept was printed.
   expect(new Set(server.seen.map((seen) => seen.path.split("/").at(-1)))).toEqual(
@@ -189,7 +189,7 @@ it("runs a person's mail both ways with the CLI alone: the owner to a position, 
   expect([listed.exit, noticed]).toEqual([EXIT.ok, directed.stdout.trimEnd()]);
   const read = await as("worker", ["read", toWorker]);
   expect([read.exit, read.stdout]).toEqual([EXIT.ok, "kind: direct\nfrom: person ada\n\nCut the release."]);
-  const workerAcks = [await as("worker", ["ack", toWorker]), await as("worker", ["ack", toWorker, "--finished"])];
+  const workerAcks = [await as("worker", ["ack", toWorker]), await as("worker", ["ack", toWorker, "--done"])];
   expect(workerAcks.map((ran) => ran.exit)).toEqual([EXIT.ok, EXIT.ok]);
 
   // The session tells the owners, and the owner lists, reads and acks it, keeping nothing on disk.
@@ -207,9 +207,9 @@ it("runs a person's mail both ways with the CLI alone: the owner to a position, 
     `kind: inform\nfrom: position ${worker} (generation 1)\n\nReleased.`,
   ]);
   const receipt = await as("owner", ["ack", "--as-person", toOwner], owner);
-  const processed = await as("owner", ["ack", "--as-person", toOwner, "--finished"], owner);
+  const processed = await as("owner", ["ack", "--as-person", toOwner, "--done"], owner);
   expect([receipt.exit, receipt.stdout]).toEqual([EXIT.ok, `Acked receipt of ${toOwner}.\n`]);
-  expect([processed.exit, processed.stdout]).toEqual([EXIT.ok, `Acked processing of ${toOwner}: finished.\n`]);
+  expect([processed.exit, processed.stdout]).toEqual([EXIT.ok, `Acked ${toOwner} as done.\n`]);
   const after = await as("owner", ["inbox", "--as-person", "--after", cursor], owner);
   expect([after.exit, after.stdout]).toEqual([EXIT.ok, ""]);
   expect(existsSync(join(root, "owner"))).toBe(false);

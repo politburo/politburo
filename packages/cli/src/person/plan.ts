@@ -144,7 +144,7 @@ function holds(change: ListedChange, positions: TopologyPlanAnswer["consequences
 // the positions that drain, and last the hash, the one line apply needs.
 function describe(planned: TopologyPlanAnswer): string {
   const { positions, olderCharters, standingDirectives, draining } = planned.consequences;
-  const mail = (count: number) => (count === 1 ? "1 delivery outstanding" : `${count} deliveries outstanding`);
+  const mail = (count: number) => (count === 1 ? "1 delivery open" : `${count} deliveries open`);
   return [
     `Plan for topology ${visibleLine(planned.topology)} over version ${planned.baseVersion}.`,
     planned.changes.length === 0 ? "No change." : "Changes:",

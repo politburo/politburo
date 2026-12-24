@@ -81,8 +81,11 @@ const SESSION_SECTIONS: readonly Section[] = [
   {
     commands: ["ack"],
     text: `  ack <delivery>
-            Ack receipt; with --finished, --declined or --blocked,
-            ack processing instead.
+            Ack receipt; with --done, ack that you are done with the
+            message instead, so a later session is not handed it when it
+            reports in. It says nothing of the work it asked for: say
+            where that stands in the system of record, and tell whoever
+            directs you there.
 `,
   },
   {
@@ -276,8 +279,9 @@ const PERSON_SECTIONS: readonly Section[] = [
             it, every change it makes to the version applied, each marked
             taken or refused as an apply over that version would judge it,
             whether that apply goes through, each position of that version
-            with whether it is kept, whether a session is bound and its
-            outstanding mail, the directives no grant in the file covers,
+            with whether it is kept, whether a session is bound and how
+            many deliveries to it are open, which no one has acked as
+            done, the directives no grant in the file covers,
             which still stand, the positions draining and since when, and
             the plan's hash to give apply. A read: nothing is stored.
 `,

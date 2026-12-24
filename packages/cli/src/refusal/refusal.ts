@@ -126,9 +126,9 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   delivery_receipt_already_acked:
     "This session has already acked receipt of the delivery: nothing more is needed for receipt.",
   delivery_receipt_not_acked:
-    "This session has not acked receipt of the delivery: run politburo ack with the delivery id first, then ack processing.",
+    "This session has not acked receipt of the delivery: run politburo ack with the delivery id first, then ack it as done with --done.",
   delivery_processing_already_acked:
-    "Processing of the delivery has already been acked, which ends it: nothing more is needed.",
+    "The delivery has already been acked as done, which ends it: nothing more is needed.",
   topology_invalid:
     "The topology file has faults, each listed with its code and path: put them right and run the command again, which for apply is a new command once the file changes.",
   topology_not_owner:
@@ -246,7 +246,7 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
     "The delivery has not been handed over yet: read it, or list it with inbox --as-person, before acking receipt.",
   delivery_receipt_already_acked: "You have already acked receipt of the delivery: nothing more is needed for receipt.",
   delivery_receipt_not_acked:
-    "You have not acked receipt of the delivery: run politburo ack --as-person with the delivery id first, then ack processing.",
+    "You have not acked receipt of the delivery: run politburo ack --as-person with the delivery id first, then ack it as done with --done.",
   delivery_processing_already_acked: REFUSAL_SENTENCES.delivery_processing_already_acked,
 };
 

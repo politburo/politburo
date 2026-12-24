@@ -84,6 +84,9 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * its `DeliveryReturned`, in the sender's mailbox, keyed as the inbox keys a
  * mailbox. The inbox's projector moved to version 4 with this step, which
  * also moves a returned delivery's own row to `returned` (#259). See `inbox`.
+ *
+ * Step 15 moves the inbox's partial index to `done`, the word the inbox's
+ * version 5 writes where it wrote `processing_acked` (#296). See `inbox`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -286,6 +289,18 @@ END`,
   returned_at INTEGER NOT NULL
 )`,
       "CREATE INDEX inbox_returns_by_mailbox ON inbox_returns (mailbox, sequence)",
+    ],
+  },
+  {
+    step: 15,
+    name: "inbox_open",
+    statements: [
+      // The partial index of step 6, under the word the inbox's version 5
+      // writes for a delivery its recipient is done with, where it wrote
+      // `processing_acked`. That version rebuilds the table on the open that
+      // runs this step (#296).
+      "DROP INDEX inbox_outstanding",
+      "CREATE INDEX inbox_open ON inbox (mailbox, sequence) WHERE state <> 'done'",
     ],
   },
 ];

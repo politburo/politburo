@@ -105,8 +105,11 @@ function ackReceipt(from: PostOptions, delivery: string, commandId = "receipt"):
   return world.post("ack_receipt", { commandId, topology: "build", delivery }, from);
 }
 
-function ackProcessing(from: PostOptions, delivery: string, commandId = "processing", outcome = "finished") {
-  return world.post("ack_processing", { commandId, topology: "build", delivery, outcome }, from);
+/** A processing ack with no outcome, which the route takes, or with the one a CLI names: `finished` from #296 on, any of the three before. */
+function ackProcessing(from: PostOptions, delivery: string, commandId = "processing", ...outcome: [string?]) {
+  const [named] = outcome;
+  const body = { commandId, topology: "build", delivery, ...(named === undefined ? {} : { outcome: named }) };
+  return world.post("ack_processing", body, from);
 }
 
 function refusal(answer: Answer): { readonly status: number; readonly error: unknown } {
@@ -812,17 +815,79 @@ describe("command ids", () => {
     ]);
   });
 
-  it("keeps one processing ack id reused with another outcome as a separate command, judged afresh", async () => {
+  it("gives a processing ack retried with the outcome it named the first answer, and one named finished retried with none", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    const other = onlyDelivery(await send(as(lead.token), toPosition(worker.position), { commandId: "send-2" }));
+    for (const each of [delivery, other]) {
+      resultOf(await fetchMail(as(worker.token), each));
+      resultOf(await ackReceipt(as(worker.token), each));
+    }
+    resultOf(await ackProcessing(as(worker.token), delivery, "blocked", "blocked"));
+    resultOf(await ackProcessing(as(worker.token), other, "finished", "finished"));
+    const [log, outcomes] = [await world.log(), await world.outcomeIds()];
+
+    expect(resultOf(await ackProcessing(as(worker.token), delivery, "blocked", "blocked"))).toEqual({});
+    expect(resultOf(await ackProcessing(as(worker.token), other, "finished"))).toEqual({});
+    expect(await world.log()).toEqual(log);
+    expect(await world.outcomeIds()).toEqual(outcomes);
+  });
+
+  // An ack's retry repeats what it first sent, so another outcome under the
+  // same id comes only from a person typing it: judged afresh, as before
+  // #296. Once the first ack was recorded it is refused, so no second ack is.
+  it("refuses a processing ack id given again with another outcome once the first was recorded", async () => {
     const { lead, worker } = await staffed();
     const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
     resultOf(await fetchMail(as(worker.token), delivery));
     resultOf(await ackReceipt(as(worker.token), delivery));
-    resultOf(await ackProcessing(as(worker.token), delivery, "same", "finished"));
+    resultOf(await ackProcessing(as(worker.token), delivery, "same", "declined"));
 
-    // Before, the operation threw here: the stored outcome was for another outcome.
-    expect(refusal(await ackProcessing(as(worker.token), delivery, "same", "blocked")).error).toEqual({
-      code: "delivery_processing_already_acked",
+    expect(refusal(await ackProcessing(as(worker.token), delivery, "same", "blocked"))).toEqual({
+      status: 409,
+      error: { code: "delivery_processing_already_acked" },
     });
+  });
+
+  // The first ack under the id was refused, so nothing was recorded, and the
+  // same id with another outcome is judged afresh and recorded.
+  it("records a processing ack id given again with another outcome when the first was refused", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    resultOf(await fetchMail(as(worker.token), delivery));
+    expect(refusal(await ackProcessing(as(worker.token), delivery, "same", "declined"))).toEqual({
+      status: 409,
+      error: { code: "delivery_receipt_not_acked" },
+    });
+    resultOf(await ackReceipt(as(worker.token), delivery));
+
+    resultOf(await ackProcessing(as(worker.token), delivery, "same", "blocked"));
+
+    expect(refusal(await ackProcessing(as(worker.token), delivery, "other", "blocked"))).toEqual({
+      status: 409,
+      error: { code: "delivery_processing_already_acked" },
+    });
+  });
+
+  // Each id is SHA-256 over the text main's route stored before #296's second
+  // pull request (`ack_processing:session:kept:id-6:<outcome>:id-2.1`), worked
+  // out apart from `storedCommandId`, so a change to how the id is made, or to
+  // its parts, fails here rather than moving every stored ack with it.
+  it.each([
+    ["no outcome", [], "01eb9c295223e82a97ec3c64f0da58a33f2ef04e3394d5d50816e1b9816c3f36"],
+    ["finished", ["finished"], "01eb9c295223e82a97ec3c64f0da58a33f2ef04e3394d5d50816e1b9816c3f36"],
+    ["declined", ["declined"], "7e58e1122d17177f54225e87387bc425c2c7faf844ffb4f99198dd1aa7d61368"],
+    ["blocked", ["blocked"], "5435e95e8a75378369364679751b3c49357e4ffc7418f98fdef4f4953c6cdc26"],
+  ] as const)("stores a processing ack with %s under the id it had before #296", async (_name, outcome, before) => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    resultOf(await fetchMail(as(worker.token), delivery));
+    resultOf(await ackReceipt(as(worker.token), delivery));
+    expect([delivery, worker.position]).toEqual(["id-6", "id-2"]);
+
+    resultOf(await ackProcessing(as(worker.token), delivery, "kept", ...outcome));
+
+    expect(await world.outcomeIds()).toContain(before);
   });
 
   it("judges an ack id retried by a later session of the position as that session's own ack", async () => {
@@ -853,6 +918,45 @@ describe("command ids", () => {
 
     expect(resultOf(await ackReceipt(as(worker.token), toWorker, "same"))).toEqual({});
     expect(resultOf(await ackReceipt(ADA, toAda, "same"))).toEqual({});
+  });
+});
+
+/**
+ * How a released CLI, 0.9.0, sends a processing ack and reads its answer,
+ * copied from its published build: it names an outcome, and reads the
+ * answer as an object in an envelope, passing over keys it does not know.
+ */
+const RELEASED = {
+  envelope: z.object({ result: z.unknown() }),
+  acked: z.object({}),
+} as const;
+
+describe("a processing ack from a CLI released before #296", () => {
+  it.each(["finished", "declined", "blocked"])("is accepted with %s, which is passed over", async (outcome) => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    resultOf(await fetchMail(as(worker.token), delivery));
+    resultOf(await ackReceipt(as(worker.token), delivery));
+
+    const answer = await ackProcessing(as(worker.token), delivery, "processing", outcome);
+
+    expect(answer.status).toBe(200);
+    expect(RELEASED.acked.parse(RELEASED.envelope.parse(answer.body).result)).toEqual({});
+    const acked = (await world.log()).filter((event) => event.type === "ProcessingAcked");
+    expect(acked.map((event) => event.payload)).toEqual([{ generation: 1 }]);
+  });
+
+  it("and a request that names none are the same ack when the first named finished", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    resultOf(await fetchMail(as(worker.token), delivery));
+    resultOf(await ackReceipt(as(worker.token), delivery));
+    resultOf(await ackProcessing(as(worker.token), delivery, "processing"));
+
+    const answer = await ackProcessing(as(worker.token), delivery, "processing", "finished");
+
+    expect(RELEASED.acked.parse(RELEASED.envelope.parse(answer.body).result)).toEqual({});
+    expect((await world.log()).filter((event) => event.type === "ProcessingAcked")).toHaveLength(1);
   });
 });
 

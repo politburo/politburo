@@ -16,6 +16,7 @@ import {
   type SeenRequest,
 } from "@politburo/core/test-support/http-server";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
@@ -914,7 +915,7 @@ function fetchedLike(sender: object): object {
 }
 
 describe("ack", () => {
-  it("acks receipt, then processing with --finished, each under a command id of its own", async () => {
+  it("acks receipt, then that the session is done with --done, each under a command id of its own", async () => {
     const { world, enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
@@ -922,18 +923,19 @@ describe("ack", () => {
     const [delivery = ""] = await inboxOf(worker);
 
     const receipt = await worker.as(["ack", delivery]);
-    const processing = await worker.as(["ack", delivery, "--finished"]);
+    const done = await worker.as(["ack", delivery, "--done"]);
 
     expect([receipt.exit, receipt.stdout]).toEqual([EXIT.ok, `Acked receipt of ${delivery}.\n`]);
-    expect([processing.exit, processing.stdout]).toEqual([EXIT.ok, `Acked processing of ${delivery}: finished.\n`]);
+    expect([done.exit, done.stdout]).toEqual([EXIT.ok, `Acked ${delivery} as done.\n`]);
     expect(bodyOf(callsTo("ack_receipt")[0])).toEqual({ commandId: receipt.made[0], topology: "build", delivery });
+    // `finished` whatever was given, for a server from before #296, which requires an outcome.
     expect(bodyOf(callsTo("ack_processing")[0])).toEqual({
-      commandId: processing.made[0],
+      commandId: done.made[0],
       topology: "build",
       delivery,
       outcome: "finished",
     });
-    expect(receipt.made[0]).not.toBe(processing.made[0]);
+    expect(receipt.made[0]).not.toBe(done.made[0]);
     expect(callsTo("ack_receipt")[0]?.headers.authorization).toBe(`Bearer ${worker.token}`);
     const acks = (await world.log()).filter(
       (event) => event.type === "ReceiptAcked" || event.type === "ProcessingAcked",
@@ -944,21 +946,124 @@ describe("ack", () => {
     ]);
   });
 
-  it("acks processing as declined or blocked, and prints the ack as JSON with --json", async () => {
+  it("prints a done ack as JSON with --json", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
-    for (const outcome of ["declined", "blocked"] as const) {
-      await sent(lead, ["--to", worker.position, "--body", outcome]);
-      const delivery = (await inboxOf(worker, "--advance")).at(-1) ?? "";
-      await worker.as(["ack", delivery]);
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+    await worker.as(["ack", delivery]);
 
-      const ran = await worker.as(["ack", delivery, `--${outcome}`, "--json"]);
+    const ran = await worker.as(["ack", delivery, "--done", "--json"]);
 
-      expect(ran.exit).toBe(EXIT.ok);
-      expect(JSON.parse(ran.stdout)).toEqual({ delivery, acked: "processing", outcome });
-      expect(bodyOf(callsTo("ack_processing").at(-1)).outcome).toBe(outcome);
-    }
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(JSON.parse(ran.stdout)).toEqual({ delivery, acked: "done" });
+  });
+
+  // An older kit's standing instructions name these, and a session running one must not fail.
+  it.each([
+    [["--finished"], "processing of {d}: finished", "finished"],
+    [["--declined"], "processing of {d}: declined", "declined"],
+    [["--blocked"], "processing of {d}: blocked", "blocked"],
+  ])("acks with %j, which help no longer names, sending the outcome it prints", async (options, said, outcome) => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+    await worker.as(["ack", delivery]);
+
+    const ran = await worker.as(["ack", delivery, ...options]);
+    const help = await worker.as(["ack", "--help"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, `Acked ${said.replace("{d}", delivery)}.\n`]);
+    expect(bodyOf(callsTo("ack_processing").at(-1))).toMatchObject({ outcome });
+    expect(help.stdout).toContain("--done");
+    expect(help.stdout).not.toMatch(/--finished|--declined|--blocked/);
+  });
+
+  // Each old option is sent as its own word, which a server from before #296
+  // records, so two given together would leave one unsaid; before #296 the
+  // old ones together were refused too.
+  it.each([
+    ["--done", "--finished"],
+    ["--done", "--declined"],
+    ["--done", "--blocked"],
+    ["--finished", "--declined"],
+    ["--finished", "--blocked"],
+    ["--declined", "--blocked"],
+  ])("is a usage error, calling nothing, for %s and %s together", async (one, other) => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+    await worker.as(["ack", delivery]);
+    const before = server.seen.length;
+
+    const ran = await worker.as(["ack", delivery, one, other]);
+
+    expect([ran.exit, ran.stdout, ran.stderr, server.seen.length]).toEqual([
+      EXIT.usage,
+      "",
+      "politburo: Give at most one of --done, --finished, --declined and --blocked.\n",
+      before,
+    ]);
+  });
+
+  /**
+   * How a server from before #296 reads a processing ack, copied from
+   * `ackProcessingRequest` at main before this change: strict, with an
+   * outcome it requires, so an ack without one is `request_invalid` there.
+   */
+  const SERVER_BEFORE_296 = z.strictObject({
+    commandId: z.string(),
+    topology: z.string(),
+    delivery: z.string(),
+    outcome: z.enum(["finished", "declined", "blocked"]),
+  });
+
+  // A CLI from main meets a deployed server older than itself, which records
+  // the outcome, so each old option sends the word it prints.
+  it.each([
+    ["--done", "finished"],
+    ["--finished", "finished"],
+    ["--declined", "declined"],
+    ["--blocked", "blocked"],
+  ])("sends with %s a processing ack a server from before #296 reads, naming %s", async (option, outcome) => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+    await worker.as(["ack", delivery]);
+
+    const ran = await worker.as(["ack", delivery, option]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    const read = SERVER_BEFORE_296.safeParse(JSON.parse(callsTo("ack_processing").at(-1)?.body ?? "null"));
+    expect(read.success).toBe(true);
+    expect(read.data?.outcome).toBe(outcome);
+  });
+
+  // Kept so a script written for a kit before #296 reads what it read then.
+  it.each([
+    [["--finished"], { acked: "processing", outcome: "finished" }],
+    [["--declined"], { acked: "processing", outcome: "declined" }],
+    [["--blocked"], { acked: "processing", outcome: "blocked" }],
+    [["--done"], { acked: "done" }],
+  ])("prints with %j and --json what it printed before #296", async (options, printed) => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+    await worker.as(["ack", delivery]);
+
+    const ran = await worker.as(["ack", delivery, ...options, "--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(JSON.parse(ran.stdout)).toEqual({ delivery, ...printed });
   });
 
   it("prints a receipt as JSON with --json", async () => {
@@ -973,27 +1078,25 @@ describe("ack", () => {
     expect(JSON.parse(ran.stdout)).toEqual({ delivery, acked: "receipt" });
   });
 
-  it("is a usage error with two outcomes, or a delivery that is not an id", async () => {
+  it("is a usage error with a delivery that is not an id", async () => {
     const { enrol } = await workspace();
     const worker = await enrol("payments/worker");
     const before = server.seen.length;
 
-    const two = await worker.as(["ack", "d-1", "--finished", "--blocked"]);
-    const notId = await worker.as(["ack", "pasted.secret", "--declined"]);
+    const notId = await worker.as(["ack", "pasted.secret", "--done"]);
 
-    expect([two.exit, notId.exit, server.seen.length]).toEqual([EXIT.usage, EXIT.usage, before]);
-    expect(two.stderr).toContain("at most one of --finished, --declined and --blocked");
+    expect([notId.exit, server.seen.length]).toEqual([EXIT.usage, before]);
     expect(notId.stderr).not.toContain("pasted");
   });
 
-  it("is refused as delivery_receipt_not_acked for processing before receipt", async () => {
+  it("is refused as delivery_receipt_not_acked for done before receipt", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
     await sent(lead, ["--to", worker.position, "--body", "One."]);
     const [delivery = ""] = await inboxOf(worker);
 
-    const ran = await worker.as(["ack", delivery, "--finished"]);
+    const ran = await worker.as(["ack", delivery, "--done"]);
 
     expect([ran.exit, ran.stderr]).toEqual([
       EXIT.refused,
@@ -1179,18 +1282,47 @@ describe("a closed output (#285)", () => {
     // Each ending once, the plain and the JSON of each kind, since a delivery takes each kind of ack once.
     const receipt = await worker.as(["ack", delivery], { outputClosed: true });
     const receiptJson = await worker.as(["ack", other, "--json"], { outputClosed: true });
-    const processing = await worker.as(["ack", delivery, "--finished", "--json"], { outputClosed: true });
-    const processingPlain = await worker.as(["ack", other, "--finished"], { outputClosed: true });
+    const processing = await worker.as(["ack", delivery, "--done", "--json"], { outputClosed: true });
+    const processingPlain = await worker.as(["ack", other, "--done"], { outputClosed: true });
 
     expect([receipt.exit, receipt.stdout, receipt.stderr]).toEqual([
       EXIT.fault,
       "",
-      `politburo: the receipt of ${delivery} was acked. Acking its receipt again is refused, with 1; acking its processing with --finished, --declined or --blocked is still due and goes through. Its answer could not be written to standard output (EPIPE).\n`,
+      `politburo: the receipt of ${delivery} was acked. Acking its receipt again is refused, with 1; acking it as done with --done is still due and goes through. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect([processing.exit, processing.stdout]).toEqual([EXIT.fault, ""]);
     expect(JSON.parse(receiptJson.stderr)).toEqual({
       error: { code: "output_closed", reason: "EPIPE", delivery: other, acked: "receipt" },
     });
+    expect(JSON.parse(processing.stderr)).toEqual({
+      error: { code: "output_closed", reason: "EPIPE", delivery, acked: "done" },
+    });
+    expect([processingPlain.exit, processingPlain.stdout, processingPlain.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      `politburo: ${other} was acked as done. Acking it as done again is refused, with 1. Its answer could not be written to standard output (EPIPE).\n`,
+    ]);
+    expect(callsTo("ack_processing")).toHaveLength(2);
+    // As the lines say: each kind of ack, run again, is refused.
+    expect((await worker.as(["ack", delivery])).exit).toBe(EXIT.refused);
+    expect((await worker.as(["ack", other, "--done"])).exit).toBe(EXIT.refused);
+  });
+
+  // As main had it before #296: an older kit's option alone says what it said then.
+  it("ends an ack given an old option alone with the fault code, and names it as before #296", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    await sent(lead, ["--to", worker.position, "--body", "Two."]);
+    const [delivery = "", other = ""] = await inboxOf(worker);
+    await worker.as(["ack", delivery]);
+    await worker.as(["ack", other]);
+
+    const processing = await worker.as(["ack", delivery, "--finished", "--json"], { outputClosed: true });
+    const processingPlain = await worker.as(["ack", other, "--declined"], { outputClosed: true });
+
+    expect([processing.exit, processing.stdout]).toEqual([EXIT.fault, ""]);
     expect(JSON.parse(processing.stderr)).toEqual({
       error: { code: "output_closed", reason: "EPIPE", delivery, acked: "processing", outcome: "finished" },
     });
@@ -1199,10 +1331,10 @@ describe("a closed output (#285)", () => {
       "",
       `politburo: the processing of ${other} was acked. Acking its processing again is refused, with 1. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
-    expect(callsTo("ack_processing")).toHaveLength(2);
-    // As the lines say: each kind of ack, run again, is refused.
-    expect((await worker.as(["ack", delivery])).exit).toBe(EXIT.refused);
-    expect((await worker.as(["ack", other, "--finished"])).exit).toBe(EXIT.refused);
+    expect(callsTo("ack_processing").map((call) => bodyOf(call).outcome)).toEqual(["finished", "declined"]);
+    // As the lines say: each, run again, is refused.
+    expect((await worker.as(["ack", delivery, "--finished"])).exit).toBe(EXIT.refused);
+    expect((await worker.as(["ack", other, "--declined"])).exit).toBe(EXIT.refused);
   });
 
   it("ends a read with the fault code, and says reading again reads it again", async () => {

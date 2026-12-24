@@ -1085,8 +1085,9 @@ describe("the standing instructions", () => {
     for (const said of [
       `run \`${CLI} listen --once\` under the Monitor tool, and arm it again each time that monitor ends`,
       `fetch the message with \`${CLI} read <delivery>\`, then ack receipt with \`${CLI} ack <delivery>\``,
-      "ack processing",
-      "done, declined or blocked",
+      `ack it as done with \`${CLI} ack <delivery> --done\``,
+      "write where it stands in the system of record",
+      "message whoever directs you with a pointer to that",
       `Find whom you may send to, and their position ids, with \`${CLI} positions\``,
       "adding `--kind inform` for one marked `may message`",
       `To escalate to a person, message the owners with \`${CLI} send --to-owners --kind inform\``,

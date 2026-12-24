@@ -46,10 +46,11 @@ export type Mailbox =
 /**
  * Where a delivery is in its lifecycle, as its events report it: `created`,
  * then `handed_over` from its first handover on, `receipt_acked` from its
- * first receipt, and `processing_acked` from its processing ack, which ends
- * it. A handover after an ack leaves it as it is.
+ * first receipt, and `done` from its processing ack, by which the recipient
+ * says it is done with the message, which ends it. A handover after an ack
+ * leaves it as it is.
  */
-export type InboxState = "created" | "handed_over" | "receipt_acked" | "processing_acked";
+export type InboxState = "created" | "handed_over" | "receipt_acked" | "done";
 
 /**
  * A state a row of the inbox can hold: one a mailbox shows, or `returned`,
@@ -136,11 +137,14 @@ export type ReturnPage = { readonly entries: readonly ReturnEntry[]; readonly ne
  * delivery's row to `returned`, which no read of the recipient's mailbox
  * gives, and keeps the `inbox_returns` table: one row per return, keyed by
  * the log sequence number of its `DeliveryReturned`, in the sender's
- * mailbox (#259).
+ * mailbox (#259). Version 5 calls the state a
+ * processing ack leaves `done`, where it was `processing_acked`, so a
+ * workspace written before it rebuilds the table on the open that runs
+ * schema step 15, which moves the partial index to the new word (#296).
  */
 export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
   name: "inbox",
-  version: 4,
+  version: 5,
   source: Delivery,
   tables: ["inbox", "inbox_returns"],
   async project(tx, event) {
@@ -158,7 +162,7 @@ export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
         await takeReceipt(tx, { delivery: event.stream.id, generation: event.payload.generation });
         return;
       case "ProcessingAcked":
-        await updateState(tx, { delivery: event.stream.id, to: "processing_acked" });
+        await updateState(tx, { delivery: event.stream.id, to: "done" });
         return;
       // From created or handed over, the only states the delivery returns from.
       case "DeliveryReturned":
@@ -207,8 +211,8 @@ const NOT_RETURNED = ` AND state <> '${"returned" satisfies StoredState}'`;
 export function readOutstanding(tx: StorageTransaction, read: InboxRead): Promise<InboxPage> {
   // The state is a constant of the code written into the text, not a bound
   // value, so SQLite can match the condition of the partial index
-  // `inbox_outstanding` when it prepares the statement, on any build.
-  return readPage(tx, { read, where: ` AND state <> '${INBOX_STATES.processing_acked}'${NOT_RETURNED}` });
+  // `inbox_open` when it prepares the statement, on any build.
+  return readPage(tx, { read, where: ` AND state <> '${INBOX_STATES.done}'${NOT_RETURNED}` });
 }
 
 /**
@@ -226,7 +230,7 @@ export async function readOutstandingDirectives(
   // The state and the kind are constants of the code written into the text,
   // as readOutstanding writes the state, so the partial index serves the read.
   const rows = await tx.query(
-    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.processing_acked}'${NOT_RETURNED} AND kind = '${DIRECT}' ORDER BY sequence`,
+    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}'${NOT_RETURNED} AND kind = '${DIRECT}' ORDER BY sequence`,
     [mailboxKey({ kind: "position", position })],
   );
   return rows.map((row) => {
@@ -266,7 +270,7 @@ export async function lastCursor(tx: StorageTransaction, mailbox: Mailbox): Prom
 export async function countOutstanding(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
   // The state is written into the text as readOutstanding writes it, so the partial index serves the count.
   const rows = await tx.query(
-    `SELECT COUNT(*) AS outstanding FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.processing_acked}'${NOT_RETURNED}`,
+    `SELECT COUNT(*) AS outstanding FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}'${NOT_RETURNED}`,
     [mailboxKey(mailbox)],
   );
   return countRow.parse(rows[0]).outstanding;
@@ -306,7 +310,7 @@ export async function readUnread(
   // compares with NULL as with a number, so an unbound position's bound
   // NULL counts every receipt.
   const rows = await tx.query(
-    `SELECT COUNT(*) AS unread, MIN(created_at) AS oldest FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.processing_acked}' AND (state IN ('${INBOX_STATES.created}', '${INBOX_STATES.handed_over}') OR (state = '${INBOX_STATES.receipt_acked}' AND receipt_generation IS NOT ?))`,
+    `SELECT COUNT(*) AS unread, MIN(created_at) AS oldest FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}' AND (state IN ('${INBOX_STATES.created}', '${INBOX_STATES.handed_over}') OR (state = '${INBOX_STATES.receipt_acked}' AND receipt_generation IS NOT ?))`,
     [mailboxKey({ kind: "position", position: read.position }), read.generation ?? null],
   );
   return unreadRow.parse(rows[0]);
@@ -572,7 +576,7 @@ const INBOX_STATES: { readonly [State in InboxState]: State } = {
   created: "created",
   handed_over: "handed_over",
   receipt_acked: "receipt_acked",
-  processing_acked: "processing_acked",
+  done: "done",
 };
 
 const STORED_STATES: { readonly [State in StoredState]: State } = { ...INBOX_STATES, returned: "returned" };

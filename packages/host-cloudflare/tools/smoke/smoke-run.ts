@@ -313,6 +313,8 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
 
     for (const [operation, name, extra] of [
       ["ack_receipt", "receipt", {}],
+      // As `ack --done` sends it: `finished`, which a server from before #296
+      // requires, so the run reaches such a server as the CLI does.
       ["ack_processing", "processing", { outcome: "finished" }],
     ] as const) {
       await step(`The worker acks the message's ${name}`, async () => {

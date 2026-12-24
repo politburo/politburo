@@ -309,7 +309,7 @@ describe("a mailbox's outstanding mail", () => {
       ["a-2", "created"],
       ["b-2", "handed_over"],
       ["c-2", "receipt_acked"],
-      ["d-2", "processing_acked"],
+      ["d-2", "done"],
     ]);
     const outstanding = await world.outstanding(WORKERS);
     expect(ids(outstanding)).toEqual(["a-2", "b-2", "c-2"]);
@@ -375,8 +375,8 @@ describe("a mailbox's outstanding mail", () => {
     ],
     ["the unread mail", (_core: Core, tx: StorageTransaction) => readUnread(tx, { position: WORKER, generation: 1 })],
   ] as const)("reads %s through the partial index of deliveries not yet processed", async (_what, read) => {
-    expect(await world.query("SELECT sql FROM sqlite_schema WHERE name = 'inbox_outstanding'", [])).toEqual([
-      { sql: "CREATE INDEX inbox_outstanding ON inbox (mailbox, sequence) WHERE state <> 'processing_acked'" },
+    expect(await world.query("SELECT sql FROM sqlite_schema WHERE name LIKE 'inbox_o%'", [])).toEqual([
+      { sql: "CREATE INDEX inbox_open ON inbox (mailbox, sequence) WHERE state <> 'done'" },
     ]);
     const plan = await world.inTransaction(async (core, tx) => {
       // The statement the query runs, as it runs it, is the one whose plan is read.
@@ -393,9 +393,15 @@ describe("a mailbox's outstanding mail", () => {
       if (statement === undefined || rest.length > 0) throw new Error("Expected one statement");
       return tx.query(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params);
     });
-    expect(plan.map((row) => row.detail)).toEqual([expect.stringContaining("USING INDEX inbox_outstanding")]);
+    expect(plan.map((row) => row.detail)).toEqual([expect.stringContaining("USING INDEX inbox_open")]);
   });
 });
+
+/** What undoes schema step 15, for a test that stages a workspace from before it. */
+const UNDO_INBOX_OPEN = [
+  "DROP INDEX inbox_open",
+  "CREATE INDEX inbox_outstanding ON inbox (mailbox, sequence) WHERE state <> 'processing_acked'",
+] as const;
 
 /** A handover, a receipt and a processing ack of `id` by the worker's first session. */
 function processedEvents(id: string): readonly DeliveryEvent[] {
@@ -761,13 +767,7 @@ function expected(events: readonly StoredEvent[]): readonly InboxPage[] {
   const processed = having(events, "ProcessingAcked");
   const returned = having(events, "DeliveryReturned");
   const stateOf = (id: string): InboxState =>
-    processed.has(id)
-      ? "processing_acked"
-      : receipts.has(id)
-        ? "receipt_acked"
-        : handedOver.has(id)
-          ? "handed_over"
-          : "created";
+    processed.has(id) ? "done" : receipts.has(id) ? "receipt_acked" : handedOver.has(id) ? "handed_over" : "created";
   return MAILBOXES.map((mailbox) => {
     const entries = events
       .filter((event) => event.type === "DeliveryCreated" && !returned.has(event.stream.id))
@@ -865,7 +865,7 @@ function generationOf(event: StoredEvent): number | undefined {
 
 /** The page of a mailbox's outstanding mail that a page of its whole inbox holds. */
 function outstandingOf(page: InboxPage): InboxPage {
-  const entries = page.entries.filter((entry) => entry.state !== "processing_acked");
+  const entries = page.entries.filter((entry) => entry.state !== "done");
   return { entries, next: entries.at(-1)?.cursor ?? 0 };
 }
 
@@ -1035,7 +1035,7 @@ describe("rebuilding the inbox", () => {
     expect(rest).toEqual(before.slice(1));
     expect(
       await world.query("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 4, rebuilt_at: GIVEN_AT }]);
+    ).toEqual([{ projector: "inbox", version: 5, rebuilt_at: GIVEN_AT }]);
   });
 
   // A rebuild reads the log 500 events at a time.
@@ -1106,7 +1106,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 4, rebuilt_at: GIVEN_AT },
+      { projector: "inbox", version: 5, rebuilt_at: GIVEN_AT },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
   });
@@ -1116,7 +1116,7 @@ describe("a projector's version", () => {
     await exec("DELETE FROM inbox");
     await exec("DELETE FROM tally");
 
-    await world.openProjections((core) => [{ ...core.inboxProjector, version: 5 }, tally(core)], T2);
+    await world.openProjections((core) => [{ ...core.inboxProjector, version: 6 }, tally(core)], T2);
 
     expect(await rows("SELECT delivery_id FROM inbox ORDER BY sequence")).toEqual([
       { delivery_id: "a-2" },
@@ -1124,7 +1124,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM tally")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 5, rebuilt_at: T2 },
+      { projector: "inbox", version: 6, rebuilt_at: T2 },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
 
@@ -1134,7 +1134,7 @@ describe("a projector's version", () => {
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 2 }]);
     expect(
       await rows("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 4, rebuilt_at: T3 }]);
+    ).toEqual([{ projector: "inbox", version: 5, rebuilt_at: T3 }]);
   });
 
   it("forgets the version of a projector the code no longer holds, so it is rebuilt when it comes back", async () => {
@@ -1256,6 +1256,8 @@ describe("the directives a plan reads", () => {
         await tx.exec("ALTER TABLE position_list DROP COLUMN retired_in", []);
         await tx.exec("DELETE FROM projector_versions WHERE projector = 'position_list'", []);
         await tx.exec("DROP TABLE inbox_returns", []);
+        await tx.exec(UNDO_INBOX_OPEN[0], []);
+        await tx.exec(UNDO_INBOX_OPEN[1], []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 11", []);
         await tx.exec("UPDATE projector_versions SET version = 2 WHERE projector = 'inbox'", []);
       }),
@@ -1265,8 +1267,33 @@ describe("the directives a plan reads", () => {
       { delivery_id: "a-2", state: "receipt_acked", receipt_generation: 1 },
     ]);
     expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
-      { projector: "inbox", version: 4 },
+      { projector: "inbox", version: 5 },
     ]);
+  });
+
+  it("say done for a delivery processed in a workspace written before the word, once it is opened", async () => {
+    for (const id of ["a", "b"]) await sent(send({ commandId: command(id) }), id);
+    await world.given(...processedEvents("b-2"));
+    // As a workspace stood before step 15: the old word in the rows and the
+    // index, and the inbox at version 4.
+    await world.unopened((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        await tx.exec("UPDATE inbox SET state = 'processing_acked' WHERE state = 'done'", []);
+        await tx.exec(UNDO_INBOX_OPEN[0], []);
+        await tx.exec(UNDO_INBOX_OPEN[1], []);
+        await tx.exec("DELETE FROM schema_migrations WHERE step >= 15", []);
+        await tx.exec("UPDATE projector_versions SET version = 4 WHERE projector = 'inbox'", []);
+      }),
+    );
+
+    expect(await world.query("SELECT delivery_id, state FROM inbox ORDER BY sequence")).toEqual([
+      { delivery_id: "a-2", state: "created" },
+      { delivery_id: "b-2", state: "done" },
+    ]);
+    expect(await world.query("SELECT name FROM sqlite_schema WHERE name LIKE 'inbox_o%'")).toEqual([
+      { name: "inbox_open" },
+    ]);
+    expect(ids(await world.outstanding(WORKERS))).toEqual(["a-2"]);
   });
 
   it("are found in a workspace written before the inbox kept the grant, once it is opened", async () => {
@@ -1285,6 +1312,8 @@ describe("the directives a plan reads", () => {
         await tx.exec("ALTER TABLE position_list DROP COLUMN retired_in", []);
         await tx.exec("DELETE FROM projector_versions WHERE projector = 'position_list'", []);
         await tx.exec("DROP TABLE inbox_returns", []);
+        await tx.exec(UNDO_INBOX_OPEN[0], []);
+        await tx.exec(UNDO_INBOX_OPEN[1], []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 9", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'inbox'", []);
       }),
@@ -1294,7 +1323,7 @@ describe("the directives a plan reads", () => {
       ["a-2", "direct"],
     ]);
     expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
-      { projector: "inbox", version: 4 },
+      { projector: "inbox", version: 5 },
     ]);
   });
 });
