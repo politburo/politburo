@@ -1099,7 +1099,7 @@ describe("the standing instructions", () => {
       "`listen --once` ends after the first receive that brings notices or returns, and may print several lines",
       "deal with every line it printed, as below, then arm it again",
       "once a `draining:` line has come, ack receipt only of what you will deal with, as that line says",
-      `read and ack each notice among them once, the same way, and read each return among them with \`${CLI} fetch-return <delivery>\`, which needs no ack`,
+      `read and ack each notice among them once, the same way, and read each return among them once with \`${CLI} fetch-return <delivery>\`, which needs no ack`,
       "a return needs no ack",
       "A monitor may also end on its own after a time with none",
       "arm it again after every such end too",

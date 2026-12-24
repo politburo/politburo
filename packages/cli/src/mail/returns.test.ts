@@ -649,7 +649,10 @@ describe("returns past a page", () => {
     const readJson = await enrolWith(lead, code, ["--json"], unread);
 
     expect(stopped.exit).toBe(EXIT.stop);
-    expect(told(stopped)).toEqual([]);
+    // The stop's own line is all it writes.
+    expect(stopped.stderr).toBe(
+      "politburo: this session must stop (session_replaced): A later session has reported in for this position, so this one must stop working as it.\n",
+    );
     // The same report-in with no stop in the read tells it, in a line and as a warning.
     expect(readJson.exit).toBe(EXIT.ok);
     expect(told(readJson)).toEqual([JSON.stringify({ warning: { code: "session_link_not_sent" } })]);
