@@ -31,10 +31,10 @@ import {
   type InboxPage,
   type InboxState,
   type Mailbox,
-  type OutstandingDirective,
+  type OpenDirective,
   type ReturnEntry,
   type ReturnPage,
-  readOutstandingDirectives,
+  readOpenDirectives,
   readReturns,
   readUnread,
   type Unread,
@@ -371,7 +371,7 @@ describe("a mailbox's outstanding mail", () => {
   it.each([
     [
       "the outstanding mail",
-      (core: Core, tx: StorageTransaction) => core.readOutstanding(tx, { mailbox: WORKERS, after: 0, limit: 100 }),
+      (core: Core, tx: StorageTransaction) => core.readOpenDeliveries(tx, { mailbox: WORKERS, after: 0, limit: 100 }),
     ],
     ["the unread mail", (_core: Core, tx: StorageTransaction) => readUnread(tx, { position: WORKER, generation: 1 })],
   ] as const)("reads %s through the partial index of deliveries not yet processed", async (_what, read) => {
@@ -452,7 +452,7 @@ describe("a returned delivery", () => {
   const returns = (mailbox: Mailbox) =>
     world.inTransaction((_core, tx) => readReturns(tx, { mailbox, after: 0, limit: 100 }));
   const outstanding = (mailbox: Mailbox) =>
-    world.inTransaction((core, tx) => core.readOutstanding(tx, { mailbox, after: 0, limit: 100 }));
+    world.inTransaction((core, tx) => core.readOpenDeliveries(tx, { mailbox, after: 0, limit: 100 }));
 
   it("leaves its recipient's mailbox, and is listed among its sender's returns, before a rebuild and after", async () => {
     const [returned] = await sent(send({ commandId: command("a") }), "a");
@@ -465,7 +465,7 @@ describe("a returned delivery", () => {
     const workers = await world.inbox(WORKERS);
     expect(ids(workers)).toEqual([kept]);
     expect(ids(await outstanding(WORKERS))).toEqual([kept]);
-    const directives = await world.inTransaction((_core, tx) => readOutstandingDirectives(tx, WORKER));
+    const directives = await world.inTransaction((_core, tx) => readOpenDirectives(tx, WORKER));
     expect(directives.map((directive) => directive.delivery)).toEqual([kept]);
     expect(await world.inTransaction((_core, tx) => readUnread(tx, { position: WORKER, generation: 1 }))).toEqual({
       kind: "waiting",
@@ -886,7 +886,7 @@ describe("the inbox's projector", () => {
     await world.inTransaction(async (core, tx) => {
       async function projectAndRead(events: readonly StoredEvent[]): Promise<{
         readonly pages: readonly InboxPage[];
-        readonly directives: readonly OutstandingDirective[][];
+        readonly directives: readonly OpenDirective[][];
         readonly unread: readonly Unread[];
         readonly returns: readonly ReturnPage[];
       }> {
@@ -895,10 +895,10 @@ describe("the inbox's projector", () => {
         await core.projectEvents(tx, { projectors: [core.inboxProjector], events });
         const pages: InboxPage[] = [];
         for (const mailbox of MAILBOXES) pages.push(await core.readInbox(tx, { mailbox, after: 0, limit: 100 }));
-        for (const mailbox of MAILBOXES) pages.push(await core.readOutstanding(tx, { mailbox, after: 0, limit: 100 }));
+        for (const mailbox of MAILBOXES) pages.push(await core.readOpenDeliveries(tx, { mailbox, after: 0, limit: 100 }));
         // The relied grant is in no inbox answer, so the directives a plan reads are compared too.
-        const directives: OutstandingDirective[][] = [];
-        for (const position of [LEAD, WORKER]) directives.push([...(await readOutstandingDirectives(tx, position))]);
+        const directives: OpenDirective[][] = [];
+        for (const position of [LEAD, WORKER]) directives.push([...(await readOpenDirectives(tx, position))]);
         // The receipt's generation is in no inbox answer either, so the unread mail of each session is compared too.
         const unread: Unread[] = [];
         for (const position of [LEAD, WORKER]) {
@@ -964,10 +964,10 @@ async function everyMailbox(): Promise<readonly InboxPage[]> {
 }
 
 /** The directives a plan reads for each position, which hold the relied grant no inbox answer gives. */
-async function everyPositionsDirectives(): Promise<readonly (readonly OutstandingDirective[])[]> {
+async function everyPositionsDirectives(): Promise<readonly (readonly OpenDirective[])[]> {
   return world.inTransaction(async (_core, tx) => [
-    await readOutstandingDirectives(tx, LEAD),
-    await readOutstandingDirectives(tx, WORKER),
+    await readOpenDirectives(tx, LEAD),
+    await readOpenDirectives(tx, WORKER),
   ]);
 }
 
@@ -1191,8 +1191,8 @@ describe("a row the projector did not write", () => {
 });
 
 describe("the directives a plan reads", () => {
-  async function directives(position = WORKER): Promise<readonly OutstandingDirective[]> {
-    return world.inTransaction((_core, tx) => readOutstandingDirectives(tx, position));
+  async function directives(position = WORKER): Promise<readonly OpenDirective[]> {
+    return world.inTransaction((_core, tx) => readOpenDirectives(tx, position));
   }
 
   it("are a position's directives with no processing ack, each with the grant its stamp names", async () => {

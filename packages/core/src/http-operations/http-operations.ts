@@ -1130,6 +1130,11 @@ export type TopologyPlanAnswer = {
       readonly key: string;
       readonly fate: PlannedFate;
       readonly bound: boolean;
+      /**
+       * How many of its deliveries are open. The key keeps the word it was
+       * released under, since a CLI up to 0.4.1 reads this answer with a
+       * strict schema and would refuse it under another.
+       */
       readonly outstanding: number;
     }[];
     readonly olderCharters: readonly { readonly key: string; readonly generation: number }[];

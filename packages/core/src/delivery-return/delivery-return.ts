@@ -5,7 +5,7 @@ import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
-import { INBOX_PAGE_MAX, readOutstanding } from "../inbox/inbox.ts";
+import { INBOX_PAGE_MAX, readOpenDeliveries } from "../inbox/inbox.ts";
 import { load } from "../model/model.ts";
 import { type DrainEndedBy, Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
@@ -75,7 +75,7 @@ export async function returnUncollected(
     const mailbox = { kind: "position", position } as const;
     const found: DeliveryId[] = [];
     for (let after = 0; ; ) {
-      const page = await readOutstanding(tx, { mailbox, after, limit: INBOX_PAGE_MAX });
+      const page = await readOpenDeliveries(tx, { mailbox, after, limit: INBOX_PAGE_MAX });
       for (const entry of page.entries) {
         if (entry.state === "created" || entry.state === "handed_over") found.push(entry.delivery);
       }

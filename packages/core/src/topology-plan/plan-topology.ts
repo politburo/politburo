@@ -3,7 +3,7 @@ import { sessionHoldingOlder } from "../charter-told/charter-told.ts";
 import { type GrantSet, grantSet } from "../grant-set/grant-set.ts";
 import type { Host } from "../host/host.ts";
 import type { Caller } from "../identity/identity.ts";
-import { readOutstandingDirectives } from "../inbox/inbox.ts";
+import { readOpenDirectives } from "../inbox/inbox.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import type { MessageSender } from "../message-party/message-party.ts";
 import { load } from "../model/model.ts";
@@ -233,7 +233,7 @@ async function standingTo(
   const { position, recipient, grants, keyOf, kept } = to;
   const membership = { team: recipient.team, role: recipient.role };
   const listed: StandingDirective[] = [];
-  for (const directive of await readOutstandingDirectives(tx, position)) {
+  for (const directive of await readOpenDirectives(tx, position)) {
     const sender = keptSender(directive.sender, { keyOf, kept });
     if (sender === undefined) continue;
     if (grantStands(grants, { relied: directive.relied, recipient: [membership] })) continue;

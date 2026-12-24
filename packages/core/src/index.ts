@@ -244,7 +244,7 @@ export {
   inboxProjector,
   type Mailbox,
   readInbox,
-  readOutstanding,
+  readOpenDeliveries,
 } from "./inbox/inbox.ts";
 export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from "./json/json.ts";
 export { type PlainJsonError, parsePlainJson, parsePlainJsonObject } from "./json/plain-json.ts";

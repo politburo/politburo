@@ -26,7 +26,7 @@ import {
   lastReturnCursor,
   type Mailbox,
   readInbox,
-  readOutstanding,
+  readOpenDeliveries,
   readReturn,
   readReturns,
 } from "../inbox/inbox.ts";
@@ -515,8 +515,8 @@ export async function handOverWaiting(
   const { request, context } = call;
   const mailbox = mailboxOf(request.caller);
   const read = await host.storage.transaction(async (tx) => {
-    const page = await readOutstanding(tx, { mailbox, after: 0, limit: INBOX_PAGE_MAX });
-    const beyond = await readOutstanding(tx, { mailbox, after: page.next, limit: 1 });
+    const page = await readOpenDeliveries(tx, { mailbox, after: 0, limit: INBOX_PAGE_MAX });
+    const beyond = await readOpenDeliveries(tx, { mailbox, after: page.next, limit: 1 });
     return {
       page,
       more: beyond.entries.length > 0,

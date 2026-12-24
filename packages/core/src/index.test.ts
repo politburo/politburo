@@ -128,7 +128,7 @@ const VALUES = [
   "readInbox",
   "readLog",
   "readMessageBody",
-  "readOutstanding",
+  "readOpenDeliveries",
   "readPositionList",
   "readStream",
   "rebuildProjector",

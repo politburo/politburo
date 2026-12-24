@@ -200,7 +200,7 @@ export function messageWorld(parts: Partial<FakeHostParts> = {}): MessageWorld {
     outstanding: (mailbox, page = {}) =>
       call((loaded, { storage }) =>
         storage.transaction((tx) =>
-          loaded.readOutstanding(tx, { mailbox, after: page.after ?? 0, limit: page.limit ?? loaded.INBOX_PAGE_MAX }),
+          loaded.readOpenDeliveries(tx, { mailbox, after: page.after ?? 0, limit: page.limit ?? loaded.INBOX_PAGE_MAX }),
         ),
       ),
     exec: (sql, params = []) => call((_loaded, { storage }) => storage.transaction((tx) => tx.exec(sql, params))),
