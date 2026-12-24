@@ -16,6 +16,7 @@ import {
 } from "../position/session-token.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import { Secret } from "../secret/secret.ts";
+import { type SessionLink, sessionLinkOf } from "../session-link/session-link.ts";
 import type { Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
@@ -151,10 +152,16 @@ export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller,
     const claimed = mailboxTokenSubject(claimedSubject(token) ?? "");
     // A receive under the session token, as `inbox` makes, is no ask: only a
     // listener holds the mailbox token, and an ask says a listener is there.
-    if (!claimed.ok) return sessionOf({ host, token, context, kind: "other", drainingSession });
+    if (!claimed.ok) return sessionOf({ request, host, token, context, kind: "other", drainingSession });
     const listener = await checkListenerToken(host, { token, now: context.now });
     if (!listener.ok) return listener;
-    await heardFrom(host, { session: listener.value.caller, now: context.now, kind: "receive" });
+    const link = sessionLinkOf(request);
+    await heardFrom(host, {
+      session: listener.value.caller,
+      now: context.now,
+      kind: "receive",
+      ...(link === undefined ? {} : { link }),
+    });
     const narrowed = narrowedFor(listener.value, drainingSession);
     // The token checked, and its kind's reader accepts one text per value, so
     // the subject the text claims is the one its code covers.
@@ -198,25 +205,32 @@ async function callerOf(
   const token = bearerToken(request);
   return token === undefined
     ? resolvedPerson(request, host)
-    : sessionOf({ host, token, context, kind: "other", drainingSession });
+    : sessionOf({ request, host, token, context, kind: "other", drainingSession });
 }
 
 /**
  * The session a bearer token speaks for, with the contact, of the kind the
- * route makes, recorded when it checks, and then narrowed by the route's
- * class when its position drains.
+ * route makes and with the link the request carries, recorded when it
+ * checks, and then narrowed by the route's class when its position drains.
  */
 async function sessionOf(checked: {
+  readonly request: Request;
   readonly host: Host;
   readonly token: Secret<string>;
   readonly context: CallContext;
   readonly kind: Contact["kind"];
   readonly drainingSession: DrainingSessionCall;
 }): Promise<Result<Resolved<SessionCaller>, SessionTokenError | SessionPositionDraining>> {
-  const { host, token, context, kind, drainingSession } = checked;
+  const { request, host, token, context, kind, drainingSession } = checked;
   const session = await checkSessionToken(host, token);
   if (!session.ok) return session;
-  await heardFrom(host, { session: session.value.caller, now: context.now, kind });
+  const link = sessionLinkOf(request);
+  await heardFrom(host, {
+    session: session.value.caller,
+    now: context.now,
+    kind,
+    ...(link === undefined ? {} : { link }),
+  });
   return narrowedFor(session.value, drainingSession);
 }
 
@@ -249,15 +263,27 @@ function narrowedFor<C>(
  * between the two, and the record then names the earlier generation: a row of
  * the later generation, which its report-in writes, is kept over it, and
  * replaces it when written after (see `recordContact`). For the boundary's
- * caller rules and for report-in, the one route with no token.
+ * caller rules and for report-in, the one route with no token. `link` is the
+ * session's web address the request carried, absent when it carried none.
  */
 export async function heardFrom(
   host: Pick<Host, "storage">,
-  heard: { readonly session: SessionToken; readonly now: Instant; readonly kind: Contact["kind"] },
+  heard: {
+    readonly session: SessionToken;
+    readonly now: Instant;
+    readonly kind: Contact["kind"];
+    readonly link?: SessionLink;
+  },
 ): Promise<void> {
-  const { session, now, kind } = heard;
+  const { session, now, kind, link } = heard;
   await host.storage.transaction((tx) =>
-    recordContact(tx, { position: session.position, generation: session.generation, at: now, kind }),
+    recordContact(tx, {
+      position: session.position,
+      generation: session.generation,
+      at: now,
+      kind,
+      ...(link === undefined ? {} : { link }),
+    }),
   );
 }
 

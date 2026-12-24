@@ -30,6 +30,7 @@
         "tools/**/*.ts",
         "vitest.config.ts",
         "!packages/core/src/id/id.ts",
+        "!packages/core/src/session-link/session-link.ts",
         "!packages/core/src/time/time.ts",
         "!packages/core/src/topology/plan-hash.ts",
         "!packages/core/src/topology-document/topology-names.ts"

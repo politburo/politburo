@@ -1,13 +1,16 @@
 import { z } from "zod";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
+import { type SessionLink, sessionLink } from "../session-link/session-link.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import { type Duration, duration, type Instant, instant } from "../time/time.ts";
 
 // When the control plane last heard from each position's session: one row per
 // position, holding the generation of the binding heard from, the time, and
 // when that binding's session last asked for mail, which only a receive under
-// its listener's mailbox token records (issue #256). A session that works on with its listener gone is
-// still heard from; only the time it last asked shows its mail is not read.
+// its listener's mailbox token records (issue #256), and the web address the
+// session gave, where its harness has one, so an owner can go to it (#309). A
+// session that works on with its listener gone is still heard from; only the
+// time it last asked shows its mail is not read.
 // A contact is not an event: it changes no model, and the log would grow with
 // every call a session makes. Only what follows from a lapse, wake's, will be
 // an event (package 12). The table is a write-side table of the core, not a
@@ -121,19 +124,23 @@ export type LastHeard = {
   readonly at: Instant;
   /** The time kept of the binding's last receive; absent when its session has asked for no mail. */
   readonly askedAt?: Instant;
+  /** The web address the binding's session last gave; absent when it has given none. */
+  readonly link?: SessionLink;
 };
 
 /**
  * One contact from a position's session, as a caller rule records it: a
  * `receive` is a receive under the listener's mailbox token, an ask for mail
  * as well as a contact, and any other call, a receive under the session token
- * among them, is a contact alone.
+ * among them, is a contact alone. `link` is the web address the call
+ * carried, absent when it carried none.
  */
 export type Contact = {
   readonly position: PositionId;
   readonly generation: number;
   readonly at: Instant;
   readonly kind: "receive" | "other";
+  readonly link?: SessionLink;
 };
 
 /** When a position's current binding last asked for mail, and whether it still does (see {@link listeningOf}). */
@@ -187,6 +194,15 @@ const lastHeardRow = z
     generation: z.int().min(1).max(Number.MAX_SAFE_INTEGER),
     heard_at: storedInstant,
     asked_at: storedInstant.nullable(),
+    link: z
+      .string()
+      .transform((input, context) => {
+        const made = sessionLink(input);
+        if (made.ok) return made.value;
+        context.issues.push({ code: "custom", input, message: made.error.code });
+        return z.NEVER;
+      })
+      .nullable(),
   })
   .transform(
     (row): LastHeard => ({
@@ -194,6 +210,7 @@ const lastHeardRow = z
       generation: row.generation,
       at: row.heard_at,
       ...(row.asked_at === null ? {} : { askedAt: row.asked_at }),
+      ...(row.link === null ? {} : { link: row.link }),
     }),
   );
 
@@ -218,6 +235,14 @@ const lastHeardRow = z
  * arrive out of order, a held receive's ask beside a heartbeat, so the rule
  * is kept by the statement itself, not by the caller.
  *
+ * A contact that carries a link keeps it for its generation, and writes the
+ * row when the link differs from the one kept, whether or not a time is due:
+ * a session gives the same link with every call, so this writes once. One
+ * that carries none leaves the link kept as it is, since a call from a hook
+ * or a shell without the harness's environment is the same session still. A
+ * later generation's contact keeps only the link it carries, so an earlier
+ * session's address is never shown as a later one's (#309).
+ *
  * The caller has already checked that the generation was the position's
  * current one. The row goes through the reader's parser first, so a row is
  * never written that could not be read; throws, writing nothing, if it does
@@ -229,6 +254,7 @@ export async function recordContact(tx: StorageTransaction, contact: Contact): P
     generation: contact.generation,
     heard_at: contact.at,
     asked_at: contact.kind === "receive" ? contact.at : null,
+    link: contact.link ?? null,
   };
   const readable = lastHeardRow.safeParse(row);
   if (!readable.success) {
@@ -240,7 +266,7 @@ export async function recordContact(tx: StorageTransaction, contact: Contact): P
   // compares with the time kept, and the generation is compared before it
   // changes. The WHERE writes nothing when neither time would move.
   await tx.exec(
-    `INSERT INTO last_heard (position_id, generation, heard_at, asked_at) VALUES (?, ?, ?, ?)
+    `INSERT INTO last_heard (position_id, generation, heard_at, asked_at, link) VALUES (?, ?, ?, ?, ?)
 ON CONFLICT (position_id) DO UPDATE SET
   generation = excluded.generation,
   heard_at = CASE
@@ -252,11 +278,15 @@ ON CONFLICT (position_id) DO UPDATE SET
   asked_at = CASE
     WHEN excluded.generation > last_heard.generation THEN excluded.asked_at
     WHEN excluded.asked_at IS NOT NULL AND (last_heard.asked_at IS NULL OR excluded.asked_at >= last_heard.asked_at + ?)
-    THEN excluded.asked_at ELSE last_heard.asked_at END
+    THEN excluded.asked_at ELSE last_heard.asked_at END,
+  link = CASE
+    WHEN excluded.generation > last_heard.generation THEN excluded.link
+    ELSE COALESCE(excluded.link, last_heard.link) END
 WHERE excluded.generation > last_heard.generation
    OR (excluded.generation = last_heard.generation AND (
      excluded.heard_at >= last_heard.heard_at + ?
-     OR (excluded.asked_at IS NOT NULL AND (last_heard.asked_at IS NULL OR excluded.asked_at >= last_heard.asked_at + ?))))`,
+     OR (excluded.asked_at IS NOT NULL AND (last_heard.asked_at IS NULL OR excluded.asked_at >= last_heard.asked_at + ?))
+     OR (excluded.link IS NOT NULL AND excluded.link IS NOT last_heard.link)))`,
     // Each granularity is bound once for each place it is read, by position
     // alone, which every host's SQL takes.
     [
@@ -264,6 +294,7 @@ WHERE excluded.generation > last_heard.generation
       row.generation,
       row.heard_at,
       row.asked_at,
+      row.link,
       CONTACT_GRANULARITY,
       ASK_GRANULARITY,
       ASK_GRANULARITY,
@@ -283,7 +314,7 @@ WHERE excluded.generation > last_heard.generation
  */
 export async function lastHeardFrom(tx: StorageTransaction, position: PositionId): Promise<LastHeard | undefined> {
   const [row] = await tx.query(
-    "SELECT position_id, generation, heard_at, asked_at FROM last_heard WHERE position_id = ?",
+    "SELECT position_id, generation, heard_at, asked_at, link FROM last_heard WHERE position_id = ?",
     [position],
   );
   if (row === undefined) return undefined;

@@ -464,7 +464,10 @@ export const reportedInAnswer: z.ZodType<ReportedInAnswer> = answerObject({
 const reportInRoute: Route<ReportInError> = route({
   caller: CREDENTIAL_IN_BODY,
   input: reportInRequest,
-  run: async (host, { operation, input, context, readsReturns }): Promise<Result<ReportedIn, ReportInError>> => {
+  run: async (
+    host,
+    { operation, input, context, readsReturns, sessionLink },
+  ): Promise<Result<ReportedIn, ReportInError>> => {
     // The text is an enrolment code or a role invite, told by which kind it
     // checks as. A text that checks as neither stores nothing, and is
     // refused as a code, as it was before invites came.
@@ -487,7 +490,16 @@ const reportInRoute: Route<ReportInError> = route({
     // time; for a binding a later one replaced, it writes nothing.
     // Not an ask for mail, though its answer lists the mail waiting: only a
     // listener's receive says the session goes on asking.
-    if (reported.ok) await heardFrom(host, { session: reported.value, now: context.now, kind: "other" });
+    // The link the request carries is the session's that reported in, kept
+    // for the generation it bound.
+    if (reported.ok) {
+      await heardFrom(host, {
+        session: reported.value,
+        now: context.now,
+        kind: "other",
+        ...(sessionLink === undefined ? {} : { link: sessionLink }),
+      });
+    }
     return reported;
   },
   answer: (reported: ReportedIn) => ({
@@ -1255,6 +1267,11 @@ export type ListedPositionAnswer = {
   readonly addressing?: Addressing;
   /** For an owner, whether the position's mail is being read; absent for a session. */
   readonly mail?: MailWatchAnswer;
+  /**
+   * For an owner, the web address the current binding's session last gave, an `https` URL of at most
+   * `SESSION_LINK_MAX_LENGTH` characters; absent for a session, and when that session gave none (#309).
+   */
+  readonly link?: string;
 };
 
 /** What an owner is shown of a position's mail, times in milliseconds since the epoch. */
@@ -1295,6 +1312,7 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
       drainingSince: z.int().exactOptional(),
       retiredIn: z.int().exactOptional(),
       lastHeardAt: z.int().exactOptional(),
+      link: z.string().exactOptional(),
       present: z.boolean(),
       addressing: z.enum(ADDRESSINGS).exactOptional(),
       mail: answerObject({
@@ -1324,7 +1342,7 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
       request: { topology: input.topology, caller, after: input.after },
       context,
     });
-    // `mail`, `drainingSince` and `retiredIn` came after the released CLI
+    // `mail`, `drainingSince`, `retiredIn` and `link` came after the released CLI
     // 0.4.1, which reads this answer with a strict schema and would refuse
     // any of them: they go only to a client whose request says it reads the
     // charter header, as every CLI from #205 does, and which passes over a
@@ -1336,9 +1354,9 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
   answer: (list: PositionList): ListedPositionsAnswer => list,
 });
 
-/** A listed position with only the keys the released CLI 0.4.1 reads: without its mail, its drain or its retirement. */
+/** A listed position with only the keys the released CLI 0.4.1 reads: without its mail, its drain, its retirement or its session's link. */
 function asReleased(position: PositionList["positions"][number]): PositionList["positions"][number] {
-  const { mail: _mail, drainingSince: _drainingSince, retiredIn: _retiredIn, ...rest } = position;
+  const { mail: _mail, drainingSince: _drainingSince, retiredIn: _retiredIn, link: _link, ...rest } = position;
   return rest;
 }
 

@@ -425,6 +425,21 @@ describe("join", () => {
     expect(server.seen).toEqual([]);
   });
 
+  it("carries the session's link to report-in in its header, from the environment the invite does not name (#309)", async () => {
+    const { invite } = await workspaceWithTopology();
+    const id = "016TxJKszmWu6w2SgZNVSk2h";
+
+    const ran = await cli(["join", await invite("payments/lead")], {
+      env: { CLAUDE_CODE_REMOTE_SESSION_ID: `cse_${id}` },
+    });
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const [call] = server.seen;
+    expect(call?.path).toBe("/w/acme/v1/report_in");
+    expect(call?.headers["politburo-session-link"]).toBe(`https://claude.ai/code/session_${id}`);
+    expect(Object.keys(JSON.parse(call?.body ?? "")).sort()).toEqual(["code", "commandId"]);
+  });
+
   it("joins with POLITBURO_URL, POLITBURO_WORKSPACE and POLITBURO_TOPOLOGY set to what the invite names, or set empty", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     const env = { POLITBURO_URL: `${server.url}/`, POLITBURO_WORKSPACE: "acme", POLITBURO_TOPOLOGY: "build" };

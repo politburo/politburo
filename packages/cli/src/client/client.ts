@@ -6,6 +6,7 @@ import {
   DRAIN_READS,
   DRAIN_TOLD,
   type OperationName,
+  SESSION_LINK_HEADER,
   type Secret,
 } from "@politburo/core";
 import { z } from "zod";
@@ -100,6 +101,9 @@ export async function call<T>(request: {
   };
   if (credential.kind === "bearer") headers.authorization = `Bearer ${credential.token.reveal()}`;
   if (credential.kind === "owner") headers.authorization = `Owner ${credential.token.reveal()}`;
+  // A session's own web address, in a header a server from before #309 passes over, as it would a new field it
+  // refused; a person's call carries none, since it is no session's.
+  if (server.link !== undefined && credential.kind !== "owner") headers[SESSION_LINK_HEADER] = server.link;
   let response: Response;
   let text: string;
   try {

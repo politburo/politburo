@@ -1,5 +1,6 @@
+import { SESSION_LINK_MAX_LENGTH } from "@politburo/core";
 import { describe, expect, it } from "vitest";
-import { serverFrom, stateHome } from "./configuration.ts";
+import { serverFrom, sessionLinkFrom, stateHome } from "./configuration.ts";
 
 describe("the server a command calls", () => {
   const env = { POLITBURO_URL: "https://politburo.example.org", POLITBURO_WORKSPACE: "acme" };
@@ -84,6 +85,63 @@ describe("the server a command calls", () => {
       expect(serverFrom({ env, url: undefined, workspace }).ok).toBe(false);
     }
     expect(serverFrom({ env, url: undefined, workspace: "a".repeat(64) }).ok).toBe(true);
+  });
+});
+
+describe("the session's link", () => {
+  const ID = "016TxJKszmWu6w2SgZNVSk2h";
+
+  it("is POLITBURO_SESSION_LINK as it is set, over the cloud session's own", () => {
+    const link = "https://example.test/sessions/one";
+    expect(sessionLinkFrom({ POLITBURO_SESSION_LINK: link, CLAUDE_CODE_REMOTE_SESSION_ID: `cse_${ID}` })).toBe(link);
+  });
+
+  it("is the web address a Claude Code cloud session's id gives, when none is set", () => {
+    expect(sessionLinkFrom({ CLAUDE_CODE_REMOTE_SESSION_ID: `cse_${ID}` })).toBe(
+      `https://claude.ai/code/session_${ID}`,
+    );
+    expect(sessionLinkFrom({ POLITBURO_SESSION_LINK: "", CLAUDE_CODE_REMOTE_SESSION_ID: `cse_${ID}` })).toBe(
+      `https://claude.ai/code/session_${ID}`,
+    );
+  });
+
+  it("is none for a set link that does not check, rather than the cloud session's, and never refuses", () => {
+    for (const given of [
+      "http://example.test/",
+      "https://user@example.test/",
+      "https://example.test/a b",
+      `https://example.test/${"a".repeat(SESSION_LINK_MAX_LENGTH)}`,
+      "not a link",
+    ]) {
+      expect(sessionLinkFrom({ POLITBURO_SESSION_LINK: given, CLAUDE_CODE_REMOTE_SESSION_ID: `cse_${ID}` })).toBe(
+        undefined,
+      );
+    }
+  });
+
+  it("is none with nothing set, and for a cloud session's id not of its shape", () => {
+    expect(sessionLinkFrom({})).toBe(undefined);
+    for (const id of [ID, `cse_`, `cse_${ID}/x`, `cse_${ID} `, `xcse_${ID}`, `cse_${"a".repeat(65)}`]) {
+      expect(sessionLinkFrom({ CLAUDE_CODE_REMOTE_SESSION_ID: id })).toBe(undefined);
+    }
+    expect(sessionLinkFrom({ CLAUDE_CODE_REMOTE_SESSION_ID: `cse_${"a".repeat(64)}` })).toBe(
+      `https://claude.ai/code/session_${"a".repeat(64)}`,
+    );
+  });
+
+  it("goes with the server built from the same environment, and is absent from one built without it", () => {
+    const env = { POLITBURO_URL: "https://politburo.example.org", POLITBURO_WORKSPACE: "acme" };
+    const linked = serverFrom({
+      env: { ...env, CLAUDE_CODE_REMOTE_SESSION_ID: `cse_${ID}` },
+      url: undefined,
+      workspace: undefined,
+    });
+    expect(linked).toEqual({
+      ok: true,
+      value: { base: "https://politburo.example.org", workspace: "acme", link: `https://claude.ai/code/session_${ID}` },
+    });
+    const unlinked = serverFrom({ env, url: undefined, workspace: undefined });
+    expect(unlinked.ok && Object.hasOwn(unlinked.value, "link")).toBe(false);
   });
 });
 

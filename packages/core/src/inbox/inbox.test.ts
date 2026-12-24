@@ -1258,6 +1258,8 @@ describe("the directives a plan reads", () => {
         await tx.exec("DROP TABLE inbox_returns", []);
         await tx.exec(UNDO_INBOX_OPEN[0], []);
         await tx.exec(UNDO_INBOX_OPEN[1], []);
+        // Step 16's column too, the session's link.
+        await tx.exec("ALTER TABLE last_heard DROP COLUMN link", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 11", []);
         await tx.exec("UPDATE projector_versions SET version = 2 WHERE projector = 'inbox'", []);
       }),
@@ -1281,6 +1283,8 @@ describe("the directives a plan reads", () => {
         await tx.exec("UPDATE inbox SET state = 'processing_acked' WHERE state = 'done'", []);
         await tx.exec(UNDO_INBOX_OPEN[0], []);
         await tx.exec(UNDO_INBOX_OPEN[1], []);
+        // Step 16's column too, the session's link.
+        await tx.exec("ALTER TABLE last_heard DROP COLUMN link", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 15", []);
         await tx.exec("UPDATE projector_versions SET version = 4 WHERE projector = 'inbox'", []);
       }),
@@ -1314,6 +1318,8 @@ describe("the directives a plan reads", () => {
         await tx.exec("DROP TABLE inbox_returns", []);
         await tx.exec(UNDO_INBOX_OPEN[0], []);
         await tx.exec(UNDO_INBOX_OPEN[1], []);
+        // Step 16's column too, the session's link.
+        await tx.exec("ALTER TABLE last_heard DROP COLUMN link", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 9", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'inbox'", []);
       }),

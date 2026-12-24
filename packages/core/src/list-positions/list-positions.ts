@@ -19,6 +19,7 @@ import type { PositionId } from "../position-id/position-id.ts";
 import { POSITION_LIST_PAGE_MAX, type PositionListEntry, readPositionList } from "../position-list/position-list.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import type { SessionLink } from "../session-link/session-link.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
@@ -77,6 +78,12 @@ export type ListedPosition = {
   readonly addressing?: Addressing;
   /** Whether the position's mail is being read, for an owner alone; absent for a session (see {@link MailWatch}). */
   readonly mail?: MailWatch;
+  /**
+   * The web address the current binding's session gave, for an owner alone, so they can go to a session whose
+   * mail waits; absent for a session, for a position no session is bound to, and when the session bound now gave
+   * none, though an earlier one did (see `recordContact`).
+   */
+  readonly link?: SessionLink;
 };
 
 /**
@@ -281,6 +288,10 @@ export function listPositions(
         caller.kind === "person"
           ? await mailWatchOf(tx, { position: entry.position, generation, heard, now })
           : undefined;
+      // The link kept is the generation's heard from, which may be a binding a later one replaced before its
+      // session called: an owner is shown only the session bound now's.
+      const link =
+        caller.kind === "person" && heard !== undefined && heard.generation === generation ? heard.link : undefined;
       positions.push({
         id: entry.position,
         key: entry.key,
@@ -292,6 +303,7 @@ export function listPositions(
         ...presence,
         ...(addressing === undefined ? {} : { addressing }),
         ...(mail === undefined ? {} : { mail }),
+        ...(link === undefined ? {} : { link }),
       });
     }
     return ok({ positions, next: page.next, more: page.more });

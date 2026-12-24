@@ -1,5 +1,14 @@
 import { join } from "node:path";
-import { err, type Id, type IdConstructor, idConstructor, ok, type Result } from "@politburo/core";
+import {
+  err,
+  type Id,
+  type IdConstructor,
+  idConstructor,
+  ok,
+  type Result,
+  type SessionLink,
+  sessionLink,
+} from "@politburo/core";
 
 // Where the server is, and where state is kept. Nothing is built in: the
 // server's base URL and the workspace come from the environment, and a flag
@@ -15,6 +24,7 @@ export const ENV = {
   listenWait: "POLITBURO_LISTEN_WAIT",
   ownerToken: "POLITBURO_OWNER_TOKEN",
   topology: "POLITBURO_TOPOLOGY",
+  sessionLink: "POLITBURO_SESSION_LINK",
 } as const;
 
 /** A command used wrongly, with a message for the person or agent who ran it. It never holds a secret. */
@@ -29,8 +39,12 @@ export type WorkspaceId = Id<"WorkspaceId">;
 
 export const workspaceId: IdConstructor<"WorkspaceId"> = idConstructor("WorkspaceId");
 
-/** The server a command calls: its base URL, without `/w/...`, and the workspace. */
-export type Server = { readonly base: string; readonly workspace: WorkspaceId };
+/**
+ * The server a command calls: its base URL, without `/w/...`, and the
+ * workspace; and the session's own web address, when the environment gives
+ * one, which every call a session makes carries (see {@link sessionLinkFrom}).
+ */
+export type Server = { readonly base: string; readonly workspace: WorkspaceId; readonly link?: SessionLink };
 
 /**
  * The server from the flags, else the environment, else `kept`: where a
@@ -69,7 +83,38 @@ export function serverFrom(given: {
   if (!workspace.ok) {
     return usage("A workspace is 1 to 64 ASCII letters, digits, '_' and '-', starting with a letter or a digit.");
   }
-  return ok({ base: base.href.replace(/\/+$/, ""), workspace: workspace.value });
+  return ok({ base: base.href.replace(/\/+$/, ""), workspace: workspace.value, ...linked(given.env) });
+}
+
+/** Claude Code's name, in a cloud session, for the session's id, `cse_` and the id its web address ends in. */
+export const REMOTE_SESSION_ID = "CLAUDE_CODE_REMOTE_SESSION_ID";
+
+// The id a cloud session's variable holds after its `cse_`, which its web address gives after `session_`.
+const REMOTE_SESSION = /^cse_([A-Za-z0-9]{1,64})$/;
+
+/**
+ * The session's own web address, which an owner's list shows for its
+ * position (#309): `POLITBURO_SESSION_LINK` when it is set and checks, else,
+ * in a Claude Code cloud session, the address its id gives. A link that does
+ * not check is passed over, never refused: a session works the same without
+ * one, as one on a person's machine has none.
+ */
+export function sessionLinkFrom(env: Readonly<Record<string, string | undefined>>): SessionLink | undefined {
+  const given = nonEmpty(env[ENV.sessionLink]);
+  if (given !== undefined) {
+    const checked = sessionLink(given);
+    return checked.ok ? checked.value : undefined;
+  }
+  const remote = REMOTE_SESSION.exec(env[REMOTE_SESSION_ID] ?? "");
+  if (remote === null) return undefined;
+  const derived = sessionLink(`https://claude.ai/code/session_${remote[1]}`);
+  return derived.ok ? derived.value : undefined;
+}
+
+/** `{ link }` when the environment gives a session's link, for a {@link Server} built from it. */
+export function linked(env: Readonly<Record<string, string | undefined>>): { readonly link?: SessionLink } {
+  const link = sessionLinkFrom(env);
+  return link === undefined ? {} : { link };
 }
 
 // An address in 127.0.0.0/8 as the URL parser writes it, which turns `127.1` and the like into four decimal parts.

@@ -489,6 +489,8 @@ describe("rebuilding the position list", () => {
           "CREATE INDEX inbox_outstanding ON inbox (mailbox, sequence) WHERE state <> 'processing_acked'",
           [],
         );
+        // Step 16's column too, the session's link.
+        await tx.exec("ALTER TABLE last_heard DROP COLUMN link", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),
