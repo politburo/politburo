@@ -2034,7 +2034,12 @@ describe("listen", () => {
         writeFileSync(dueFile(worker), "{}\n");
         // Seven fetches of 330 s count 30 s each, and their waits, 1 to 60 s, come to 123 s: 333 s when the last
         // wait owes a receive. That receive, its 1 s wait and an eighth fetch's 30 s are ten minutes at 236 s.
-        interceptions.push(outage("fetch_charter", Array.from({ length: 8 }, () => ({ ran: 330_000 }))));
+        interceptions.push(
+          outage(
+            "fetch_charter",
+            Array.from({ length: 8 }, () => ({ ran: 330_000 })),
+          ),
+        );
         interceptions.push(outage("receive", [{ ran: receive }]));
         const interrupt = new AbortController();
 
