@@ -56,7 +56,12 @@ export function logFault(where: string, error: unknown): void {
  * refuses every call with the mark that asks for a retry is answered so on
  * every call.
  */
-export function logNotice(what: string, error: unknown, ending?: "points_to_readme"): void {
+export function logNotice(notice: {
+  readonly what: string;
+  readonly error: unknown;
+  readonly ending: "points_to_readme" | "plain";
+}): void {
+  const { what, error, ending } = notice;
   const detail = JSON.stringify(detailOf(error, "without_stack"));
   if (ending === "points_to_readme")
     console.info(`Politburo: a notice from the Worker: ${what}`, detail, FAULT_POINTER);
