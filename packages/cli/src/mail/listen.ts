@@ -12,15 +12,7 @@ import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { CALL_TIMEOUT_DEFAULT, type CallResult, call } from "../client/client.ts";
 import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
-import {
-  type CallFailure,
-  type CallTiming,
-  failCall,
-  failUsage,
-  lineStart,
-  timingFields,
-  utcSecond,
-} from "../failure/failure.ts";
+import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
 import { type Printed, type PrintingIo, STARTER_GONE, STDERR_LOST } from "../io/io.ts";
 import {
   charterChangedLine,
@@ -32,11 +24,9 @@ import {
   type Mail,
   mailInOrder,
   noticeLine,
-  OUTAGE_AFTER_MS,
-  OUTAGE_ASK_EVERY_MS,
   returnedLine,
   SERVER_ANSWERING_LINE,
-  SERVER_FAILING_LINE,
+  serverFailingLine,
 } from "../notice/notice.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
@@ -95,6 +85,19 @@ export const BACKOFF_FIRST = 1_000;
 
 /** The longest wait after failures, in milliseconds. */
 export const BACKOFF_MAX = 60_000;
+
+/**
+ * How long every call the listener makes must have failed, in milliseconds,
+ * before it says so and asks less often: ten minutes, as the owners ruled
+ * (24 Dec 2026, #222). It is counted by the listener's own measure, the time
+ * each failed call ran, no more than a call may run, and each wait it asked
+ * for, never by the clock alone, so a machine that slept or a clock that
+ * jumped does not make an outage of one failure.
+ */
+export const OUTAGE_AFTER_MS = 600_000;
+
+/** How often the listener asks once it has said every call failed, in milliseconds: every five minutes. */
+export const OUTAGE_ASK_EVERY_MS = 300_000;
 
 /** The wait before asking again after `failures` failures in a row, one or more. */
 export function backoff(failures: number): number {
@@ -176,11 +179,12 @@ class Listener {
   // passing, so a receive comes between two such fetches and mail is not held
   // behind it.
   #receiveOwed = false;
-  // When the first of the calls failing in a row began, by this machine's
-  // clock, while every call fails with a fault or on the network; absent once
-  // the server answers. Every kind of call counts, a renewal and a charter's
-  // fetch as well as a receive, since each is a call the server did not answer.
-  #failingSince: number | undefined = undefined;
+  // How long the calls failing in a row have failed, by the listener's own
+  // measure (`OUTAGE_AFTER_MS`), while every call fails with a fault or on the
+  // network; absent once the server answers. Every kind of call counts, a
+  // renewal and a charter's fetch as well as a receive, since each is a call
+  // the server did not answer.
+  #failingFor: number | undefined = undefined;
   // Whether this outage's line was printed, which makes the wait between asks
   // the outage's own, and is told again once the server answers.
   #failingTold = false;
@@ -562,7 +566,7 @@ class Listener {
           exit: failCall(this.#io, { json: this.#json, failure: result, caller: "session", timing }),
         };
       case "fault":
-        this.#failingSince ??= timing.at - timing.ran;
+        this.#failedFor(timing);
         return this.#backOff({
           code: "fault",
           line: `the server failed: ${result.reason}`,
@@ -571,7 +575,7 @@ class Listener {
           counter,
         });
       case "network":
-        this.#failingSince ??= timing.at - timing.ran;
+        this.#failedFor(timing);
         return this.#backOff({ code: "network", line: result.reason, failure: result, timing, counter });
       default:
         return unreachable(result);
@@ -605,16 +609,16 @@ class Listener {
   }): Promise<Turn> {
     const counted = this.#counted(why.counter);
     // An answer that did not hold is an answer, which ended any outage, so only a fault or a network failure finds one.
-    const since = this.#failingSince;
-    if (since !== undefined && !this.#failingTold && why.timing.at - since >= OUTAGE_AFTER_MS) {
+    const failing = this.#failingFor;
+    if (failing !== undefined && !this.#failingTold && failing >= OUTAGE_AFTER_MS) {
       const line = this.#json
-        ? visibleJson({ server: { failing: true, since: utcSecond(since) } })
-        : SERVER_FAILING_LINE;
+        ? visibleJson({ server: { failing: true, seconds: Math.trunc(failing / 1_000) } })
+        : serverFailingLine({ afterMs: OUTAGE_AFTER_MS, everyMs: OUTAGE_ASK_EVERY_MS });
       const printed = await this.#io.print(`${line}\n`);
       if (printed !== "written") return this.#unwritten(printed.unwritten);
       this.#failingTold = true;
     }
-    const milliseconds = since !== undefined && this.#failingTold ? OUTAGE_ASK_EVERY_MS : counted;
+    const milliseconds = failing !== undefined && this.#failingTold ? OUTAGE_ASK_EVERY_MS : counted;
     const failure = why.failure?.kind === "fault" ? { status: why.failure.status, reason: why.failure.reason } : {};
     const network = why.failure?.kind === "network" ? { reason: why.failure.reason } : {};
     this.#io.stderr(
@@ -624,14 +628,23 @@ class Listener {
     );
     await this.#promise(milliseconds);
     await this.#io.sleep(milliseconds);
+    if (this.#failingFor !== undefined) this.#failingFor += milliseconds;
     return AGAIN;
+  }
+
+  // Counts a failed call's time toward an outage: what it ran, never less
+  // than nothing for a clock that went back, nor more than the longest any of
+  // the listener's calls may run, for a machine that slept during it.
+  #failedFor(timing: CallTiming): void {
+    const ran = Math.min(Math.max(0, timing.ran), this.#wait + CALL_TIMEOUT_DEFAULT);
+    this.#failingFor = (this.#failingFor ?? 0) + ran;
   }
 
   // The server answered a call: an outage, if one was running, is over, and
   // said to be once its line was printed. Returns the end of the run when
   // that line could not be written.
   async #answered(): Promise<Turn | undefined> {
-    this.#failingSince = undefined;
+    this.#failingFor = undefined;
     if (!this.#failingTold) return undefined;
     const line = this.#json ? visibleJson({ server: { answering: true } }) : SERVER_ANSWERING_LINE;
     const printed = await this.#io.print(`${line}\n`);
