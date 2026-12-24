@@ -449,7 +449,7 @@ describe("join", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stderr).toBe(
-      "politburo: POLITBURO_SESSION_LINK is not an https:// address of visible ASCII with no user name, so this session sends no web address, and an owner's list shows none for it. Set it to the address a person opens the session at, or leave it unset.\n",
+      "politburo: POLITBURO_SESSION_LINK is not an address the server takes (the session kit's settings give the rule), so the report-in carried none. If none was meant, nothing need change.\n",
     );
     expect(server.seen[0]?.headers["politburo-session-link"]).toBe(undefined);
   });

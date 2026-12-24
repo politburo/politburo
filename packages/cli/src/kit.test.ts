@@ -1079,27 +1079,39 @@ describe("positions --as-person", () => {
     expect(callsTo("list_positions", listedFrom)[0]?.headers["politburo-session-link"]).toBe(undefined);
   });
 
-  it("tells enrol's caller of a POLITBURO_SESSION_LINK that does not check, in a line or in JSON, and sends no link (#309)", async () => {
+  it("tells enrol's caller of a POLITBURO_SESSION_LINK that does not check, in a line or as a warning, and sends no link (#309)", async () => {
     const { issue } = await workspace();
+    const line =
+      "politburo: POLITBURO_SESSION_LINK is not an address the server takes (the session kit's settings give the rule), so the report-in carried none. If none was meant, nothing need change.";
     for (const json of [false, true]) {
       const before = server.seen.length;
       const enrolled = await cli(join(root, `unread-link-${json}`), json ? ["enrol", "--json"] : ["enrol"], {
-        env: {
-          POLITBURO_ENROLMENT_CODE: await issue("payments/worker"),
-          POLITBURO_SESSION_LINK: "http://example.test/",
-        },
+        env: { POLITBURO_ENROLMENT_CODE: await issue("payments/worker"), POLITBURO_SESSION_LINK: "none" },
       });
 
       expect(enrolled.exit).toBe(EXIT.ok);
-      // With --json, the binding claim's line follows it.
-      expect(enrolled.stderr.split("\n")[0]).toBe(
-        json
-          ? JSON.stringify({ sessionLinkUnread: "POLITBURO_SESSION_LINK" })
-          : "politburo: POLITBURO_SESSION_LINK is not an https:// address of visible ASCII with no user name, so this session sends no web address, and an owner's list shows none for it. Set it to the address a person opens the session at, or leave it unset.",
-      );
-      expect(enrolled.stderr.split("\n").length).toBe(json ? 3 : 2);
+      const told = enrolled.stderr
+        .split("\n")
+        .filter((each) => each.includes("POLITBURO_SESSION_LINK") || each.includes("session_link"));
+      expect(told).toEqual([json ? JSON.stringify({ warning: { code: "session_link_not_sent" } }) : line]);
+      expect(line).not.toContain("unset");
       expect(callsTo("report_in", before)[0]?.headers["politburo-session-link"]).toBe(undefined);
     }
+  });
+
+  it("writes one error object, and no word of the link, when an enrol --json with a link that does not check is refused (#309)", async () => {
+    const { issue } = await workspace();
+    const code = await issue("payments/worker");
+    const env = { POLITBURO_ENROLMENT_CODE: code, POLITBURO_SESSION_LINK: "none" };
+    expect((await cli(join(root, "first-link"), ["enrol"], { env })).exit).toBe(EXIT.ok);
+
+    const refused = await cli(join(root, "second-link"), ["enrol", "--json"], { env });
+
+    expect(refused.exit).toBe(EXIT.refused);
+    expect(refused.stderr.endsWith("\n")).toBe(true);
+    const lines = refused.stderr.slice(0, -1).split("\n");
+    expect(lines.length).toBe(1);
+    expect(JSON.parse(lines[0] ?? "")).toMatchObject({ error: { code: "enrolment_code_used" } });
   });
 
   it("shows the control characters in a session's link, which is its text", async () => {

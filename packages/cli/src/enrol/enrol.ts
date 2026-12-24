@@ -321,13 +321,6 @@ export async function redeem(
   const { server, code, json, topology: expected, again = "enrol" } = given;
   const home = stateHome({ env: io.env, home: io.home });
   const sameAgain = `run ${again} again with the same ${again === "enrol" ? "code" : "invite"}`;
-  if (sessionLinkUnread(io.env)) {
-    io.stderr(
-      json
-        ? `${JSON.stringify({ sessionLinkUnread: ENV.sessionLink })}\n`
-        : `politburo: ${ENV.sessionLink} is not an https:// address of visible ASCII with no user name, so this session sends no web address, and an owner's list shows none for it. Set it to the address a person opens the session at, or leave it unset.\n`,
-    );
-  }
   let command: ReportInCommand;
   try {
     command = await reportInCommandId(home, { server, code, made: io.newCommandId() });
@@ -399,6 +392,15 @@ export async function redeem(
     return ended(failCall(io, { json, failure: result, caller: "session", sentences: REPORT_IN_SENTENCES }));
   }
   const answer = result.value;
+  // Told once the report-in has gone through, so a refusal is the one thing a run that fails writes; and never
+  // told to unset it, since a cloud session would then send the very address a person set `none` to withhold.
+  if (sessionLinkUnread(io.env)) {
+    io.stderr(
+      json
+        ? `${JSON.stringify({ warning: { code: "session_link_not_sent" } })}\n`
+        : `politburo: ${ENV.sessionLink} is not an address the server takes (the session kit's settings give the rule), so the report-in carried none. If none was meant, nothing need change.\n`,
+    );
+  }
 
   // Each membership has its charter, naming the topology; report-in gives one today.
   const topology = answer.charters[0]?.topology;
