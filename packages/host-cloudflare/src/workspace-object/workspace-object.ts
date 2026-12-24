@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  addDuration,
   type CallContext,
+  DUE_RETRY,
   type Host,
   instant,
   openWorkspace,
@@ -107,19 +109,24 @@ export class WorkspaceObject extends DurableObject {
    * which does what has fallen due and asks wake for the next time (#297). It
    * tolerates firing late or more than once: with no time waiting it does
    * nothing, and before the time waiting, which the platform never fires, it
-   * sets the alarm for that time again. A throw is logged as a fault and
-   * thrown again, so the platform retries the alarm, and `runDue` has already
-   * asked to be called a retry's time later.
+   * sets the alarm for that time again. A throw once the time is spent asks
+   * wake for a retry's time later before it is logged as a fault and thrown
+   * again: the platform's own retry of the alarm finds no time waiting once
+   * it is spent, and a throw before `runDue` asks, in opening the workspace or
+   * reading what is due, would otherwise leave the marks with no call to come.
    */
   override async alarm(): Promise<void> {
+    const context = callContext();
+    let spent = false;
     try {
-      const context = callContext();
       if ((await this.#wake.spend(context.now)) !== "spent") return;
+      spent = true;
       if (!(await this.#opened())) return;
       await openWorkspace(this.storage, { at: context.now });
       await runDue({ storage: this.storage, wake: this.#wake, notify: this.holds }, { context });
     } catch (error) {
       logFault("the workspace object's alarm", error);
+      if (spent) await this.#wake.callAt(addDuration(context.now, DUE_RETRY));
       throw error;
     }
   }

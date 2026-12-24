@@ -167,6 +167,7 @@ export async function handOver(
   call: { readonly command: HandOver; readonly context: CallContext },
 ): Promise<Result<HandedOver, HandOverRefusal>> {
   const { command, context } = call;
+  await host.wake.callAt(returnsDueAt(context));
   const handled = await handle(host.storage, { handler: handOverHandler, command, context });
   if (!handled.ok) {
     const { position, generation, ...error } = handled.error;
@@ -184,7 +185,6 @@ export async function handOver(
   ) {
     throw handledForAnother(command);
   }
-  await host.wake.callAt(returnsDueAt(context));
   await returnUncollected(host, { position: command.position, context });
   return ok({ retiredIn: retired.payload.topologyVersion });
 }
@@ -202,6 +202,7 @@ export async function endDrain(
   call: { readonly command: EndDrainAs; readonly context: CallContext },
 ): Promise<Result<DrainEnded, EndDrainRefusal>> {
   const { command, context } = call;
+  await host.wake.callAt(returnsDueAt(context));
   const handled = await handle(host.storage, { handler: endDrainHandler, command, context });
   if (!handled.ok) {
     const { position, endedBy, ...error } = handled.error;
@@ -221,7 +222,6 @@ export async function endDrain(
   ) {
     throw handledForAnother(command);
   }
-  await host.wake.callAt(returnsDueAt(context));
   await returnUncollected(host, { position: command.position, context });
   return ok({ position: command.position, retiredIn: retired.payload.topologyVersion });
 }
@@ -240,9 +240,10 @@ function handledForAnother(command: HandOver | EndDrainAs): Error {
 // A drain's end marks its position's returns due, in its own transaction, a
 // retry's time after its own (`DUE_RETRY`): the operation runs the returns
 // at once after the command, and the mark is for a run cut off before it took
-// the mark away. The time is asked of wake once the command is stored, so the
-// alarm finds the mark; a run cut off between the command and that ask leaves
-// the mark for the next call the alarm makes, or for an owner's end run again.
+// the mark away. The time is asked of wake before the command, so no mark is
+// ever stored without an alarm for it: a command refused, or cut off before it
+// commits, costs one alarm that finds nothing due, and asking after the command
+// would leave a mark no alarm comes for when cut off between the two.
 function returnsDueAt(context: CallContext): Instant {
   return addDuration(context.now, DUE_RETRY);
 }

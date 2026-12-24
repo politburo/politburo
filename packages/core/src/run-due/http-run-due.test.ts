@@ -138,6 +138,26 @@ describe("a drain's end", () => {
     expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
   });
 
+  // Asked before the command, so no mark is ever stored with no alarm asked
+  // for it: a command cut off before it commits costs one alarm that finds
+  // nothing, which the wake after it would not.
+  it("asks wake for the mark's time before its command, so one cut off before it commits has asked", async () => {
+    await expect(
+      world.core((core, host, context) =>
+        core.handOver(
+          { ...host, storage: failingAt(host.storage, 0) },
+          {
+            command: { commandId: command("hand-over"), position: made(positionId(worker.position)), generation: 1 },
+            context,
+          },
+        ),
+      ),
+    ).rejects.toThrow("Cut off");
+
+    expect(await dueRows()).toEqual([]);
+    expect(world.host.wake.asked).toEqual([DUE_AT]);
+  });
+
   it("refused as already ended marks nothing more", async () => {
     await handOverCutOff();
 
@@ -224,7 +244,7 @@ describe("the alarm's call", () => {
     expect(log.filter((event) => event.type === "DeliveryReturned").map((event) => event.stream.id)).toEqual([mail]);
   });
 
-  it("before the mark's time does nothing and asks nothing", async () => {
+  it("before the mark's time returns nothing and asks again for the mark's time", async () => {
     const mail = await send("mail");
     await handOverCutOff();
 
@@ -232,7 +252,33 @@ describe("the alarm's call", () => {
 
     expect(await statusOf(mail)).toBe("created");
     expect(await dueRows()).toHaveLength(1);
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT]);
+  });
+
+  // Wake keeps one time: a later mark's ask while an earlier time waits
+  // changes nothing, so the call at the earlier time, which finds the earlier
+  // mark already taken away, must ask for the later one or no call comes.
+  it("that finds nothing due asks for a later mark whose ask an earlier time absorbed", async () => {
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", ["returns", "later", DUE_AT + 5_000]),
+      ),
+    );
+    await world.host.wake.callAt(made(instant(DUE_AT)));
+    await world.host.wake.callAt(made(instant(DUE_AT + 5_000)));
+
+    await alarm(DUE_AT);
+
+    expect(world.host.wake.waiting).toBe(DUE_AT + 5_000);
+  });
+
+  it("with no mark at all asks nothing", async () => {
+    await world.host.wake.callAt(made(instant(DUE_AT)));
+
+    await alarm(DUE_AT);
+
     expect(world.host.wake.asked).toEqual([DUE_AT]);
+    expect(world.host.wake.waiting).toBeUndefined();
   });
 
   it("cut off partway leaves the mark for the retry it asked for", async () => {

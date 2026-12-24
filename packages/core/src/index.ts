@@ -59,6 +59,7 @@ export {
   type HandOverRefusal,
   handOver,
 } from "./drain-end/drain-end.ts";
+export { DUE_RETRY } from "./due/due.ts";
 export {
   ENROLMENT_CODE_LIFETIME_DEFAULT,
   ENROLMENT_CODE_LIFETIME_MAX,

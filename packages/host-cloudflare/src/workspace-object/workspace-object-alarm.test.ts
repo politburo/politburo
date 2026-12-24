@@ -1,5 +1,6 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
+import { DUE_RETRY } from "@politburo/core";
 import { describe, expect, it } from "vitest";
 import { WAKE_AT_KEY } from "../object-wake/object-wake.ts";
 
@@ -67,6 +68,29 @@ describe("the workspace object's alarm", () => {
     expect(await runDurableObjectAlarm(env.WORKSPACE.getByName(workspace))).toBe(true);
 
     expect(await marks(workspace)).toEqual([{ kind: "returns", stream_id: "marked" }]);
+  });
+
+  // A mark the reader refuses makes `runDue` throw before it asks wake for
+  // anything, as a fault opening the workspace would; the time it spent is
+  // then gone, so the alarm asks for a retry itself before throwing again.
+  it("that throws once the time is spent asks wake for a retry first", async () => {
+    const workspace = "alarm-throws";
+    await open(workspace);
+    await runInDurableObject(env.WORKSPACE.getByName(workspace), async (instance, state) => {
+      await instance.storage.transaction((tx) =>
+        tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES ('no-such-kind', 'marked', 1)", []),
+      );
+      await state.storage.put(WAKE_AT_KEY, 1);
+      await state.storage.setAlarm(Date.now());
+    });
+    const before = Date.now();
+
+    await runDurableObjectAlarm(env.WORKSPACE.getByName(workspace)).catch(() => true);
+
+    const waiting = await runInDurableObject(env.WORKSPACE.getByName(workspace), (_instance, state) =>
+      state.storage.get<number>(WAKE_AT_KEY),
+    );
+    expect(waiting).toBeGreaterThanOrEqual(before + DUE_RETRY);
   });
 
   it("in a workspace never opened opens nothing", async () => {

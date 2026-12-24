@@ -13,9 +13,12 @@ import { unreachable } from "../unreachable/unreachable.ts";
  * says; each run loads its own streams and judges by them, and takes its mark
  * away once done, so a call that comes late or twice changes nothing.
  *
- * It asks nothing when nothing is due, so a call that finds nothing ends the
+ * When nothing is due it asks only for the earliest mark not yet due, and
+ * nothing when the table is empty, so a call that finds nothing ends the
  * chain: asking for a retry on every call would wake the workspace once a
- * retry's time for ever. When something is due it first asks to be called a
+ * retry's time for ever. It must ask for that mark: wake keeps one time, and
+ * the time this call spent may be an earlier mark's, which a later mark's ask
+ * left as it was. When something is due it first asks to be called a
  * retry's time later ({@link DUE_RETRY}), so a call cut off partway is called
  * again and finds the marks it left; once it has run the page, it asks for the
  * earliest mark left, or at once if its page was full. The retry's call, when
@@ -27,7 +30,10 @@ export async function runDue(
 ): Promise<void> {
   const { context } = call;
   const due = await host.storage.transaction((tx) => readDue(tx, { now: context.now, limit: DUE_PAGE }));
-  if (due.length === 0) return;
+  if (due.length === 0) {
+    await askForEarliest(host);
+    return;
+  }
   await host.wake.callAt(addDuration(context.now, DUE_RETRY));
   for (const work of due) {
     switch (work.kind) {
@@ -42,6 +48,13 @@ export async function runDue(
     await host.wake.callAt(context.now);
     return;
   }
+  await askForEarliest(host);
+}
+
+// Wake keeps one time, and the call that spent it may have been asked for by
+// an earlier mark than the ones still waiting, whose asks it absorbed; so a
+// call asks for the earliest mark left, even when nothing was due.
+async function askForEarliest(host: Pick<Host, "storage" | "wake">): Promise<void> {
   const next = await host.storage.transaction((tx) => earliestDue(tx));
   if (next !== undefined) await host.wake.callAt(next);
 }
