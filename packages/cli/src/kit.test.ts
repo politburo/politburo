@@ -1082,7 +1082,7 @@ describe("positions --as-person", () => {
   it("tells enrol's caller of a POLITBURO_SESSION_LINK that does not check, in a line or as a warning, and sends no link (#309)", async () => {
     const { issue } = await workspace();
     const line =
-      "politburo: POLITBURO_SESSION_LINK is not an address the server takes (the session kit's settings give the rule), so the report-in carried none. If none was meant, nothing need change.";
+      "politburo: POLITBURO_SESSION_LINK is not an address the server takes (politburo --help gives the rule), so the report-in carried none. If none was meant, nothing need change.";
     for (const json of [false, true]) {
       const before = server.seen.length;
       const enrolled = await cli(join(root, `unread-link-${json}`), json ? ["enrol", "--json"] : ["enrol"], {
@@ -1094,7 +1094,7 @@ describe("positions --as-person", () => {
         .split("\n")
         .filter((each) => each.includes("POLITBURO_SESSION_LINK") || each.includes("session_link"));
       expect(told).toEqual([json ? JSON.stringify({ warning: { code: "session_link_not_sent" } }) : line]);
-      expect(line).not.toContain("unset");
+      expect(enrolled.stderr).not.toContain("unset");
       expect(callsTo("report_in", before)[0]?.headers["politburo-session-link"]).toBe(undefined);
     }
   });
@@ -1112,6 +1112,19 @@ describe("positions --as-person", () => {
     const lines = refused.stderr.slice(0, -1).split("\n");
     expect(lines.length).toBe(1);
     expect(JSON.parse(lines[0] ?? "")).toMatchObject({ error: { code: "enrolment_code_used" } });
+  });
+
+  it("writes only the stop, and no word of the link, when an old code run again with a link that does not check meets a later session (#309)", async () => {
+    const { issue } = await workspace();
+    const home = join(root, "replaced-link");
+    const first = await issue("payments/worker");
+    const env = (code: string) => ({ POLITBURO_ENROLMENT_CODE: code, POLITBURO_SESSION_LINK: "none" });
+    expect((await cli(home, ["enrol"], { env: env(first) })).exit).toBe(EXIT.ok);
+    expect((await cli(home, ["enrol"], { env: env(await issue("payments/worker")) })).exit).toBe(EXIT.ok);
+
+    const old = await cli(home, ["enrol", "--json"], { env: env(first) });
+
+    expect([old.exit, old.stderr]).toEqual([EXIT.stop, '{"error":{"code":"session_replaced","stop":true}}\n']);
   });
 
   it("shows the control characters in a session's link, which is its text", async () => {

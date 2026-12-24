@@ -392,15 +392,6 @@ export async function redeem(
     return ended(failCall(io, { json, failure: result, caller: "session", sentences: REPORT_IN_SENTENCES }));
   }
   const answer = result.value;
-  // Told once the report-in has gone through, so a refusal is the one thing a run that fails writes; and never
-  // told to unset it, since a cloud session would then send the very address a person set `none` to withhold.
-  if (sessionLinkUnread(io.env)) {
-    io.stderr(
-      json
-        ? `${JSON.stringify({ warning: { code: "session_link_not_sent" } })}\n`
-        : `politburo: ${ENV.sessionLink} is not an address the server takes (the session kit's settings give the rule), so the report-in carried none. If none was meant, nothing need change.\n`,
-    );
-  }
 
   // Each membership has its charter, naming the topology; report-in gives one today.
   const topology = answer.charters[0]?.topology;
@@ -575,6 +566,15 @@ export async function redeem(
         continue;
       if (!(await dropRetired(io, { home, server, position, json }))) break;
     }
+  }
+  // Told once nothing after the report-in can still fail, so a run that ends otherwise writes only its ending; and
+  // never told to unset it, since a cloud session would then send the very address a person set `none` to withhold.
+  if (sessionLinkUnread(io.env)) {
+    io.stderr(
+      json
+        ? `${JSON.stringify({ warning: { code: "session_link_not_sent" } })}\n`
+        : `politburo: ${ENV.sessionLink} is not an address the server takes (politburo --help gives the rule), so the report-in carried none. If none was meant, nothing need change.\n`,
+    );
   }
   // The claim the next tool-use hook binds the state with, when the session
   // that runs this command is an agent's and the kit's hooks run: they find

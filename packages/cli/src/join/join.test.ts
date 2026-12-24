@@ -449,7 +449,7 @@ describe("join", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stderr).toBe(
-      "politburo: POLITBURO_SESSION_LINK is not an address the server takes (the session kit's settings give the rule), so the report-in carried none. If none was meant, nothing need change.\n",
+      "politburo: POLITBURO_SESSION_LINK is not an address the server takes (politburo --help gives the rule), so the report-in carried none. If none was meant, nothing need change.\n",
     );
     expect(server.seen[0]?.headers["politburo-session-link"]).toBe(undefined);
   });

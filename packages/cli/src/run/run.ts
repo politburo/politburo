@@ -410,8 +410,8 @@ const SESSION_OPTIONS_TEXT = `Options for a command a session runs:
 const ENDING = `State is kept in POLITBURO_HOME, else ~/.politburo.
 
 A session's calls carry its web address, for an owner's list: from
-POLITBURO_SESSION_LINK, an https:// address of visible ASCII with no user
-name or backslash, else, in a Claude Code cloud session, the address its
+POLITBURO_SESSION_LINK, an https:// address of visible ASCII, at most
+2048 characters, with no user name, password or backslash, else, in a Claude Code cloud session, the address its
 id gives. Set it to a value that does not check, such as none, to send
 none; enrol and join then say so in one line.
 
