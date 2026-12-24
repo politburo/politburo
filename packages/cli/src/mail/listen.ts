@@ -197,7 +197,8 @@ class Listener {
    * that started it again for a proxy, which nobody asked for: it leaves a
    * promise that it is listening, so the next hook sees its process gone and
    * tells the session once the operating system no longer lists it (#264).
-   * A line on standard error that was lost leaves the same promise (#293);
+   * A line lost on standard error while it waits out a failure leaves the
+   * same promise (#293), and one that tells its own end leaves that end's;
    * a notice that was lost ends it through the print, as before, with the
    * promise of ten minutes, so `2>&1` leaves whichever loss is met first.
    */

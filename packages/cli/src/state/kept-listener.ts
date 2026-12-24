@@ -33,8 +33,8 @@ export const LISTENER_GRACE_MS = 120_000;
  * (23 Dec 2026, #255), and the end of the process that started it again for a
  * proxy, which nobody asked for, promises only that it is listening, so the
  * next hook tells the session at once once its process is no longer listed,
- * and otherwise once that promise runs out (#264). A lost line on standard
- * error leaves the same promise, as nobody asked for that end either, while
+ * and otherwise once that promise runs out (#264). A line lost on standard
+ * error while it waits out a failure leaves the same promise, as nobody asked for that end either, while
  * a lost notice leaves this one; with both streams in one place (`2>&1`),
  * whichever loss is met first decides (#293). It reads the file again just
  * before writing, and writes that promise only where the file holds no other

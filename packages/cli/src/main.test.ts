@@ -345,8 +345,6 @@ describe("the entry point", () => {
       expect([read.exit, read.stdout]).toEqual([EXIT.ok, ""]);
       expect(read.stderr).toMatch(/^politburo: next cursor \d+: /);
       expect(await lost("inbox --as-person", "2>/dev/full")).toEqual({ exit: EXIT.fault, stdout: "" });
-      // listen waits out a fault with a line on standard error; with it lost, it ends with 4 at once rather than
-      // listen on for no one, which would end only at the timeout, with -1.
       // A refusal whose line was lost keeps its 1: only a 0 becomes 4.
       const stranger = { ...env, POLITBURO_OWNER_TOKEN: "owner-token-no-one-signed-in-8d2c47e1" };
       const refused = await politburo(["inbox", "--as-person"], stranger);
@@ -360,6 +358,8 @@ describe("the entry point", () => {
         );
       });
       expect(refusedLost).toBe(EXIT.refused);
+      // listen waits out a fault with a line on standard error; with it lost, it ends with 4 at once rather than
+      // listen on for no one, which would end only at the timeout, with -1.
       failing = true;
       // Ended for a lost line on standard error, nobody asked it to end, so it keeps the promise that it is
       // listening, as when its starter has gone, not the ten minutes of an end it was asked for.
