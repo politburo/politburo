@@ -334,7 +334,7 @@ describe("the topology moving between the apply's look and its command", () => {
         },
       };
       const answer = await core.applyTopology(
-        { storage },
+        { storage, notify: host.notify },
         {
           command: applying(core, { ...raced, commandId: "raced" }),
           context,
@@ -511,5 +511,74 @@ describe("dropping a count over a running workspace, while nothing holds the key
       resultOf(await world.post("receive", { topology: "build", after: 0 }, as(session))),
     );
     expect(received.notices).toHaveLength(1);
+  });
+});
+
+describe("the notices an apply that retires sends, after its commit (#259)", () => {
+  /** The positions notified since `before` notices had been sent. */
+  const noticesSince = (before: number): readonly string[] => world.host.notify.sent.slice(before);
+
+  it("tells a position terminated, so its held receive ends, then the sender of each delivery that goes back, once", async () => {
+    const { ids, lead } = await running();
+    const third = idOf(ids, "politburo/builders-3");
+    await reportIn(third, "builders-3");
+    await direct({ authorization: `Bearer ${lead.token}` }, third, "to-builders-3");
+    await direct({ authorization: `Bearer ${lead.token}` }, third, "to-builders-3-again");
+    const before = world.host.notify.sent.length;
+
+    expect((await terminating("drop", ["politburo/builders-3"])).status).toBe(200);
+
+    expect(noticesSince(before)).toEqual([third, lead.position]);
+  });
+
+  it("tells a drained position nothing, its session learning the drain from its next answer", async () => {
+    const { ids, lead } = await running();
+    const third = idOf(ids, "politburo/builders-3");
+    await reportIn(third, "builders-3");
+    await direct({ authorization: `Bearer ${lead.token}` }, third, "to-builders-3");
+    const before = world.host.notify.sent.length;
+
+    expect((await apply("drop", 1, builders(2))).status).toBe(200);
+
+    expect(noticesSince(before)).toEqual([]);
+  });
+
+  it("tells the sender of mail at a key retired with no session bound, but not the key, nor a person who sent", async () => {
+    const { ids, lead } = await running();
+    const third = idOf(ids, "politburo/builders-3");
+    await direct({ authorization: `Bearer ${lead.token}` }, third, "to-builders-3");
+    await direct(ADA, third, "ada-to-builders-3");
+    const before = world.host.notify.sent.length;
+
+    expect((await apply("drop", 1, builders(2))).status).toBe(200);
+
+    expect(noticesSince(before)).toEqual([lead.position]);
+  });
+
+  it("tells the sender again when the same apply is sent again, a notice being a hint the first may have lost", async () => {
+    const { ids, lead } = await running();
+    const third = idOf(ids, "politburo/builders-3");
+    await reportIn(third, "builders-3");
+    await direct({ authorization: `Bearer ${lead.token}` }, third, "to-builders-3");
+    await terminating("drop", ["politburo/builders-3"]);
+    const before = world.host.notify.sent.length;
+
+    expect((await terminating("drop", ["politburo/builders-3"])).status).toBe(200);
+
+    // The replay returns nothing more, so only the position terminated is told again.
+    expect(noticesSince(before)).toEqual([third]);
+  });
+
+  it("tells the sender when a drained session hands over and its mail goes back", async () => {
+    const { ids, lead } = await running();
+    const third = idOf(ids, "politburo/builders-3");
+    const session = await reportIn(third, "builders-3");
+    await direct({ authorization: `Bearer ${lead.token}` }, third, "to-builders-3");
+    await apply("drop", 1, builders(2));
+    const before = world.host.notify.sent.length;
+
+    expect((await world.post("hand_over", { commandId: "hand-over" }, as(session))).status).toBe(200);
+
+    expect(noticesSince(before)).toEqual([lead.position]);
   });
 });

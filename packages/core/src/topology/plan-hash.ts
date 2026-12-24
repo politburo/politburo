@@ -1,8 +1,8 @@
 import { z } from "zod";
 import type { Brand } from "../brand/brand.ts";
-import type { NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
+import type { NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { PositionKey } from "../topology-document/topology-names.ts";
 
 // The hash a plan gives and an apply may name: over the version the apply

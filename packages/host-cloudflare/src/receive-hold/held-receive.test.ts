@@ -9,6 +9,7 @@ import {
   lastHeardFrom,
   positionId,
   RECEIVE_WAIT_MAX,
+  RETURNS_HEADER,
   readLog,
   receivedAnswer,
   reportedInAnswer,
@@ -50,13 +51,18 @@ async function post(
     readonly authorization: string | undefined;
     readonly body: unknown;
     readonly signal?: AbortSignal;
+    readonly headers?: Readonly<Record<string, string>>;
   },
 ): Promise<Answer> {
-  const { operation, authorization, body, signal } = request;
+  const { operation, authorization, body, signal, headers } = request;
   const response = await exports.default.fetch(
     new Request(`${ORIGIN}/w/${workspace}/v1/${operation}`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(authorization === undefined ? {} : { authorization }) },
+      headers: {
+        "content-type": "application/json",
+        ...headers,
+        ...(authorization === undefined ? {} : { authorization }),
+      },
       body: JSON.stringify(body),
       ...(signal === undefined ? {} : { signal }),
     }),
@@ -145,6 +151,27 @@ async function world(workspace: string) {
     worker,
     workerPosition,
     reportIn,
+    /** The lead's listener asks for its mail, returns included, waiting as long as `wait` says. */
+    listenAsLead: (wait: number) =>
+      post(workspace, {
+        operation: "receive",
+        authorization: `Bearer ${lead.mailboxToken.text}`,
+        body: { topology: "build", after: lead.mail.next, wait },
+        headers: { [RETURNS_HEADER]: "reads" },
+      }),
+    /** An owner applies the topology without the worker, terminating its session. */
+    terminateWorker: () =>
+      post(workspace, {
+        operation: "apply_topology",
+        authorization: owner,
+        body: {
+          commandId: "terminate",
+          topology: "build",
+          baseVersion: 1,
+          document: { topology: "build", teams: { payments: { lead: { role: "lead" } } } },
+          terminate: ["payments/worker"],
+        },
+      }),
     /**
      * The worker's listener asks for its mail through the Worker's call to the
      * object, with stubs that give a throw the marks given, as the deployed
@@ -400,6 +427,43 @@ async function reset(workspace: string): Promise<void> {
     runInDurableObject(stubOf(workspace), (_instance: WorkspaceObject, state) => state.abort("reset")),
   ).rejects.toThrow("reset");
 }
+
+describe("a held receive ended by an apply's notice, after its commit (#259)", () => {
+  it("ends the terminated session's hold well before the limit, its answer the stop", async () => {
+    const workspace = "held-terminated";
+    const { listen, terminateWorker } = await world(workspace);
+    const started = performance.now();
+    const listening = listen({ wait: RECEIVE_WAIT_MAX });
+    await held(workspace, 1);
+
+    expect((await terminateWorker()).status).toBe(200);
+
+    const answer = await listening;
+    expect(answer).toEqual({ status: 409, body: { error: { code: "session_position_retired", stop: true } } });
+    // Well before the limit: the hold's last ask, at the limit, would give the stop too.
+    expect(performance.now() - started).toBeLessThan(TEST_LIMIT / 2);
+    expect(await holdsOf(workspace)).toBe(0);
+  }, 20_000);
+
+  it("ends the hold of a sender whose delivery goes back well before the limit, its answer the return", async () => {
+    const workspace = "held-returned";
+    const { listenAsLead, send, terminateWorker } = await world(workspace);
+    const sent = await send();
+    const started = performance.now();
+    const listening = listenAsLead(RECEIVE_WAIT_MAX);
+    await held(workspace, 1);
+
+    expect((await terminateWorker()).status).toBe(200);
+
+    const answer = await listening;
+    expect(answer.status).toBe(200);
+    expect(answer.body).toMatchObject({
+      result: { returns: [{ delivery: sent.deliveries[0], message: sent.message }] },
+    });
+    expect(performance.now() - started).toBeLessThan(TEST_LIMIT / 2);
+    expect(await holdsOf(workspace)).toBe(0);
+  }, 20_000);
+});
 
 describe("a held receive cut off by a reset the platform marks retryable", () => {
   it("is asked again of the new instance, which holds it until the mail comes", async () => {

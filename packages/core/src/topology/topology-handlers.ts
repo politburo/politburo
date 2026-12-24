@@ -83,9 +83,13 @@ export type AppliedTopology = {
  * gives its mail back as `no_session`, and one terminated as `owner_ended`,
  * each reading its reason from the position. They run after a replay too, so
  * the same apply sent again finishes a run cut off partway.
+ *
+ * Before the returns, the host's notify is told of each position terminated,
+ * so its session's held receive ends and its next answer is the stop; a
+ * replay tells it again, a notice being a hint.
  */
 export async function applyTopology(
-  host: Pick<Host, "storage">,
+  host: Pick<Host, "storage" | "notify">,
   call: {
     readonly command: Omit<ApplyTopology, "removing" | "addingBack">;
     readonly context: CallContext;
@@ -99,6 +103,11 @@ export async function applyTopology(
     context: call.context,
   });
   if (!handled.ok) return handled;
+  // After the commit, and before the returns, which can take long: the
+  // session of a position terminated is told at once, so its held receive
+  // ends and its next answer is the stop (#259). A drained position's session
+  // is told its drain by its next answer as before.
+  for (const position of terminatedBy(handled.value)) await host.notify.mailWaiting(position);
   let unreturned = 0;
   // One after another: each return is a command of its own.
   for (const position of retiredBy(handled.value)) {
@@ -123,11 +132,26 @@ async function look(
 
 /** Each position an apply's outcome retired, in its order: those its policy retired or terminated. */
 function retiredBy(outcome: readonly StoredEvent[]): readonly PositionId[] {
+  return positionsWith(outcome, "PositionRetired");
+}
+
+/**
+ * The positions an apply terminated: those it drained and retired at once,
+ * which only a key named to terminate with a session bound is. A key retired
+ * with no session bound is never drained.
+ */
+function terminatedBy(outcome: readonly StoredEvent[]): readonly PositionId[] {
+  const drained = new Set(positionsWith(outcome, "PositionDrainApplied"));
+  return retiredBy(outcome).filter((position) => drained.has(position));
+}
+
+function positionsWith(outcome: readonly StoredEvent[], type: string): readonly PositionId[] {
   return outcome
-    .filter((event) => event.stream.kind === Position.streamKind && event.type === "PositionRetired")
+    .filter((event) => event.stream.kind === Position.streamKind && event.type === type)
     .map((event) => {
       const id = positionId(event.stream.id);
-      if (!id.ok) throw new Error(`An apply retired a position whose id does not parse: ${event.stream.id}`);
+      if (!id.ok)
+        throw new Error(`An apply wrote a ${type} for a position whose id does not parse: ${event.stream.id}`);
       return id.value;
     });
 }

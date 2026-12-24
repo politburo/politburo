@@ -3,6 +3,7 @@ import type { CallContext } from "../../src/handler/call-context.ts";
 import { recordOutcome } from "../../src/handler/command-outcome.ts";
 import type { JsonObject } from "../../src/json/json.ts";
 import type { Loaded } from "../../src/model/model.ts";
+import type { Notify } from "../../src/notify/notify.ts";
 import type { Position } from "../../src/position/position.ts";
 import type { PositionId } from "../../src/position-id/position-id.ts";
 import type { Result } from "../../src/result/result.ts";
@@ -74,10 +75,10 @@ export function topologyWorld(): TopologyWorld {
   const harness = createHarness();
   const core = (): Promise<Core> => import("../../src/index.ts");
 
-  function call<T>(run: (loaded: Core, storage: Storage) => Promise<T>): Promise<T> {
+  function call<T>(run: (loaded: Core, storage: Storage, notify: Notify) => Promise<T>): Promise<T> {
     return harness.call(core, async (loaded, host) => {
       await loaded.openWorkspace(host.storage, { at: GIVEN_AT });
-      return run(loaded, host.storage);
+      return run(loaded, host.storage, host.notify);
     });
   }
 
@@ -102,10 +103,13 @@ export function topologyWorld(): TopologyWorld {
     given: (...events) => record(events, GIVEN_AT),
     record,
     when: async (command, context) => {
-      const applied = await call((loaded, storage) => loaded.applyTopology({ storage }, { command, context }));
+      const applied = await call((loaded, storage, notify) =>
+        loaded.applyTopology({ storage, notify }, { command, context }),
+      );
       return applied.ok ? { ok: true, value: applied.value.events } : applied;
     },
-    applied: (command, context) => call((loaded, storage) => loaded.applyTopology({ storage }, { command, context })),
+    applied: (command, context) =>
+      call((loaded, storage, notify) => loaded.applyTopology({ storage, notify }, { command, context })),
     bind: (command, context) =>
       call((loaded, storage) => loaded.handle(storage, { handler: loaded.bindRole, command, context })),
     unbind: (command, context) =>

@@ -158,7 +158,7 @@ const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
  * another session, which throws, is a bug.
  */
 export async function handOver(
-  host: Pick<Host, "storage">,
+  host: Pick<Host, "storage" | "notify">,
   call: { readonly command: HandOver; readonly context: CallContext },
 ): Promise<Result<HandedOver, HandOverRefusal>> {
   const { command, context } = call;
@@ -192,7 +192,7 @@ export async function handOver(
  * position, so at the boundary such a retry is a bug.
  */
 export async function endDrain(
-  host: Pick<Host, "storage">,
+  host: Pick<Host, "storage" | "notify">,
   call: { readonly command: EndDrainAs; readonly context: CallContext },
 ): Promise<Result<DrainEnded, EndDrainRefusal>> {
   const { command, context } = call;

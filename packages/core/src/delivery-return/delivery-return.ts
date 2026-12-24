@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { Delivery, type ReturnDelivery, type ReturnError } from "../delivery/delivery.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
-import { type CommandId, commandId } from "../event/event.ts";
+import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { INBOX_PAGE_MAX, readOpenDeliveries } from "../inbox/inbox.ts";
-import { load } from "../model/model.ts";
+import type { MessageSender } from "../message-party/message-party.ts";
+import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
@@ -59,24 +60,47 @@ const returnHandler: Handler<ReturnUncollected, ReturnError> = {
  * owner's end of the drain, run again or refused as already done, makes one,
  * and so does the apply that retired it, sent again; a session's hand-over
  * over HTTP does not, since its token stops first.
+ * Once each return has committed, it tells the host's notify that the
+ * sender's position has mail, a person being never notified, as a send does
+ * for its recipient; a run again tells them again, a notice being a hint.
  * Gives the deliveries it returned.
  */
 export async function returnUncollected(
-  host: Pick<Host, "storage">,
+  host: Pick<Host, "storage" | "notify">,
   call: { readonly position: PositionId; readonly context: CallContext },
 ): Promise<readonly DeliveryId[]> {
   const { position, context } = call;
   const uncollected = await host.storage.transaction((tx) => readUncollected(tx, position));
   const returned: DeliveryId[] = [];
+  const told = new Set<PositionId>();
   for (const delivery of uncollected) {
     const handled = await handle(host.storage, {
       handler: returnHandler,
       command: { commandId: newCommandId(context), delivery, position },
       context,
     });
-    if (handled.ok) returned.push(delivery);
+    if (!handled.ok) continue;
+    returned.push(delivery);
+    // After the return's commit, as a send tells its recipient, so a sender's
+    // held receive ends and its next answer carries the return (#259). Once
+    // per sender: a notice is a hint, and one is enough for every return.
+    const sender = senderOf(handled.value);
+    if (sender.kind === "position" && !told.has(sender.position)) {
+      told.add(sender.position);
+      await host.notify.mailWaiting(sender.position);
+    }
   }
   return returned;
+}
+
+/** Whose return a stored `ReturnDelivery` outcome is: its one event, `DeliveryReturned`. */
+function senderOf(stored: readonly StoredEvent[]): MessageSender {
+  const [only, ...more] = stored;
+  if (only === undefined || more.length > 0)
+    throw new Error("ReturnDelivery stored an outcome of other than one event");
+  const event = parseEvent(Delivery, only);
+  if (event.type !== "DeliveryReturned") throw new Error(`ReturnDelivery stored a ${event.type}`);
+  return event.payload.sender;
 }
 
 /**
