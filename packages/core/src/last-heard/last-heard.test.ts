@@ -318,10 +318,27 @@ describe("the table", () => {
     expect(await lastHeard()).toEqual(linked(1, 65_000, LINK));
   });
 
-  it("writes a link that differs from the one kept at once, whatever the time, and moves no time for it", async () => {
+  it("writes a link that differs from the one kept at once, whatever the granularity, and moves the time kept to it", async () => {
     await record(linked(1, 5_000, LINK));
 
     await record(linked(1, 5_001, OTHER_LINK));
+
+    expect(await lastHeard()).toEqual(linked(1, 5_001, OTHER_LINK));
+  });
+
+  it("keeps a later link when a contact from before it comes late with an older one", async () => {
+    await record(linked(1, 5_000, LINK));
+    await record(linked(1, 30_000, OTHER_LINK));
+
+    await record(linked(1, 20_000, LINK));
+
+    expect(await lastHeard()).toEqual(linked(1, 30_000, OTHER_LINK));
+  });
+
+  it("takes a link from a contact at the very time kept", async () => {
+    await record(linked(1, 5_000, LINK));
+
+    await record(linked(1, 5_000, OTHER_LINK));
 
     expect(await lastHeard()).toEqual(linked(1, 5_000, OTHER_LINK));
   });

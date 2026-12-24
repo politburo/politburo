@@ -94,10 +94,12 @@ const REMOTE_SESSION = /^cse_([A-Za-z0-9]{1,64})$/;
 
 /**
  * The session's own web address, which an owner's list shows for its
- * position (#309): `POLITBURO_SESSION_LINK` when it is set and checks, else,
- * in a Claude Code cloud session, the address its id gives. A link that does
- * not check is passed over, never refused: a session works the same without
- * one, as one on a person's machine has none.
+ * position (#309): `POLITBURO_SESSION_LINK` when it is set, else, in a Claude
+ * Code cloud session, the address its id gives. A set link that does not
+ * check gives none, not the cloud session's: whoever set it said the address
+ * the id gives is not the one to open. A link that does not check is passed
+ * over, never refused: a session works the same without one, as one on a
+ * person's machine has none.
  */
 export function sessionLinkFrom(env: Readonly<Record<string, string | undefined>>): SessionLink | undefined {
   const given = nonEmpty(env[ENV.sessionLink]);

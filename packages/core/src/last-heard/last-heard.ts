@@ -264,7 +264,11 @@ export async function recordContact(tx: StorageTransaction, contact: Contact): P
   }
   // Every expression of SET reads the row as it was, so each time's test
   // compares with the time kept, and the generation is compared before it
-  // changes. The WHERE writes nothing when neither time would move.
+  // changes. The WHERE writes nothing when neither time would move and no
+  // link is taken. A link is taken from a contact no earlier than the time
+  // kept, which then moves to it, so a contact that comes late, such as a
+  // detached heartbeat started with an older address, never puts back the
+  // link a later one replaced; a first link is taken whenever it comes.
   await tx.exec(
     `INSERT INTO last_heard (position_id, generation, heard_at, asked_at, link) VALUES (?, ?, ?, ?, ?)
 ON CONFLICT (position_id) DO UPDATE SET
@@ -274,6 +278,8 @@ ON CONFLICT (position_id) DO UPDATE SET
     THEN excluded.heard_at
     WHEN excluded.asked_at IS NOT NULL AND (last_heard.asked_at IS NULL OR excluded.asked_at >= last_heard.asked_at + ?)
     THEN MAX(last_heard.heard_at, excluded.heard_at)
+    WHEN excluded.link IS NOT NULL AND excluded.link IS NOT last_heard.link AND (last_heard.link IS NULL OR excluded.heard_at >= last_heard.heard_at)
+    THEN MAX(last_heard.heard_at, excluded.heard_at)
     ELSE last_heard.heard_at END,
   asked_at = CASE
     WHEN excluded.generation > last_heard.generation THEN excluded.asked_at
@@ -281,12 +287,13 @@ ON CONFLICT (position_id) DO UPDATE SET
     THEN excluded.asked_at ELSE last_heard.asked_at END,
   link = CASE
     WHEN excluded.generation > last_heard.generation THEN excluded.link
-    ELSE COALESCE(excluded.link, last_heard.link) END
+    WHEN excluded.link IS NOT NULL AND excluded.link IS NOT last_heard.link AND (last_heard.link IS NULL OR excluded.heard_at >= last_heard.heard_at) THEN excluded.link
+    ELSE last_heard.link END
 WHERE excluded.generation > last_heard.generation
    OR (excluded.generation = last_heard.generation AND (
      excluded.heard_at >= last_heard.heard_at + ?
      OR (excluded.asked_at IS NOT NULL AND (last_heard.asked_at IS NULL OR excluded.asked_at >= last_heard.asked_at + ?))
-     OR (excluded.link IS NOT NULL AND excluded.link IS NOT last_heard.link)))`,
+     OR (excluded.link IS NOT NULL AND excluded.link IS NOT last_heard.link AND (last_heard.link IS NULL OR excluded.heard_at >= last_heard.heard_at))))`,
     // Each granularity is bound once for each place it is read, by position
     // alone, which every host's SQL takes.
     [
