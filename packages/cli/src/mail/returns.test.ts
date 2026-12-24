@@ -508,7 +508,7 @@ describe("a return", () => {
       found = {
         joined: JSON.parse(readFileSync(join(lead.home, "joined.json"), "utf8")).workspace,
         state: JSON.parse(readFileSync(join(folder, `${lead.position}.json`), "utf8")).generation,
-        charter: existsSync(join(folder, `${lead.position}.charter.json`)),
+        charter: JSON.parse(readFileSync(join(folder, `${lead.position}.charter.json`), "utf8")).generation,
         claim: JSON.parse(readFileSync(join(folder, `${lead.position}.binding-claim.json`), "utf8")).generation,
       };
     });
@@ -518,7 +518,7 @@ describe("a return", () => {
     expect([joined.exit, joined.stderr]).toEqual([EXIT.ok, ""]);
     const generation = JSON.parse(readFileSync(join(folder, `${lead.position}.json`), "utf8")).generation;
     expect(generation).not.toBe(earlier);
-    expect(found).toEqual({ joined: "acme", state: generation, charter: true, claim: generation });
+    expect(found).toEqual({ joined: "acme", state: generation, charter: generation, claim: generation });
   });
 
   it("is listed by enrol, and a receive from report-in's next gives it again when it is newer than every delivery", async () => {
