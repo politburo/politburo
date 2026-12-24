@@ -445,7 +445,7 @@ describe("enrol", () => {
         expect.objectContaining({ topology: "build", role: "lead", team: "payments", text: expect.any(String) }),
       ],
       mailboxToken: { validUntil: 10_000 + 3_600_000 },
-      mail: { notices: [], next: stateOf("acme", lead).cursor, more: false },
+      mail: { notices: [], next: stateOf("acme", lead).cursor, more: false, returns: [], moreReturns: false },
     });
     expect(ran.stdout.trimEnd().split("\n")).toHaveLength(1);
     // The binding claim goes to standard error as JSON, one line, the kept claim's text, for the tool-use hook to find.

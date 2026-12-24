@@ -19,9 +19,12 @@ import {
   charterNotKeptLine,
   charterStandingLine,
   charterUnreadLine,
+  cursorOf,
   DRAINING_LINE,
-  type Notice,
+  type Mail,
+  mailInOrder,
   noticeLine,
+  returnedLine,
 } from "../notice/notice.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
@@ -341,7 +344,7 @@ class Listener {
       }
       return this.#failed(result, { timing, counter: "receive" });
     }
-    const { notices, next } = result.value;
+    const { notices, returns, next } = result.value;
     // The drain before the charter, which can end the turn before anything
     // else is printed: telling it takes no fetch, and a charter that cannot
     // be fetched or kept would otherwise keep it from the session.
@@ -360,17 +363,19 @@ class Listener {
       // notices through, so the server telling on every receive holds no mail.
       if (told.kind === "end" || (this.#charterDue && !this.#receiveOwed)) return told;
     }
-    for (const notice of notices) {
-      const printed = await this.#print(notice);
+    // Notices and returns in the mailbox's order, each cursor kept once its line is printed.
+    const mail = mailInOrder(notices, returns);
+    for (const each of mail) {
+      const printed = await this.#print(each);
       if (printed !== "written") return this.#unwritten(printed.unwritten);
-      const kept = await this.#keepCursor(notice.cursor);
+      const kept = await this.#keepCursor(cursorOf(each));
       if (kept.kind === "end") return kept;
     }
     const kept = await this.#keepCursor(next);
     if (kept.kind === "end") return kept;
     // The server answers at once a session it tells, so an answer that told
     // it is no sign of a busy host, mail or none.
-    if (notices.length > 0 || result.charterChanged === true) {
+    if (mail.length > 0 || result.charterChanged === true) {
       this.#failures = 0;
       return this.#once ? { kind: "end", exit: EXIT.ok } : AGAIN;
     }
@@ -465,8 +470,14 @@ class Listener {
     return { at, ran: at - started };
   }
 
-  #print(notice: Notice): Promise<Printed> {
-    return this.#io.print(this.#json ? `${visibleJson(notice)}\n` : `${noticeLine(notice)}\n`);
+  // A return in JSON is under a key of its own, so a reader that takes each object for a notice is not misled.
+  #print(mail: Mail): Promise<Printed> {
+    if (mail.kind === "returned") {
+      return this.#io.print(
+        this.#json ? `${visibleJson({ returned: mail.returned })}\n` : `${returnedLine(mail.returned)}\n`,
+      );
+    }
+    return this.#io.print(this.#json ? `${visibleJson(mail.notice)}\n` : `${noticeLine(mail.notice)}\n`);
   }
 
   // A line that did not leave the process may not have reached anyone: its cursor is not kept. The

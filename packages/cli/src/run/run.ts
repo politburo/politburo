@@ -11,6 +11,7 @@ import { INIT_OPTIONS, init } from "../init/init.ts";
 import type { Io, PrintingIo } from "../io/io.ts";
 import { JOIN_OPTIONS, join } from "../join/join.ts";
 import { ACK_OPTIONS, ack } from "../mail/ack.ts";
+import { FETCH_RETURN_OPTIONS, fetchReturn } from "../mail/fetch-return.ts";
 import { INBOX_OPTIONS, inbox } from "../mail/inbox.ts";
 import { LISTEN_OPTIONS, LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN, listen } from "../mail/listen.ts";
 import { READ_OPTIONS, read } from "../mail/read.ts";
@@ -67,7 +68,8 @@ const SESSION_SECTIONS: readonly Section[] = [
   {
     commands: ["inbox"],
     text: `  inbox     List the notices after the saved cursor, one line each:
-            delivery, message, cursor. Never waits.
+            delivery, message, cursor, and the returns of mail sent, with
+            "returned" after the cursor. Never waits.
               --advance   Keep the cursor after what was listed.
               --all       List from the start instead.
 `,
@@ -76,6 +78,15 @@ const SESSION_SECTIONS: readonly Section[] = [
     commands: ["read"],
     text: `  read <delivery>
             Print a message: kind, sender, reference, then the body.
+`,
+  },
+  {
+    commands: ["fetch-return"],
+    text: `  fetch-return <delivery>
+            Print a message this session sent that came back: no session of
+            its recipient's position said it had it. Kind, recipient,
+            reference, when it was sent and returned and why, then the body.
+            Needs no ack.
 `,
   },
   {
@@ -95,7 +106,7 @@ const SESSION_SECTIONS: readonly Section[] = [
             so run again it carries on from there. Runs until interrupted,
             or, started again by the CLI to use a proxy, until the process
             that started it ends.
-              --once          Exit after the first notices.
+              --once          Exit after the first notices or returns.
               --wait <ms>     How long each receive may be held, from
                               ${LISTEN_WAIT_MIN} to ${LISTEN_WAIT_MAX}. Default: POLITBURO_LISTEN_WAIT,
                               else ${LISTEN_WAIT_DEFAULT}.
@@ -104,6 +115,10 @@ const SESSION_SECTIONS: readonly Section[] = [
             with --json {"charter":{"changed":true,"version":N,"kept":K}}.
             When the server says the position drains, prints a line that
             begins "draining:", or with --json {"draining":true}, once a run.
+            A message this session sent that came back, since no session of
+            its recipient's position said it had it, is a line that begins
+            "returned:", or with --json {"returned":{...}}, in its place
+            among the notices; read it with fetch-return.
             A person is never notified, so --as-person is refused.
 `,
   },
@@ -357,8 +372,8 @@ const PERSON_SECTIONS: readonly Section[] = [
 `,
   },
   {
-    commands: ["send", "read", "ack"],
-    text: `  send, read, ack --as-person
+    commands: ["send", "read", "fetch-return", "ack"],
+    text: `  send, read, fetch-return, ack --as-person
             Act on the person's own mailbox instead of a session's.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
             With the token on standard input, send's body comes from --body
@@ -540,6 +555,7 @@ const COMMANDS: { readonly [command: string]: Command } = {
   send: { calls: "server", run: send, options: SEND_OPTIONS, caller: "session" },
   inbox: { calls: "server", run: inbox, options: INBOX_OPTIONS, caller: "session" },
   read: { calls: "server", run: read, options: READ_OPTIONS, caller: "session" },
+  "fetch-return": { calls: "server", run: fetchReturn, options: FETCH_RETURN_OPTIONS, caller: "session" },
   ack: { calls: "server", run: ack, options: ACK_OPTIONS, caller: "session" },
   listen: { calls: "server", run: listen, options: LISTEN_OPTIONS, caller: "session" },
   apply: { calls: "server", run: apply, options: APPLY_OPTIONS, caller: "person" },

@@ -408,6 +408,7 @@ describe("inbox --as-person", () => {
     const printed: unknown = JSON.parse(ran.stdout);
     expect(printed).toEqual({
       notices: [{ delivery: expect.any(String), message, cursor: expect.any(Number) }],
+      returns: [],
       next: expect.any(Number),
       more: false,
     });

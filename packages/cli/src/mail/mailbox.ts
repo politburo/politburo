@@ -104,7 +104,13 @@ export async function openMailbox(io: PrintingIo, given: Acting): Promise<Result
 export async function failMailCall(
   io: PrintingIo,
   mailbox: Mailbox,
-  given: { readonly json: boolean; readonly failure: CallFailure; readonly rerun?: Rerun },
+  given: {
+    readonly json: boolean;
+    readonly failure: CallFailure;
+    readonly rerun?: Rerun;
+    /** The command's own words for a code its route means otherwise, as `failCall` takes them. */
+    readonly sentences?: Readonly<Record<string, string>>;
+  },
 ): Promise<ExitCode> {
   const { json, failure } = given;
   if (mailbox.caller === "session" && failure.kind === "stop") {

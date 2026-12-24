@@ -1,0 +1,469 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { appliedTopologyAnswer, INBOX_PAGE_MAX, issuedEnrolmentCodeAnswer, RETURNS_HEADER } from "@politburo/core";
+import { giveDrain } from "@politburo/core/test-support/draining-session";
+import { type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EXIT } from "../exit-code/exit-code.ts";
+import type { Io } from "../io/io.ts";
+import { thisMachine } from "../machine/machine.ts";
+import { run } from "../run/run.ts";
+import { FETCH_RETURN_ROUTE_UNKNOWN } from "./fetch-return.ts";
+
+// Given a lead that directed a worker whose position then drained, when the
+// worker hands over without having acked receipt, then the message comes back
+// to the lead's mailbox, and the lead's CLI says so: listen and inbox print a
+// line for it among the notices, enrol lists it, and fetch-return prints it.
+// A return says only that no session of the recipient's position said it had
+// the message (#259). A server from before returns, which reads no header and
+// has no route for them, leaves every command as it was.
+
+const ADA_TOKEN = "ada-owner-token-for-tests-only-5e1b7c3d9f";
+const ADA = { person: ADA_TOKEN } as const;
+const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+const NOW = Date.UTC(2026, 11, 24, 9, 0, 0);
+
+let server: LoopbackServer;
+let root: string;
+let ids = 0;
+let codes = 0;
+let proxy: Proxy;
+
+beforeEach(async () => {
+  server = await loopbackServer({ now: () => NOW });
+  server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
+  proxy = await proxyTo(server);
+  root = mkdtempSync(join(tmpdir(), "politburo-returns-"));
+});
+afterEach(async () => {
+  await proxy.close();
+  await server.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
+
+async function cli(home: string, argv: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<Ran> {
+  let stdout = "";
+  let stderr = "";
+  const io: Io = {
+    argv,
+    env: {
+      POLITBURO_URL: proxy.url,
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: home,
+      POLITBURO_TOPOLOGY: "build",
+      ...env,
+    },
+    stdinIsTerminal: false,
+    stdin: () => Promise.resolve(new Uint8Array()),
+    stdout: (text) => {
+      stdout += text;
+    },
+    print: (text) => {
+      stdout += text;
+      return Promise.resolve("written");
+    },
+    stdoutIsTerminal: false,
+    stderr: (text) => {
+      stderr += text;
+    },
+    home: join(root, "user-home"),
+    cwd: join(root, "user-home"),
+    sleep: () => Promise.resolve(),
+    now: () => NOW,
+    interrupt: new AbortController().signal,
+    cli: "politburo",
+    machine: thisMachine(),
+    startDetached: () => {
+      throw new Error("Only a hook starts a process of its own");
+    },
+    newCommandId: () => {
+      ids += 1;
+      return `command-${ids}`;
+    },
+  };
+  const exit = await run(io, "0.0.0-test");
+  return { exit, stdout, stderr };
+}
+
+function resultOf(answer: { readonly status: number; readonly body: unknown }): unknown {
+  const body = answer.body;
+  if (answer.status !== 200 || typeof body !== "object" || body === null || !("result" in body)) {
+    throw new Error(`Expected a result, got ${answer.status} ${JSON.stringify(body)}`);
+  }
+  return body.result;
+}
+
+type Enrolled = { readonly position: string; readonly home: string };
+
+/** `build` applied by Ada, and a session enrolled with the CLI to each position, and the worker draining. */
+async function enrolled(): Promise<{ readonly lead: Enrolled; readonly worker: Enrolled }> {
+  const world = server.world("acme");
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: "apply", topology: "build", baseVersion: 0, document: TEAM },
+        { ...ADA, now: NOW },
+      ),
+    ),
+  );
+  const idOf = (key: string): string => {
+    const found = applied.positions.find((each) => each.key === key)?.id;
+    if (found === undefined) throw new Error(`No position ${key}`);
+    return found;
+  };
+  const lead = { position: idOf("payments/lead"), home: join(root, "lead") };
+  const worker = { position: idOf("payments/worker"), home: join(root, "worker") };
+  for (const each of [lead, worker]) {
+    const ran = await enrol(each);
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+  }
+  await giveDrain(world, { lead: lead.position, worker: worker.position, generation: 1 }, NOW);
+  return { lead, worker };
+}
+
+/** Enrols a session to the position with a code of its own, so each call is a report-in of a new session. */
+async function enrol(session: Enrolled, argv: readonly string[] = []): Promise<Ran> {
+  codes += 1;
+  const issued = issuedEnrolmentCodeAnswer.parse(
+    resultOf(
+      await server
+        .world("acme")
+        .post(
+          "issue_enrolment_code",
+          { commandId: `issue-${codes}`, topology: "build", position: session.position },
+          { ...ADA, now: NOW },
+        ),
+    ),
+  );
+  return cli(session.home, ["enrol", ...argv], { POLITBURO_ENROLMENT_CODE: issued.code });
+}
+
+/** The lead directs the worker, and the worker hands over without acking it, so the message comes back. */
+async function returnedToLead(body = "Take the payments bug."): Promise<{
+  readonly lead: Enrolled;
+  readonly worker: Enrolled;
+}> {
+  const { lead, worker } = await enrolled();
+  const sent = await cli(lead.home, ["send", "--to", worker.position, "--body", body]);
+  expect([sent.exit, sent.stderr]).toEqual([EXIT.ok, ""]);
+  const handed = await cli(worker.home, ["hand-over"]);
+  expect(handed.exit).toBe(EXIT.ok);
+  // The drain gave the lead a charter of version 2; kept, listen prints only mail.
+  expect((await cli(lead.home, ["fetch-charter"])).exit).toBe(EXIT.ok);
+  return { lead, worker };
+}
+
+/** Ada sends the lead a message, after anything that came back. */
+async function fromAda(lead: Enrolled): Promise<void> {
+  const sent = await cli(join(root, "ada"), ["send", "--as-person", "--to", lead.position, "--body", "Hello."], {
+    POLITBURO_OWNER_TOKEN: ADA_TOKEN,
+  });
+  expect([sent.exit, sent.stderr]).toEqual([EXIT.ok, ""]);
+}
+
+type Return = { readonly delivery: string; readonly message: string; readonly cursor: number };
+
+async function returnsOf(lead: Enrolled): Promise<readonly Return[]> {
+  const listed = await cli(lead.home, ["inbox", "--all", "--json"]);
+  expect(listed.exit).toBe(EXIT.ok);
+  const { returns } = JSON.parse(listed.stdout);
+  return returns;
+}
+
+const RETURN_SENTENCE =
+  "no session of the recipient's position said it had this message; read it with the fetch-return command";
+
+describe("a return", () => {
+  it("is a line of listen's, which ends --once on it", async () => {
+    const { lead } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+
+    const ran = await cli(lead.home, ["listen", "--once", "--wait", "1000"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      stdout: `returned: ${returned.delivery} ${returned.message} ${returned.cursor}: ${RETURN_SENTENCE}\n`,
+      stderr: "",
+    });
+  });
+
+  it("is an object of its own in listen's JSON", async () => {
+    const { lead } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+
+    const ran = await cli(lead.home, ["listen", "--once", "--json", "--wait", "1000"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(JSON.parse(ran.stdout)).toEqual({ returned });
+  });
+
+  it("is listed by inbox in cursor order among the notices, marked returned, and in JSON under returns", async () => {
+    const { lead } = await returnedToLead();
+    await fromAda(lead);
+
+    const text = await cli(lead.home, ["inbox", "--all"]);
+    const json = await cli(lead.home, ["inbox", "--all", "--json"]);
+
+    const listed = JSON.parse(json.stdout);
+    const [returned] = listed.returns;
+    const [notice] = listed.notices;
+    expect(listed.returns).toHaveLength(1);
+    expect(listed.notices).toHaveLength(1);
+    expect(notice.cursor).toBeGreaterThan(returned.cursor);
+    expect(text).toEqual({
+      exit: EXIT.ok,
+      stdout: `${returned.delivery} ${returned.message} ${returned.cursor} returned\n${notice.delivery} ${notice.message} ${notice.cursor}\n`,
+      stderr: "",
+    });
+  });
+
+  it("is printed by fetch-return: who it was to, when and why it came back, then the body", async () => {
+    const { lead, worker } = await returnedToLead("Take the payments bug.\n");
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+    const at = new Date(NOW).toISOString();
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      stdout: [
+        `delivery: ${returned.delivery}`,
+        `message: ${returned.message}`,
+        "kind: direct",
+        `to: position ${worker.position}`,
+        `sent: ${at}`,
+        `returned: ${at}, hand_over: no session of the recipient's position said it had this message`,
+        "",
+        "Take the payments bug.\n",
+      ].join("\n"),
+      stderr: "",
+    });
+  });
+
+  it("is printed whole as JSON by fetch-return --json", async () => {
+    const { lead, worker } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery, "--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(JSON.parse(ran.stdout)).toEqual({
+      delivery: returned.delivery,
+      message: returned.message,
+      recipient: worker.position,
+      kind: "direct",
+      sentAt: NOW,
+      returnedAt: NOW,
+      reason: "hand_over",
+      body: "Take the payments bug.",
+    });
+  });
+
+  it("is refused to read, which names fetch-return, and fetch-return refuses a delivery handed to the session", async () => {
+    const { lead } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+    await fromAda(lead);
+    const listed = JSON.parse((await cli(lead.home, ["inbox", "--all", "--json"])).stdout);
+
+    const read = await cli(lead.home, ["read", returned.delivery]);
+    const fetched = await cli(lead.home, ["fetch-return", listed.notices[0].delivery]);
+
+    for (const each of [read, fetched]) {
+      expect(each.exit).toBe(EXIT.refused);
+      expect(each.stderr).toContain("refused: delivery_unknown");
+      expect(each.stderr).toContain("one returned to it, which inbox marks returned, with fetch-return");
+    }
+  });
+
+  it("is listed by enrol, and a receive from report-in's next gives it again when it is newer than every delivery", async () => {
+    const { lead } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+
+    const enrolled = await enrol(lead);
+    const listened = await cli(lead.home, ["listen", "--once", "--wait", "1000"]);
+
+    expect(enrolled.exit).toBe(EXIT.ok);
+    expect(enrolled.stdout).toContain("1 message this session's position sent has come back");
+    expect(enrolled.stdout).not.toContain("No mail is waiting.");
+    expect(enrolled.stdout).toContain("the listener may print it too: read each once");
+    expect(enrolled.stdout).toContain(`returned: ${returned.delivery} ${returned.message} ${returned.cursor}: `);
+    expect(listened.stdout).toBe(
+      `returned: ${returned.delivery} ${returned.message} ${returned.cursor}: ${RETURN_SENTENCE}\n`,
+    );
+  });
+
+  it("is listed by enrol's JSON under the mail, with whether more follow", async () => {
+    const { lead } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+
+    const ran = await enrol(lead, ["--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(JSON.parse(ran.stdout).mail).toMatchObject({ returns: [returned], moreReturns: false });
+  });
+});
+
+describe("returns past a page", () => {
+  it("are listed by enrol a page at a time, saying more follow, and inbox --all lists every one", async () => {
+    const { lead } = await enrolled();
+    const listed = Array.from({ length: INBOX_PAGE_MAX + 1 }, (_, index) => `returned-${index + 1}`);
+    await listReturns(lead.position, listed);
+
+    const ran = await enrol(lead);
+    const inbox = await cli(lead.home, ["inbox", "--all", "--json"]);
+
+    const lines = ran.stdout.split("\n").filter((line) => line.startsWith("returned: "));
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(
+      `${INBOX_PAGE_MAX} messages this session's position sent have come back, and more after them,`,
+    );
+    expect(lines.map((line) => line.split(" ")[1])).toEqual(listed.slice(0, INBOX_PAGE_MAX));
+    expect(JSON.parse(inbox.stdout).returns.map((each: Return) => each.delivery)).toEqual(listed);
+  });
+});
+
+/**
+ * Lists returns in a position's mailbox, as the inbox's projector would for
+ * mail it sent that came back, each a row of its own, with cursors past any
+ * the log gives here.
+ */
+async function listReturns(position: string, deliveries: readonly string[]): Promise<void> {
+  await server.world("acme").core((_core, host) =>
+    host.storage.transaction(async (tx) => {
+      for (const [index, delivery] of deliveries.entries()) {
+        await tx.exec(
+          "INSERT INTO inbox_returns (sequence, delivery_id, mailbox, message_id, recipient, sender, kind, reason, returned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          [
+            10_000 + index + 1,
+            delivery,
+            JSON.stringify(["position", position]),
+            `message-of-${delivery}`,
+            "returned-by",
+            JSON.stringify({ kind: "position", position, generation: 1 }),
+            "direct",
+            "hand_over",
+            NOW,
+          ],
+        );
+      }
+    }),
+  );
+}
+
+describe("a return to a person", () => {
+  it("is printed by fetch-return --as-person", async () => {
+    const { worker } = await enrolled();
+    const ada = join(root, "ada");
+    const asAda = (argv: readonly string[]): Promise<Ran> => cli(ada, argv, { POLITBURO_OWNER_TOKEN: ADA_TOKEN });
+    expect((await asAda(["send", "--as-person", "--to", worker.position, "--body", "From Ada."])).exit).toBe(EXIT.ok);
+    expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const listed = JSON.parse((await asAda(["inbox", "--as-person", "--json"])).stdout);
+    const [returned] = listed.returns;
+
+    const ran = await asAda(["fetch-return", "--as-person", returned.delivery, "--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(JSON.parse(ran.stdout)).toMatchObject({
+      delivery: returned.delivery,
+      recipient: worker.position,
+      reason: "hand_over",
+      body: "From Ada.",
+    });
+  });
+});
+
+// Every call goes through a proxy in front of the loopback server, since a
+// session keeps the server it reported in at. Made released, the proxy stands
+// for a server from before returns: it drops the header a client reads
+// returns by, which such a server never reads, and answers its own unknown
+// route for fetch_return, which it does not have.
+type Proxy = { readonly url: string; release(): void; readonly close: () => Promise<void> };
+
+async function proxyTo(behind: LoopbackServer): Promise<Proxy> {
+  const base = new URL(behind.url);
+  let released = false;
+  const proxied = http.createServer((request, response) => {
+    if (released && request.url?.endsWith("/v1/fetch_return") === true) {
+      request.resume();
+      response.writeHead(404, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { code: "route_unknown" } }));
+      return;
+    }
+    const headers = { ...request.headers };
+    if (released) delete headers[RETURNS_HEADER];
+    const forwarded = http.request(
+      { host: base.hostname, port: base.port, method: request.method, path: request.url, headers },
+      (answer) => {
+        response.writeHead(answer.statusCode ?? 502, answer.headers);
+        answer.pipe(response);
+      },
+    );
+    request.pipe(forwarded);
+  });
+  await new Promise<void>((listening) => proxied.listen(0, "127.0.0.1", listening));
+  const address = proxied.address();
+  if (address === null || typeof address === "string") throw new Error("The proxy has no port");
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    release: () => {
+      released = true;
+    },
+    close: () =>
+      new Promise((closed) => {
+        proxied.closeAllConnections();
+        proxied.close(() => closed());
+      }),
+  };
+}
+
+describe("a server from before returns", () => {
+  it("leaves listen, inbox and enrol as they were: no return is printed, and nothing fails", async () => {
+    const { lead } = await returnedToLead();
+    await fromAda(lead);
+    const from = server.seen.length;
+    proxy.release();
+
+    const inbox = await cli(lead.home, ["inbox", "--all", "--json"]);
+    const text = await cli(lead.home, ["inbox", "--all"]);
+    const listened = await cli(lead.home, ["listen", "--once", "--wait", "1000"]);
+    const enrolled = await enrol(lead);
+
+    const listed = JSON.parse(inbox.stdout);
+    const [notice] = listed.notices;
+    expect([inbox.exit, Object.keys(listed)]).toEqual([EXIT.ok, ["notices", "next", "more"]]);
+    expect(listed.notices).toHaveLength(1);
+    expect(text.stdout).toBe(`${notice.delivery} ${notice.message} ${notice.cursor}\n`);
+    expect(listened).toEqual({
+      exit: EXIT.ok,
+      stdout: `${notice.delivery} ${notice.message} ${notice.cursor}\n`,
+      stderr: "",
+    });
+    expect(enrolled.exit).toBe(EXIT.ok);
+    expect(enrolled.stdout).toContain("1 delivery is waiting.");
+    expect(enrolled.stdout).not.toContain("come back");
+    expect(server.seen.slice(from).every((seen) => seen.headers[RETURNS_HEADER] === undefined)).toBe(true);
+  });
+
+  it("is said plainly to have no returns when fetch-return asks one", async () => {
+    const { lead } = await enrolled();
+    proxy.release();
+
+    const ran = await cli(lead.home, ["fetch-return", "some-delivery"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.refused,
+      stdout: "",
+      stderr: `politburo: refused: route_unknown\n${FETCH_RETURN_ROUTE_UNKNOWN}\n`,
+    });
+  });
+});

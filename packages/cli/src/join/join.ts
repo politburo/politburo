@@ -278,10 +278,20 @@ async function joinedText(
 // them again. Printed again later, join has only the state, which keeps no mail.
 function mailLines(command: (text: string) => string, state: SessionState, opening: Opening): readonly string[] {
   if (opening.kind === "again") return [reportInMailLine(command)];
-  if (opening.mail.notices.length === 0) return ["No mail was waiting when this session joined."];
+  const returned = (opening.mail.returns ?? []).length > 0;
+  const fetchLine = returned
+    ? [`Read each message that came back with \`${command("fetch-return <delivery>")}\`.`]
+    : [];
+  const delivered = opening.mail.notices.length > 0;
+  if (!delivered && !returned) return ["No mail was waiting when this session joined."];
   return [
     ...waitingLines(opening.mail, state.cursor),
-    `Read each of those deliveries with \`${command("read <delivery>")}\` and ack it as the standing instructions say; \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
+    ...(delivered
+      ? [
+          `Read each of those deliveries with \`${command("read <delivery>")}\` and ack it as the standing instructions say; \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
+        ]
+      : []),
+    ...fetchLine,
   ];
 }
 

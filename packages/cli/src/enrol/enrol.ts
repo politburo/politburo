@@ -10,7 +10,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { POSITION_RETIRED, sessionCommand } from "../hook/standing-instructions.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
-import { noticeLine } from "../notice/notice.ts";
+import { noticeLine, returnedLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
 import { dropBindingClaim, keepBindingClaim, readBinding, toldAny } from "../state/kept-binding.ts";
@@ -642,9 +642,14 @@ function describe(cli: string, answer: SessionAnswer, state: SessionState, file:
  * before it, and then the listener prints it too: `cursorKept` says which.
  */
 export function waitingLines(mail: SessionAnswer["mail"], cursorKept: number): readonly string[] {
+  const lines = [...deliveryLines(mail, cursorKept), ...returnedLines(mail, cursorKept)];
+  return lines.length === 0 ? ["No mail is waiting."] : lines;
+}
+
+function deliveryLines(mail: SessionAnswer["mail"], cursorKept: number): readonly string[] {
   const waiting = mail.notices.length;
   const last = mail.notices.at(-1);
-  if (last === undefined) return ["No mail is waiting."];
+  if (last === undefined) return [];
   const them = waiting === 1 ? "it" : "them";
   const listener =
     cursorKept >= last.cursor
@@ -655,5 +660,25 @@ export function waitingLines(mail: SessionAnswer["mail"], cursorKept: number): r
   return [
     `${waiting} ${waiting === 1 ? "delivery is" : "deliveries are"} waiting${mail.more ? ", and more after them" : ""}. Report-in handed ${them} over, ${listener}; one line each, as the listener prints a notice (<delivery> <message> <cursor>):`,
     ...mail.notices.map(noticeLine),
+  ];
+}
+
+// The mail this session's position sent that came back, which a server from
+// before returns never gives: a count, then one line each as the listener
+// prints a return, read with fetch-return and never acked. Report-in lists
+// every return and keeps no cursor for them, so `next` may be before some.
+function returnedLines(mail: SessionAnswer["mail"], cursorKept: number): readonly string[] {
+  const returns = mail.returns ?? [];
+  const last = returns.at(-1);
+  if (last === undefined) return [];
+  const count = returns.length;
+  const them = count === 1 ? "it" : "them";
+  const listener =
+    cursorKept >= last.cursor
+      ? `the listener will not print ${them}`
+      : `the listener may print ${count === 1 ? "it" : "some or all of them"} too: read each once`;
+  return [
+    `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them" : ""}, since no session of the recipient's position said it had ${them}; ${listener}. Read each with fetch-return; a return needs no ack, and report-in lists every return again, so one already read needs no second read. One line each, as the listener prints a return:`,
+    ...returns.map(returnedLine),
   ];
 }
