@@ -10,6 +10,7 @@ import {
   fetchedReturnAnswer,
   issuedEnrolmentCodeAnswer,
   issuedRoleInviteAnswer,
+  listedReturnsAnswer,
   receivedAnswer,
   reportedInAnswer,
   sentAnswer,
@@ -933,5 +934,134 @@ describe("a return fetched by its sender", () => {
     expect(await fetchReturn(asSession(worker), fromLead)).toEqual(
       await world.post("receive", { topology: "build", after: 0 }, asSession(worker)),
     );
+  });
+});
+
+// Item 1 of #259's leftovers: a session that read its returns past report-in's
+// first page by receiving handed over every delivery it met, those acked as
+// done long since included, at every report-in. A list of returns is a read:
+// it gives the returns alone, in cursor order, and hands nothing over.
+describe("the returns listed by their sender", () => {
+  const sendToWorker = async (id: string, caller: Readonly<Record<string, string>>) =>
+    sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          {
+            commandId: id,
+            topology: "build",
+            to: { kind: "position", position: worker.position },
+            kind: "direct",
+            body: id,
+          },
+          caller,
+        ),
+      ),
+    ).deliveries;
+  const listReturns = (caller: Readonly<Record<string, string>>, after: number) =>
+    world.post("list_returns", { topology: "build", after }, caller);
+  const listedOf = async (caller: Readonly<Record<string, string>>, after: number) =>
+    listedReturnsAnswer.parse(resultOf(await listReturns(caller, after)));
+
+  it("gives the returns a receive gives, with their cursors, and hands nothing over", async () => {
+    await sendToWorker("first", asSession(lead));
+    await sendToWorker("from-owner", ADA);
+    await sendToWorker("second", asSession(lead));
+    expect(await endDrain()).toMatchObject({ status: 200 });
+    // Mail to the lead after the returns, which a receive would hand over.
+    const toLead = await world.post(
+      "send",
+      {
+        commandId: "to-lead",
+        topology: "build",
+        to: { kind: "position", position: lead.position },
+        kind: "direct",
+        body: "to-lead",
+      },
+      ADA,
+    );
+    expect(toLead).toMatchObject({ status: 200 });
+    const log = await world.log();
+    const outcomes = await world.outcomeIds();
+
+    const listed = await listedOf(asSession(lead), 0);
+
+    expect(await world.log()).toEqual(log);
+    expect(await world.outcomeIds()).toEqual(outcomes);
+    const received = receivedAnswer.parse(
+      resultOf(
+        await world.post(
+          "receive",
+          { topology: "build", after: 0 },
+          { ...asSession(lead), headers: { "politburo-returns": "reads" } },
+        ),
+      ),
+    );
+    expect(listed).toEqual({ returns: received.returns, next: received.returns?.at(-1)?.cursor, more: false });
+    expect(listed.returns).toHaveLength(2);
+    expect(await listedOf(asSession(lead), listed.next)).toEqual({ returns: [], next: listed.next, more: false });
+    // The owner's mail came back to the owner's mailbox, not the lead's.
+    expect((await listedOf(ADA, 0)).returns).toHaveLength(1);
+  });
+
+  it("gives a person the returns of what they sent, and a session none of theirs", async () => {
+    const [fromOwner] = await sendToWorker("from-owner", ADA);
+    await sendToWorker("from-lead", asSession(lead));
+    expect(await endDrain()).toMatchObject({ status: 200 });
+
+    const forOwner = await listedOf(ADA, 0);
+
+    expect(forOwner.returns.map((each) => each.delivery)).toEqual([fromOwner]);
+    expect(forOwner.more).toBe(false);
+    expect((await listedOf(asSession(lead), 0)).returns.map((each) => each.delivery)).not.toContain(fromOwner);
+  });
+
+  it("gives a page at most, says whether one more follows, and the rest from its cursor", {
+    timeout: 120_000,
+  }, async () => {
+    const sent: string[] = [];
+    for (let each = 0; each <= INBOX_PAGE_MAX; each += 1)
+      sent.push(...(await sendToWorker(`mail-${each}`, asSession(lead))));
+    expect(await endDrain()).toMatchObject({ status: 200 });
+
+    const first = await listedOf(asSession(lead), 0);
+    const second = await listedOf(asSession(lead), first.next);
+
+    expect(first.returns).toHaveLength(INBOX_PAGE_MAX);
+    expect(first.more).toBe(true);
+    expect(first.next).toBe(first.returns.at(-1)?.cursor);
+    expect([...first.returns, ...second.returns].map((each) => each.delivery).sort()).toEqual([...sent].sort());
+    expect(second.more).toBe(false);
+  });
+
+  it("says no more follows a page that holds every return", { timeout: 120_000 }, async () => {
+    for (let each = 0; each < INBOX_PAGE_MAX; each += 1) await sendToWorker(`mail-${each}`, asSession(lead));
+    expect(await endDrain()).toMatchObject({ status: 200 });
+
+    const first = await listedOf(asSession(lead), 0);
+
+    expect(first.returns).toHaveLength(INBOX_PAGE_MAX);
+    expect(first.more).toBe(false);
+  });
+
+  it("refuses a cursor that is not a whole number of 0 or more", async () => {
+    for (const after of [-1, 1.5, "0"]) {
+      expect(await world.post("list_returns", { topology: "build", after }, asSession(lead))).toMatchObject({
+        status: 400,
+        body: { error: { code: "request_invalid" } },
+      });
+    }
+  });
+
+  it("judges its caller as a receive does, in the topology the request names", async () => {
+    world.host.identity.signIn("bea-credential", "bea");
+    const BEA = { person: "bea-credential" } as const;
+
+    for (const caller of [asSession(lead), ADA]) {
+      const refused = await world.post("list_returns", { topology: "other", after: 0 }, caller);
+      expect(refused).toMatchObject({ status: 404 });
+      expect(refused).toEqual(await world.post("receive", { topology: "other", after: 0 }, caller));
+    }
+    expect(await listReturns(BEA, 0)).toEqual(await world.post("receive", { topology: "build", after: 0 }, BEA));
   });
 });

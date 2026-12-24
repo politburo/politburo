@@ -339,6 +339,31 @@ export async function dropBindingClaim(home: string, at: At, claim: string): Pro
   await removeIfStill(bindingClaimFile(home, at), claimSchema, (read) => read?.claim === claim);
 }
 
+/**
+ * Keeps the claim again with the time now, only where the file still holds
+ * this claim of this session, so a read that ran long after it was kept does
+ * not leave a printed claim lapsed (#259). A claim another command kept since
+ * is left as it is. The read and the write are apart, which narrows the
+ * window to the moment between them and is no lock.
+ */
+export async function renewBindingClaim(given: {
+  readonly home: string;
+  readonly session: Session;
+  readonly claim: string;
+  readonly now: number;
+}): Promise<void> {
+  const { home, session, claim, now } = given;
+  const read = await readKeptJson(bindingClaimFile(home, session), claimSchema);
+  if (
+    read?.claim !== claim ||
+    read.server !== session.server ||
+    read.workspace !== session.workspace ||
+    read.generation !== session.generation
+  )
+    return;
+  await keepBindingClaim({ home, session, claim, now });
+}
+
 /** Whether a text reads as a harness's session id, which a binding keeps. */
 export function isSessionId(text: unknown): text is string {
   return sessionId.safeParse(text).success;

@@ -1,7 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { readdir, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { type ReportedInAnswer, receivedAnswer, reportedInAnswer, Secret, type TopologyName } from "@politburo/core";
+import {
+  listedReturnsAnswer,
+  type ReportedInAnswer,
+  receivedAnswer,
+  reportedInAnswer,
+  Secret,
+  type TopologyName,
+} from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
@@ -13,7 +20,7 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { noticeLine, returnedLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
-import { dropBindingClaim, keepBindingClaim, readBinding, toldAny } from "../state/kept-binding.ts";
+import { dropBindingClaim, keepBindingClaim, readBinding, renewBindingClaim, toldAny } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { forgetReportIn, keepReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
@@ -46,13 +53,13 @@ export const ENROL_OPTIONS: Options = OPTIONS;
  * never lists. `upTo` is the later of report-in's `next` and the cursor kept:
  * a session given back keeps its listener's cursor, which may be past returns
  * report-in's `next` is not, and past `upTo` the listener gives them. Enrol
- * reads on, since a receive from the last return listed gives the returns
- * after it. The read is not free: each receive hands over every delivery it
- * meets, those acked as done long since included, and the log keeps a
- * `DeliveryHandedOver` for each, at every report-in that reads on; a read of
- * returns alone in the core is #259's part 3c. A receive that fails leaves
- * `moreReturns` true, and the lines then say a report-in again reads them;
- * a stop it meets is given back, for the caller to keep and end with.
+ * reads on with `list_returns`, a read that hands nothing over. A server
+ * older than that route refuses it as `route_unknown`, and enrol then reads
+ * on by receiving, which hands over every delivery it meets, those acked as
+ * done long since included, as it did before #259's part 3c. A call that
+ * fails leaves `moreReturns` true, and the lines then say a report-in again
+ * reads them; a stop it meets is given back, for the caller to keep and end
+ * with.
  */
 async function withEveryReturn(
   io: PrintingIo,
@@ -65,20 +72,35 @@ async function withEveryReturn(
   const topology = answer.charters[0]?.topology;
   if (mail.returns === undefined || !mail.moreReturns || topology === undefined) return { kind: "read", answer };
   const returns = [...mail.returns];
+  const credential = { kind: "bearer", token: answer.token } as const;
+  const unread = (): { readonly kind: "read"; readonly answer: SessionAnswer } => ({
+    kind: "read",
+    answer: { ...answer, mail: { ...mail, returns } },
+  });
   let after = returns.at(-1)?.cursor ?? 0;
   while (after < upTo) {
+    const listed = await callRetrying(
+      { server, operation: "list_returns", body: { topology, after }, credential, answer: listedReturnsAnswer },
+      io.sleep,
+    );
+    if (listed.kind === "refused" && listed.code === "route_unknown") break;
+    if (listed.kind === "stop") return { kind: "stop", code: listed.code };
+    if (listed.kind !== "ok") return unread();
+    returns.push(...listed.value.returns.filter((returned) => returned.cursor <= upTo));
+    if (!listed.value.more)
+      return { kind: "read", answer: { ...answer, mail: { ...mail, returns, moreReturns: false } } };
+    // A page that says more follow but leaves the cursor where it was would be asked for again for ever.
+    if (listed.value.next <= after) return unread();
+    after = listed.value.next;
+  }
+  // Read on by receiving, for a server that has no list of returns.
+  while (after < upTo) {
     const result = await callRetrying(
-      {
-        server,
-        operation: "receive",
-        body: { topology, after },
-        credential: { kind: "bearer", token: answer.token },
-        answer: receivedAnswer,
-      },
+      { server, operation: "receive", body: { topology, after }, credential, answer: receivedAnswer },
       io.sleep,
     );
     if (result.kind === "stop") return { kind: "stop", code: result.code };
-    if (result.kind !== "ok") return { kind: "read", answer: { ...answer, mail: { ...mail, returns } } };
+    if (result.kind !== "ok") return unread();
     returns.push(...(result.value.returns ?? []).filter((returned) => returned.cursor <= upTo));
     // A page with nothing in it leaves the cursor where it was.
     if (result.value.next <= after) break;
@@ -194,6 +216,13 @@ export async function readEveryReturn(
   const { server, answer, state, home, claim } = enrolled;
   const read = await withEveryReturn(io, { server, answer, upTo: Math.max(answer.mail.next, state.cursor) });
   if (read.kind === "read") {
+    // The read counts against the claim's lifetime, so a long one would print a claim already lapsed: it is kept
+    // again from now. One that cannot be kept again lapses at its first time, as it would have without this.
+    if (claim !== undefined) {
+      await renewBindingClaim({ home, session: state, claim, now: io.now() }).catch((error: unknown) => {
+        if (!isFileSystemError(error)) throw error;
+      });
+    }
     // Told after the report-in's stop, its state and the read's stop are past, so a run they end writes only its
     // ending (a record or a print that fails later still ends with 4 after it); named through `io.cli`, since a
     // session that joined from an invite runs the CLI through npx, where `politburo` is no command; and never told

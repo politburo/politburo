@@ -52,9 +52,11 @@ import {
   type FetchedMessage,
   fetchMessage,
   fetchReturn,
+  listReturns,
   type ReceivedMail,
   type ReceiveError,
   type ReturnedMessage,
+  type ReturnsPage,
   type ReturnsRead,
   receiveMail,
 } from "../mailbox/mailbox.ts";
@@ -928,6 +930,41 @@ const fetchReturnRoute: Route<CallerRefusal | HandOverError> = route({
   answer: (fetched: ReturnedMessage): FetchedReturnAnswer => fetched,
 });
 
+// --- list_returns ----------------------------------------------------------
+
+/** List the returns in the caller's mailbox after a cursor, as their sender. The caller is a person or a position's session. */
+export type ListReturnsRequest = { readonly topology: TopologyName; readonly after: number };
+
+export const listReturnsRequest: z.ZodType<ListReturnsRequest> = z.strictObject({
+  topology: idOf(topologyName),
+  // An integer a number holds exactly, which `listReturns` requires.
+  after: z.int().min(0).max(Number.MAX_SAFE_INTEGER),
+});
+
+/**
+ * A page of returns, at most 100, the cursor of the last, to list the next
+ * page from, and whether one more follows. Nothing is handed over, so the
+ * answer has no notices.
+ */
+export type ListedReturnsAnswer = {
+  readonly returns: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
+  readonly next: number;
+  readonly more: boolean;
+};
+
+export const listedReturnsAnswer: z.ZodType<ListedReturnsAnswer> = answerObject({
+  returns: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+  next: z.int(),
+  more: z.boolean(),
+});
+
+const listReturnsRoute: Route<CallerRefusal | ReceiveError> = route({
+  caller: PERSON_OR_SESSION,
+  input: listReturnsRequest,
+  run: (host, { caller, input }) => listReturns(host, { request: { ...input, caller: mailboxCallerOf(caller) } }),
+  answer: (page: ReturnsPage): ListedReturnsAnswer => page,
+});
+
 function mailboxCallerOf(caller: PersonCaller | SessionCaller): MailboxCaller {
   switch (caller.kind) {
     case "person":
@@ -1460,6 +1497,7 @@ export type Operations = {
   readonly receive: Route<ReceiverRefusal | ReceiveError>;
   readonly fetch: Route<CallerRefusal | HandOverError>;
   readonly fetch_return: Route<CallerRefusal | HandOverError>;
+  readonly list_returns: Route<CallerRefusal | ReceiveError>;
   readonly ack_receipt: Route<CallerRefusal | ReceiptAckError>;
   readonly ack_processing: Route<CallerRefusal | ProcessingAckError>;
   readonly issue_mailbox_token: Route<CallerRefusal>;
@@ -1484,6 +1522,7 @@ export const OPERATIONS: Operations = {
   receive: receiveRoute,
   fetch: fetchRoute,
   fetch_return: fetchReturnRoute,
+  list_returns: listReturnsRoute,
   ack_receipt: ackReceiptRoute,
   ack_processing: ackProcessingRoute,
   issue_mailbox_token: issueMailboxTokenRoute,
@@ -1521,6 +1560,7 @@ export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: Drainin
   receive: "allowed",
   fetch: "allowed",
   fetch_return: "allowed",
+  list_returns: "allowed",
   ack_receipt: "allowed",
   ack_processing: "allowed",
   issue_mailbox_token: "allowed",

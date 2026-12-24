@@ -112,9 +112,13 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
     }
     if (more && !json) {
       // `--all` reads from 0 whatever the saved cursor, so neither reading on nor keeping the cursor follows from it.
+      // Below the saved cursor, inbox without --all cannot reach what lies between, so the line says so (#259).
+      const saved = state.cursor;
       const then =
         values.all === true
-          ? "Run inbox without --all to read from the saved cursor."
+          ? next < saved
+            ? `Run inbox without --all to read after the saved cursor, ${saved}: no inbox lists the mail between cursor ${next} and it, which the saved cursor is past; enrol or join again lists the open mail among it from the oldest not yet done.`
+            : "Run inbox without --all to read from the saved cursor."
           : values.advance === true
             ? "Run inbox again to read on."
             : "Run inbox --advance to keep the cursor past them, then run it again.";

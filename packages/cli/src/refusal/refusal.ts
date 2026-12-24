@@ -14,6 +14,7 @@ type SessionOperation =
   | "receive"
   | "fetch"
   | "fetch_return"
+  | "list_returns"
   | "ack_receipt"
   | "ack_processing"
   | "issue_mailbox_token"
