@@ -1,0 +1,319 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { drainingWorker, type ReportedSession } from "../../test-support/http/draining-session.ts";
+import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
+import { deliveryId } from "../delivery-id/delivery-id.ts";
+import { DUE_PAGE, DUE_RETRY } from "../due/due.ts";
+import { sentAnswer } from "../http-operations/http-operations.ts";
+import { positionId } from "../position-id/position-id.ts";
+import type { Storage } from "../storage/storage.ts";
+import { instant } from "../time/time.ts";
+import { noWake } from "../wake/wake.ts";
+
+// Given a worker whose position drains, with mail from its lead no session
+// collected, when its drain ends, then the end marks its returns due a retry
+// after it and asks wake for that time; a run of the returns that gets
+// through takes the mark away, and one cut off leaves it, so the alarm's call
+// of `runDue` finishes the returns, however late or often it comes (#297).
+
+let world: HttpWorld;
+let lead: ReportedSession;
+let worker: ReportedSession;
+beforeEach(async () => {
+  world = httpWorld();
+  world.host.identity.signIn("ada-credential", "ada");
+  ({ lead, worker } = await drainingWorker(world));
+});
+afterEach(() => world.dispose());
+
+/** The world's own time, at which its calls are served unless a test says otherwise. */
+const NOW = 10_000;
+const DUE_AT = NOW + DUE_RETRY;
+
+async function send(id: string): Promise<string> {
+  const sent = sentAnswer.parse(
+    resultOf(
+      await world.post(
+        "send",
+        {
+          commandId: id,
+          topology: "build",
+          to: { kind: "position", position: worker.position },
+          kind: "direct",
+          body: id,
+        },
+        { authorization: `Bearer ${lead.token}` },
+      ),
+    ),
+  );
+  const [delivery] = sent.deliveries;
+  if (delivery === undefined) throw new Error("The send made no delivery");
+  return delivery;
+}
+
+async function statusOf(delivery: string): Promise<string> {
+  return world.core((core, host) =>
+    host.storage.transaction(async (tx) => {
+      const { state } = (await core.load(tx, core.Delivery, made(deliveryId(delivery)))).model;
+      return state.status === "returned" ? `returned: ${state.reason}` : state.status;
+    }),
+  );
+}
+
+async function dueRows(): Promise<readonly unknown[]> {
+  return world.core((_core, host) => host.storage.transaction((tx) => tx.query("SELECT * FROM due", [])));
+}
+
+/** A storage that fails the transaction at `index`, counted from 0, as a restart between two would. */
+function failingAt(storage: Storage, index: number): Storage {
+  let count = 0;
+  return {
+    transaction: (work) => {
+      const at = count;
+      count += 1;
+      return at === index ? Promise.reject(new Error("Cut off")) : storage.transaction(work);
+    },
+  };
+}
+
+// The hand-over's command is the first transaction, and the read of the
+// mailbox the second: cut off there, the position retires with its mail not
+// yet returned and its mark left.
+async function handOverCutOff(): Promise<void> {
+  await expect(
+    world.core((core, host, context) =>
+      core.handOver(
+        { ...host, storage: failingAt(host.storage, 1) },
+        {
+          command: { commandId: command("hand-over"), position: made(positionId(worker.position)), generation: 1 },
+          context,
+        },
+      ),
+    ),
+  ).rejects.toThrow("Cut off");
+}
+
+/** The alarm's call: fires the fake wake at `at` and runs `runDue` at that time, as the host does. */
+async function alarm(at: number): Promise<void> {
+  world.host.wake.fire(made(instant(at)));
+  await world.core((core, host, context) => core.runDue(host, { context }), at);
+}
+
+describe("a drain's end", () => {
+  it("marks its returns due a retry after it, asks wake for that time, and takes the mark away once returned", async () => {
+    const mail = await send("mail");
+
+    expect(
+      await world.post("hand_over", { commandId: "hand-over" }, { authorization: `Bearer ${worker.token}` }),
+    ).toMatchObject({
+      status: 200,
+    });
+
+    expect(world.host.wake.asked).toEqual([DUE_AT]);
+    expect(await dueRows()).toEqual([]);
+    expect(await statusOf(mail)).toBe("returned: hand_over");
+  });
+
+  it("by an owner does the same", async () => {
+    const mail = await send("mail");
+
+    expect(
+      await world.post(
+        "end_drain",
+        { commandId: "end", topology: "build", position: worker.position },
+        { person: "ada-credential" },
+      ),
+    ).toMatchObject({ status: 200 });
+
+    expect(world.host.wake.asked).toEqual([DUE_AT]);
+    expect(await dueRows()).toEqual([]);
+    expect(await statusOf(mail)).toBe("returned: owner_ended");
+  });
+
+  it("cut off before its returns leaves the mark, at a retry after the end", async () => {
+    await send("mail");
+
+    await handOverCutOff();
+
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
+  });
+
+  it("refused as already ended marks nothing more", async () => {
+    await handOverCutOff();
+
+    expect(
+      await world.post(
+        "end_drain",
+        { commandId: "end", topology: "build", position: worker.position },
+        { person: "ada-credential" },
+      ),
+    ).toMatchObject({ status: 409, body: { error: { code: "position_retired" } } });
+
+    expect(await dueRows()).toEqual([]);
+  });
+
+  it("under a host with no wake returns the mail all the same", async () => {
+    const mail = await send("mail");
+
+    const handed = await world.core((core, host, context) =>
+      core.handOver(
+        { ...host, wake: noWake },
+        {
+          command: { commandId: command("hand-over"), position: made(positionId(worker.position)), generation: 1 },
+          context,
+        },
+      ),
+    );
+
+    expect(handed).toMatchObject({ ok: true });
+    expect(world.host.wake.asked).toEqual([]);
+    expect(await statusOf(mail)).toBe("returned: hand_over");
+  });
+});
+
+describe("the alarm's call", () => {
+  it("finishes returns a drain's end left, asks a retry first, and asks nothing once done", async () => {
+    const mail = await send("mail");
+    await handOverCutOff();
+
+    await alarm(DUE_AT);
+
+    expect(await statusOf(mail)).toBe("returned: hand_over");
+    expect(await dueRows()).toEqual([]);
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT + DUE_RETRY]);
+
+    // The retry it asked for finds nothing, and asks nothing more: no chain of calls for ever.
+    const log = await world.log();
+    await alarm(DUE_AT + DUE_RETRY);
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT + DUE_RETRY]);
+    expect(world.host.wake.waiting).toBeUndefined();
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("tells the sender's position of each return it makes, as the drain's end would", async () => {
+    const mail = await send("mail");
+    await handOverCutOff();
+    const told = world.host.notify.sent.length;
+
+    await alarm(DUE_AT);
+
+    expect(await statusOf(mail)).toBe("returned: hand_over");
+    expect(world.host.notify.sent.slice(told)).toEqual([lead.position]);
+  });
+
+  it("finishes them when it comes late", async () => {
+    const mail = await send("mail");
+    await handOverCutOff();
+
+    await alarm(DUE_AT + 3 * 24 * 60 * 60 * 1_000);
+
+    expect(await statusOf(mail)).toBe("returned: hand_over");
+    expect(await dueRows()).toEqual([]);
+  });
+
+  it("delivered twice returns each delivery once", async () => {
+    const mail = await send("mail");
+    await handOverCutOff();
+    await alarm(DUE_AT);
+    const log = await world.log();
+
+    world.host.wake.fireAgain(made(instant(DUE_AT)));
+    await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT);
+
+    expect(await world.log()).toEqual(log);
+    expect(log.filter((event) => event.type === "DeliveryReturned").map((event) => event.stream.id)).toEqual([mail]);
+  });
+
+  it("before the mark's time does nothing and asks nothing", async () => {
+    const mail = await send("mail");
+    await handOverCutOff();
+
+    await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT - 1);
+
+    expect(await statusOf(mail)).toBe("created");
+    expect(await dueRows()).toHaveLength(1);
+    expect(world.host.wake.asked).toEqual([DUE_AT]);
+  });
+
+  it("cut off partway leaves the mark for the retry it asked for", async () => {
+    const mail = await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    // `runDue` reads the marks in the first transaction, and the returns read the mailbox in the second.
+    await expect(
+      world.core(
+        (core, host, context) => core.runDue({ ...host, storage: failingAt(host.storage, 1) }, { context }),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Cut off");
+    expect(await dueRows()).toHaveLength(1);
+    expect(world.host.wake.waiting).toBe(DUE_AT + DUE_RETRY);
+
+    await alarm(DUE_AT + DUE_RETRY);
+
+    expect(await statusOf(mail)).toBe("returned: hand_over");
+    expect(await dueRows()).toEqual([]);
+  });
+
+  it("in a workspace where nothing is due writes nothing and asks nothing", async () => {
+    const before = await world.everyValue();
+
+    await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT);
+
+    expect(await world.everyValue()).toEqual(before);
+    expect(world.host.wake.asked).toEqual([]);
+  });
+});
+
+describe("the alarm's call over a page of marks or more", () => {
+  /** Marks returns due for `count` positions no drain ended, which the returns pass over and unmark. */
+  async function mark(count: number, at: number): Promise<void> {
+    await world.core((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        for (let each = 0; each < count; each += 1) {
+          await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", [
+            "returns",
+            `marked-${each}`,
+            at,
+          ]);
+        }
+      }),
+    );
+    await world.host.wake.callAt(made(instant(at)));
+  }
+
+  it("at a page asks to be called again at once, and that call finds the page done", async () => {
+    await mark(DUE_PAGE, DUE_AT);
+
+    await alarm(DUE_AT);
+
+    expect(await dueRows()).toEqual([]);
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT + DUE_RETRY, DUE_AT]);
+  });
+
+  it("one past a page leaves the last for the call it asks for at once", async () => {
+    await mark(DUE_PAGE + 1, DUE_AT);
+
+    await alarm(DUE_AT);
+    expect(await dueRows()).toHaveLength(1);
+    expect(world.host.wake.waiting).toBe(DUE_AT);
+
+    await alarm(DUE_AT);
+    expect(await dueRows()).toEqual([]);
+  });
+
+  it("under a page asks for the earliest mark not yet due", async () => {
+    await mark(1, DUE_AT);
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", ["returns", "later", DUE_AT + 5_000]),
+      ),
+    );
+
+    await alarm(DUE_AT);
+
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: "later", due_at: DUE_AT + 5_000 }]);
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT + DUE_RETRY, DUE_AT + 5_000]);
+  });
+});

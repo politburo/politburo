@@ -1,0 +1,106 @@
+import { z } from "zod";
+import { type PositionId, positionId } from "../position-id/position-id.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
+import { type Duration, duration, type Instant, instant } from "../time/time.ts";
+
+// Work that falls due at a time (#297): a write-side table of the core, `due`,
+// with one row for each piece of work, keyed by its kind and the stream it is
+// about. A row is written in the transaction of the command that makes the work
+// due, so no command stored leaves its work unmarked, and taken away once the
+// work is done. It only says where to look: whatever runs the work loads its
+// own streams and judges by them, so a row that outlives its work decides
+// nothing, and running it again changes nothing. It holds no fact of the log
+// and is not rebuilt from it: a drain's end whose returns were finished is not
+// an event, only the absence of a row.
+
+/**
+ * The kinds of work that fall due. `returns`: a position's drain has ended, and
+ * its uncollected mail is to go back to its senders, which the drain's end does
+ * at once and the alarm finishes if that run was cut off.
+ */
+export type DueKind = "returns";
+
+/** One piece of work, and the first instant it is due. */
+export type Due = { readonly kind: "returns"; readonly position: PositionId; readonly at: Instant };
+
+/**
+ * How long after the work's own time a row for returns falls due: one minute.
+ * The drain's end runs the returns itself straight after its command, so the
+ * row is only for a run cut off, and an alarm at the same instant would run
+ * them twice, the second for nothing. It is also how long `runDue` gives a run
+ * before its next call finds what that run left.
+ */
+export const DUE_RETRY: Duration = oneMinute();
+
+/** The most rows one call of the alarm reads and runs. A full page asks to be called again at once. */
+export const DUE_PAGE = 100;
+
+function oneMinute(): Duration {
+  const made = duration(60 * 1_000);
+  if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
+  return made.value;
+}
+
+const dueRow = z
+  .strictObject({
+    kind: z.literal("returns"),
+    stream_id: z.string().transform((input, context) => {
+      const made = positionId(input);
+      if (made.ok) return made.value;
+      context.issues.push({ code: "custom", input, message: made.error.code });
+      return z.NEVER;
+    }),
+    due_at: z.int().transform((input, context) => {
+      const made = instant(input);
+      if (made.ok) return made.value;
+      context.issues.push({ code: "custom", input, message: made.error.code });
+      return z.NEVER;
+    }),
+  })
+  .transform((row): Due => ({ kind: row.kind, position: row.stream_id, at: row.due_at }));
+
+function rowOf(due: Due): { readonly kind: DueKind; readonly stream_id: string; readonly due_at: number } {
+  return { kind: due.kind, stream_id: due.position, due_at: due.at };
+}
+
+/**
+ * Marks `due` in the caller's transaction. A row for the same kind and stream
+ * throws: each piece of work is marked once, by the one command that makes it
+ * due, and a retry of that command replays its outcome without marking again.
+ */
+export async function markDue(tx: StorageTransaction, due: Due): Promise<void> {
+  const row = rowOf(due);
+  // The row is read back as the reader reads it before it is written, so no row is stored that a read would refuse.
+  dueRow.parse(row);
+  await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", [row.kind, row.stream_id, row.due_at]);
+}
+
+/** Takes away the row for `kind` about `stream`, once its work is done. Nothing marked changes nothing. */
+export async function clearDue(
+  tx: StorageTransaction,
+  work: { readonly kind: DueKind; readonly stream: string },
+): Promise<void> {
+  await tx.exec("DELETE FROM due WHERE kind = ? AND stream_id = ?", [work.kind, work.stream]);
+}
+
+/** At most `limit` rows due at or before `now`, earliest first. */
+export async function readDue(
+  tx: StorageTransaction,
+  read: { readonly now: Instant; readonly limit: number },
+): Promise<readonly Due[]> {
+  const rows = await tx.query(
+    "SELECT kind, stream_id, due_at FROM due WHERE due_at <= ? ORDER BY due_at, kind, stream_id LIMIT ?",
+    [read.now, read.limit],
+  );
+  return rows.map((row) => dueRow.parse(row));
+}
+
+/** The earliest time anything marked falls due, absent when nothing is. */
+export async function earliestDue(tx: StorageTransaction): Promise<Instant | undefined> {
+  const [row, ...rest] = await tx.query(
+    "SELECT kind, stream_id, due_at FROM due ORDER BY due_at, kind, stream_id LIMIT 1",
+    [],
+  );
+  if (rest.length > 0) throw new Error("A read of one row gave more than one");
+  return row === undefined ? undefined : dueRow.parse(row).at;
+}

@@ -491,6 +491,7 @@ describe("rebuilding the position list", () => {
         );
         // Step 16's column too, the session's link.
         await tx.exec("ALTER TABLE last_heard DROP COLUMN link", []);
+        await tx.exec("DROP TABLE due", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),

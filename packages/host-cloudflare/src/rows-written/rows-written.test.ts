@@ -1,4 +1,4 @@
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
   ASK_GRANULARITY,
@@ -12,6 +12,7 @@ import {
   sentAnswer,
 } from "@politburo/core";
 import { describe, expect, it } from "vitest";
+import { WAKE_AT_KEY } from "../object-wake/object-wake.ts";
 
 // The rows each kind of call writes, as the platform counts them for its daily
 // allowance: the sum of `rowsWritten` over every cursor the object's SQL
@@ -244,6 +245,49 @@ describe("the rows a call writes", () => {
       "a heartbeat a minute after the time kept": 1,
       "an empty held receive a minute after the time kept": 1,
       "an empty held receive five minutes after the ask kept, the contact recent": 1,
+    });
+  });
+
+  // What wake costs (#297). A drain's end marks its returns due in its
+  // command's transaction, which the platform counts as three rows: the row,
+  // its primary key's index and `due_by_time`. The run of the returns takes the
+  // mark away, one row more; the alarm the mark asks for then runs `runDue`,
+  // which finds nothing more and writes nothing. A drain cannot yet be applied over HTTP,
+  // so the mark is written here as the drain's end writes it, and measured on
+  // its own, apart from the end's events and returns.
+  it("is, for the mark of work due and the alarm, as the design's measurement says", async () => {
+    const workspace = "rows-wake";
+    await poster(workspace)(AS_OWNER, "no_such_operation", {});
+    const stub = env.WORKSPACE.getByName(workspace);
+    const count = await countRows(workspace);
+    const measured: Record<string, number> = {};
+    const measure = async (name: string, call: () => Promise<unknown>): Promise<void> => {
+      const before = count.written();
+      await call();
+      measured[name] = count.written() - before;
+    };
+    const due = (waiting: number): Promise<void> =>
+      runInDurableObject(stub, async (_instance, state) => {
+        await state.storage.put(WAKE_AT_KEY, waiting);
+        await state.storage.setAlarm(Date.now());
+      });
+
+    await due(1);
+    await measure("an alarm with nothing due", () => runDurableObjectAlarm(stub));
+    await measure("the mark a drain's end writes", () =>
+      runInDurableObject(stub, (instance) =>
+        instance.storage.transaction((tx) =>
+          tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES ('returns', 'marked', 1)", []),
+        ),
+      ),
+    );
+    await due(1);
+    await measure("an alarm that runs a mark whose returns are done", () => runDurableObjectAlarm(stub));
+
+    expect(measured).toEqual({
+      "an alarm with nothing due": 0,
+      "the mark a drain's end writes": 3,
+      "an alarm that runs a mark whose returns are done": 1,
     });
   });
 });

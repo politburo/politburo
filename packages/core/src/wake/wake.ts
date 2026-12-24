@@ -27,3 +27,13 @@ export interface Wake {
   /** Resolves once the host holds the request, by the rule above. */
   callAt(at: Instant): Promise<void>;
 }
+
+/**
+ * The plain default, for a host that cannot call the core back. It keeps
+ * nothing, so nothing falls due by itself: work marked due is done when a call
+ * next meets its stream, as an owner's end of a drain, run again, finishes the
+ * returns of one cut off.
+ */
+export const noWake: Wake = {
+  callAt: () => Promise.resolve(),
+};

@@ -50,6 +50,15 @@ export interface Handler<C extends Command, E extends DomainError & JsonObject> 
    * the log keeps of it, and this writes it. None when absent.
    */
   storeContent?(tx: StorageTransaction, command: C, context: CallContext): Promise<void>;
+  /**
+   * Writes the rows of the core's write-side tables that the command's success
+   * makes, such as the mark that its work falls due (`due`), in the command's
+   * transaction, after its events are projected and before its content is
+   * stored. Called only when the decision succeeded, and never on a retry,
+   * which replays the stored outcome, so a row is written once or not at all;
+   * a throw rolls back the whole command. None when absent.
+   */
+  writeIndexes?(tx: StorageTransaction, command: C, context: CallContext): Promise<void>;
 }
 
 /**
@@ -103,8 +112,9 @@ export interface Policy<Body extends EventBody = EventBody> {
  * policies then run on them, and their events are appended after: see
  * {@link Policy}. Every query model's projector is then passed the events of
  * its stream kind, the decision's and the policies' alike, in log order: see
- * `Projector`. Then the handler stores the command's content, if it has any:
- * see {@link Handler.storeContent}.
+ * `Projector`. Then the handler writes its write-side rows and stores the
+ * command's content, if it has any: see {@link Handler.writeIndexes} and
+ * {@link Handler.storeContent}.
  *
  * Throws, as bugs in the handler or a policy: a load of a stream not declared
  * as read, an event for a stream not declared as written or not loaded, an
@@ -130,6 +140,7 @@ export function handle<C extends Command, E extends DomainError & JsonObject>(
       : err(parseError(handler, decided.error, "returned"));
     if (result.ok) {
       await projectEvents(tx, { projectors: PROJECTORS, events: result.value });
+      await handler.writeIndexes?.(tx, command, context);
       await handler.storeContent?.(tx, command, context);
     }
     await recordOutcome(tx, {

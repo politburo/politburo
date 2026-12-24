@@ -604,6 +604,7 @@ describe("a workspace written before the ask was kept", () => {
         );
         // Step 16's column too, the session's link.
         await tx.exec("ALTER TABLE last_heard DROP COLUMN link", []);
+        await tx.exec("DROP TABLE due", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 10", []);
       }),
     );
