@@ -653,6 +653,56 @@ export async function fetchReturn(
   });
 }
 
+/** List the returns in the caller's mailbox after a cursor, as their sender. */
+export type ListReturns = {
+  readonly topology: TopologyName;
+  readonly caller: MailboxCaller;
+  readonly after: number;
+};
+
+/**
+ * A page of the caller's returns after the cursor given, in cursor order, at
+ * most {@link INBOX_PAGE_MAX}; `next` is the cursor of the last return
+ * listed, or the cursor given when none is, and `more` says whether one more
+ * return follows the page.
+ */
+export type ReturnsPage = {
+  readonly returns: readonly ReturnNotice[];
+  readonly next: number;
+  readonly more: boolean;
+};
+
+/**
+ * Lists the returns in the caller's mailbox after `after`: a read, which
+ * stores nothing and takes no command id, since a return hands nothing over.
+ * A receive gives returns too, but hands over every delivery it meets, those
+ * acked as done long since included, so a session that reads its returns
+ * past report-in's first page by receiving left a `DeliveryHandedOver` in
+ * the log for each at every report-in (24 Dec 2026, #259). The caller is
+ * judged as a receive judges it. `next` is for the next page of returns, not
+ * a mailbox cursor: a receive from it would pass over the deliveries before.
+ */
+export async function listReturns(
+  host: MailboxHost,
+  call: { readonly request: ListReturns },
+): Promise<Result<ReturnsPage, ReceiveError>> {
+  const { topology, caller, after } = call.request;
+  if (!Number.isSafeInteger(after) || after < 0) return err({ code: "receive_cursor_invalid" });
+  return host.storage.transaction(async (tx) => {
+    const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
+    const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
+    if (!judged.ok) return judged;
+    const mailbox = mailboxOf(caller);
+    const page = await readReturns(tx, { mailbox, after, limit: INBOX_PAGE_MAX });
+    const beyond = await readReturns(tx, { mailbox, after: page.next, limit: 1 });
+    return ok({
+      returns: page.entries.map(({ delivery, message, cursor }) => ({ delivery, message, cursor })),
+      next: page.next,
+      more: beyond.entries.length > 0,
+    });
+  });
+}
+
 /** One handover, by a command of its own whose id the call context gives. */
 function handOver(
   host: MailboxHost,

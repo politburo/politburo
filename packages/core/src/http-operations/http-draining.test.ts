@@ -47,6 +47,7 @@ const EXPECTED: { readonly [Name in OperationName]: DrainingSessionCall } = {
   receive: "allowed",
   fetch: "allowed",
   fetch_return: "allowed",
+  list_returns: "allowed",
   ack_receipt: "allowed",
   ack_processing: "allowed",
   issue_mailbox_token: "allowed",
@@ -176,6 +177,7 @@ describe("a draining session told to hand over (#257)", () => {
       ["receive", { topology: "build", after: 0 }, worker.mailboxToken],
       ["fetch", { topology: "build", delivery }, worker.token],
       ["fetch_return", { topology: "build", delivery }, worker.token],
+      ["list_returns", { topology: "build", after: 0 }, worker.token],
       ["ack_receipt", { commandId: "receipt", topology: "build", delivery }, worker.token],
       ["ack_processing", { commandId: "processing", topology: "build", delivery, outcome: "finished" }, worker.token],
       [
