@@ -72,6 +72,16 @@ const SESSION_SECTIONS: readonly Section[] = [
             "returned" after the cursor. Never waits.
               --advance   Keep the cursor after what was listed.
               --all       List from the start instead.
+            After the listener's "server failing:" line, run it about
+            every 15 minutes until it answers, empty or not, or the
+            listener prints a line other than "server failing:" or
+            "server answering:". The second says only that the server
+            answered, not that mail moves, and a listener armed again
+            counts afresh, so it may never say so. A refusal from inbox
+            does not end the wait for mail. inbox keeps no cursor unless
+            given --advance, so the listener may print again what it
+            lists: read and ack each notice once, and read each return
+            once with fetch-return.
 `,
   },
   {
@@ -168,6 +178,18 @@ const SESSION_SECTIONS: readonly Section[] = [
             back, so finish or report what you can first. Run again
             after a lost answer, it says the position is already
             retired and ends with 0.
+            To hand over after a "draining:" line: finish or put down
+            what you are doing, tell whoever directs you, and inform
+            the positions that positions lists, or the owners when it
+            lists none, of what is unfinished and where it stands.
+            Read the mail still waiting, and ack receipt only of what
+            you will deal with. Mail no session of the position acked
+            receipt of goes back to its sender at the hand-over; mail
+            an earlier session acked does not, even if this one never
+            did: deal with it, or tell whoever directs you it is
+            unfinished. Keep the listener armed until you run
+            hand-over, and never again after; a later "draining:" line
+            asks nothing more.
 `,
   },
   {

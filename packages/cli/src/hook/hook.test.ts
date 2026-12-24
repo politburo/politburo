@@ -638,6 +638,30 @@ describe("hook session-start", () => {
     );
   });
 
+  it("keeps the text before the charter short enough that a long checkout's command leaves room for a charter (#324)", async () => {
+    // A checkout deep in a machine's folders makes a long command, printed at every command the text names: the
+    // text without the charter must stay under this bound, or a charter of the set length is left out.
+    const BEFORE_CHARTER_MAX = 8_000;
+    const CHARTER_LENGTH = 1_500;
+    cliRun = `node /${"deep/".repeat(36)}politburo/packages/cli/src/main.ts`;
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const file = join(home, "sessions", "acme", `${position}.charter.json`);
+    const kept = JSON.parse(readFileSync(file, "utf8"));
+    const charter = `${"x".repeat(CHARTER_LENGTH - 1)}\n`;
+    writeFileSync(file, JSON.stringify({ ...kept, charters: [{ ...kept.charters[0], text: charter }] }));
+
+    const start = await sessionStart(home);
+    const before = start.stdout.slice(0, start.stdout.indexOf("Its role charter"));
+
+    expect(cliRun.length).toBeGreaterThanOrEqual(200);
+    expect(before).toContain(`\`${cliRun} listen --once --position ${position}\``);
+    expect(BEFORE_CHARTER_MAX + CHARTER_LENGTH).toBeLessThan(HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE);
+    expect(before.length).toBeLessThanOrEqual(BEFORE_CHARTER_MAX);
+    expect(start.stdout.endsWith(`Its role charter, as the control plane generated it:\n\n${charter}`)).toBe(true);
+  });
+
   it("after a heartbeat learned the session was replaced, says to stop instead of arming the listener", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
@@ -1098,11 +1122,12 @@ describe("the standing instructions", () => {
       "stop working as the position it names: send and ack nothing more as it, and do not arm its listener again",
       "`listen --once` ends after the first receive that brings notices or returns, and may print several lines",
       "deal with every line it printed, as below, then arm it again",
-      "once a `draining:` line has come, ack receipt only of what you will deal with, as that line says",
-      `read and ack each notice among them once, the same way, and read each return among them once with \`${CLI} fetch-return <delivery>\`, which needs no ack`,
-      "a return needs no ack",
-      "A monitor may also end on its own after a time with none",
-      "arm it again after every such end too",
+      "acking receipt only of mail you will deal with",
+      `hand over as \`${CLI} hand-over --help\` says`,
+      "Mail enrol or join listed is read and acked the same way, once",
+      `read it once with \`${CLI} fetch-return <delivery>\`, never ack it`,
+      "arm it again each time that monitor ends, whatever ended it",
+      `as \`${CLI} inbox --help\` says`,
     ]) {
       expect(text).toContain(said);
     }

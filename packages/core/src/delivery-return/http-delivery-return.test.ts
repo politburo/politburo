@@ -105,7 +105,7 @@ async function returned(mail: Mail): Promise<Readonly<Record<keyof Mail, string>
   };
 }
 
-async function outstandingOfWorker(): Promise<readonly string[]> {
+async function openOfWorker(): Promise<readonly string[]> {
   return world.core((core, host) =>
     host.storage.transaction(async (tx) => {
       const mailbox = { kind: "position", position: made(positionId(worker.position)) } as const;
@@ -172,7 +172,7 @@ describe("the end of a drain", () => {
       acked: "receipt_acked",
       fromOwner: "returned: hand_over",
     });
-    expect(await outstandingOfWorker()).toEqual([mail.acked]);
+    expect(await openOfWorker()).toEqual([mail.acked]);
   });
 
   it("by an owner returns the same mail, as ended by an owner", async () => {
@@ -628,7 +628,7 @@ describe("a drain's end over a page of uncollected mail or more", () => {
     const states: string[] = [];
     for (const delivery of sent) states.push((await stateOf(delivery)).status);
     expect(states.filter((status) => status !== "returned")).toEqual([]);
-    expect(await outstandingOfWorker()).toEqual([]);
+    expect(await openOfWorker()).toEqual([]);
   });
 });
 
@@ -728,7 +728,7 @@ describe("a drain's end whose returns were cut off", () => {
     const mail = await mailToWorker();
     await handOverCutOff();
 
-    expect(await outstandingOfWorker()).toEqual([mail.untouched, mail.fetched, mail.acked, mail.fromOwner]);
+    expect(await openOfWorker()).toEqual([mail.untouched, mail.fetched, mail.acked, mail.fromOwner]);
   });
 
   it("is finished by an owner's end once, and an end again returns nothing more", async () => {
@@ -750,7 +750,7 @@ describe("a drain's end whose returns were cut off", () => {
     });
 
     expect(await world.log()).toEqual(log);
-    expect(await outstandingOfWorker()).toEqual([mail.acked]);
+    expect(await openOfWorker()).toEqual([mail.acked]);
   });
 
   it("is finished by an owner's end, which is refused, with the reason the hand-over gave", async () => {

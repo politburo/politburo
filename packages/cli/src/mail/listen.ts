@@ -382,7 +382,7 @@ class Listener {
       }
       return this.#failed(result, { timing, counter: "receive", limit });
     }
-    // Said before anything the answer brings, so a reader knows mail can move again.
+    // Said before anything the answer brings: the server answered again, which a refused token shows as well as mail.
     const answered = await this.#answered();
     if (answered !== undefined) return answered;
     const { notices, returns, next } = result.value;

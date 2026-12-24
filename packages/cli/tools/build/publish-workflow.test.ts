@@ -585,15 +585,15 @@ describe("running the published version", () => {
       /** Whether `rm` fails, as it may on a folder a process that outlived the kill still writes in. */
       readonly failingRemove?: boolean;
       /**
-       * Whether `npm config get cache` prints an empty path, with `rm` recording what it was given, so a test
-       * sees that the clean-up never removes `/_npx`.
+       * The path `npm config get cache` prints in place of the test's own, with `rm` recording what it was given,
+       * so a test sees that the clean-up never removes `/_npx` or a folder under the working directory.
        */
-      readonly emptyCache?: boolean;
+      readonly cachePath?: string;
     }): Promise<{
       readonly status: number;
       readonly stdout: string;
       readonly seconds: number;
-      /** What the fake `rm` of `emptyCache` was given, a line per run, or undefined when it never ran. */
+      /** What the fake `rm` of `cachePath` was given, a line per run, or undefined when it never ran. */
       readonly removed: string | undefined;
     }> {
       const home = mkdtempSync(join(scratch, "fake-"));
@@ -609,10 +609,11 @@ describe("running the published version", () => {
         );
         chmodSync(join(bin, "rm"), 0o755);
       }
-      if (given.emptyCache === true) {
+      if (given.cachePath !== undefined) {
+        writeFileSync(join(bin, "cache-path"), `${given.cachePath}\n`);
         writeFileSync(
           join(bin, "npm"),
-          '#!/usr/bin/env bash\nif [ "$*" = "config get cache" ]; then echo; exit 0; fi\nexit 1\n',
+          '#!/usr/bin/env bash\nif [ "$*" = "config get cache" ]; then cat "$(dirname "$0")/cache-path"; exit 0; fi\nexit 1\n',
         );
         writeFileSync(join(bin, "rm"), '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/removed"\n');
         chmodSync(join(bin, "npm"), 0o755);
@@ -809,31 +810,53 @@ describe("running the published version", () => {
       expect(ended.status).toBe(0);
     }, 60_000);
 
-    it("leaves an empty cache path alone, saying the clean-up failed, and goes on waiting", async () => {
+    for (const [what, cachePath] of [
+      ["an empty cache path", ""],
+      ["a cache path of spaces", "   "],
+      ["the root as the cache path", "/"],
+      ["a relative cache path", "npm-cache"],
+    ] as const)
+      it(`leaves ${what} alone, saying the clean-up failed, and goes on waiting`, async () => {
+        const ended = await runFake({
+          answers: [{ out: "", code: 0, sleep: 5 }, ran],
+          wait: 30,
+          trySeconds: 1,
+          cachePath,
+        });
+
+        expect(ended.removed).toBeUndefined();
+        expect(ended.stdout).toMatch(
+          /^::warning::npx's cache could not be cleared after a try past its bound, so a later try may fail to find the command\.$/m,
+        );
+        expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.0 ran from the registry, /m);
+        expect(ended.status).toBe(0);
+      }, 60_000);
+
+    it("clears the cache an absolute path names, as the fake npm prints it", async () => {
+      // The same fake npm as the paths left alone, so their test fails for the path and not for the fake.
+      const cache = mkdtempSync(join(scratch, "printed-cache-"));
       const ended = await runFake({
         answers: [{ out: "", code: 0, sleep: 5 }, ran],
         wait: 30,
         trySeconds: 1,
-        emptyCache: true,
+        cachePath: cache,
       });
 
-      expect(ended.removed).toBeUndefined();
-      expect(ended.stdout).toMatch(
-        /^::warning::npx's cache could not be cleared after a try past its bound, so a later try may fail to find the command\.$/m,
-      );
-      expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.0 ran from the registry, /m);
+      expect(ended.removed).toBe(`-rf ${cache}/_npx\n`);
+      expect(ended.stdout).not.toMatch(/^::warning::/m);
       expect(ended.status).toBe(0);
     }, 60_000);
 
-    it("waits out a 124 the command itself gives, which timeout passes through, whatever the clock says", async () => {
-      // Exits 124 at once, before any bound: the step reads it as a try past its bound, as it reads the 124 that
-      // `timeout` gives once its bound has passed, held by the test of a try that runs past its bound.
+    it("fails at once, as a possibly broken release, when the command itself exits 124 before its bound", async () => {
+      // `timeout` passes the command's own code through, so only the time the try took tells this 124 from the
+      // one `timeout` gives once its bound has passed, which the test of a try that runs past its bound holds.
       const ended = await runFake({ answers: [{ out: "", code: 124 }, ran], wait: 30, trySeconds: 30 });
 
-      expect(ended.stdout).toMatch(
-        /^@politburo\/cli@0\.9\.0 did not finish within 30 seconds, as the registry did not answer or the command itself hung, /m,
-      );
-      expect(ended.status).toBe(0);
+      expect(ended.status).toBe(1);
+      expect(ended.stdout).not.toMatch(/did not finish within/);
+      expect(ended.stdout).not.toMatch(/trying again/);
+      expect(ended.stdout).toMatch(broken("0.9.0"));
+      expect(ended.seconds).toBeLessThan(10);
     }, 60_000);
 
     it("fails at once, as a possibly broken release, when npx is killed before its bound", async () => {

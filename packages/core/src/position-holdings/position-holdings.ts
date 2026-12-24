@@ -10,7 +10,7 @@ import { unreachable } from "../unreachable/unreachable.ts";
 
 // What positions of a topology's version hold, in the caller's transaction: a
 // session, from each position's own stream, when it was last heard from, and
-// outstanding mail, from the inbox. A plan lists it for every position, so an
+// open deliveries, from the inbox. A plan lists it for every position, so an
 // owner sees what removing one would drain, cut off or give back (#259). The
 // topology's decision reads none of it: it is given the positions it removes,
 // loaded from their streams.
@@ -22,6 +22,10 @@ import { unreachable } from "../unreachable/unreachable.ts";
  */
 export type PositionHolding = {
   readonly bound: boolean;
+  /**
+   * How many of its deliveries are open, with no processing ack. The key keeps
+   * the older word, since a plan's answer spreads it and the key is released (#314).
+   */
   readonly outstanding: number;
   /**
    * How many of those no session collected, acking its receipt: the mail

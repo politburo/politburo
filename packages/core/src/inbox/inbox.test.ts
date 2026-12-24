@@ -298,7 +298,7 @@ async function workedOn(id: string, through: "fetched" | "receipt" | "processed"
   if (!processed.ok) throw new Error(`The processing ack was refused: ${processed.error.code}`);
 }
 
-describe("a mailbox's outstanding mail", () => {
+describe("a mailbox's open mail", () => {
   it("is every delivery with no processing ack, in cursor order, whatever else it has", async () => {
     for (const id of ["a", "b", "c", "d"]) await sent(send({ commandId: command(id) }), id);
     await workedOn("b-2", "fetched");
@@ -311,34 +311,34 @@ describe("a mailbox's outstanding mail", () => {
       ["c-2", "receipt_acked"],
       ["d-2", "done"],
     ]);
-    const outstanding = await world.outstanding(WORKERS);
-    expect(ids(outstanding)).toEqual(["a-2", "b-2", "c-2"]);
-    expect(outstanding.next).toBe(await cursorOf("c-2"));
-    expect(outstanding.entries).toEqual((await world.inbox(WORKERS)).entries.slice(0, 3));
+    const open = await world.open(WORKERS);
+    expect(ids(open)).toEqual(["a-2", "b-2", "c-2"]);
+    expect(open.next).toBe(await cursorOf("c-2"));
+    expect(open.entries).toEqual((await world.inbox(WORKERS)).entries.slice(0, 3));
   });
 
   it("leaves out a delivery processed since the last read, and an empty page keeps the cursor", async () => {
     await sent(send({ commandId: command("a") }), "a");
     await sent(send({ commandId: command("b") }), "b");
-    const first = await world.outstanding(WORKERS, { limit: 1 });
+    const first = await world.open(WORKERS, { limit: 1 });
     expect(ids(first)).toEqual(["a-2"]);
 
     await workedOn("b-2", "processed");
 
-    expect(await world.outstanding(WORKERS, { after: first.next })).toEqual({ entries: [], next: first.next });
-    expect(ids(await world.outstanding(WORKERS))).toEqual(["a-2"]);
+    expect(await world.open(WORKERS, { after: first.next })).toEqual({ entries: [], next: first.next });
+    expect(ids(await world.open(WORKERS))).toEqual(["a-2"]);
   });
 
   it("is a mailbox's own: a person's and another position's are apart", async () => {
     await sent(leadInformsOwners("owners"), "o");
     await sent(send({ commandId: command("w") }), "w");
 
-    expect(ids(await world.outstanding(ADAS))).toEqual(["o-2"]);
-    expect(ids(await world.outstanding(WORKERS))).toEqual(["w-2"]);
-    expect(await world.outstanding(LEADS)).toEqual({ entries: [], next: 0 });
+    expect(ids(await world.open(ADAS))).toEqual(["o-2"]);
+    expect(ids(await world.open(WORKERS))).toEqual(["w-2"]);
+    expect(await world.open(LEADS)).toEqual({ entries: [], next: 0 });
   });
 
-  describe("with 101 deliveries outstanding behind one processed", () => {
+  describe("with 101 deliveries open behind one processed", () => {
     beforeEach(async () => {
       await world.given(
         deliveryCreated("done", { kind: "position", position: WORKER }),
@@ -351,26 +351,26 @@ describe("a mailbox's outstanding mail", () => {
     });
 
     it("holds at most 100, and the next page holds the 101st", async () => {
-      const full = await world.outstanding(WORKERS, { limit: 100 });
+      const full = await world.open(WORKERS, { limit: 100 });
       expect(full.entries).toHaveLength(100);
       expect(full.entries[0]?.delivery).toBe("d-1");
       expect(full.entries.at(-1)?.delivery).toBe("d-100");
 
-      expect(ids(await world.outstanding(WORKERS, { after: full.next, limit: 100 }))).toEqual(["d-101"]);
+      expect(ids(await world.open(WORKERS, { after: full.next, limit: 100 }))).toEqual(["d-101"]);
     });
 
     it.each([101, 0])("refuses a limit of %d", async (limit) => {
-      await expect(world.outstanding(WORKERS, { limit })).rejects.toThrow(/Inbox limit out of range/);
+      await expect(world.open(WORKERS, { limit })).rejects.toThrow(/Inbox limit out of range/);
     });
 
     it("refuses a cursor of -1", async () => {
-      await expect(world.outstanding(WORKERS, { after: -1 })).rejects.toThrow(/Inbox cursor out of range/);
+      await expect(world.open(WORKERS, { after: -1 })).rejects.toThrow(/Inbox cursor out of range/);
     });
   });
 
   it.each([
     [
-      "the outstanding mail",
+      "the open mail",
       (core: Core, tx: StorageTransaction) => core.readOpenDeliveries(tx, { mailbox: WORKERS, after: 0, limit: 100 }),
     ],
     ["the unread mail", (_core: Core, tx: StorageTransaction) => readUnread(tx, { position: WORKER, generation: 1 })],
@@ -451,7 +451,7 @@ describe("a returned delivery", () => {
   }
   const returns = (mailbox: Mailbox) =>
     world.inTransaction((_core, tx) => readReturns(tx, { mailbox, after: 0, limit: 100 }));
-  const outstanding = (mailbox: Mailbox) =>
+  const openMail = (mailbox: Mailbox) =>
     world.inTransaction((core, tx) => core.readOpenDeliveries(tx, { mailbox, after: 0, limit: 100 }));
 
   it("leaves its recipient's mailbox, and is listed among its sender's returns, before a rebuild and after", async () => {
@@ -464,7 +464,7 @@ describe("a returned delivery", () => {
 
     const workers = await world.inbox(WORKERS);
     expect(ids(workers)).toEqual([kept]);
-    expect(ids(await outstanding(WORKERS))).toEqual([kept]);
+    expect(ids(await openMail(WORKERS))).toEqual([kept]);
     const directives = await world.inTransaction((_core, tx) => readOpenDirectives(tx, WORKER));
     expect(directives.map((directive) => directive.delivery)).toEqual([kept]);
     expect(await world.inTransaction((_core, tx) => readUnread(tx, { position: WORKER, generation: 1 }))).toEqual({
@@ -863,8 +863,8 @@ function generationOf(event: StoredEvent): number | undefined {
   return typeof generation === "number" ? generation : undefined;
 }
 
-/** The page of a mailbox's outstanding mail that a page of its whole inbox holds. */
-function outstandingOf(page: InboxPage): InboxPage {
+/** The page of a mailbox's open mail that a page of its whole inbox holds. */
+function openOf(page: InboxPage): InboxPage {
   const entries = page.entries.filter((entry) => entry.state !== "done");
   return { entries, next: entries.at(-1)?.cursor ?? 0 };
 }
@@ -920,7 +920,7 @@ describe("the inbox's projector", () => {
             const second = await projectAndRead(interleaved(events, another));
             expect(second).toEqual(first);
             const inbox = expected(events);
-            expect(first.pages).toEqual([...inbox, ...inbox.map(outstandingOf)]);
+            expect(first.pages).toEqual([...inbox, ...inbox.map(openOf)]);
             expect(first.returns).toEqual(expectedReturns(events));
             expect(first.unread).toEqual(
               [LEAD, WORKER].flatMap((position) =>
@@ -929,7 +929,7 @@ describe("the inbox's projector", () => {
             );
             expect(first.directives).toEqual(
               [LEADS, WORKERS].map((mailbox) =>
-                outstandingOf(inbox[MAILBOXES.indexOf(mailbox)] ?? fail()).entries.map((entry) => ({
+                openOf(inbox[MAILBOXES.indexOf(mailbox)] ?? fail()).entries.map((entry) => ({
                   delivery: entry.delivery,
                   message: entry.message,
                   sender: entry.sender,
@@ -1236,7 +1236,7 @@ describe("the directives a plan reads", () => {
     const [entry] = (await world.inbox(WORKERS)).entries;
 
     expect(Object.hasOwn(entry ?? fail(), "relied")).toBe(false);
-    for (const page of [await world.inbox(WORKERS), await world.outstanding(WORKERS), await world.inbox(LEADS)]) {
+    for (const page of [await world.inbox(WORKERS), await world.open(WORKERS), await world.inbox(LEADS)]) {
       expect(JSON.stringify(page)).not.toMatch(/grantKind|membership|person_role/);
     }
   });
@@ -1298,7 +1298,7 @@ describe("the directives a plan reads", () => {
     expect(await world.query("SELECT name FROM sqlite_schema WHERE name LIKE 'inbox_o%'")).toEqual([
       { name: "inbox_open" },
     ]);
-    expect(ids(await world.outstanding(WORKERS))).toEqual(["a-2"]);
+    expect(ids(await world.open(WORKERS))).toEqual(["a-2"]);
   });
 
   it("are found in a workspace written before the inbox kept the grant, once it is opened", async () => {

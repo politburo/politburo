@@ -18,10 +18,10 @@ import {
 
 // Given a workspace that applied this project's topology file as it was
 // before the reviewer, the four-position file, at version 1, with a session
-// bound to each position and mail outstanding, when the owner applies the
+// bound to each position and mail open, when the owner applies the
 // file with the reviewer through the HTTP boundary, then the reviewer is
 // added and can be staffed, and the four sessions, their mail, the role
-// bindings and the invites outstanding are as they were.
+// bindings and the invites issued are as they were.
 
 let world: HttpWorld;
 beforeEach(() => {
@@ -82,7 +82,7 @@ type Staffed = {
   readonly invite: string;
 };
 
-/** The four-position file applied, a session bound to each position, the lead's directive to builders-1 outstanding, and a role invite to the builders issued. */
+/** The four-position file applied, a session bound to each position, the lead's directive to builders-1 open, and a role invite to the builders issued. */
 async function staffedAtVersion1(): Promise<Staffed> {
   const applied = appliedTopologyAnswer.parse(resultOf(await apply("apply", 0, FOUR_POSITIONS)));
   const ids = new Map(applied.positions.map((position) => [position.key, position.id]));
@@ -141,7 +141,7 @@ describe("applying topology/build.yaml over a workspace at the four-position fil
     expect((await world.log()).filter((event) => event.stream.kind === "role-bindings")).toEqual(bindingsBefore);
   });
 
-  it("leaves each bound session's token accepted and its mail outstanding", async () => {
+  it("leaves each bound session's token accepted and its mail open", async () => {
     const staffed = await staffedAtVersion1();
     await apply("reapply", 1, BUILD);
 

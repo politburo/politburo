@@ -176,7 +176,7 @@ export type AppliedTopologyAnswer = {
    * The keys of the positions the apply terminated, and how many deliveries
    * at the positions it retired are still to go back to their senders: 0
    * once every return ran. Sent only to a client that reads the charter
-   * header, since the released CLI 0.4.1 reads this answer strictly.
+   * header, since the released CLIs up to 0.5.0 read this answer strictly.
    */
   readonly terminated?: readonly string[];
   readonly unreturned?: number;
@@ -455,7 +455,7 @@ export type ReportedInAnswer = {
   readonly mailboxToken: { readonly text: string; readonly validUntil: number };
   /**
    * `returns` and `moreReturns` are in it only for a request that reads
-   * returns, by `politburo-returns: reads`, since a CLI up to 0.4.1 reads it with
+   * returns, by `politburo-returns: reads`, since a CLI up to 0.5.0 reads it with
    * a strict schema, and are in it together or not at all.
    */
   readonly mail: {
@@ -1324,16 +1324,16 @@ const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
     };
     const plan = await planTopology(host, { request });
     // `draining`, and a position's `uncollected`, `ending` and
-    // `lastHeardAt`, came after the released CLI 0.4.1, which reads this
-    // answer with a strict schema and would refuse the keys: they go only to
-    // a client whose request says it reads the charter header, as the
-    // owners' list's `drainingSince` does.
+    // `lastHeardAt`, came after the released CLIs up to 0.5.0, which read
+    // this answer with a strict schema and would refuse the keys: they go
+    // only to a client whose request says it reads the charter header, as
+    // the owners' list's `drainingSince` does.
     return !plan.ok || readsCharter ? plan : ok(asReleasedPlan(plan.value));
   },
   answer: (plan: TopologyPlan | ReleasedPlan): TopologyPlanAnswer => plan,
 });
 
-/** A plan as the released CLI 0.4.1 reads it: without the positions that drain, how each removed one ends, or what it has not collected. */
+/** A plan as the released CLIs up to 0.5.0 read it: without the positions that drain, how each removed one ends, or what it has not collected. */
 type ReleasedPlan = Omit<TopologyPlan, "consequences"> & {
   readonly consequences: Omit<TopologyPlan["consequences"], "draining" | "positions"> & {
     readonly positions: readonly ReleasedPosition[];
@@ -1472,8 +1472,8 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
       request: { topology: input.topology, caller, after: input.after },
       context,
     });
-    // `mail`, `drainingSince`, `retiredIn` and `link` came after the released CLI
-    // 0.4.1, which reads this answer with a strict schema and would refuse
+    // `mail`, `drainingSince`, `retiredIn` and `link` came after the released CLIs
+    // up to 0.5.0, which read this answer with a strict schema and would refuse
     // any of them: they go only to a client whose request says it reads the
     // charter header, as every CLI from #205 does, and which passes over a
     // key it does not know. The released CLI is shown a retired row as a
@@ -1484,7 +1484,7 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
   answer: (list: PositionList): ListedPositionsAnswer => list,
 });
 
-/** A listed position with only the keys the released CLI 0.4.1 reads: without its mail, its drain, its retirement or its session's link. */
+/** A listed position with only the keys the released CLIs up to 0.5.0 read: without its mail, its drain, its retirement or its session's link. */
 function asReleased(position: PositionList["positions"][number]): PositionList["positions"][number] {
   const { mail: _mail, drainingSince: _drainingSince, retiredIn: _retiredIn, link: _link, ...rest } = position;
   return rest;

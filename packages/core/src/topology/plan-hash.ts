@@ -8,7 +8,7 @@ import type { PositionKey } from "../topology-document/topology-names.ts";
 // The hash a plan gives and an apply may name: over the version the apply
 // replaces, the document applied at that version and the new document, and
 // of the consequences a plan reads, only those that change how an apply ends
-// a key it removes. Mail outstanding and a session bound to a key kept change
+// a key it removes. Open deliveries and a session bound to a key kept change
 // with every message and every report-in, so a hash over them would make a
 // plan stale within seconds; the two documents are what an apply decides
 // from, so a hash over them goes stale when the apply would decide

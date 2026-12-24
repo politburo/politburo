@@ -56,36 +56,29 @@ describe("the listener's charter lines and the standing instructions", () => {
 });
 
 describe("the listener's returned: line and the standing instructions", () => {
-  // Item 5 of #259's leftovers: the report-in text said a return read from its list needs nothing more, the bullet did not.
-  it("say a return already read from the list report-in printed needs nothing more when the listener prints it", () => {
+  // Item 5 of #259's leftovers, and the second review of PR #320: a return is read once, wherever it is listed.
+  it("say a return is read once, whether the listener prints it or inbox lists it, and never acked", () => {
     const bullet = standingInstructions("politburo", "p-1")
       .split("\n")
       .find((line) => line.startsWith("- A line that begins `returned:`"));
 
-    expect(bullet).toContain(
-      "one already read from the list enrol or join printed needs nothing more when the listener prints it",
-    );
+    expect(bullet).toContain("or one `inbox` lists ending in `returned`");
+    expect(bullet).toContain("read it once with `politburo fetch-return <delivery> --position p-1`, never ack it");
   });
 });
 
 describe("the listener's server failing: line and the standing instructions", () => {
   // The second review of PR #320: a monitor's end during an outage arms a listener that counts afresh and may never
-  // say the server is back, so the bullet must give a way to find out, and claim no ending of the listener ends it.
-  it("have an agent that saw it run inbox until the server answers, and never take a listener's end for the outage's", () => {
+  // say the server is back, so the bullet gives a way to find out, and the probe's condition is not that line's.
+  it("have an agent that saw it run inbox until it answers, whatever server answering: says, and point to inbox's help", () => {
     const bullet = standingInstructions("politburo", "p-1")
       .split("\n")
-      .find((line) => line.startsWith("- A line that begins `server failing:`"));
+      .find((line) => line.startsWith("- Lines that begin `server failing:`"));
 
-    expect(bullet).toContain("counts afresh and may say nothing when the server is back");
-    expect(bullet).toContain("also run `politburo inbox --position p-1` about every 15 minutes");
     expect(bullet).toContain(
-      "until its first answer, empty or not, or a notice comes, whatever `server answering:` says",
+      "Once you have seen `server failing:`, also run `politburo inbox --position p-1` about every 15 minutes, whatever `server answering:` says, until it answers or the listener prints a line of another kind",
     );
-    expect(bullet).toContain("read and ack each notice once");
-    // CodeRabbit on PR #320: the line can come from a spent token's refusal before a renewal that fails.
-    expect(bullet).toContain("says the server answered again, not that mail moves");
-    // The second review of 0bad346: the probe's condition must not end at that line either.
-    expect(bullet).toContain("once you have seen `server failing:`, also run");
+    expect(bullet).toContain("as `politburo inbox --help --position p-1` says");
     expect(bullet).not.toContain("no `server answering:` since");
     expect(bullet).not.toMatch(/ended the outage|ended its outage/);
   });

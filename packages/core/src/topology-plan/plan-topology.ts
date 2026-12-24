@@ -168,7 +168,7 @@ export type TopologyPlanError =
  *
  * The consequences are read in the same transaction as the version: whether
  * a session was ever bound to each position of the version applied, from its
- * own stream; how much outstanding mail it holds, and how much of that no
+ * own stream; how many open deliveries it holds, and how many of those no
  * session collected, from its mailbox; every position of the topology that
  * drains, and since when, from the position list; and, for each position
  * the document keeps, every directive to it with no processing ack that no

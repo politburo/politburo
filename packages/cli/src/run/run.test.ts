@@ -240,6 +240,29 @@ describe("help", () => {
     expect(init).toContain("joined among a person's own is left for them to take away.");
   });
 
+  it("says what only some sessions need where the standing instructions point to it (#324)", async () => {
+    const flat = (text: string): string => text.replace(/\s+/gu, " ");
+    const inbox = flat((await cli(["inbox", "--help"])).stdout);
+    const handOver = flat((await cli(["hand-over", "--help"])).stdout);
+
+    // The outage probe: when it ends, and what does not end it (the second review of PR #320).
+    expect(inbox).toContain(
+      'After the listener\'s "server failing:" line, run it about every 15 minutes until it answers',
+    );
+    expect(inbox).toContain('or the listener prints a line other than "server failing:" or "server answering:"');
+    expect(inbox).toContain("says only that the server answered, not that mail moves");
+    expect(inbox).toContain("a listener armed again counts afresh, so it may never say so");
+    expect(inbox).toContain("A refusal from inbox does not end the wait for mail");
+    expect(inbox).toContain("read and ack each notice once, and read each return once with fetch-return");
+    // The drain's hand-over, which the instructions name only by this help.
+    expect(handOver).toContain('To hand over after a "draining:" line');
+    expect(handOver).toContain("ack receipt only of what you will deal with");
+    expect(handOver).toContain("mail an earlier session acked does not, even if this one never did");
+    expect(handOver).toContain(
+      'Keep the listener armed until you run hand-over, and never again after; a later "draining:" line asks nothing more',
+    );
+  });
+
   it("tells an owner that end-drain on a retired position still returns mail a cut-off end left, ending with 1", async () => {
     // positions --as-person names end-drain on a retired row with mail waiting (#309).
     const help = (await cli(["end-drain", "--help"])).stdout;
