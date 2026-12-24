@@ -172,25 +172,27 @@ function terminationLines(positions: readonly ListedPosition[], terminate: Termi
 // What an apply would do to a position it removes, as the apply decides it: a
 // key no session holds retires at once, named to terminate or not, and its
 // uncollected mail goes back to its senders; one a session holds drains, its
-// session handing its mail over and, where it has mail open, what it has not
-// collected by the end going back, unless it is named to terminate, when its session is cut off and
-// its uncollected mail goes back at once. Only mail no session collected,
+// session handing its mail over and what it has not collected by the end
+// going back, unless it is named to terminate, when its session is cut off
+// and its uncollected mail goes back at once. Only mail no session collected,
 // acking its receipt, goes back (#326), so where some open mail was collected
-// the line gives both counts; a server from before #326 gives no count of
-// uncollected mail, and then the line says so without a number. A server from
-// before #259 gives no ending, and then nothing is said. A kept position is
-// not ended. When its session was last heard from reads as the owner's list
-// of positions reads it.
+// the line gives both counts, and a drain whose mail was all collected says
+// nothing goes back: a removed key takes no new mail, and mail collected
+// stays so. A server from before #326 gives no count of uncollected mail,
+// and then the line says so without a number, as it does for a count above
+// the open count, which no server should give. A server from before #259
+// gives no ending, and then nothing is said. A kept position is not ended.
+// When its session was last heard from reads as the owner's list of
+// positions reads it.
 function endingOf({ fate, bound, outstanding, uncollected, ending, lastHeardAt }: ListedPosition, now: number): string {
   if (fate !== "removed" || ending === undefined) return "";
-  const back = goingBack(outstanding, uncollected);
+  const counted = uncollected !== undefined && uncollected <= outstanding ? uncollected : undefined;
   const heard =
     lastHeardAt === undefined ? "" : `, its session last heard ${age(now - lastHeardAt)} ago at ${when(lastHeardAt)}`;
-  if (!bound) return `, retired at once${back}`;
-  const leftOver = outstanding === 0 ? "" : " and what it has not collected by the end going back to its senders";
+  if (!bound) return `, retired at once${goingBack(outstanding, counted)}`;
   return ending === "drain"
-    ? `, left to drain, its session handing its mail over${leftOver}${heard}`
-    : `, terminated at once, its session cut off${back}${heard}`;
+    ? `, left to drain, its session handing its mail over${leftOver(outstanding, counted)}${heard}`
+    : `, terminated at once, its session cut off${goingBack(outstanding, counted)}${heard}`;
 }
 
 // The part of a removed position's line that says which of its open mail goes
@@ -206,6 +208,16 @@ function goingBack(outstanding: number, uncollected: number | undefined): string
   if (uncollected === 0)
     return `, ${open}, ${outstanding === 1 ? "collected and not going back" : "all collected and none going back"}`;
   return `, ${open}, ${uncollected} not collected and going back to ${senders}`;
+}
+
+// The part of a draining position's line that says what of its mail goes
+// back at the end of its drain: nothing where none is open or all of it was
+// collected, and otherwise what its session has not collected by then, with
+// how much that is now where the server counts it.
+function leftOver(outstanding: number, uncollected: number | undefined): string {
+  if (outstanding === 0 || uncollected === 0) return "";
+  const back = " and what it has not collected by the end going back to its senders";
+  return uncollected === undefined ? back : `${back}, ${uncollected} not collected now`;
 }
 
 // The version it would replace, the changes, each marked, whether an apply

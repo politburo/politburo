@@ -485,7 +485,7 @@ describe("apply", () => {
     ]);
 
     expect(drained.stdout).toContain(
-      "  payments/worker removed, a session bound, 2 deliveries open, left to drain, its session handing its mail over and what it has not collected by the end going back to its senders, ",
+      "  payments/worker removed, a session bound, 2 deliveries open, left to drain, its session handing its mail over and what it has not collected by the end going back to its senders, 1 not collected now, ",
     );
     expect(planned.stdout).toContain(
       "  payments/worker removed, a session bound, 2 deliveries open, terminated at once, its session cut off, its 2 deliveries open, 1 not collected and going back to its sender, ",
@@ -517,6 +517,26 @@ describe("apply", () => {
       "its one delivery collected",
       { outstanding: 1, uncollected: 0 },
       "1 delivery open, terminated at once, its session cut off, its 1 delivery open, collected and not going back\n",
+    ],
+    [
+      "a count above the open count, as words without a number",
+      { outstanding: 1, uncollected: 2 },
+      "1 delivery open, terminated at once, its session cut off, what of its open mail no session collected going back to its senders\n",
+    ],
+    [
+      "a drain whose mail was all collected",
+      { outstanding: 2, uncollected: 0, ending: "drain" },
+      "2 deliveries open, left to drain, its session handing its mail over\n",
+    ],
+    [
+      "a drain with no count",
+      { outstanding: 2, ending: "drain" },
+      "2 deliveries open, left to drain, its session handing its mail over and what it has not collected by the end going back to its senders\n",
+    ],
+    [
+      "a drain with a count above the open count",
+      { outstanding: 1, uncollected: 2, ending: "drain" },
+      "1 delivery open, left to drain, its session handing its mail over and what it has not collected by the end going back to its senders\n",
     ],
   ])("words what goes back with %s (#326)", async (_name, count, said) => {
     const position = {
