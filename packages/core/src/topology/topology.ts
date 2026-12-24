@@ -66,10 +66,10 @@ export type TopologyAppliedPayload = {
    * apply was decided; a key named whose position had no session is not,
    * since it is treated as any removed key with no session is, so one apply
    * is logged one way and a key here is always a session ended early. The
-   * fold cannot check that, since it holds no position's state; the decision
-   * that writes the list will hold it to this once an apply can cut a session
-   * off (#259). Until then every apply writes it empty, as every apply
-   * before version 4 recorded none.
+   * fold cannot check that, since it holds no position's state; the apply's
+   * decision holds the list to it, writing the keys named to terminate that
+   * its loaded positions show bound. Every apply before version 4 recorded
+   * none.
    */
   readonly terminated: readonly PositionKey[];
   readonly appliedBy: Applier;
