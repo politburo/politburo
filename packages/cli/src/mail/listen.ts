@@ -25,6 +25,8 @@ import {
   mailInOrder,
   noticeLine,
   returnedLine,
+  SERVER_ANSWERING_LINE,
+  serverFailingLine,
 } from "../notice/notice.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
@@ -42,7 +44,9 @@ import { openSession, SESSION_OPTIONS, type Session } from "./session.ts";
 // line and keeping its cursor, when that one line is printed again. It gets a
 // new mailbox token with the session token when its own runs out, ends with
 // the stop code when told to stop, and waits longer each time after a failure
-// or an empty answer that did not hold.
+// or an empty answer that did not hold. Once every call has failed for ten
+// minutes it says so once and asks every five minutes, until the server
+// answers again, which it says too (24 Dec 2026, #222).
 
 const OPTIONS = {
   ...SESSION_OPTIONS,
@@ -81,6 +85,19 @@ export const BACKOFF_FIRST = 1_000;
 
 /** The longest wait after failures, in milliseconds. */
 export const BACKOFF_MAX = 60_000;
+
+/**
+ * How long every call the listener makes must have failed, in milliseconds,
+ * before it says so and asks less often: ten minutes, as the owners ruled
+ * (24 Dec 2026, #222). It is counted by the listener's own measure, the time
+ * each failed call ran, no more than that call may run, and each wait it asked
+ * for, never by the clock alone, so a machine that slept or a clock that
+ * jumped does not make an outage of one failure.
+ */
+export const OUTAGE_AFTER_MS = 600_000;
+
+/** How often the listener asks once it has said every call failed, in milliseconds: every five minutes. */
+export const OUTAGE_ASK_EVERY_MS = 300_000;
 
 /** The wait before asking again after `failures` failures in a row, one or more. */
 export function backoff(failures: number): number {
@@ -162,6 +179,15 @@ class Listener {
   // passing, so a receive comes between two such fetches and mail is not held
   // behind it.
   #receiveOwed = false;
+  // How long the calls failing in a row have failed, by the listener's own
+  // measure (`OUTAGE_AFTER_MS`), while every call fails with a fault or on the
+  // network; absent once the server answers. Every kind of call counts, a
+  // renewal and a charter's fetch as well as a receive, since each is a call
+  // the server did not answer.
+  #failingFor: number | undefined = undefined;
+  // Whether this outage's line was printed, which makes the wait between asks
+  // the outage's own, and is told again once the server answers.
+  #failingTold = false;
 
   constructor(
     io: PrintingIo,
@@ -297,7 +323,9 @@ class Listener {
   async #renew(): Promise<Turn> {
     const { server, credential, home } = this.#session;
     // A listener armed again after a day renews first, while the file holds the last run's lapsed promise.
-    await this.#promise(CALL_TIMEOUT_DEFAULT);
+    // One bound for the call and for what its failure counts toward an outage, so the two cannot part.
+    const limit = CALL_TIMEOUT_DEFAULT;
+    await this.#promise(limit);
     const started = this.#io.now();
     // The session token, not the mailbox token: only a session may be issued one.
     const result = await call({
@@ -306,9 +334,12 @@ class Listener {
       body: {},
       credential,
       answer: issuedMailboxTokenAnswer,
+      timeout: limit,
       signal: this.#io.interrupt,
     });
-    if (result.kind !== "ok") return this.#failed(result, { timing: this.#timing(started), counter: "receive" });
+    if (result.kind !== "ok") return this.#failed(result, { timing: this.#timing(started), counter: "receive", limit });
+    const answered = await this.#answered();
+    if (answered !== undefined) return answered;
     // A drain the renewal's answer told is said before the token is kept, since a token that cannot be kept ends
     // the run before any receive could tell it.
     if (result.drainTold === true) {
@@ -327,7 +358,9 @@ class Listener {
   async #receive(): Promise<Turn> {
     const { server } = this.#session;
     this.#receiveOwed = false;
-    await this.#promise(this.#wait + CALL_TIMEOUT_DEFAULT);
+    // The call lasts as long as its hold, and then as long as any other call; its failure counts no more.
+    const limit = this.#wait + CALL_TIMEOUT_DEFAULT;
+    await this.#promise(limit);
     const started = this.#io.now();
     const result = await call({
       server,
@@ -335,8 +368,7 @@ class Listener {
       body: { topology: this.#state.topology, after: this.#state.cursor, wait: this.#wait },
       credential: { kind: "bearer", token: this.#state.mailboxToken.text },
       answer: receivedAnswer,
-      // The call lasts as long as its hold, and then as long as any other call.
-      timeout: this.#wait + CALL_TIMEOUT_DEFAULT,
+      timeout: limit,
       signal: this.#io.interrupt,
     });
     // Measured before anything is kept, which takes time of its own.
@@ -346,10 +378,13 @@ class Listener {
     if (result.kind !== "ok") {
       if (result.kind === "refused" && result.code === "mailbox_token_invalid" && !fresh) {
         this.#refused = true;
-        return AGAIN;
+        return (await this.#answered()) ?? AGAIN;
       }
-      return this.#failed(result, { timing, counter: "receive" });
+      return this.#failed(result, { timing, counter: "receive", limit });
     }
+    // Said before anything the answer brings, so a reader knows mail can move again.
+    const answered = await this.#answered();
+    if (answered !== undefined) return answered;
     const { notices, returns, next } = result.value;
     // The drain before the charter, which can end the turn before anything
     // else is printed: telling it takes no fetch, and a charter that cannot
@@ -429,8 +464,15 @@ class Listener {
     });
     switch (obtained.kind) {
       case "failed":
-        return this.#failed(obtained.failure, { timing: this.#timing(started), counter: "charter" });
+        return this.#failed(obtained.failure, {
+          timing: this.#timing(started),
+          counter: "charter",
+          // The fetch takes the client's own timeout, which obtainCharter leaves as it is.
+          limit: CALL_TIMEOUT_DEFAULT,
+        });
       case "obtained": {
+        const answered = await this.#answered();
+        if (answered !== undefined) return answered;
         // A drain the fetch's answer told is said before the charter's line, which may end the run: a charter
         // already due that cannot be kept ends every run here, before any receive could tell it. An output that
         // closed on the drain's line ends the run there, or the charter's line meets it and says it closed again.
@@ -511,9 +553,14 @@ class Listener {
   // charter's fetch by `#charterFailures`.
   async #failed(
     result: Exclude<CallResult<unknown>, { readonly kind: "ok" }>,
-    how: { readonly timing: CallTiming; readonly counter: "receive" | "charter" },
+    how: {
+      readonly timing: CallTiming;
+      readonly counter: "receive" | "charter";
+      // The longest the call may run: a receive's wait and the client's timeout, any other call the timeout alone.
+      readonly limit: number;
+    },
   ): Promise<Turn> {
-    const { timing, counter } = how;
+    const { timing, counter, limit } = how;
     if (this.#io.interrupt.aborted) return { kind: "end", exit: EXIT.ok };
     switch (result.kind) {
       case "stop":
@@ -533,6 +580,7 @@ class Listener {
           exit: failCall(this.#io, { json: this.#json, failure: result, caller: "session", timing }),
         };
       case "fault":
+        this.#failedFor(timing, limit);
         return this.#backOff({
           code: "fault",
           line: `the server failed: ${result.reason}`,
@@ -541,6 +589,7 @@ class Listener {
           counter,
         });
       case "network":
+        this.#failedFor(timing, limit);
         return this.#backOff({ code: "network", line: result.reason, failure: result, timing, counter });
       default:
         return unreachable(result);
@@ -572,7 +621,18 @@ class Listener {
     readonly timing: CallTiming;
     readonly counter: "receive" | "charter";
   }): Promise<Turn> {
-    const milliseconds = this.#counted(why.counter);
+    const counted = this.#counted(why.counter);
+    // An answer that did not hold is an answer, which ended any outage, so only a fault or a network failure finds one.
+    const failing = this.#failingFor;
+    if (failing !== undefined && !this.#failingTold && failing >= OUTAGE_AFTER_MS) {
+      const line = this.#json
+        ? visibleJson({ server: { failing: true, seconds: Math.trunc(failing / 1_000) } })
+        : serverFailingLine({ afterMs: OUTAGE_AFTER_MS, everyMs: OUTAGE_ASK_EVERY_MS });
+      const printed = await this.#io.print(`${line}\n`);
+      if (printed !== "written") return this.#unwritten(printed.unwritten);
+      this.#failingTold = true;
+    }
+    const milliseconds = failing !== undefined && this.#failingTold ? OUTAGE_ASK_EVERY_MS : counted;
     const failure = why.failure?.kind === "fault" ? { status: why.failure.status, reason: why.failure.reason } : {};
     const network = why.failure?.kind === "network" ? { reason: why.failure.reason } : {};
     this.#io.stderr(
@@ -582,7 +642,29 @@ class Listener {
     );
     await this.#promise(milliseconds);
     await this.#io.sleep(milliseconds);
+    if (this.#failingFor !== undefined) this.#failingFor += milliseconds;
     return AGAIN;
+  }
+
+  // Counts a failed call's time toward an outage: what it ran, never less
+  // than nothing for a clock that went back, nor more than `limit`, the
+  // longest that call may run, for a machine that slept during it.
+  #failedFor(timing: CallTiming, limit: number): void {
+    const ran = Math.min(Math.max(0, timing.ran), limit);
+    this.#failingFor = (this.#failingFor ?? 0) + ran;
+  }
+
+  // The server answered a call: an outage, if one was running, is over, and
+  // said to be once its line was printed. Returns the end of the run when
+  // that line could not be written.
+  async #answered(): Promise<Turn | undefined> {
+    this.#failingFor = undefined;
+    if (!this.#failingTold) return undefined;
+    const line = this.#json ? visibleJson({ server: { answering: true } }) : SERVER_ANSWERING_LINE;
+    const printed = await this.#io.print(`${line}\n`);
+    if (printed !== "written") return this.#unwritten(printed.unwritten);
+    this.#failingTold = false;
+    return undefined;
   }
 
   #notKept(kept: Exclude<StateKept, { readonly kind: "kept" }>, what: string): Turn {

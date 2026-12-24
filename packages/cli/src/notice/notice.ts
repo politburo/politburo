@@ -109,3 +109,23 @@ export function charterUnreadLine(version: number): string {
 export function charterStandingLine(version: number): string {
   return `charter changed: a later charter, at topology version ${version}, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; ${REPORT_IN_AGAIN}, then read the charter with the charter command`;
 }
+
+/**
+ * The line the listener prints, once an outage, when every call it made has
+ * failed for `afterMs`, counted by its own measure: from then on it asks
+ * every `everyMs` until the server answers. It points to the README's section
+ * on what to check, since a host whose platform refuses every call at a limit
+ * is answered as a fault no client can tell from any other (24 Dec 2026,
+ * #222). It begins with a word, never a delivery id's shape, so no reader
+ * takes it for a notice.
+ */
+export function serverFailingLine(outage: { readonly afterMs: number; readonly everyMs: number }): string {
+  return `server failing: every call to the server has failed for ${outage.afterMs / 60_000} minutes, so the listener asks every ${outage.everyMs / 60_000} minutes until it answers; a host can fail every call for hours when its platform reaches a limit, and the person who runs it can check, as 'When every call fails' in Politburo's README says: https://github.com/politburo/politburo#when-every-call-fails`;
+}
+
+/**
+ * The line the listener prints when the server answers again after it
+ * printed {@link serverFailingLine}'s line, once an outage: it then asks as it did
+ * before. It begins with a word, never a delivery id's shape.
+ */
+export const SERVER_ANSWERING_LINE = "server answering: the server answers again, so the listener asks as before";

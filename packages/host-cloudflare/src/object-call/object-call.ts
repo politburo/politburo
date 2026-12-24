@@ -84,14 +84,18 @@ export async function callObject(given: {
     // A caller already gone hears nothing, and a try with its aborted signal
     // would only throw again.
     if (signal.aborted) {
-      logNotice(
-        `the workspace's object was cut off during ${operation}, after its caller went away`,
-        first,
-        "points_to_readme",
-      );
+      logNotice({
+        what: `the workspace's object was cut off during ${operation}, after its caller went away`,
+        error: first,
+        ending: "points_to_readme",
+      });
       return unavailableResponse();
     }
-    logNotice(`the workspace's object was cut off during ${operation}; asking it once more`, first);
+    logNotice({
+      what: `the workspace's object was cut off during ${operation}; asking it once more`,
+      error: first,
+      ending: "plain",
+    });
     const again = new Headers(headers);
     // A clock that went back counts as nothing gone, never as time added.
     again.set(WAIT_SPENT_HEADER, String(Math.max(0, now() - taken)));
@@ -102,11 +106,11 @@ export async function callObject(given: {
         logFault("the Worker", second);
         return faultResponse();
       }
-      logNotice(
-        `the workspace's object was cut off again during ${operation}; answered 503`,
-        second,
-        "points_to_readme",
-      );
+      logNotice({
+        what: `the workspace's object was cut off again during ${operation}; answered 503`,
+        error: second,
+        ending: "points_to_readme",
+      });
       return unavailableResponse();
     }
   }

@@ -354,8 +354,19 @@ describe("send --as-person", () => {
     expect([ran.exit, ran.made.length]).toEqual([EXIT.fault, 1]);
     expect(new Set(callsTo("send").map((call) => bodyOf(call).commandId)).size).toBe(1);
     expect(ran.stderr).toBe(
-      "politburo: the server failed: the server answered 500 fault. The message may have been stored: running send again sends it under a new command id, so check with the recipient first.\n",
+      "politburo: the server failed: the server answered 500 fault. The message may have been stored: running send again sends it under a new command id, so check with the recipient first. If every call fails like this, see 'When every call fails' in Politburo's README: https://github.com/politburo/politburo#when-every-call-fails\n",
     );
+  });
+
+  it("ends a network failure's line without the README's section, since the host did not answer (#222)", async () => {
+    const { worker } = await workspace();
+    interceptions.push(() => ({ kind: "drop" }));
+
+    const ran = await asAda(["send", "--to", worker, "--body", "x"]);
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toMatch(/check with the recipient first\.\n$/);
+    expect(ran.stderr).not.toContain("When every call fails");
   });
 });
 
