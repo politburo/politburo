@@ -1132,8 +1132,9 @@ export type TopologyPlanAnswer = {
       readonly bound: boolean;
       /**
        * How many of its deliveries are open. The key keeps the word it was
-       * released under, since a CLI up to 0.4.1 reads this answer with a
-       * strict schema and would refuse it under another.
+       * released under, since every released CLI requires it: one up to
+       * 0.4.1 reads this answer with a strict schema, and a later one passes
+       * over a key it does not know but still requires this one.
        */
       readonly outstanding: number;
     }[];
