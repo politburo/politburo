@@ -709,7 +709,7 @@ describe("returns past a page", () => {
       const { lead, code } = await givenBackPastTheCursor();
       const claimFile = join(lead.home, "sessions", "acme", `${lead.position}.binding-claim.json`);
       const early = NOW - 4 * 60_000;
-      let during: unknown;
+      let during: Record<string, unknown> = {};
       proxy.beforeOnce("list_returns", () => {
         const read = JSON.parse(readFileSync(claimFile, "utf8"));
         during = { ...read, keptAt: early, ...(replaced ? { claim: "f".repeat(32) } : {}) };
@@ -720,7 +720,7 @@ describe("returns past a page", () => {
 
       expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
       const after = JSON.parse(readFileSync(claimFile, "utf8"));
-      expect(after).toEqual(replaced ? during : { ...(during as object), keptAt: NOW });
+      expect(after).toEqual(replaced ? during : { ...during, keptAt: NOW });
     },
   );
 
