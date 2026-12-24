@@ -4,15 +4,19 @@ import { topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "./topology-world.ts";
 
-// The stored TopologyApplied of each released version. Versions 1 and 2 were
+// The stored TopologyApplied of each released version. Versions 1 to 3 were
 // written by those versions and are only reopened now: version 1 is read
 // through its upcasters as a first apply that added every key and retired
 // none, version 2 through its own as an apply that retired none, and version 3
 // through its own as an apply that terminated none. Version 4 is what the code
 // writes. The
-// document gives every shape the payload can hold: a team with a parent and
+// document gives every shape a document can hold: a team with a parent and
 // one without, a numbered position, a declared role beside the built-in ones,
-// and grants with and without recipient roles.
+// and grants with and without recipient roles. The payload's lists are those
+// of a first apply, so `retired` and `terminated` are empty in every fixture;
+// a list that holds keys is shown by the model's tests, since a fixture is
+// never rewritten, and `terminated` stays empty in what the code writes until
+// an apply can cut a session off (#259).
 
 const BUILD = made(topologyName("build"));
 
