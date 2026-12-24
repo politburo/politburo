@@ -351,8 +351,8 @@ export function sessionOwnerOf(caller: PersonCaller | SessionCaller): CommandOwn
  * every id stored before #296 stays where it was, and the same id given with
  * another outcome is judged afresh: refused as
  * `delivery_processing_already_acked` when the ack first sent under the id
- * was recorded, so no second ack is, and recorded when that one was refused
- * and this one is not.
+ * was recorded, and recorded when that one was refused and this one is
+ * accepted.
  *
  * 64 hex digits, which the id syntax admits. Throws when a part holds a colon.
  */

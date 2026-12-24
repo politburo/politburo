@@ -949,8 +949,8 @@ export const ackReceiptRequest: z.ZodType<AckReceiptRequest> = z.strictObject({
  * in when none is named: a retry finds its stored answer, and the same id
  * with another outcome is judged afresh, refused as
  * `delivery_processing_already_acked` when the ack first sent under the id
- * was recorded, so no second ack is, and recorded when that one was refused
- * and this one is not. The core records no outcome.
+ * was recorded, and recorded when that one was refused and this one is
+ * accepted. The core records no outcome.
  */
 export type AckProcessingRequest = AckReceiptRequest & { readonly outcome?: ProcessingOutcome };
 
