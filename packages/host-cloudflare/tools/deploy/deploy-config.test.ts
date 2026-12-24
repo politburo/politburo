@@ -49,7 +49,7 @@ describe("the deployment's configuration", () => {
     expect(Object.keys(example.vars ?? {}).sort()).toEqual(["OWNER_PERSON_ID", "RECEIVE_HOLD_LIMIT_MS"]);
   });
 
-  it("keeps the host's own log lines and no record of each call's request", () => {
+  it("turns Workers Logs on and invocation logs off", () => {
     const example = raw("wrangler.deploy.example.jsonc");
 
     // Invocation logs would keep each call's URL and headers, which the host's
