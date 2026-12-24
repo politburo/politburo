@@ -12,7 +12,7 @@ import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { callerOf, failMailCall, MAIL_OPTIONS, openMailbox } from "../mail/mailbox.ts";
 import { printAnswer } from "../output/output.ts";
-import { when } from "../person/issue-code.ts";
+import { age, when } from "../person/issue-code.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 
 const OPTIONS = { ...MAIL_OPTIONS, waiting: { type: "boolean" } } as const;
@@ -198,20 +198,4 @@ function addressingText(addressing: Addressing): string {
     default:
       return unreachable(addressing);
   }
-}
-
-/**
- * A time since, in whole seconds under two minutes, minutes under two hours,
- * hours under two days, and days after. Never negative: the server's clock
- * may be a little ahead of this one, so a contact can seem to come from the
- * future.
- */
-export function age(milliseconds: number): string {
-  const seconds = Math.floor(Math.max(0, milliseconds) / 1000);
-  if (seconds < 120) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 120) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
 }

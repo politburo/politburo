@@ -7,7 +7,7 @@ import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { olderServerSentence, type Termination, terminationFrom, topologyDocumentFrom } from "./apply.ts";
-import { when } from "./issue-code.ts";
+import { age, when } from "./issue-code.ts";
 import { openOwner } from "./owner.ts";
 
 // `politburo plan <file>`: reads a topology file as apply does and asks the
@@ -63,7 +63,7 @@ export async function plan(io: PrintingIo, args: readonly string[]): Promise<Exi
       ...olderServerSentence({ failure: result, terminate: terminate.value, what: "nothing was planned" }),
     });
   return printAnswer(io, {
-    text: json ? `${visibleJson(result.value)}\n` : describe(result.value, terminate.value),
+    text: json ? `${visibleJson(result.value)}\n` : describe(result.value, terminate.value, io.now()),
     json,
   });
 }
@@ -174,14 +174,16 @@ function terminationLines(positions: readonly ListedPosition[], terminate: Termi
 // mail goes back to its senders; one a session holds drains, its session
 // handing its mail over, unless it is named to terminate, when its session is
 // cut off and its mail goes back. A server from before #259 gives no ending,
-// and then nothing is said. A kept position is not ended.
-function endingOf({ fate, bound, outstanding, ending, lastHeardAt }: ListedPosition): string {
+// and then nothing is said. A kept position is not ended. When its session
+// was last heard from reads as the owner's list of positions reads it.
+function endingOf({ fate, bound, outstanding, ending, lastHeardAt }: ListedPosition, now: number): string {
   if (fate !== "removed" || ending === undefined) return "";
   const back =
     outstanding === 0
       ? ""
       : `, ${outstanding === 1 ? "its 1 delivery open going back to its sender" : `its ${outstanding} deliveries open going back to their senders`}`;
-  const heard = lastHeardAt === undefined ? "" : `, its session last heard from ${when(lastHeardAt)}`;
+  const heard =
+    lastHeardAt === undefined ? "" : `, its session last heard ${age(now - lastHeardAt)} ago at ${when(lastHeardAt)}`;
   if (!bound) return `, retired at once${back}`;
   return ending === "drain"
     ? `, left to drain, its session handing its mail over${heard}`
@@ -193,7 +195,7 @@ function endingOf({ fate, bound, outstanding, ending, lastHeardAt }: ListedPosit
 // the keys to terminate it was given, as resolved against the positions the
 // file removes, the positions that drain, and last the hash, the one line
 // apply needs.
-function describe(planned: TopologyPlanAnswer, terminate: Termination | undefined): string {
+function describe(planned: TopologyPlanAnswer, terminate: Termination | undefined, now: number): string {
   const { positions, olderCharters, standingDirectives, draining } = planned.consequences;
   const mail = (count: number) => (count === 1 ? "1 delivery open" : `${count} deliveries open`);
   return [
@@ -206,7 +208,7 @@ function describe(planned: TopologyPlanAnswer, terminate: Termination | undefine
     "Positions of that version:",
     ...positions.map(
       (position) =>
-        `  ${visibleLine(position.key)} ${position.fate}, ${position.bound ? "a session bound" : "no session bound"}, ${mail(position.outstanding)}${endingOf(position)}`,
+        `  ${visibleLine(position.key)} ${position.fate}, ${position.bound ? "a session bound" : "no session bound"}, ${mail(position.outstanding)}${endingOf(position, now)}`,
     ),
     ...terminationLines(positions, terminate),
     `Sessions left on an older charter: ${

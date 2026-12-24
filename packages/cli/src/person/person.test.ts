@@ -92,6 +92,8 @@ type Given = {
   readonly stdoutClosed?: boolean;
   /** The CLI's own version, as its manifest names it. */
   readonly version?: string;
+  /** The CLI's clock, 10 000 unless given: the server's, as the world serves it. */
+  readonly now?: number;
 };
 
 /** Runs the CLI in-process as Ada, with her owner token in the environment unless `given.env` says otherwise. */
@@ -134,7 +136,7 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
     sleep: () => Promise.resolve(),
-    now: () => 10_000,
+    now: () => given.now ?? 10_000,
     interrupt: new AbortController().signal,
     cli: "politburo",
     machine: thisMachine(),
@@ -370,13 +372,14 @@ describe("apply", () => {
     await reportedIn(positions["payments/worker"] ?? "");
     const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
 
-    const planned = await cli(["plan", removed]);
+    // Twelve seconds after the contact by the CLI's clock, so the line tells the age as the owner's list does.
+    const planned = await cli(["plan", removed], { now: 22_000 });
     const ran = await cli(["apply", removed, "--base-version", "1"]);
 
     expect(planned.stdout).toContain("  payments/worker removed: taken\n");
     expect(planned.stdout).not.toContain("Keys to terminate");
     expect(planned.stdout).toContain(
-      `  payments/worker removed, a session bound, 0 deliveries open, left to drain, its session handing its mail over, its session last heard from ${when(10_000)}\n`,
+      `  payments/worker removed, a session bound, 0 deliveries open, left to drain, its session handing its mail over, its session last heard 12s ago at ${when(10_000)}\n`,
     );
     expect(bodyOf(callsTo("plan_topology")[0])).not.toHaveProperty("terminate");
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
@@ -409,7 +412,7 @@ describe("apply", () => {
     expect(bodyOf(callsTo("plan_topology")[0]).terminate).toEqual(["payments/worker"]);
     expect(planned.stdout).toContain("\nKeys to terminate: payments/worker.\n");
     expect(planned.stdout).toContain(
-      `  payments/worker removed, a session bound, 1 delivery open, terminated at once, its session cut off, its 1 delivery open going back to its sender, its session last heard from ${when(10_000)}\n`,
+      `  payments/worker removed, a session bound, 1 delivery open, terminated at once, its session cut off, its 1 delivery open going back to its sender, its session last heard 0s ago at ${when(10_000)}\n`,
     );
     const request = {
       topology: "build",
