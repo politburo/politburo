@@ -1945,21 +1945,66 @@ describe("listen", () => {
     it("takes a fetched charter as the server answering", async () => {
       const { worker } = await team();
       writeFileSync(dueFile(worker), "{}\n");
-      interceptions.push(outage("fetch_charter", [...tenMinutes, { pass: true }]));
-      // The receive after the fetch fails, which starts a new outage rather than going on with the old.
-      interceptions.push(outage("receive", [{}]));
+      // A fetch counts 30 s at most, so the outage takes many: every receive between them fails too, so the
+      // fetch that passes is the one answer the listener meets.
+      const fetches = Array.from({ length: 12 }, () => ({ ran: 30_000 }));
+      interceptions.push(outage("fetch_charter", [...fetches, { pass: true }]));
+      interceptions.push(
+        outage(
+          "receive",
+          Array.from({ length: 60 }, () => ({})),
+        ),
+      );
       const interrupt = new AbortController();
 
       const heard = await worker.as(["listen", ...LONG], {
         interrupt,
         onSleep: (waits) => {
-          if (waits.length === 3) interrupt.abort();
+          if (waits.length === 40) interrupt.abort();
         },
       });
 
       expect(heard.exit).toBe(EXIT.ok);
       expect(heard.stdout.trimEnd().split("\n").slice(0, 2)).toEqual([failingLine, SERVER_ANSWERING_LINE]);
-      expect(heard.waits).toEqual([1_000, OUTAGE_ASK_EVERY_MS, 1_000]);
+      expect(heard.waits).toContain(OUTAGE_ASK_EVERY_MS);
+      expect(heard.stderr).not.toContain("answered at once");
+      expect(callsTo("fetch_charter").length).toBe(13);
+    });
+
+    it("counts no more of a failed renewal than the client's timeout, whatever the wait", async () => {
+      const { lead, worker } = await team();
+      await send(lead, worker);
+      const validUntil = stateIn(worker.file).mailboxToken.validUntil;
+      // A receive that slept to the token's end counts 330 s, and a renewal that slept 330 s more counts 30, short
+      // of ten minutes; counted at a receive's limit the two would be 661 s.
+      interceptions.push(outage("receive", [{ ran: validUntil - START }]));
+      interceptions.push(outage("issue_mailbox_token", [{ ran: 330_000 }]));
+
+      const heard = await worker.as(["listen", "--once", ...LONG]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(callsTo("issue_mailbox_token").length).toBe(2);
+      expect(heard.stdout).not.toContain("server failing:");
+      expect(heard.waits).toEqual([1_000, 2_000]);
+    });
+
+    it("counts no more of a failed charter fetch than the client's timeout, whatever the wait", async () => {
+      const { worker } = await team();
+      writeFileSync(dueFile(worker), "{}\n");
+      // Two fetches that slept through 330 s each: counted at a receive's limit they would be ten minutes.
+      interceptions.push(outage("fetch_charter", [{ ran: 330_000 }, { ran: 330_000 }, { pass: true }]));
+      const interrupt = new AbortController();
+
+      const heard = await worker.as(["listen", ...LONG], {
+        interrupt,
+        onSleep: (waits) => {
+          if (waits.length === 2) interrupt.abort();
+        },
+      });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(heard.stdout).toBe("");
+      expect(heard.waits).toEqual([1_000, 2_000]);
     });
 
     it("says both as JSON objects with --json, with how long the calls failed in whole seconds", async () => {

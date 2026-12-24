@@ -90,7 +90,7 @@ export const BACKOFF_MAX = 60_000;
  * How long every call the listener makes must have failed, in milliseconds,
  * before it says so and asks less often: ten minutes, as the owners ruled
  * (24 Dec 2026, #222). It is counted by the listener's own measure, the time
- * each failed call ran, no more than a call may run, and each wait it asked
+ * each failed call ran, no more than that call may run, and each wait it asked
  * for, never by the clock alone, so a machine that slept or a clock that
  * jumped does not make an outage of one failure.
  */
@@ -334,7 +334,8 @@ class Listener {
       answer: issuedMailboxTokenAnswer,
       signal: this.#io.interrupt,
     });
-    if (result.kind !== "ok") return this.#failed(result, { timing: this.#timing(started), counter: "receive" });
+    if (result.kind !== "ok")
+      return this.#failed(result, { timing: this.#timing(started), counter: "receive", limit: CALL_TIMEOUT_DEFAULT });
     const answered = await this.#answered();
     if (answered !== undefined) return answered;
     // A drain the renewal's answer told is said before the token is kept, since a token that cannot be kept ends
@@ -376,7 +377,7 @@ class Listener {
         this.#refused = true;
         return (await this.#answered()) ?? AGAIN;
       }
-      return this.#failed(result, { timing, counter: "receive" });
+      return this.#failed(result, { timing, counter: "receive", limit: this.#wait + CALL_TIMEOUT_DEFAULT });
     }
     // Said before anything the answer brings, so a reader knows mail can move again.
     const answered = await this.#answered();
@@ -460,7 +461,11 @@ class Listener {
     });
     switch (obtained.kind) {
       case "failed":
-        return this.#failed(obtained.failure, { timing: this.#timing(started), counter: "charter" });
+        return this.#failed(obtained.failure, {
+          timing: this.#timing(started),
+          counter: "charter",
+          limit: CALL_TIMEOUT_DEFAULT,
+        });
       case "obtained": {
         const answered = await this.#answered();
         if (answered !== undefined) return answered;
@@ -544,9 +549,14 @@ class Listener {
   // charter's fetch by `#charterFailures`.
   async #failed(
     result: Exclude<CallResult<unknown>, { readonly kind: "ok" }>,
-    how: { readonly timing: CallTiming; readonly counter: "receive" | "charter" },
+    how: {
+      readonly timing: CallTiming;
+      readonly counter: "receive" | "charter";
+      // The longest the call may run: a receive's wait and the client's timeout, any other call the timeout alone.
+      readonly limit: number;
+    },
   ): Promise<Turn> {
-    const { timing, counter } = how;
+    const { timing, counter, limit } = how;
     if (this.#io.interrupt.aborted) return { kind: "end", exit: EXIT.ok };
     switch (result.kind) {
       case "stop":
@@ -566,7 +576,7 @@ class Listener {
           exit: failCall(this.#io, { json: this.#json, failure: result, caller: "session", timing }),
         };
       case "fault":
-        this.#failedFor(timing);
+        this.#failedFor(timing, limit);
         return this.#backOff({
           code: "fault",
           line: `the server failed: ${result.reason}`,
@@ -575,7 +585,7 @@ class Listener {
           counter,
         });
       case "network":
-        this.#failedFor(timing);
+        this.#failedFor(timing, limit);
         return this.#backOff({ code: "network", line: result.reason, failure: result, timing, counter });
       default:
         return unreachable(result);
@@ -633,10 +643,10 @@ class Listener {
   }
 
   // Counts a failed call's time toward an outage: what it ran, never less
-  // than nothing for a clock that went back, nor more than the longest any of
-  // the listener's calls may run, for a machine that slept during it.
-  #failedFor(timing: CallTiming): void {
-    const ran = Math.min(Math.max(0, timing.ran), this.#wait + CALL_TIMEOUT_DEFAULT);
+  // than nothing for a clock that went back, nor more than `limit`, the
+  // longest that call may run, for a machine that slept during it.
+  #failedFor(timing: CallTiming, limit: number): void {
+    const ran = Math.min(Math.max(0, timing.ran), limit);
     this.#failingFor = (this.#failingFor ?? 0) + ran;
   }
 
