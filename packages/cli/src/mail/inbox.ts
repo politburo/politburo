@@ -9,6 +9,7 @@ import { cursorOf, type Mail, mailInOrder, type Notice, type Returned } from "..
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { keepCursor } from "../state/state.ts";
+import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { callerOf, failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
 // `politburo inbox`: lists the notices in the session's mailbox after its
@@ -81,7 +82,7 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
   // Not printed, the notices are not seen, so no cursor is kept past them.
   const printed = await printAnswer(io, {
     text: json
-      ? `${JSON.stringify(readsReturns ? { notices, returns, next, more } : { notices, next, more })}\n`
+      ? `${visibleJson(readsReturns ? { notices, returns, next, more } : { notices, next, more })}\n`
       : mailInOrder(notices, returns).map(inboxLine).join(""),
     json,
   });
@@ -186,5 +187,6 @@ function startOf(values: {
 // a notice's line as before and can tell a return by its fourth.
 function inboxLine(mail: Mail): string {
   const { delivery, message } = mail.kind === "notice" ? mail.notice : mail.returned;
-  return `${delivery} ${message} ${cursorOf(mail)}${mail.kind === "returned" ? " returned" : ""}\n`;
+  // The delivery and message are the server's text, so a control in them is escaped as listen escapes it.
+  return `${visibleLine(`${delivery} ${message} ${cursorOf(mail)}${mail.kind === "returned" ? " returned" : ""}`)}\n`;
 }

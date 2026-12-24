@@ -66,7 +66,7 @@ export function cursorOf(mail: Mail): number {
  * delivery id's shape, so no reader takes it for a notice.
  */
 export const DRAINING_LINE =
-  "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop";
+  "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop";
 
 /**
  * The line the listener prints when the server told the session its role

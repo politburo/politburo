@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readdir, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { type ReportedInAnswer, reportedInAnswer, Secret, type TopologyName } from "@politburo/core";
+import { type ReportedInAnswer, receivedAnswer, reportedInAnswer, Secret, type TopologyName } from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
@@ -38,6 +38,47 @@ export const ENROL_OPTIONS: Options = OPTIONS;
 // the session needs for every later command, and its charters beside it. The code comes from the
 // environment or standard input, never an argument, which other processes
 // can read. A second enrol for the same position replaces its state.
+
+/**
+ * Report-in's answer with every return before its `next` listed. Report-in
+ * lists the first page of returns alone, and keeps `next` where its
+ * deliveries leave it, so a return past that page and before `next` is one
+ * the listener never prints and inbox, from the cursor kept, never lists.
+ * Enrol reads on, since a receive from the last return listed gives the
+ * returns after it, and stops at `next`, past which the listener gives them.
+ * The receive hands over again the deliveries it meets, which report-in has
+ * already handed over and which change nothing. A receive that fails leaves
+ * `moreReturns` true, and the lines then say to list them with `inbox --all`.
+ */
+async function withEveryReturn(
+  io: PrintingIo,
+  given: { readonly server: Server; readonly answer: SessionAnswer },
+): Promise<SessionAnswer> {
+  const { server, answer } = given;
+  const { mail } = answer;
+  const topology = answer.charters[0]?.topology;
+  if (mail.returns === undefined || !mail.moreReturns || topology === undefined) return answer;
+  const returns = [...mail.returns];
+  let after = returns.at(-1)?.cursor ?? 0;
+  while (after < mail.next) {
+    const result = await callRetrying(
+      {
+        server,
+        operation: "receive",
+        body: { topology, after },
+        credential: { kind: "bearer", token: answer.token },
+        answer: receivedAnswer,
+      },
+      io.sleep,
+    );
+    if (result.kind !== "ok") return { ...answer, mail: { ...mail, returns } };
+    returns.push(...(result.value.returns ?? []).filter((returned) => returned.cursor <= mail.next));
+    // A page with nothing in it leaves the cursor where it was.
+    if (result.value.next <= after) break;
+    after = result.value.next;
+  }
+  return { ...answer, mail: { ...mail, returns, moreReturns: false } };
+}
 
 /** Report-in's answer with both tokens wrapped as they are read, so nothing after can print one by mistake. */
 export type SessionAnswer = Omit<ReportedInAnswer, "token" | "mailboxToken"> & {
@@ -391,7 +432,7 @@ export async function redeem(
   if (result.kind !== "ok") {
     return ended(failCall(io, { json, failure: result, caller: "session", sentences: REPORT_IN_SENTENCES }));
   }
-  const answer = result.value;
+  const answer = await withEveryReturn(io, { server, answer: result.value });
 
   // Each membership has its charter, naming the topology; report-in gives one today.
   const topology = answer.charters[0]?.topology;
@@ -665,8 +706,10 @@ function deliveryLines(mail: SessionAnswer["mail"], cursorKept: number): readonl
 
 // The mail this session's position sent that came back, which a server from
 // before returns never gives: a count, then one line each as the listener
-// prints a return, read with fetch-return and never acked. Report-in lists
-// every return and keeps no cursor for them, so `next` may be before some.
+// prints a return, read with fetch-return and never acked. Enrol and join
+// list every return before `next` at each report-in, reading on past
+// report-in's first page, and keep no cursor for them, so `next` may be
+// before some, which the listener then gives again.
 function returnedLines(mail: SessionAnswer["mail"], cursorKept: number): readonly string[] {
   const returns = mail.returns ?? [];
   const last = returns.at(-1);
@@ -678,7 +721,7 @@ function returnedLines(mail: SessionAnswer["mail"], cursorKept: number): readonl
       ? `the listener will not print ${them}`
       : `the listener may print ${count === 1 ? "it" : "some or all of them"} too: read each once`;
   return [
-    `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them" : ""}, since no session of the recipient's position said it had ${them}; ${listener}. Read each with fetch-return; a return needs no ack, and report-in lists every return again, so one already read needs no second read. One line each, as the listener prints a return:`,
+    `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them, which could not be read now: inbox --all lists them" : ""}, since no session of the recipient's position said it had ${them}; ${listener}. Read each with fetch-return; a return needs no ack, and enrol and join list every return again at each report-in, so one already read needs no second read. One line each, as the listener prints a return:`,
     ...returns.map(returnedLine),
   ];
 }

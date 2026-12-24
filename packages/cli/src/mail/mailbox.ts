@@ -9,7 +9,7 @@ import type { Caller } from "../refusal/refusal.ts";
 import { keepStopTold } from "../state/kept-heartbeat.ts";
 import { openSession, type Session } from "./session.ts";
 
-// Whose mailbox `send`, `inbox`, `read` and `ack` act on: an enrolled
+// Whose mailbox `send`, `inbox`, `read`, `ack` and `fetch-return` act on: an enrolled
 // session's, with its token and the topology it enrolled in, or, with
 // `--as-person`, a person's, with the owner token and the topology named.
 // Acting as a person is asked for and never inferred: an owner token in the

@@ -2,11 +2,21 @@ import { mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appliedTopologyAnswer, INBOX_PAGE_MAX, issuedEnrolmentCodeAnswer, RETURNS_HEADER } from "@politburo/core";
+import {
+  appliedTopologyAnswer,
+  INBOX_PAGE_MAX,
+  issuedEnrolmentCodeAnswer,
+  RETURNS_HEADER,
+  Secret,
+  topologyName,
+} from "@politburo/core";
 import { giveDrain } from "@politburo/core/test-support/draining-session";
 import { type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { workspaceId } from "../configuration/configuration.ts";
+import { waitingLines } from "../enrol/enrol.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
+import { inviteText } from "../invite/invite.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
@@ -126,6 +136,31 @@ async function enrolled(): Promise<{ readonly lead: Enrolled; readonly worker: E
   return { lead, worker };
 }
 
+/** Joins a session to the position with an invite holding a code of its own. */
+async function joinAs(session: Enrolled): Promise<Ran> {
+  codes += 1;
+  const issued = issuedEnrolmentCodeAnswer.parse(
+    resultOf(
+      await server
+        .world("acme")
+        .post(
+          "issue_enrolment_code",
+          { commandId: `issue-${codes}`, topology: "build", position: session.position },
+          { ...ADA, now: NOW },
+        ),
+    ),
+  );
+  const workspace = workspaceId("acme");
+  const topology = topologyName("build");
+  if (!workspace.ok || !topology.ok) throw new Error("A test's names are valid");
+  const text = inviteText({
+    server: { base: proxy.url, workspace: workspace.value },
+    topology: topology.value,
+    code: new Secret(issued.code),
+  });
+  return cli(session.home, ["join", text.reveal()]);
+}
+
 /** Enrols a session to the position with a code of its own, so each call is a report-in of a new session. */
 async function enrol(session: Enrolled, argv: readonly string[] = []): Promise<Ran> {
   codes += 1;
@@ -223,6 +258,34 @@ describe("a return", () => {
     });
   });
 
+  it("is listed by inbox with no word that no mail waits, when it is all that came", async () => {
+    const { lead } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+
+    const listed = await cli(lead.home, ["inbox", "--all"]);
+
+    expect(listed).toEqual({
+      exit: EXIT.ok,
+      stdout: `${returned.delivery} ${returned.message} ${returned.cursor} returned\n`,
+      stderr: "",
+    });
+  });
+
+  it("is listed by join, which does not say no mail was waiting when only returns came", async () => {
+    const { lead } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+
+    const joined = await joinAs(lead);
+
+    expect([joined.exit, joined.stderr]).toEqual([EXIT.ok, ""]);
+    expect(joined.stdout).toContain(`returned: ${returned.delivery} ${returned.message} ${returned.cursor}: `);
+    expect(joined.stdout).not.toContain("No mail was waiting when this session joined.");
+    // No delivery came, so join gives no line about reading deliveries.
+    expect(joined.stdout).not.toContain("Read each of those deliveries");
+  });
+
   it("is printed by fetch-return: who it was to, when and why it came back, then the body", async () => {
     const { lead, worker } = await returnedToLead("Take the payments bug.\n");
     const [returned] = await returnsOf(lead);
@@ -306,7 +369,7 @@ describe("a return", () => {
     const [returned] = await returnsOf(lead);
     if (returned === undefined) throw new Error("Nothing came back");
     const far = 9_000_000_000_000_000;
-    proxy.answerFetchReturn({
+    proxy.answerOnce("fetch_return", {
       delivery: returned.delivery,
       message: returned.message,
       recipient: worker.position,
@@ -322,6 +385,85 @@ describe("a return", () => {
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toContain(
       `returned: ${far} milliseconds after the epoch, hand_over: no session of the recipient's position said it had this message\n`,
+    );
+  });
+
+  it("is printed by inbox with the server's controls escaped, in its lines and in its JSON", async () => {
+    const { lead } = await returnedToLead();
+    const delivery = "\u009b2Jreturn-1";
+    const message = "\u001b[31mmessage-1\u007f";
+    const received = { notices: [], returns: [{ delivery, message, cursor: 900 }], next: 900 };
+
+    proxy.answerOnce("receive", received);
+    const lines = await cli(lead.home, ["inbox", "--all"]);
+    proxy.answerOnce("receive", received);
+    const json = await cli(lead.home, ["inbox", "--all", "--json"]);
+
+    expect([lines.exit, json.exit]).toEqual([EXIT.ok, EXIT.ok]);
+    expect(lines.stdout.split("\n")[0]).toBe("\\u009b2Jreturn-1 \\x1b[31mmessage-1\\x7f 900 returned");
+    expect(json.stdout.split("\n")[0]).toContain(
+      '"delivery":"\\u009b2Jreturn-1","message":"\\u001b[31mmessage-1\\u007f"',
+    );
+    for (const out of [lines.stdout, json.stdout]) expect(out).not.toMatch(/[^\P{Cc}\n]/u);
+    // The escapes are JSON's own, so the value read back is the server's.
+    expect(JSON.parse(json.stdout.split("\n")[0] ?? "").returns[0]).toEqual({ delivery, message, cursor: 900 });
+  });
+
+  it("is said by enrol to be past the listener once the cursor kept reaches it, and not before", () => {
+    const returned = { delivery: "return-1", message: "message-1", cursor: 7 };
+    const mail = { notices: [], next: 7, more: false, returns: [returned], moreReturns: false };
+    const said = (cursorKept: number): string => waitingLines(mail, cursorKept)[0] ?? "";
+
+    expect(said(6)).toContain("the listener may print it too: read each once");
+    expect(said(7)).toContain("the listener will not print it.");
+    expect(said(8)).toContain("the listener will not print it.");
+  });
+
+  it("is listed by enrol past report-in's first page, every one before the cursor kept", {
+    timeout: 120_000,
+  }, async () => {
+    const { lead, worker } = await enrolled();
+    const count = INBOX_PAGE_MAX + 1;
+    for (let sent = 0; sent < count; sent += 1) {
+      const ran = await cli(lead.home, ["send", "--to", worker.position, "--body", `Message ${sent}.`]);
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    }
+    expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
+    // A delivery after every return, so report-in's next is past them all.
+    await fromAda(lead);
+    const returns = await returnsOf(lead);
+    expect(returns).toHaveLength(count);
+
+    const enrolled_ = await enrol(lead);
+    const listed = await cli(lead.home, ["inbox", "--json"]);
+
+    expect([enrolled_.exit, enrolled_.stderr]).toEqual([EXIT.ok, ""]);
+    expect(enrolled_.stdout).toContain(`${count} messages this session's position sent have come back, since`);
+    expect(enrolled_.stdout).not.toContain("and more after them");
+    for (const returned of returns) {
+      expect(enrolled_.stdout).toContain(`returned: ${returned.delivery} ${returned.message} ${returned.cursor}: `);
+    }
+    // The cursor kept is past every return, so a receive from it gives none of them again.
+    expect(JSON.parse(listed.stdout).returns).toEqual([]);
+  });
+
+  it("past report-in's first page are named to inbox --all by enrol when the read past it fails", {
+    timeout: 120_000,
+  }, async () => {
+    const { lead, worker } = await enrolled();
+    for (let sent = 0; sent <= INBOX_PAGE_MAX; sent += 1) {
+      const ran = await cli(lead.home, ["send", "--to", worker.position, "--body", `Message ${sent}.`]);
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    }
+    expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
+    await fromAda(lead);
+    proxy.refuseOnce("receive", "receive_cursor_invalid");
+
+    const ran = await enrol(lead);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(
+      `${INBOX_PAGE_MAX} messages this session's position sent have come back, and more after them, which could not be read now: inbox --all lists them`,
     );
   });
 
@@ -355,19 +497,18 @@ describe("a return", () => {
 });
 
 describe("returns past a page", () => {
-  it("are listed by enrol a page at a time, saying more follow, and inbox --all lists every one", async () => {
+  it("past report-in's next are left by enrol to the listener, which a receive from the cursor kept gives", async () => {
     const { lead } = await enrolled();
     const listed = Array.from({ length: INBOX_PAGE_MAX + 1 }, (_, index) => `returned-${index + 1}`);
+    // Every return is past the mailbox's last delivery, so past report-in's next.
     await listReturns(lead.position, listed);
 
     const ran = await enrol(lead);
-    const inbox = await cli(lead.home, ["inbox", "--all", "--json"]);
+    const inbox = await cli(lead.home, ["inbox", "--json"]);
 
     const lines = ran.stdout.split("\n").filter((line) => line.startsWith("returned: "));
     expect(ran.exit).toBe(EXIT.ok);
-    expect(ran.stdout).toContain(
-      `${INBOX_PAGE_MAX} messages this session's position sent have come back, and more after them,`,
-    );
+    expect(ran.stdout).not.toContain("and more after them");
     expect(lines.map((line) => line.split(" ")[1])).toEqual(listed.slice(0, INBOX_PAGE_MAX));
     expect(JSON.parse(inbox.stdout).returns.map((each: Return) => each.delivery)).toEqual(listed);
   });
@@ -431,20 +572,25 @@ describe("a return to a person", () => {
 type Proxy = {
   readonly url: string;
   release(): void;
-  /** Answers fetch_return with this result instead of the server's. */
-  answerFetchReturn(result: unknown): void;
+  /** Answers the next call to the route with this result instead of the server's. */
+  answerOnce(route: string, result: unknown): void;
+  /** Refuses the next call to the route with this code instead of the server's answer. */
+  refuseOnce(route: string, code: string): void;
   readonly close: () => Promise<void>;
 };
 
 async function proxyTo(behind: LoopbackServer): Promise<Proxy> {
   const base = new URL(behind.url);
   let released = false;
-  let fetchReturnResult: unknown;
+  const answers = new Map<string, { readonly status: number; readonly body: unknown }>();
   const proxied = http.createServer((request, response) => {
-    if (fetchReturnResult !== undefined && request.url?.endsWith("/v1/fetch_return") === true) {
+    const route = request.url?.split("/v1/").at(-1) ?? "";
+    const answer = answers.get(route);
+    if (answer !== undefined) {
+      answers.delete(route);
       request.resume();
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ result: fetchReturnResult }));
+      response.writeHead(answer.status, { "content-type": "application/json" });
+      response.end(JSON.stringify(answer.body));
       return;
     }
     if (released && request.url?.endsWith("/v1/fetch_return") === true) {
@@ -472,8 +618,11 @@ async function proxyTo(behind: LoopbackServer): Promise<Proxy> {
     release: () => {
       released = true;
     },
-    answerFetchReturn: (result) => {
-      fetchReturnResult = result;
+    answerOnce: (route, result) => {
+      answers.set(route, { status: 200, body: { result } });
+    },
+    refuseOnce: (route, code) => {
+      answers.set(route, { status: 400, body: { error: { code } } });
     },
     close: () =>
       new Promise((closed) => {
