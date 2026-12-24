@@ -15,13 +15,58 @@ export function noticeLine(notice: Notice): string {
 }
 
 /**
+ * A return of a message this session's position sent: the delivery came back
+ * and was not handed over to any session of its recipient's position. A
+ * receive's and a report-in's are the same shape, and only a request that
+ * reads returns is given them; a server before #259 gives none.
+ */
+export type Returned = NonNullable<ReceivedAnswer["returns"]>[number];
+
+/**
+ * A return as one line, `returned: <delivery> <message> <cursor>: …`, every
+ * control in it shown, with no newline. It begins with a word, never a
+ * delivery id's shape, so no reader takes it for a notice. It claims only what
+ * the control plane saw: no session of the recipient's position said it had the
+ * message, which says nothing of whether the work it asked for was done.
+ */
+export function returnedLine(returned: Returned): string {
+  return visibleLine(
+    `returned: ${returned.delivery} ${returned.message} ${returned.cursor}: no session of the recipient's position said it had this message; read it with the fetch-return command`,
+  );
+}
+
+/** A notice or a return, in the order of their cursors, as one receive gives them. */
+export type Mail =
+  | { readonly kind: "notice"; readonly notice: Notice }
+  | { readonly kind: "returned"; readonly returned: Returned };
+
+/**
+ * A receive's notices and returns as one list in cursor order, the order the
+ * mailbox holds them in, so a reader keeps each cursor as it goes and never
+ * keeps one past a line it has not printed. An answer with no returns, as a
+ * server before #259 gives, is its notices.
+ */
+export function mailInOrder(notices: readonly Notice[], returns: readonly Returned[] = []): readonly Mail[] {
+  const all: Mail[] = [
+    ...notices.map((notice): Mail => ({ kind: "notice", notice })),
+    ...returns.map((returned): Mail => ({ kind: "returned", returned })),
+  ];
+  return all.sort((a, b) => cursorOf(a) - cursorOf(b));
+}
+
+/** The cursor a reader keeps once it has printed this line. */
+export function cursorOf(mail: Mail): number {
+  return mail.kind === "notice" ? mail.notice.cursor : mail.returned.cursor;
+}
+
+/**
  * The line the listener prints, once a run, when the server told the session
  * its position drains: an apply no longer holds it, so the session is to hand
  * over, as the standing instructions say. It begins with a word, never a
  * delivery id's shape, so no reader takes it for a notice.
  */
 export const DRAINING_LINE =
-  "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop";
+  "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop";
 
 /**
  * The line the listener prints when the server told the session its role

@@ -402,7 +402,7 @@ describe("listen", () => {
         .map((line) => line.includes("answered at once with no mail")),
     ).toEqual([true, true]);
     expect(heard.stdout).toBe(
-      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop\n" +
         "delivery-1 message-1 1\n",
     );
     expect(callsTo("receive").map((each) => each.headers[DRAIN_HEADER])).toEqual([
@@ -482,7 +482,7 @@ describe("listen", () => {
     // The fetch fails once, so the charter's line comes from the fetch asked again, which ends the run.
     expect(heard.exit).toBe(EXIT.ok);
     expect(heard.stdout).toBe(
-      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop\n" +
         "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
     );
     expect(callsTo("receive")).toHaveLength(1);
@@ -528,7 +528,7 @@ describe("listen", () => {
 
     expect(heard.exit).toBe(EXIT.fault);
     expect(heard.stdout).toBe(
-      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop\n" +
         "charter changed: the charter at topology version 1 was fetched but not kept, and mail waits until it is; fetch and read it with the fetch-charter command\n",
     );
     // The first run's receive, which told the charter; the second fetched it before any.
@@ -566,7 +566,7 @@ describe("listen", () => {
 
     expect(heard.exit).toBe(EXIT.ok);
     expect(heard.stdout).toBe(
-      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop\n" +
         "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
     );
   });
@@ -581,7 +581,7 @@ describe("listen", () => {
     expect(heard.exit).toBe(EXIT.fault);
     expect(
       heard.stdout.startsWith(
-        "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n",
+        "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop\n",
       ),
     ).toBe(true);
     expect(heard.stdout.split("\n").filter((line) => line !== "")).toHaveLength(2);
@@ -635,7 +635,7 @@ describe("listen", () => {
 
     expect(heard.exit).toBe(EXIT.ok);
     expect(heard.stdout).toBe(
-      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop\n" +
         "charter changed: the charter at topology version 2 is kept; read it with the charter command\n",
     );
     expect(readFileSync(later.file, "utf8")).toBe(later.text);
@@ -654,7 +654,7 @@ describe("listen", () => {
 
     expect(heard.exit).toBe(EXIT.fault);
     expect(heard.stdout).toBe(
-      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n" +
+      "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop\n" +
         `charter changed: a later charter, at topology version 2, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; ${REPORT_IN_AGAIN}, then read the charter with the charter command\n`,
     );
   });
@@ -1374,7 +1374,7 @@ describe("listen", () => {
 
       expect(heard.exit).not.toBe(EXIT.ok);
       expect(heard.stdout).toBe(
-        "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack your mail, then run `hand-over` and stop\n",
+        "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop\n",
       );
       expect(callsTo("receive")).toEqual([]);
     });

@@ -5,6 +5,8 @@ import {
   CHARTER_HEADER,
   CHARTER_READS,
   issuedMailboxTokenAnswer,
+  RETURNS_HEADER,
+  RETURNS_READS,
   SESSION_LINK_HEADER,
   Secret,
   type SessionLink,
@@ -295,6 +297,12 @@ describe("the client", () => {
     await apply("c-reads");
 
     expect(server.seen.at(-1)?.headers[CHARTER_HEADER]).toBe(CHARTER_READS);
+  });
+
+  it("says in every request that it reads returns, so a receive and a report-in give them", async () => {
+    await apply("c-returns");
+
+    expect(server.seen.at(-1)?.headers[RETURNS_HEADER]).toBe(RETURNS_READS);
   });
 
   it("reads a code of the core's shape, up to the bound, and of digits too", async () => {

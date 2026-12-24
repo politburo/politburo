@@ -6,6 +6,8 @@ import {
   DRAIN_READS,
   DRAIN_TOLD,
   type OperationName,
+  RETURNS_HEADER,
+  RETURNS_READS,
   SESSION_LINK_HEADER,
   type Secret,
 } from "@politburo/core";
@@ -92,12 +94,16 @@ export async function call<T>(request: {
   readonly signal?: AbortSignal;
 }): Promise<CallResult<T>> {
   const { server, operation, body, credential, answer } = request;
-  // Says this CLI reads the charter header, so a receive that tells it is answered at once, and the drain header.
+  // Says this CLI reads the charter header, so a receive that tells it is
+  // answered at once, the drain header, and returns, which a receive and a
+  // report-in give only to a client that says it reads them. A server from
+  // before returns does not know the header and answers as before.
   const headers: Record<string, string> = {
     "content-type": "application/json",
     accept: "application/json",
     [CHARTER_HEADER]: CHARTER_READS,
     [DRAIN_HEADER]: DRAIN_READS,
+    [RETURNS_HEADER]: RETURNS_READS,
   };
   if (credential.kind === "bearer") headers.authorization = `Bearer ${credential.token.reveal()}`;
   if (credential.kind === "owner") headers.authorization = `Owner ${credential.token.reveal()}`;

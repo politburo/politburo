@@ -546,7 +546,7 @@ describe("inbox", () => {
     ]);
     expect([emptyJson.exit, emptyJson.stdout, emptyJson.stderr]).toEqual([
       EXIT.ok,
-      `${JSON.stringify({ notices: [], next: 0, more: false })}\n`,
+      `${JSON.stringify({ notices: [], returns: [], next: 0, more: false })}\n`,
       "",
     ]);
     expect(cursor).toBeGreaterThan(0);
@@ -630,6 +630,7 @@ describe("inbox", () => {
     const printed: unknown = JSON.parse(ran.stdout);
     expect(printed).toEqual({
       notices: [{ delivery: expect.any(String), message, cursor: expect.any(Number) }],
+      returns: [],
       next: expect.any(Number),
       more: false,
     });

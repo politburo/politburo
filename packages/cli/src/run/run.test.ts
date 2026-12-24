@@ -12,6 +12,7 @@ import type { Io } from "../io/io.ts";
 import { JOIN_OPTIONS } from "../join/join.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { ACK_OPTIONS } from "../mail/ack.ts";
+import { FETCH_RETURN_OPTIONS } from "../mail/fetch-return.ts";
 import { INBOX_OPTIONS } from "../mail/inbox.ts";
 import { LISTEN_OPTIONS } from "../mail/listen.ts";
 import { READ_OPTIONS } from "../mail/read.ts";
@@ -77,6 +78,7 @@ const COMMANDS = [
   "send",
   "inbox",
   "read",
+  "fetch-return",
   "ack",
   "listen",
   "heartbeat",
@@ -128,6 +130,7 @@ describe("help", () => {
     send: SEND_OPTIONS,
     inbox: INBOX_OPTIONS,
     read: READ_OPTIONS,
+    "fetch-return": FETCH_RETURN_OPTIONS,
     ack: ACK_OPTIONS,
     listen: LISTEN_OPTIONS,
     heartbeat: HEARTBEAT_OPTIONS,
@@ -160,6 +163,7 @@ describe("help", () => {
       "send",
       "inbox",
       "read",
+      "fetch-return",
       "ack",
       "listen",
       "heartbeat",

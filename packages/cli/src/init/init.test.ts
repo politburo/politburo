@@ -1644,6 +1644,7 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
     "send",
     "inbox",
     "read",
+    "fetch-return",
     "ack",
     "listen",
     "heartbeat",

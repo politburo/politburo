@@ -2,7 +2,7 @@ import { type ParseArgsConfig, parseArgs } from "node:util";
 import { Secret } from "@politburo/core";
 import type { Options } from "../arguments/arguments.ts";
 import { ENV, linked, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
-import { claimLine, dropClaim, redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
+import { claimLine, dropClaim, readEveryReturn, redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { charterText, HOOK_OUTPUT_MAX } from "../hook/hook.ts";
@@ -78,7 +78,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
     again: "join",
   });
   if (redeemed.kind === "ended") return redeemed.exit;
-  const { state, home, answer } = redeemed;
+  const { state, home } = redeemed;
   try {
     await writeJoined(home, {
       format: JOINED_FORMAT,
@@ -96,6 +96,10 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
     if (redeemed.claim !== undefined) await dropClaim(home, state, redeemed.claim);
     return EXIT.fault;
   }
+  // Read once where it joined is kept, so a session cut off in the read can still tell which server it is with.
+  const read = await readEveryReturn(io, { enrolled: redeemed, json: false });
+  if (read.kind === "ended") return read.exit;
+  const { answer } = read;
   // One print, so a closed output is told once, with what the server took.
   let output =
     redeemed.claim === undefined ? "" : `${claimLine(redeemed.claim, { cli: io.cli, position: state.position })}\n`;
@@ -278,10 +282,17 @@ async function joinedText(
 // them again. Printed again later, join has only the state, which keeps no mail.
 function mailLines(command: (text: string) => string, state: SessionState, opening: Opening): readonly string[] {
   if (opening.kind === "again") return [reportInMailLine(command)];
-  if (opening.mail.notices.length === 0) return ["No mail was waiting when this session joined."];
+  // The returns' own lines, from waitingLines, already say to read them with fetch-return.
+  const returned = (opening.mail.returns ?? []).length > 0;
+  const delivered = opening.mail.notices.length > 0;
+  if (!delivered && !returned) return ["No mail was waiting when this session joined."];
   return [
     ...waitingLines(opening.mail, state.cursor),
-    `Read each of those deliveries with \`${command("read <delivery>")}\` and ack it as the standing instructions say; \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
+    ...(delivered
+      ? [
+          `Read each of those deliveries with \`${command("read <delivery>")}\` and ack it as the standing instructions say; \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
+        ]
+      : []),
   ];
 }
 

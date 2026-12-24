@@ -9,7 +9,7 @@ import type { Caller } from "../refusal/refusal.ts";
 import { keepStopTold } from "../state/kept-heartbeat.ts";
 import { openSession, type Session } from "./session.ts";
 
-// Whose mailbox `send`, `inbox`, `read` and `ack` act on: an enrolled
+// Whose mailbox `send`, `inbox`, `read`, `ack` and `fetch-return` act on: an enrolled
 // session's, with its token and the topology it enrolled in, or, with
 // `--as-person`, a person's, with the owner token and the topology named.
 // Acting as a person is asked for and never inferred: an owner token in the
@@ -104,7 +104,13 @@ export async function openMailbox(io: PrintingIo, given: Acting): Promise<Result
 export async function failMailCall(
   io: PrintingIo,
   mailbox: Mailbox,
-  given: { readonly json: boolean; readonly failure: CallFailure; readonly rerun?: Rerun },
+  given: {
+    readonly json: boolean;
+    readonly failure: CallFailure;
+    readonly rerun?: Rerun;
+    /** The command's own words for a code its route means otherwise, as `failCall` takes them. */
+    readonly sentences?: Readonly<Record<string, string>>;
+  },
 ): Promise<ExitCode> {
   const { json, failure } = given;
   if (mailbox.caller === "session" && failure.kind === "stop") {

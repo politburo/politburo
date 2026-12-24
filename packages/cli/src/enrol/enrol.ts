@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readdir, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { type ReportedInAnswer, reportedInAnswer, Secret, type TopologyName } from "@politburo/core";
+import { type ReportedInAnswer, receivedAnswer, reportedInAnswer, Secret, type TopologyName } from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
@@ -10,7 +10,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { POSITION_RETIRED, sessionCommand } from "../hook/standing-instructions.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
-import { noticeLine } from "../notice/notice.ts";
+import { noticeLine, returnedLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
 import { dropBindingClaim, keepBindingClaim, readBinding, toldAny } from "../state/kept-binding.ts";
@@ -38,6 +38,54 @@ export const ENROL_OPTIONS: Options = OPTIONS;
 // the session needs for every later command, and its charters beside it. The code comes from the
 // environment or standard input, never an argument, which other processes
 // can read. A second enrol for the same position replaces its state.
+
+/**
+ * Report-in's answer with every return up to `upTo` listed. Report-in lists
+ * the first page of returns alone, so a return past that page and before the
+ * cursor kept is one the listener never prints and inbox, from that cursor,
+ * never lists. `upTo` is the later of report-in's `next` and the cursor kept:
+ * a session given back keeps its listener's cursor, which may be past returns
+ * report-in's `next` is not, and past `upTo` the listener gives them. Enrol
+ * reads on, since a receive from the last return listed gives the returns
+ * after it. The read is not free: each receive hands over every delivery it
+ * meets, those acked as done long since included, and the log keeps a
+ * `DeliveryHandedOver` for each, at every report-in that reads on; a read of
+ * returns alone in the core is #259's part 3c. A receive that fails leaves
+ * `moreReturns` true, and the lines then say a report-in again reads them;
+ * a stop it meets is given back, for the caller to keep and end with.
+ */
+async function withEveryReturn(
+  io: PrintingIo,
+  given: { readonly server: Server; readonly answer: SessionAnswer; readonly upTo: number },
+): Promise<
+  { readonly kind: "read"; readonly answer: SessionAnswer } | { readonly kind: "stop"; readonly code: string }
+> {
+  const { server, answer, upTo } = given;
+  const { mail } = answer;
+  const topology = answer.charters[0]?.topology;
+  if (mail.returns === undefined || !mail.moreReturns || topology === undefined) return { kind: "read", answer };
+  const returns = [...mail.returns];
+  let after = returns.at(-1)?.cursor ?? 0;
+  while (after < upTo) {
+    const result = await callRetrying(
+      {
+        server,
+        operation: "receive",
+        body: { topology, after },
+        credential: { kind: "bearer", token: answer.token },
+        answer: receivedAnswer,
+      },
+      io.sleep,
+    );
+    if (result.kind === "stop") return { kind: "stop", code: result.code };
+    if (result.kind !== "ok") return { kind: "read", answer: { ...answer, mail: { ...mail, returns } } };
+    returns.push(...(result.value.returns ?? []).filter((returned) => returned.cursor <= upTo));
+    // A page with nothing in it leaves the cursor where it was.
+    if (result.value.next <= after) break;
+    after = result.value.next;
+  }
+  return { kind: "read", answer: { ...answer, mail: { ...mail, returns, moreReturns: false } } };
+}
 
 /** Report-in's answer with both tokens wrapped as they are read, so nothing after can print one by mistake. */
 export type SessionAnswer = Omit<ReportedInAnswer, "token" | "mailboxToken"> & {
@@ -72,7 +120,10 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
 
   const redeemed = await redeem(io, { server: server.value, code, json });
   if (redeemed.kind === "ended") return redeemed.exit;
-  const { answer, state, home, file, claim } = redeemed;
+  const read = await readEveryReturn(io, { enrolled: redeemed, json });
+  if (read.kind === "ended") return read.exit;
+  const { answer } = read;
+  const { state, home, file, claim } = redeemed;
   // In the command's output, so the tool-use hook after the agent's own call finds it: with --json, as
   // JSON on standard error beside any warning, since standard output holds the answer alone.
   let output = "";
@@ -108,19 +159,58 @@ export async function dropClaim(home: string, state: SessionState, claim: string
 }
 
 /** How a report-in ended: the session enrolled and kept, or the exit code a failure already told. */
-export type Redeemed =
-  | {
-      readonly kind: "enrolled";
-      readonly answer: SessionAnswer;
-      readonly state: SessionState;
-      readonly home: string;
-      readonly file: string;
-      /** Whether this home had reported in with this credential before, so the answer is that report-in's session again. */
-      readonly earlier: boolean;
-      /** The claim that lets the tool-use hook bind the state to the session that ran the command, when it was kept. */
-      readonly claim?: string;
+export type Redeemed = Enrolled | { readonly kind: "ended"; readonly exit: ExitCode };
+
+/** A session reported in and kept, with report-in's answer as it came: its first page of returns alone. */
+export type Enrolled = {
+  readonly kind: "enrolled";
+  readonly server: Server;
+  readonly answer: SessionAnswer;
+  readonly state: SessionState;
+  readonly home: string;
+  readonly file: string;
+  /** Whether this home had reported in with this credential before, so the answer is that report-in's session again. */
+  readonly earlier: boolean;
+  /** The claim that lets the tool-use hook bind the state to the session that ran the command, when it was kept. */
+  readonly claim?: string;
+};
+
+/**
+ * Reads the returns past report-in's first page, as `withEveryReturn` says,
+ * once `enrol` or `join` has kept every file of its own, the state, the
+ * charters and the binding claim kept by `redeem` and the record of where it
+ * joined, so a session cut off in the read holds all it would hold without
+ * it. A stop met there is kept and told, and the claim, whose line is then
+ * never printed, taken away; a session link the report-in could not send is
+ * told only once the read is past, so a stop met in it is told alone.
+ */
+export async function readEveryReturn(
+  io: PrintingIo,
+  given: { readonly enrolled: Enrolled; readonly json: boolean },
+): Promise<
+  { readonly kind: "read"; readonly answer: SessionAnswer } | { readonly kind: "ended"; readonly exit: ExitCode }
+> {
+  const { enrolled, json } = given;
+  const { server, answer, state, home, claim } = enrolled;
+  const read = await withEveryReturn(io, { server, answer, upTo: Math.max(answer.mail.next, state.cursor) });
+  if (read.kind === "read") {
+    // Told after the report-in's stop, its state and the read's stop are past, so a run they end writes only its
+    // ending (a record or a print that fails later still ends with 4 after it); named through `io.cli`, since a
+    // session that joined from an invite runs the CLI through npx, where `politburo` is no command; and never told
+    // to unset it, since a cloud session would then send the very address a person set `none` to withhold.
+    if (sessionLinkUnread(io.env)) {
+      io.stderr(
+        json
+          ? `${JSON.stringify({ warning: { code: "session_link_not_sent" } })}\n`
+          : `politburo: ${ENV.sessionLink} is not an address the server takes (${io.cli} --help gives the rule), so the report-in carried none. If none was meant, nothing need change.\n`,
+      );
     }
-  | { readonly kind: "ended"; readonly exit: ExitCode };
+    return read;
+  }
+  await keepStopTold(io, { home, session: state, code: read.code, json });
+  if (claim !== undefined) await dropClaim(home, state, claim);
+  return { kind: "ended", exit: failCall(io, { json, failure: { kind: "stop", code: read.code }, caller: "session" }) };
+}
 
 /**
  * The line that prints a binding claim in a command's plain output. It says
@@ -391,6 +481,8 @@ export async function redeem(
   if (result.kind !== "ok") {
     return ended(failCall(io, { json, failure: result, caller: "session", sentences: REPORT_IN_SENTENCES }));
   }
+  // The returns past report-in's first page are read by the command once it has kept its own files, by
+  // `readEveryReturn`, so a session cut off while they are read still holds all it would hold without them.
   const answer = result.value;
 
   // Each membership has its charter, naming the topology; report-in gives one today.
@@ -567,16 +659,6 @@ export async function redeem(
       if (!(await dropRetired(io, { home, server, position, json }))) break;
     }
   }
-  // Told after the report-in's stop and its state are past, so a run they end writes only its ending (a record or
-  // a print that fails later still ends with 4 after it); named through `io.cli`, since a session that joined from an
-  // invite runs the CLI through npx, where `politburo` is no command; and never told to unset it, since a cloud session would then send the very address a person set `none` to withhold.
-  if (sessionLinkUnread(io.env)) {
-    io.stderr(
-      json
-        ? `${JSON.stringify({ warning: { code: "session_link_not_sent" } })}\n`
-        : `politburo: ${ENV.sessionLink} is not an address the server takes (${io.cli} --help gives the rule), so the report-in carried none. If none was meant, nothing need change.\n`,
-    );
-  }
   // The claim the next tool-use hook binds the state with, when the session
   // that runs this command is an agent's and the kit's hooks run: they find
   // its text in this command's output. Without it the state is unbound, every
@@ -599,6 +681,7 @@ export async function redeem(
   }
   return {
     kind: "enrolled",
+    server,
     answer,
     state: keeping,
     home,
@@ -642,9 +725,14 @@ function describe(cli: string, answer: SessionAnswer, state: SessionState, file:
  * before it, and then the listener prints it too: `cursorKept` says which.
  */
 export function waitingLines(mail: SessionAnswer["mail"], cursorKept: number): readonly string[] {
+  const lines = [...deliveryLines(mail, cursorKept), ...returnedLines(mail, cursorKept)];
+  return lines.length === 0 ? ["No mail is waiting."] : lines;
+}
+
+function deliveryLines(mail: SessionAnswer["mail"], cursorKept: number): readonly string[] {
   const waiting = mail.notices.length;
   const last = mail.notices.at(-1);
-  if (last === undefined) return ["No mail is waiting."];
+  if (last === undefined) return [];
   const them = waiting === 1 ? "it" : "them";
   const listener =
     cursorKept >= last.cursor
@@ -655,5 +743,28 @@ export function waitingLines(mail: SessionAnswer["mail"], cursorKept: number): r
   return [
     `${waiting} ${waiting === 1 ? "delivery is" : "deliveries are"} waiting${mail.more ? ", and more after them" : ""}. Report-in handed ${them} over, ${listener}; one line each, as the listener prints a notice (<delivery> <message> <cursor>):`,
     ...mail.notices.map(noticeLine),
+  ];
+}
+
+// The mail this session's position sent that came back, which a server from
+// before returns never gives: a count, then one line each as the listener
+// prints a return, read with fetch-return and never acked. Enrol and join
+// list every return up to the later of `next` and the cursor kept at each
+// report-in, reading on past report-in's first page, and keep no cursor for
+// them, so the cursor kept may be before some, which the listener then gives
+// again.
+function returnedLines(mail: SessionAnswer["mail"], cursorKept: number): readonly string[] {
+  const returns = mail.returns ?? [];
+  const last = returns.at(-1);
+  if (last === undefined) return [];
+  const count = returns.length;
+  const them = count === 1 ? "it" : "them";
+  const listener =
+    cursorKept >= last.cursor
+      ? `the listener will not print ${them}`
+      : `the listener may print ${count === 1 ? "it" : "some or all of them"} too: read each once`;
+  return [
+    `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them, which could not be read now: enrol or join again with the same code or invite reads them" : ""}, since no session of the recipient's position said it had ${them}; ${listener}. Read each with fetch-return; a return needs no ack, and enrol and join list every return again at each report-in, so one already read needs no second read. One line each, as the listener prints a return:`,
+    ...returns.map(returnedLine),
   ];
 }

@@ -13,6 +13,7 @@ type SessionOperation =
   | "send"
   | "receive"
   | "fetch"
+  | "fetch_return"
   | "ack_receipt"
   | "ack_processing"
   | "issue_mailbox_token"
@@ -22,7 +23,7 @@ type SessionOperation =
   | "hand_over";
 
 /** The routes a person's mail commands call, with the owner token: a session's mail routes, but the mailbox token's. */
-type PersonMailOperation = "send" | "receive" | "fetch" | "ack_receipt" | "ack_processing";
+type PersonMailOperation = "send" | "receive" | "fetch" | "fetch_return" | "ack_receipt" | "ack_processing";
 
 /** The routes a person's commands call, with the owner token. */
 type PersonOperation =
@@ -120,7 +121,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "A later session has reported in for this position, so this one must stop working as it.",
   receive_cursor_invalid: "The cursor is not one the server takes: run inbox with --all to read from the start.",
   delivery_unknown:
-    "No delivery with that id is in this session's mailbox: check the id, which inbox prints first on each line.",
+    "No delivery with that id is in this session's mailbox: check the id, which inbox prints first on each line. Read a delivery handed to this session with read, and one returned to it, which inbox marks returned, with fetch-return.",
   delivery_not_handed_over:
     "The delivery has not been handed over yet: read it, or list it with inbox, before acking receipt.",
   delivery_receipt_already_acked:
@@ -241,7 +242,7 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   receive_cursor_invalid:
     "The cursor is not one the server takes: run inbox --as-person without --after to list from the start.",
   delivery_unknown:
-    "No delivery with that id is in your mailbox: check the id, which inbox --as-person prints first on each line.",
+    "No delivery with that id is in your mailbox: check the id, which inbox --as-person prints first on each line. Read a delivery handed to you with read --as-person, and one returned to you, which inbox marks returned, with fetch-return --as-person.",
   delivery_not_handed_over:
     "The delivery has not been handed over yet: read it, or list it with inbox --as-person, before acking receipt.",
   delivery_receipt_already_acked: "You have already acked receipt of the delivery: nothing more is needed for receipt.",

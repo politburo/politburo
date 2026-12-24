@@ -1,17 +1,20 @@
-import { ok, type ReceivedAnswer, type Result, receivedAnswer, unreachable } from "@politburo/core";
+import { ok, type Result, receivedAnswer, unreachable } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
+import { cursorOf, type Mail, mailInOrder, type Notice, type Returned } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { keepCursor } from "../state/state.ts";
+import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { callerOf, failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
 // `politburo inbox`: lists the notices in the session's mailbox after its
-// saved cursor, without waiting. It reads; `listen` owns the cursor, so the
+// saved cursor, without waiting, and the returns of mail it sent, each in
+// its place among them. It reads; `listen` owns the cursor, so the
 // cursor is kept only when asked, with `--advance`. With `--as-person` it
 // lists a person's mailbox after `--after`, 0 when absent, and says the
 // cursor to pass next: a person keeps no state, so the cursor is theirs.
@@ -32,8 +35,6 @@ export const INBOX_OPTIONS: Options = OPTIONS;
  */
 export const INBOX_RECEIVES_MAX = 10;
 
-type Notice = ReceivedAnswer["notices"][number];
-
 export async function inbox(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
@@ -46,6 +47,9 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
   const { server, topology, credential } = mailbox.value;
 
   const notices: Notice[] = [];
+  const returns: Returned[] = [];
+  // Whether the server gives returns at all: one before #259 gives no key, and then JSON says nothing of them.
+  let readsReturns = false;
   const from = start.value ?? (mailbox.value.caller === "session" ? mailbox.value.session.state.cursor : 0);
   let next = from;
   let more = false;
@@ -63,8 +67,12 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
     // What was received before a failure is not printed: the cursor did not move, and inbox again shows it.
     if (result.kind !== "ok") return failMailCall(io, mailbox.value, { json, failure: result });
     notices.push(...result.value.notices);
+    if (result.value.returns !== undefined) {
+      readsReturns = true;
+      returns.push(...result.value.returns);
+    }
     next = result.value.next;
-    if (result.value.notices.length === 0) break;
+    if (result.value.notices.length === 0 && (result.value.returns ?? []).length === 0) break;
     if (receives === INBOX_RECEIVES_MAX) {
       more = true;
       break;
@@ -74,8 +82,8 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
   // Not printed, the notices are not seen, so no cursor is kept past them.
   const printed = await printAnswer(io, {
     text: json
-      ? `${JSON.stringify({ notices, next, more })}\n`
-      : notices.map((notice) => `${notice.delivery} ${notice.message} ${notice.cursor}\n`).join(""),
+      ? `${visibleJson(readsReturns ? { notices, returns, next, more } : { notices, next, more })}\n`
+      : mailInOrder(notices, returns).map(inboxLine).join(""),
     json,
   });
   if (printed !== EXIT.ok) return printed;
@@ -94,7 +102,7 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
   // The lines on standard error come after the cursor is kept, so a session
   // replaced meanwhile is told only to stop, never first that no mail waits.
   const hints = (): void => {
-    if (notices.length === 0 && !json) {
+    if (notices.length === 0 && returns.length === 0 && !json) {
       // On standard error, so a script that reads the notice lines from standard output still reads none.
       io.stderr(
         values.all === true
@@ -172,4 +180,13 @@ function startOf(values: {
     return usage("--all reads from the start and keeps no cursor: give it without --advance.");
   }
   return ok(values.all === true ? 0 : undefined);
+}
+
+// A notice as `<delivery> <message> <cursor>`, and a return with the word
+// `returned` after its cursor, so a script that reads three fields still reads
+// a notice's line as before and can tell a return by its fourth.
+function inboxLine(mail: Mail): string {
+  const { delivery, message } = mail.kind === "notice" ? mail.notice : mail.returned;
+  // The delivery and message are the server's text, so a control in them is escaped as listen escapes it.
+  return `${visibleLine(`${delivery} ${message} ${cursorOf(mail)}${mail.kind === "returned" ? " returned" : ""}`)}\n`;
 }
