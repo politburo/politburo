@@ -89,6 +89,8 @@ async function withEveryReturn(
     returns.push(...listed.value.returns.filter((returned) => returned.cursor <= upTo));
     if (!listed.value.more)
       return { kind: "read", answer: { ...answer, mail: { ...mail, returns, moreReturns: false } } };
+    // A page that says more follow but leaves the cursor where it was would be asked for again for ever.
+    if (listed.value.next <= after) return unread();
     after = listed.value.next;
   }
   // Read on by receiving, for a server that has no list of returns.

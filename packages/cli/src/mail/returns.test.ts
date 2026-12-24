@@ -289,7 +289,7 @@ describe("a return", () => {
     const all = await cli(lead.home, ["inbox", "--all"]);
 
     expect(all.stderr).toBe(
-      `politburo: more mail may wait after cursor ${next}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox without --all to read after the saved cursor, ${saved}: no inbox lists the mail between cursor ${next} and it, which the listener has passed.\n`,
+      `politburo: more mail may wait after cursor ${next}: inbox stops after ${INBOX_RECEIVES_MAX} pages. Run inbox without --all to read after the saved cursor, ${saved}: no inbox lists the mail between cursor ${next} and it, which the saved cursor is past; enrol or join again lists the open mail among it from the oldest not yet done.\n`,
     );
   });
 
@@ -696,7 +696,19 @@ describe("returns past a page", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(proxy.calls("receive") - before.receive).toBe(0);
-    expect(proxy.calls("list_returns") - before.listed).toBe(1);
+    expect(proxy.calls("list_returns") - before.listed).toBe(2);
+  });
+
+  it("past report-in's first page are read by enrol only while a list of returns moves its cursor, and the rest are left to a report-in again", async () => {
+    const { lead, code } = await givenBackPastTheCursor();
+    proxy.answerOnce("list_returns", { returns: [], next: 0, more: true });
+    const before = proxy.calls("list_returns");
+
+    const ran = await enrolWith(lead, code);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(proxy.calls("list_returns") - before).toBe(1);
+    expect(ran.stdout).toContain("and more after them");
   });
 
   // Item 2 of #259's leftovers: the read counts against the claim's lifetime, so a long one printed a claim lapsed.
@@ -759,7 +771,8 @@ describe("returns past a page", () => {
   });
 });
 
-const KEPT_PAST = INBOX_PAGE_MAX + 50;
+// Two pages of returns and more past report-in's own first page, so enrol lists them over two pages.
+const KEPT_PAST = 2 * INBOX_PAGE_MAX + 50;
 const PAST_NEXT = Array.from({ length: KEPT_PAST + 2 }, (_, index) => `returned-${index + 1}`);
 
 /**
@@ -774,7 +787,7 @@ async function givenBackPastTheCursor(): Promise<{ readonly lead: Enrolled; read
   const first = await enrolWith(lead, code);
   expect([first.exit, first.stderr]).toEqual([EXIT.ok, ""]);
   await listReturns(lead.position, PAST_NEXT.slice(0, KEPT_PAST));
-  for (let heard = 0; heard < 2; heard += 1) {
+  for (let heard = 0; heard < 3; heard += 1) {
     expect((await cli(lead.home, ["listen", "--once", "--wait", "1000"])).exit).toBe(EXIT.ok);
   }
   await listReturns(lead.position, PAST_NEXT.slice(KEPT_PAST), 10_000 + KEPT_PAST);
