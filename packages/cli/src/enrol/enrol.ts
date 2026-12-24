@@ -120,7 +120,10 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
 
   const redeemed = await redeem(io, { server: server.value, code, json });
   if (redeemed.kind === "ended") return redeemed.exit;
-  const { answer, state, home, file, claim } = redeemed;
+  const read = await readEveryReturn(io, { enrolled: redeemed, json });
+  if (read.kind === "ended") return read.exit;
+  const { answer } = read;
+  const { state, home, file, claim } = redeemed;
   // In the command's output, so the tool-use hook after the agent's own call finds it: with --json, as
   // JSON on standard error beside any warning, since standard output holds the answer alone.
   let output = "";
@@ -156,19 +159,58 @@ export async function dropClaim(home: string, state: SessionState, claim: string
 }
 
 /** How a report-in ended: the session enrolled and kept, or the exit code a failure already told. */
-export type Redeemed =
-  | {
-      readonly kind: "enrolled";
-      readonly answer: SessionAnswer;
-      readonly state: SessionState;
-      readonly home: string;
-      readonly file: string;
-      /** Whether this home had reported in with this credential before, so the answer is that report-in's session again. */
-      readonly earlier: boolean;
-      /** The claim that lets the tool-use hook bind the state to the session that ran the command, when it was kept. */
-      readonly claim?: string;
+export type Redeemed = Enrolled | { readonly kind: "ended"; readonly exit: ExitCode };
+
+/** A session reported in and kept, with report-in's answer as it came: its first page of returns alone. */
+export type Enrolled = {
+  readonly kind: "enrolled";
+  readonly server: Server;
+  readonly answer: SessionAnswer;
+  readonly state: SessionState;
+  readonly home: string;
+  readonly file: string;
+  /** Whether this home had reported in with this credential before, so the answer is that report-in's session again. */
+  readonly earlier: boolean;
+  /** The claim that lets the tool-use hook bind the state to the session that ran the command, when it was kept. */
+  readonly claim?: string;
+};
+
+/**
+ * Reads the returns past report-in's first page, as `withEveryReturn` says,
+ * once `enrol` or `join` has kept every file of its own, the state, the
+ * charters and the binding claim kept by `redeem` and the record of where it
+ * joined, so a session cut off in the read holds all it would hold without
+ * it. A stop met there is kept and told, and the claim, whose line is then
+ * never printed, taken away; a session link the report-in could not send is
+ * told only once the read is past, so a stop met in it is told alone.
+ */
+export async function readEveryReturn(
+  io: PrintingIo,
+  given: { readonly enrolled: Enrolled; readonly json: boolean },
+): Promise<
+  { readonly kind: "read"; readonly answer: SessionAnswer } | { readonly kind: "ended"; readonly exit: ExitCode }
+> {
+  const { enrolled, json } = given;
+  const { server, answer, state, home, claim } = enrolled;
+  const read = await withEveryReturn(io, { server, answer, upTo: Math.max(answer.mail.next, state.cursor) });
+  if (read.kind === "read") {
+    // Told after the report-in's stop, its state and the read's stop are past, so a run they end writes only its
+    // ending (a record or a print that fails later still ends with 4 after it); named through `io.cli`, since a
+    // session that joined from an invite runs the CLI through npx, where `politburo` is no command; and never told
+    // to unset it, since a cloud session would then send the very address a person set `none` to withhold.
+    if (sessionLinkUnread(io.env)) {
+      io.stderr(
+        json
+          ? `${JSON.stringify({ warning: { code: "session_link_not_sent" } })}\n`
+          : `politburo: ${ENV.sessionLink} is not an address the server takes (${io.cli} --help gives the rule), so the report-in carried none. If none was meant, nothing need change.\n`,
+      );
     }
-  | { readonly kind: "ended"; readonly exit: ExitCode };
+    return read;
+  }
+  await keepStopTold(io, { home, session: state, code: read.code, json });
+  if (claim !== undefined) await dropClaim(home, state, claim);
+  return { kind: "ended", exit: failCall(io, { json, failure: { kind: "stop", code: read.code }, caller: "session" }) };
+}
 
 /**
  * The line that prints a binding claim in a command's plain output. It says
@@ -439,8 +481,8 @@ export async function redeem(
   if (result.kind !== "ok") {
     return ended(failCall(io, { json, failure: result, caller: "session", sentences: REPORT_IN_SENTENCES }));
   }
-  // The returns past report-in's first page are read once the state is kept, so a session cut off while they
-  // are read still holds its tokens and charter.
+  // The returns past report-in's first page are read by the command once it has kept its own files, by
+  // `readEveryReturn`, so a session cut off while they are read still holds all it would hold without them.
   const answer = result.value;
 
   // Each membership has its charter, naming the topology; report-in gives one today.
@@ -617,25 +659,6 @@ export async function redeem(
       if (!(await dropRetired(io, { home, server, position, json }))) break;
     }
   }
-  const read = await withEveryReturn(io, {
-    server,
-    answer,
-    upTo: Math.max(answer.mail.next, keeping.cursor),
-  });
-  if (read.kind === "stop") {
-    await keepStopTold(io, { home, session: keeping, code: read.code, json });
-    return ended(failCall(io, { json, failure: { kind: "stop", code: read.code }, caller: "session" }));
-  }
-  // Told after the report-in's stop and its state are past, so a run they end writes only its ending (a record or
-  // a print that fails later still ends with 4 after it); named through `io.cli`, since a session that joined from an
-  // invite runs the CLI through npx, where `politburo` is no command; and never told to unset it, since a cloud session would then send the very address a person set `none` to withhold.
-  if (sessionLinkUnread(io.env)) {
-    io.stderr(
-      json
-        ? `${JSON.stringify({ warning: { code: "session_link_not_sent" } })}\n`
-        : `politburo: ${ENV.sessionLink} is not an address the server takes (${io.cli} --help gives the rule), so the report-in carried none. If none was meant, nothing need change.\n`,
-    );
-  }
   // The claim the next tool-use hook binds the state with, when the session
   // that runs this command is an agent's and the kit's hooks run: they find
   // its text in this command's output. Without it the state is unbound, every
@@ -658,7 +681,8 @@ export async function redeem(
   }
   return {
     kind: "enrolled",
-    answer: read.answer,
+    server,
+    answer,
     state: keeping,
     home,
     file,

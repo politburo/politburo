@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -469,22 +469,56 @@ describe("a return", () => {
     await fromAda(lead);
     const stateFile = join(lead.home, "sessions", "acme", `${lead.position}.json`);
     const generationOf = (): unknown => JSON.parse(readFileSync(stateFile, "utf8")).generation;
+    const claimFile = join(lead.home, "sessions", "acme", `${lead.position}.binding-claim.json`);
     const earlier = generationOf();
     let kept: unknown;
+    let claimed: unknown;
     proxy.beforeOnce("receive", () => {
       kept = generationOf();
+      claimed = JSON.parse(readFileSync(claimFile, "utf8")).generation;
     });
     proxy.refuseOnce("receive", "receive_cursor_invalid");
 
     const ran = await enrol(lead);
 
     expect(ran.exit).toBe(EXIT.ok);
-    // The state the first extra receive found is the new session's, kept before it.
+    // The state and the binding claim the first extra receive found are the new session's, kept before it.
     expect(kept).not.toBe(earlier);
     expect(kept).toBe(generationOf());
+    expect(claimed).toBe(kept);
     expect(ran.stdout).toContain(
       `${INBOX_PAGE_MAX} messages this session's position sent have come back, and more after them, which could not be read now: enrol or join again with the same code or invite reads them`,
     );
+  });
+
+  it("past report-in's first page are read by join once where it joined, the state and the binding claim are kept", {
+    timeout: 120_000,
+  }, async () => {
+    const { lead, worker } = await enrolled();
+    for (let sent = 0; sent <= INBOX_PAGE_MAX; sent += 1) {
+      const ran = await cli(lead.home, ["send", "--to", worker.position, "--body", `Message ${sent}.`]);
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    }
+    expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
+    await fromAda(lead);
+    const folder = join(lead.home, "sessions", "acme");
+    const earlier = JSON.parse(readFileSync(join(folder, `${lead.position}.json`), "utf8")).generation;
+    let found: unknown;
+    proxy.beforeOnce("receive", () => {
+      found = {
+        joined: JSON.parse(readFileSync(join(lead.home, "joined.json"), "utf8")).workspace,
+        state: JSON.parse(readFileSync(join(folder, `${lead.position}.json`), "utf8")).generation,
+        charter: existsSync(join(folder, `${lead.position}.charter.json`)),
+        claim: JSON.parse(readFileSync(join(folder, `${lead.position}.binding-claim.json`), "utf8")).generation,
+      };
+    });
+
+    const joined = await joinAs(lead);
+
+    expect([joined.exit, joined.stderr]).toEqual([EXIT.ok, ""]);
+    const generation = JSON.parse(readFileSync(join(folder, `${lead.position}.json`), "utf8")).generation;
+    expect(generation).not.toBe(earlier);
+    expect(found).toEqual({ joined: "acme", state: generation, charter: true, claim: generation });
   });
 
   it("is listed by enrol, and a receive from report-in's next gives it again when it is newer than every delivery", async () => {
@@ -574,6 +608,8 @@ describe("returns past a page", () => {
     expect(ran.exit).toBe(EXIT.stop);
     const stop = JSON.parse(readFileSync(join(lead.home, "sessions", "acme", `${lead.position}.stop.json`), "utf8"));
     expect(stop).toMatchObject({ code: "session_replaced", position: lead.position });
+    // The claim's line was never printed, so nothing could bind with it.
+    expect(existsSync(join(lead.home, "sessions", "acme", `${lead.position}.binding-claim.json`))).toBe(false);
   });
 });
 

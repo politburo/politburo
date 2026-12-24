@@ -2,7 +2,7 @@ import { type ParseArgsConfig, parseArgs } from "node:util";
 import { Secret } from "@politburo/core";
 import type { Options } from "../arguments/arguments.ts";
 import { ENV, linked, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
-import { claimLine, dropClaim, redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
+import { claimLine, dropClaim, readEveryReturn, redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { charterText, HOOK_OUTPUT_MAX } from "../hook/hook.ts";
@@ -78,7 +78,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
     again: "join",
   });
   if (redeemed.kind === "ended") return redeemed.exit;
-  const { state, home, answer } = redeemed;
+  const { state, home } = redeemed;
   try {
     await writeJoined(home, {
       format: JOINED_FORMAT,
@@ -96,6 +96,10 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
     if (redeemed.claim !== undefined) await dropClaim(home, state, redeemed.claim);
     return EXIT.fault;
   }
+  // Read once where it joined is kept, so a session cut off in the read can still tell which server it is with.
+  const read = await readEveryReturn(io, { enrolled: redeemed, json: false });
+  if (read.kind === "ended") return read.exit;
+  const { answer } = read;
   // One print, so a closed output is told once, with what the server took.
   let output =
     redeemed.claim === undefined ? "" : `${claimLine(redeemed.claim, { cli: io.cli, position: state.position })}\n`;
