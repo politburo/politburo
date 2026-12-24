@@ -296,8 +296,9 @@ describe("the entry point", () => {
       // Told on a lost standard error, the failure still ends with 4, not the 1 of a refusal.
       expect(await lost(`plan '${file}'`, "2>/dev/full")).toBe(EXIT.fault);
       expect(await lost(`plan '${file}'`, "> /dev/full 2>&1")).toBe(EXIT.fault);
-      // A command that calls no server is not given the listener: its lost usage line still ends it loudly.
-      expect(await lost("unknown-command", "2>/dev/full")).not.toBe(EXIT.usage);
+      // A command that calls no server is not given the listener: its lost usage line still ends it loudly, with
+      // the 1 Node gives an unhandled error, not its own 2.
+      expect(await lost("unknown-command", "2>/dev/full")).toBe(1);
       expect(await lost("unknown-command", "")).toBe(EXIT.usage);
       // Four processes, each starting Node and stripping the types: seconds under a full run's load.
     },

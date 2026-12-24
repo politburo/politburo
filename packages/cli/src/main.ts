@@ -81,8 +81,10 @@ switch (launch.kind) {
     // A command that calls the server tells a failure before any print, a
     // network failure or a fault, on standard error and ends with its own
     // code; when standard error is lost too, its error would end the process
-    // with 1 first, which reads as a refusal (#293). Every other command still
-    // ends loudly when it loses standard error.
+    // with 1 first, which reads as a refusal (#293). A `listen` that loses only
+    // standard error keeps listening: its notices go through `print`, which
+    // ends it with 4 when they are lost. Every other command still ends loudly
+    // when it loses standard error.
     const quietStderrNow = (): void => {
       if (quietStderr) return;
       quietStderr = true;
