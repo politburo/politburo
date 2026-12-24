@@ -29,6 +29,9 @@
     // anything between a listener and the Worker.
     "RECEIVE_HOLD_LIMIT_MS": "50000"
   },
+  // Keep the Worker's log in Workers Logs. A fault line is the one record of
+  // a call that failed, and the platform keeps no line without this setting.
+  "observability": { "enabled": true },
 
   // Kept equal to wrangler.jsonc.
   "compatibility_date": "2026-12-01",
