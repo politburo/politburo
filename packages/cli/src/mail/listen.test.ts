@@ -1769,7 +1769,8 @@ describe("listen", () => {
   describe("an outage (#222)", () => {
     const fault: Interception = { kind: "answer", status: 500, body: JSON.stringify({ error: { code: "fault" } }) };
     const failingLine = serverFailingLine({ afterMs: OUTAGE_AFTER_MS, everyMs: OUTAGE_ASK_EVERY_MS });
-    // The longest wait, so a failed call may count up to 330 s (the wait and the client's 30 s more).
+    // The longest wait, so a failed receive may count up to 330 s (the wait and the client's 30 s more), and a
+    // failed renewal or charter fetch 30 s, the client's own timeout.
     const LONG = ["--wait", "300000"] as const;
     /**
      * Answers each call to `operation` in turn from `steps`: a fault once the
@@ -1831,7 +1832,7 @@ describe("listen", () => {
       [268_999, false],
       [269_000, true],
     ] as const)(
-      "counts no more of a failed call than the longest a call may run, so a machine that slept makes no outage (a second call of %i ms told: %s)",
+      "counts no more of a failed receive than the longest that call may run, so a machine that slept makes no outage (a second call of %i ms told: %s)",
       async (second, told) => {
         const { lead, worker } = await team();
         await send(lead, worker);
@@ -1948,6 +1949,13 @@ describe("listen", () => {
       // A fetch counts 30 s at most, so the outage takes many: every receive between them fails too, so the
       // fetch that passes is the one answer the listener meets.
       const fetches = Array.from({ length: 12 }, () => ({ ran: 30_000 }));
+      let sleeps = 0;
+      let answeredAfter: number | undefined;
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/fetch_charter") && callsTo("fetch_charter").length === fetches.length + 1)
+          answeredAfter = sleeps;
+        return undefined;
+      });
       interceptions.push(outage("fetch_charter", [...fetches, { pass: true }]));
       interceptions.push(
         outage(
@@ -1960,6 +1968,7 @@ describe("listen", () => {
       const heard = await worker.as(["listen", ...LONG], {
         interrupt,
         onSleep: (waits) => {
+          sleeps = waits.length;
           if (waits.length === 40) interrupt.abort();
         },
       });
@@ -1969,6 +1978,9 @@ describe("listen", () => {
       expect(heard.waits).toContain(OUTAGE_ASK_EVERY_MS);
       expect(heard.stderr).not.toContain("answered at once");
       expect(callsTo("fetch_charter").length).toBe(13);
+      // The first failure after the fetched charter waits the backoff's first second, as a new outage's does.
+      expect(answeredAfter).toBeDefined();
+      expect(heard.waits[answeredAfter ?? 0]).toBe(1_000);
     });
 
     it("counts no more of a failed renewal than the client's timeout, whatever the wait", async () => {
@@ -1987,6 +1999,68 @@ describe("listen", () => {
       expect(heard.stdout).not.toContain("server failing:");
       expect(heard.waits).toEqual([1_000, 2_000]);
     });
+
+    it.each([
+      [236_999, false],
+      [237_000, true],
+    ] as const)(
+      "counts a failed renewal as 30 s, its timeout, to the millisecond (a receive of %i ms before it told: %s)",
+      async (second, told) => {
+        const { lead, worker } = await team();
+        await send(lead, worker);
+        const validUntil = stateIn(worker.file).mailboxToken.validUntil;
+        // A first receive that runs to five minutes before the token's end counts 330 s and leaves the token
+        // good for one more; the second moves the clock past that, so a renewal follows. 330 + 1 + the second + 2 +
+        // 30 s is ten minutes at a second receive of 237 s, and a renewal counted a millisecond more or less moves it.
+        interceptions.push(outage("receive", [{ ran: validUntil - START - 300_000 }, { ran: second }]));
+        interceptions.push(outage("issue_mailbox_token", [{ ran: 330_000 }]));
+
+        const heard = await worker.as(["listen", "--once", ...LONG]);
+
+        expect(heard.exit).toBe(EXIT.ok);
+        expect(callsTo("issue_mailbox_token").length).toBe(2);
+        expect(heard.stdout.includes(failingLine)).toBe(told);
+        expect(heard.waits).toEqual([1_000, 2_000, told ? OUTAGE_ASK_EVERY_MS : 4_000]);
+      },
+    );
+
+    it.each([
+      [235_999, false],
+      [236_000, true],
+    ] as const)(
+      "counts a failed charter fetch as 30 s, its timeout, to the millisecond (a receive of %i ms between told: %s)",
+      async (receive, told) => {
+        const { worker } = await team();
+        writeFileSync(dueFile(worker), "{}\n");
+        // Seven fetches of 330 s count 30 s each, and their waits, 1 to 60 s, come to 123 s: 333 s when the last
+        // wait owes a receive. That receive, its 1 s wait and an eighth fetch's 30 s are ten minutes at 236 s.
+        interceptions.push(outage("fetch_charter", Array.from({ length: 8 }, () => ({ ran: 330_000 }))));
+        interceptions.push(outage("receive", [{ ran: receive }]));
+        const interrupt = new AbortController();
+
+        const heard = await worker.as(["listen", ...LONG], {
+          interrupt,
+          onSleep: (waits) => {
+            if (waits.length === 9) interrupt.abort();
+          },
+        });
+
+        expect(heard.exit).toBe(EXIT.ok);
+        expect(callsTo("fetch_charter").length).toBe(8);
+        expect(heard.stdout.includes(failingLine)).toBe(told);
+        expect(heard.waits).toEqual([
+          1_000,
+          2_000,
+          4_000,
+          8_000,
+          16_000,
+          32_000,
+          60_000,
+          1_000,
+          told ? OUTAGE_ASK_EVERY_MS : 60_000,
+        ]);
+      },
+    );
 
     it("counts no more of a failed charter fetch than the client's timeout, whatever the wait", async () => {
       const { worker } = await team();

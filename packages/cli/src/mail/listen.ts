@@ -323,7 +323,9 @@ class Listener {
   async #renew(): Promise<Turn> {
     const { server, credential, home } = this.#session;
     // A listener armed again after a day renews first, while the file holds the last run's lapsed promise.
-    await this.#promise(CALL_TIMEOUT_DEFAULT);
+    // One bound for the call and for what its failure counts toward an outage, so the two cannot part.
+    const limit = CALL_TIMEOUT_DEFAULT;
+    await this.#promise(limit);
     const started = this.#io.now();
     // The session token, not the mailbox token: only a session may be issued one.
     const result = await call({
@@ -332,10 +334,10 @@ class Listener {
       body: {},
       credential,
       answer: issuedMailboxTokenAnswer,
+      timeout: limit,
       signal: this.#io.interrupt,
     });
-    if (result.kind !== "ok")
-      return this.#failed(result, { timing: this.#timing(started), counter: "receive", limit: CALL_TIMEOUT_DEFAULT });
+    if (result.kind !== "ok") return this.#failed(result, { timing: this.#timing(started), counter: "receive", limit });
     const answered = await this.#answered();
     if (answered !== undefined) return answered;
     // A drain the renewal's answer told is said before the token is kept, since a token that cannot be kept ends
@@ -356,7 +358,9 @@ class Listener {
   async #receive(): Promise<Turn> {
     const { server } = this.#session;
     this.#receiveOwed = false;
-    await this.#promise(this.#wait + CALL_TIMEOUT_DEFAULT);
+    // The call lasts as long as its hold, and then as long as any other call; its failure counts no more.
+    const limit = this.#wait + CALL_TIMEOUT_DEFAULT;
+    await this.#promise(limit);
     const started = this.#io.now();
     const result = await call({
       server,
@@ -364,8 +368,7 @@ class Listener {
       body: { topology: this.#state.topology, after: this.#state.cursor, wait: this.#wait },
       credential: { kind: "bearer", token: this.#state.mailboxToken.text },
       answer: receivedAnswer,
-      // The call lasts as long as its hold, and then as long as any other call.
-      timeout: this.#wait + CALL_TIMEOUT_DEFAULT,
+      timeout: limit,
       signal: this.#io.interrupt,
     });
     // Measured before anything is kept, which takes time of its own.
@@ -377,7 +380,7 @@ class Listener {
         this.#refused = true;
         return (await this.#answered()) ?? AGAIN;
       }
-      return this.#failed(result, { timing, counter: "receive", limit: this.#wait + CALL_TIMEOUT_DEFAULT });
+      return this.#failed(result, { timing, counter: "receive", limit });
     }
     // Said before anything the answer brings, so a reader knows mail can move again.
     const answered = await this.#answered();
@@ -464,6 +467,7 @@ class Listener {
         return this.#failed(obtained.failure, {
           timing: this.#timing(started),
           counter: "charter",
+          // The fetch takes the client's own timeout, which obtainCharter leaves as it is.
           limit: CALL_TIMEOUT_DEFAULT,
         });
       case "obtained": {
