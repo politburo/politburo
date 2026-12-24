@@ -320,8 +320,10 @@ const PERSON_SECTIONS: readonly Section[] = [
     commands: ["end-drain"],
     text: `  end-drain End the drain of a position, whatever its session has done,
             which retires it: for a session that will not hand over.
-            Mail it has not acked does not hold it back.
-              --position <id>      The draining position.
+            Mail it has not acked does not hold it back. On a position
+            already retired it is refused and ends with 1, but still
+            returns any mail a cut-off end of its drain left.
+              --position <id>      The draining position, or one retired.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },
@@ -334,11 +336,18 @@ const PERSON_SECTIONS: readonly Section[] = [
             session now bound has not acked receipt of, when its
             listener last asked (up to five minutes behind), whether it
             listens, and "mail waiting, no listener" when mail has
-            waited past the window with no listener asking. A
-            position whose drain ended is listed as retired until an
-            apply adds its key again, and one draining with no session
-            present names end-drain.
+            waited past the window with no listener asking, with what
+            to do: tell a session still present to listen, open one
+            that is gone again, give a position no session holds one
+            with an invite, or, for one retired, run end-drain, which
+            returns any mail a cut-off end of its drain left. A position
+            whose drain ended is listed as retired until an apply adds
+            its key again, and one draining with no session present
+            names end-drain.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
+              --waiting            Only the positions whose mail waits
+                                   with nobody listening; a server that
+                                   does not report it ends with 1.
 `,
   },
   {

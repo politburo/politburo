@@ -1,7 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
+import {
+  appliedTopologyAnswer,
+  CONTACT_GRANULARITY,
+  issuedEnrolmentCodeAnswer,
+  PRESENCE_WINDOW,
+} from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -1139,11 +1144,214 @@ describe("positions --as-person", () => {
     expect(ran.stdout).toBe(
       [
         `a/read  team a  role b  id read  generation 1  present  ${heard}  2 unread, oldest 3m ago  last asked 30s ago at ${new Date(now - 30_000).toISOString()}  listening`,
-        `a/gone  team a  role b  id gone  generation 1  present  ${heard}  3 unread, oldest 20m ago  last asked 40m ago at ${new Date(now - 40 * MINUTE).toISOString()}  not listening  mail waiting, no listener`,
-        `a/never  team a  role b  id never  generation 1  present  ${heard}  1 unread, oldest 17m ago  never asked for mail  not listening  mail waiting, no listener`,
+        `a/gone  team a  role b  id gone  generation 1  present  ${heard}  3 unread, oldest 20m ago  last asked 40m ago at ${new Date(now - 40 * MINUTE).toISOString()}  not listening  mail waiting, no listener: its session is present, tell it to listen`,
+        `a/never  team a  role b  id never  generation 1  present  ${heard}  1 unread, oldest 17m ago  never asked for mail  not listening  mail waiting, no listener: its session is present, tell it to listen`,
         "",
       ].join("\n"),
     );
+  });
+
+  it("lists with --waiting exactly the lines the whole list marks, each saying what a person can do (#309)", async () => {
+    const position = <Mail extends { readonly unattended: boolean }>(
+      id: string,
+      given: { readonly generation?: number; readonly present: boolean },
+      mail: Mail,
+    ) => ({
+      id,
+      key: `a/${id}`,
+      team: "a",
+      role: "b",
+      ...(given.generation === undefined ? {} : { generation: given.generation, lastHeardAt: now - 20 * MINUTE }),
+      present: given.present,
+      mail,
+    });
+    const waiting = { unread: 1, oldestUnreadAt: now - 30 * MINUTE, listening: false, unattended: true };
+    const listed = [
+      position("quiet", { generation: 1, present: true }, { unread: 0, listening: false, unattended: false }),
+      position(
+        "heard",
+        { generation: 1, present: true },
+        { ...waiting, lastAskedAt: now - MINUTE, listening: true, unattended: false },
+      ),
+      position("deaf", { generation: 1, present: true }, waiting),
+      position("gone", { generation: 2, present: false }, waiting),
+      position("empty", { present: false }, waiting),
+      { ...position("over", { present: false }, waiting), retiredIn: 3 },
+      { ...position("drain", { generation: 1, present: false }, waiting), drainingSince: now - 40 * MINUTE },
+      // Mail too new to mark, with no listener: the server's mark, not one worked out here, decides.
+      position(
+        "fresh",
+        { generation: 1, present: true },
+        { ...waiting, oldestUnreadAt: now - MINUTE, unattended: false },
+      ),
+    ];
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: { positions: listed, next: 7, more: false } }) }
+        : undefined,
+    );
+
+    const whole = await asAda(["positions", "--as-person"]);
+    const filtered = await asAda(["positions", "--as-person", "--waiting"]);
+    const json = await asAda(["positions", "--as-person", "--waiting", "--json"]);
+
+    expect([whole.exit, filtered.exit, json.exit, filtered.stderr]).toEqual([EXIT.ok, EXIT.ok, EXIT.ok, ""]);
+    const marked = whole.stdout.split("\n").filter((line) => line.includes("mail waiting, no listener"));
+    expect(filtered.stdout).toBe(marked.map((line) => `${line}\n`).join(""));
+    expect(filtered.stdout.split("\n").map((line) => line.split("  ")[0])).toEqual([
+      "a/deaf",
+      "a/gone",
+      "a/empty",
+      "a/over",
+      "a/drain",
+      "",
+    ]);
+    expect(filtered.stdout).toContain("a/deaf  team a  role b  id deaf  generation 1  present");
+    expect(filtered.stdout).toMatch(/a\/deaf .*mail waiting, no listener: its session is present, tell it to listen\n/);
+    expect(filtered.stdout).toMatch(/a\/gone .*mail waiting, no listener: its session is not present, open it again\n/);
+    expect(filtered.stdout).toMatch(
+      /a\/empty .*mail waiting, no listener: no session holds it, give it one with an invite\n/,
+    );
+    expect(filtered.stdout).toMatch(
+      /a\/over .*mail waiting, no listener: it is retired: `end-drain` returns any mail a cut-off end left\n/,
+    );
+    expect(filtered.stdout).toMatch(
+      /a\/drain .*mail waiting, no listener: its session is not present, open it again to hand over {2}no session present to hand over: an owner may end its drain with `end-drain`\n/,
+    );
+    expect(JSON.parse(json.stdout)).toEqual({
+      positions: listed.filter((each) => each.mail.unattended),
+      next: 7,
+      more: false,
+    });
+  });
+
+  it("says with --waiting past the page bound only that none of the pages read waits", async () => {
+    pagesUntil(POSITIONS_PAGES_MAX + 1, { unread: 0, listening: false, unattended: false });
+
+    const ran = await asAda(["positions", "--as-person", "--waiting"]);
+
+    expect([ran.exit, ran.calls]).toEqual([EXIT.ok, POSITIONS_PAGES_MAX]);
+    expect(ran.stdout).toBe(
+      `No position in the first ${POSITIONS_PAGES_MAX} pages has mail waiting with nobody listening.\n`,
+    );
+    expect(ran.stderr).toBe(
+      `politburo: more positions may follow: positions stops after ${POSITIONS_PAGES_MAX} pages of the server's.\n`,
+    );
+  });
+
+  it("says in one line with --waiting that no position waits, and ends 0, for the topology named", async () => {
+    const { enrol } = await workspace();
+    await enrol("payments/lead");
+    const before = server.seen.length;
+
+    // A person with several topologies names each, as the whole list takes it.
+    const ran = await asAda(["positions", "--as-person", "--waiting", "--topology", "build"]);
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.ok,
+      "No position has mail waiting with nobody listening.\n",
+      "",
+    ]);
+    expect(callsTo("list_positions", before).map((call) => JSON.parse(call.body))).toEqual([
+      { topology: "build", after: 0 },
+    ]);
+  });
+
+  it("lists a position with --waiting only once its mail has waited a millisecond past the gap, as the whole list marks it", async () => {
+    const { world, enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const sentAt = now;
+    const sent = await world.post(
+      "send",
+      {
+        commandId: nextId("send"),
+        topology: "build",
+        to: { kind: "position", position: lead.position },
+        kind: "direct",
+        body: "Cut the release.",
+      },
+      { ...ADA, now },
+    );
+    expect(sent.status).toBe(200);
+
+    const at = async (time: number) => {
+      now = time;
+      const whole = await asAda(["positions", "--as-person"]);
+      const filtered = await asAda(["positions", "--as-person", "--waiting"]);
+      expect([whole.exit, filtered.exit]).toEqual([EXIT.ok, EXIT.ok]);
+      return { whole: whole.stdout, filtered: filtered.stdout };
+    };
+    const gap = PRESENCE_WINDOW + CONTACT_GRANULARITY;
+    const atGap = await at(sentAt + gap);
+    const past = await at(sentAt + gap + 1);
+
+    expect(atGap.whole).not.toContain("mail waiting, no listener");
+    expect(atGap.filtered).toBe("No position has mail waiting with nobody listening.\n");
+    const marked = past.whole.split("\n").filter((line) => line.includes("mail waiting, no listener"));
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toMatch(
+      /^payments\/lead .*1 unread.*not listening {2}mail waiting, no listener: its session is not present, open it again$/,
+    );
+    expect(past.filtered).toBe(`${marked[0]}\n`);
+  });
+
+  it("refuses with --waiting to answer from a server that does not report whose mail waits, and ends 1 (#309)", async () => {
+    // A server from before #256 sends an owner no `mail`; a row without it is not a row whose mail does not wait.
+    const row = (id: string) => ({ id, key: `a/${id}`, team: "a", role: "b", present: false });
+    const reported = {
+      ...row("told"),
+      mail: { unread: 1, oldestUnreadAt: now - 30 * MINUTE, listening: false, unattended: true },
+    };
+    let listed: readonly object[] = [row("old"), row("older")];
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: { positions: listed, next: 2, more: false } }) }
+        : undefined,
+    );
+    const said =
+      "this server does not report whose mail waits, so --waiting cannot say: list the positions without it.";
+
+    const plain = await asAda(["positions", "--as-person", "--waiting"]);
+    const json = await asAda(["positions", "--as-person", "--waiting", "--json"]);
+    const whole = await asAda(["positions", "--as-person"]);
+    listed = [reported, row("old")];
+    const mixed = await asAda(["positions", "--as-person", "--waiting"]);
+
+    expect([plain.exit, plain.stdout, plain.stderr]).toEqual([EXIT.refused, "", `politburo: ${said}\n`]);
+    expect([json.exit, json.stdout, JSON.parse(json.stderr)]).toEqual([
+      EXIT.refused,
+      "",
+      { error: { code: "mail_not_reported", message: said } },
+    ]);
+    // Without --waiting the list claims nothing of mail, and is printed as before.
+    expect([whole.exit, whole.stdout.split("\n").length - 1]).toEqual([EXIT.ok, 2]);
+    // One row the server reported does not vouch for the others.
+    expect([mixed.exit, mixed.stdout, mixed.stderr]).toEqual([EXIT.refused, "", `politburo: ${said}\n`]);
+  });
+
+  it("refuses --waiting without --as-person in a home with no session, naming --as-person, before calling", async () => {
+    const before = server.seen.length;
+
+    const bare = await asAda(["positions", "--waiting"]);
+    const named = await asAda(["positions", "--waiting", "--topology", "build"]);
+
+    for (const ran of [bare, named]) {
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+      expect(ran.stderr).toBe(
+        "politburo: --waiting is for --as-person: an owner's list is the one that says whose mail waits.\n",
+      );
+    }
+    expect(server.seen.length).toBe(before);
+  });
+
+  it("refuses --waiting for a session, before calling: it is an owner's list", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+
+    const ran = await lead.as(["positions", "--waiting"]);
+
+    expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.usage, "", 0]);
+    expect(ran.stderr).toContain("--waiting is for --as-person");
   });
 
   it("says a draining position drains and since when, after its binding, and says nothing of it for one that does not", async () => {
@@ -1276,7 +1484,7 @@ describe("positions --as-person", () => {
   });
 
   // Pages the test answers itself: page n holds one position, and says more follow while n < last.
-  function pagesUntil(last: number): void {
+  function pagesUntil(last: number, mail?: object): void {
     interceptions.push((seen) => {
       if (!seen.path.endsWith("/list_positions")) return undefined;
       const after = Number(JSON.parse(seen.body).after);
@@ -1286,7 +1494,16 @@ describe("positions --as-person", () => {
         status: 200,
         body: JSON.stringify({
           result: {
-            positions: [{ id: `p-${page}`, key: `t/r-${page}`, team: "t", role: "r", present: false }],
+            positions: [
+              {
+                id: `p-${page}`,
+                key: `t/r-${page}`,
+                team: "t",
+                role: "r",
+                present: false,
+                ...(mail === undefined ? {} : { mail }),
+              },
+            ],
             next: page,
             more: page < last,
           },
