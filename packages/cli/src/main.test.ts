@@ -347,9 +347,31 @@ describe("the entry point", () => {
       expect(await lost("inbox --as-person", "2>/dev/full")).toEqual({ exit: EXIT.fault, stdout: "" });
       // listen waits out a fault with a line on standard error; with it lost, it ends with 4 at once rather than
       // listen on for no one, which would end only at the timeout, with -1.
+      // A refusal whose line was lost keeps its 1: only a 0 becomes 4.
+      const stranger = { ...env, POLITBURO_OWNER_TOKEN: "owner-token-no-one-signed-in-8d2c47e1" };
+      const refused = await politburo(["inbox", "--as-person"], stranger);
+      expect([refused.exit, refused.stderr === ""]).toEqual([EXIT.refused, false]);
+      const refusedLost = await new Promise<number>((resolve) => {
+        execFile(
+          "/bin/sh",
+          ["-c", `exec "$0" "$1" inbox --as-person 2>/dev/full`, process.execPath, MAIN],
+          { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...stranger }, timeout: 20_000 },
+          (error) => resolve(error === null ? 0 : typeof error.code === "number" ? error.code : -1),
+        );
+      });
+      expect(refusedLost).toBe(EXIT.refused);
       failing = true;
+      // Ended for a lost line on standard error, nobody asked it to end, so it keeps the promise that it is
+      // listening, as when its starter has gone, not the ten minutes of an end it was asked for.
+      const promised = (): unknown => {
+        const sessions = join(folder, "state", "sessions", "acme");
+        const file = readdirSync(sessions).find((name) => name.endsWith(".listener.json"));
+        return file === undefined ? undefined : JSON.parse(readFileSync(join(sessions, file), "utf8")).state;
+      };
       expect(await lost("listen", "2>/dev/full")).toEqual({ exit: EXIT.fault, stdout: "" });
+      expect(promised()).toBe("listening");
       expect(await lost("listen", "> /dev/full 2>&1")).toEqual({ exit: EXIT.fault, stdout: "" });
+      expect(promised()).toBe("listening");
       // Several processes, each starting Node and stripping the types: seconds under a full run's load.
     },
     30_000,

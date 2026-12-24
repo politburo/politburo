@@ -197,6 +197,9 @@ class Listener {
    * that started it again for a proxy, which nobody asked for: it leaves a
    * promise that it is listening, so the next hook sees its process gone and
    * tells the session once the operating system no longer lists it (#264).
+   * A line on standard error that was lost leaves the same promise (#293);
+   * a notice that was lost ends it through the print, as before, with the
+   * promise of ten minutes, so `2>&1` leaves whichever loss is met first.
    */
   async run(): Promise<ExitCode> {
     const exit = await this.#listen();
