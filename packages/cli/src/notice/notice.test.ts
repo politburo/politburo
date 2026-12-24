@@ -67,3 +67,17 @@ describe("the listener's returned: line and the standing instructions", () => {
     );
   });
 });
+
+describe("the listener's server failing: line and the standing instructions", () => {
+  // The second review of PR #320: a monitor's end during an outage arms a listener that counts afresh and may never
+  // say the server is back, so the bullet must give a way to find out, and claim no ending of the listener ends it.
+  it("have an agent that saw it run inbox until the server answers, and never take a listener's end for the outage's", () => {
+    const bullet = standingInstructions("politburo", "p-1")
+      .split("\n")
+      .find((line) => line.startsWith("- A line that begins `server failing:`"));
+
+    expect(bullet).toContain("counts afresh and may say nothing when the server is back");
+    expect(bullet).toContain("also run `politburo inbox --position p-1` about every 15 minutes");
+    expect(bullet).not.toMatch(/ended the outage|ended its outage/);
+  });
+});

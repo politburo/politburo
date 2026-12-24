@@ -158,7 +158,9 @@ export type KeptListener = Kept & {
    * listener whose promise is confirmed in longer than
    * {@link LISTENER_CONFIRM_MS}, so a listener with the default wait keeps a
    * file that the hooks of a CLI before #263, whose schema is strict, still
-   * read; one that keeps none, from such a CLI too, is confirmed in
+   * read, but for the five-minute asks of an outage (#222), whose promise
+   * keeps it: such hooks, those of 0.7.0, read no listener until the
+   * outage ends. One that keeps none, from such a CLI too, is confirmed in
    * {@link LISTENER_CONFIRM_MS}.
    */
   readonly within?: number;

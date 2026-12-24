@@ -121,6 +121,12 @@ const SESSION_SECTIONS: readonly Section[] = [
             its recipient's position said it had it, is a line that begins
             "returned:", or with --json {"returned":{...}}, in its place
             among the notices; read it with fetch-return.
+            Once every call has failed for ten minutes, prints a line that
+            begins "server failing:", or with --json
+            {"server":{"failing":true,"seconds":N}}, and asks every five
+            minutes; when the server answers again, prints a line that
+            begins "server answering:", or with --json
+            {"server":{"answering":true}}. Neither ends --once.
             A person is never notified, so --as-person is refused.
 `,
   },

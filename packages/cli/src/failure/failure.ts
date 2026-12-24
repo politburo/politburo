@@ -41,7 +41,7 @@ export function timingFields(
 }
 
 /** A time in ISO 8601 in UTC, to the second: what a host's log can be searched for. */
-export function utcSecond(at: number): string {
+function utcSecond(at: number): string {
   return `${new Date(at).toISOString().slice(0, 19)}Z`;
 }
 
