@@ -238,13 +238,87 @@ describe("an owner plans an apply", () => {
     );
 
     const result = await planned(TEAM);
+    const reading = topologyPlanAnswer.parse(
+      resultOf(await plan({ ...ADA, headers: { "politburo-charter": "reads" } }, { document: TEAM })),
+    );
 
+    // Of the two open, the one acked as received was collected; the other, only handed over, was not (#326).
     expect(result.consequences.positions.find((position) => position.key === "payments/worker-1")).toEqual({
       key: "payments/worker-1",
       fate: "kept",
       bound: true,
       outstanding: 2,
     });
+    expect(reading.consequences.positions.find((position) => position.key === "payments/worker-1")).toMatchObject({
+      outstanding: 2,
+      uncollected: 1,
+    });
+  });
+
+  it("counts as uncollected, for a key removed, exactly the mail an apply that terminates it returns (#326)", async () => {
+    const answer = await applied();
+    const lead = await reportIn(idOf(answer, "payments/lead"), "lead");
+    const worker = await reportIn(idOf(answer, "payments/worker-2"), "worker");
+    const toWorker = async (name: string): Promise<string> => {
+      const sent = sentAnswer.parse(
+        resultOf(
+          await world.post(
+            "send",
+            {
+              commandId: name,
+              topology: "build",
+              to: { kind: "position", position: idOf(answer, "payments/worker-2") },
+              kind: "direct",
+              body: "Ship it.",
+            },
+            { authorization: `Bearer ${lead}` },
+          ),
+        ),
+      );
+      const [delivery] = sent.deliveries;
+      if (delivery === undefined) throw new Error("The send made no delivery");
+      return delivery;
+    };
+    const asWorker = { authorization: `Bearer ${worker}` };
+    // The first is handed over and acked as received, the second only handed over, the third left as sent.
+    const collected = await toWorker("send-1");
+    await toWorker("send-2");
+    resultOf(await world.post("receive", { topology: "build", after: 0 }, asWorker));
+    resultOf(
+      await world.post("ack_receipt", { commandId: "receipt", topology: "build", delivery: collected }, asWorker),
+    );
+    await toWorker("send-3");
+    const shrunk = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
+    const terminate = ["payments/worker-2"];
+
+    const reading = topologyPlanAnswer.parse(
+      resultOf(await plan({ ...ADA, headers: { "politburo-charter": "reads" } }, { document: shrunk, terminate })),
+    );
+    resultOf(
+      await world.post(
+        "apply_topology",
+        {
+          commandId: "apply-2",
+          topology: "build",
+          baseVersion: 1,
+          document: shrunk,
+          terminate,
+          planHash: reading.hash,
+        },
+        ADA,
+      ),
+    );
+
+    expect(reading.consequences.positions.find(({ key }) => key === "payments/worker-2")).toMatchObject({
+      fate: "removed",
+      outstanding: 3,
+      uncollected: 2,
+    });
+    const returned = (await world.log())
+      .filter(({ type }) => type === "DeliveryReturned")
+      .map(({ stream }) => stream.id);
+    expect(returned).toHaveLength(2);
+    expect(returned).not.toContain(collected);
   });
 
   it("names keys, never a position's id", async () => {

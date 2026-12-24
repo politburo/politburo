@@ -59,11 +59,13 @@ export type PlannedFate = "kept" | "removed";
 /**
  * A position of the version applied, with what the apply would do to it and
  * what it holds now: whether a session is bound, when that session was last
- * heard from, and how many of its deliveries have no processing ack, which
- * a removed position with no session bound, or one terminated, gives back to
- * their senders. `ending` says, for a position the apply removes, whether it
- * drains or is terminated, as the apply would take the command's `terminate`;
- * a position with no session retires either way, its mail returned.
+ * heard from, how many of its deliveries have no processing ack, and how
+ * many of those no session collected, which a removed position gives back to
+ * their senders once it retires: at once with no session bound, or
+ * terminated, and at the end of its drain otherwise (#326). `ending` says,
+ * for a position the apply removes, whether it drains or is terminated, as
+ * the apply would take the command's `terminate`; a position with no session
+ * retires either way, its mail returned.
  */
 export type PlannedPosition = PositionHolding & { readonly key: PositionKey } & (
     | { readonly fate: "kept" }
@@ -166,12 +168,12 @@ export type TopologyPlanError =
  *
  * The consequences are read in the same transaction as the version: whether
  * a session was ever bound to each position of the version applied, from its
- * own stream; how much outstanding mail it holds, from its mailbox; every
- * position of the topology that drains, and since when, from the position
- * list; and,
- * for each position the document keeps, every directive to it with no
- * processing ack that no grant of the new version covers, judged by the rule
- * its send was authorised by (see `grantStands`). A directive from or to a
+ * own stream; how much outstanding mail it holds, and how much of that no
+ * session collected, from its mailbox; every position of the topology that
+ * drains, and since when, from the position list; and, for each position
+ * the document keeps, every directive to it with no processing ack that no
+ * grant of the new version covers, judged by the rule its send was
+ * authorised by (see `grantStands`). A directive from or to a
  * position the document removes is not judged here: a removed position's mail
  * is the rule for removing positions. The hash covers the base version, the
  * document applied at it, the new document, the keys to terminate and the

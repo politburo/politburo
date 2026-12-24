@@ -279,6 +279,23 @@ export async function countOpenDeliveries(tx: StorageTransaction, mailbox: Mailb
 const countRow = z.strictObject({ open: z.int().min(0) });
 
 /**
+ * How many open deliveries in `mailbox` no session collected: those in
+ * state `created` or `handed_over`, which a return of the mailbox's position
+ * gives back to their senders, as `returnUncollected` reads them. A delivery
+ * whose receipt a session acked is collected and stays (#326).
+ *
+ * Throws on a row that does not parse.
+ */
+export async function countUncollectedDeliveries(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
+  // The open state is written into the text too, so the partial index serves the count.
+  const rows = await tx.query(
+    `SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}' AND state IN ('${INBOX_STATES.created}', '${INBOX_STATES.handed_over}')`,
+    [mailboxKey(mailbox)],
+  );
+  return countRow.parse(rows[0]).open;
+}
+
+/**
  * The mail in a position's mailbox that the session now bound has not read:
  * how many deliveries have no receipt ack from that session, whether handed
  * over or not, and when the oldest of them was created. A listener `--once`

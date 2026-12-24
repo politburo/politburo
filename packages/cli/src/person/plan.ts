@@ -171,23 +171,55 @@ function terminationLines(positions: readonly ListedPosition[], terminate: Termi
 
 // What an apply would do to a position it removes, as the apply decides it: a
 // key no session holds retires at once, named to terminate or not, and its
-// mail goes back to its senders; one a session holds drains, its session
-// handing its mail over, unless it is named to terminate, when its session is
-// cut off and its mail goes back. A server from before #259 gives no ending,
-// and then nothing is said. A kept position is not ended. When its session
-// was last heard from reads as the owner's list of positions reads it.
-function endingOf({ fate, bound, outstanding, ending, lastHeardAt }: ListedPosition, now: number): string {
+// uncollected mail goes back to its senders; one a session holds drains, its
+// session handing its mail over and what it has not collected by the end
+// going back, unless it is named to terminate, when its session is cut off
+// and its uncollected mail goes back at once. Only mail no session collected,
+// acking its receipt, goes back (#326), so where some open mail was collected
+// the line gives both counts. A draining position still takes mail, from a
+// supervisor whose grant reaches it and from the owners (#257), so its line
+// always says that what is not collected by the end goes back, with how much
+// is not collected now beside it. A server from before #326 gives no count of uncollected mail,
+// and then the line says so without a number, as it does for a count above
+// the open count, which no server should give. A server from before #259
+// gives no ending, and then nothing is said. A kept position is not ended.
+// When its session was last heard from reads as the owner's list of
+// positions reads it.
+function endingOf({ fate, bound, outstanding, uncollected, ending, lastHeardAt }: ListedPosition, now: number): string {
   if (fate !== "removed" || ending === undefined) return "";
-  const back =
-    outstanding === 0
-      ? ""
-      : `, ${outstanding === 1 ? "its 1 delivery open going back to its sender" : `its ${outstanding} deliveries open going back to their senders`}`;
+  const counted = uncollected !== undefined && uncollected <= outstanding ? uncollected : undefined;
   const heard =
     lastHeardAt === undefined ? "" : `, its session last heard ${age(now - lastHeardAt)} ago at ${when(lastHeardAt)}`;
-  if (!bound) return `, retired at once${back}`;
+  if (!bound) return `, retired at once${goingBack(outstanding, counted)}`;
   return ending === "drain"
-    ? `, left to drain, its session handing its mail over${heard}`
-    : `, terminated at once, its session cut off${back}${heard}`;
+    ? `, left to drain, its session handing its mail over${leftOver(outstanding, counted)}${heard}`
+    : `, terminated at once, its session cut off${goingBack(outstanding, counted)}${heard}`;
+}
+
+// The part of a removed position's line that says which of its open mail goes
+// back once it retires: nothing for none open, every delivery where none was
+// collected, both counts where some was, and words without a number for a
+// server that gives no count of uncollected mail.
+function goingBack(outstanding: number, uncollected: number | undefined): string {
+  if (outstanding === 0) return "";
+  if (uncollected === undefined) return ", what of its open mail no session collected going back to its senders";
+  const open = outstanding === 1 ? "its 1 delivery open" : `its ${outstanding} deliveries open`;
+  const senders = uncollected === 1 ? "its sender" : "their senders";
+  if (uncollected === outstanding) return `, ${open} going back to ${senders}`;
+  if (uncollected === 0)
+    return `, ${open}, ${outstanding === 1 ? "collected and not going back" : "all collected and none going back"}`;
+  return `, ${open}, ${uncollected} not collected and going back to ${senders}`;
+}
+
+// The part of a draining position's line that says what of its mail goes
+// back at the end of its drain: what its session has not collected by then,
+// whatever is open now, since mail sent to it during the drain goes back too
+// if it is not collected, with how much is not collected now where the
+// server counts it and some mail is open.
+function leftOver(outstanding: number, uncollected: number | undefined): string {
+  const back = " and what it has not collected by the end going back to its senders";
+  if (outstanding === 0 || uncollected === undefined) return back;
+  return `${back}, ${uncollected === 0 ? "none" : uncollected} not collected now`;
 }
 
 // The version it would replace, the changes, each marked, whether an apply
