@@ -1505,6 +1505,8 @@ describe("issue-code", () => {
         "",
         "The invite in that command is a secret for this session alone: keep it out of files, commits and messages. If anything Politburo prints says this session was replaced or must stop, stop working as this position.",
         "",
+        'If npx refuses that command with ETARGET and the words "with a date before", the repository\'s npm settings (min-release-age) refuse a release this young: ask your person whether to run it, and each command it prints, with --min-release-age=0 after npx, or to wait until the release is old enough.',
+        "",
       ].join("\n"),
     );
     // The invite names where the owner's own call went.
@@ -2045,6 +2047,8 @@ teams:
         "INVITE",
         "",
         "The invite in that command is a secret for this session alone: keep it out of files, commits and messages. If anything Politburo prints says this session was replaced or must stop, stop working as this position.",
+        "",
+        'If npx refuses that command with ETARGET and the words "with a date before", the repository\'s npm settings (min-release-age) refuse a release this young: ask your person whether to run it, and each command it prints, with --min-release-age=0 after npx, or to wait until the release is old enough.',
         "",
       ].join("\n"),
     );
