@@ -744,8 +744,8 @@ export class Position {
       case "bound":
         return err({ code: "position_session_bound" });
       // A drain already under way ends only by its session's hand-over, an owner's command or its limit running
-      // out: an apply that terminates a bound position ends the drain it begins in the same apply, and one that
-      // removes a draining position comes here.
+      // out: an apply that terminates a bound position ends the drain it begins in the same apply. Reaching here
+      // from an apply is a bug, and the refusal throws in its policy and rolls the apply back.
       case "draining":
         return err({ code: "position_draining" });
       case "created":
