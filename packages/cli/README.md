@@ -10,7 +10,7 @@ Run a pinned version with `npx`, on the Node versions its `engines` admit (22.21
 npx -y @politburo/cli@<version> help
 ```
 
-Or install it as plain `politburo` with `npm install -g @politburo/cli@<version>`; the commands the session kit prints then name plain `politburo` where that very copy is the first `politburo` on the shell's `PATH`, no folder the `PATH` names relatively, an empty entry included, comes before it, and, in a session a package runner such as `npm run` started, where the kit cannot tell which `PATH` is the shell's own, that copy comes first in every one the shell might hold; otherwise they print `npx`. A folder with its own copy at that version keeps `./node_modules/.bin/politburo`, and `issue-code`'s prompt keeps `npx` for a session that may have nothing installed. The unscoped npm package `politburo` is someone else's: never install it.
+Or install it as plain `politburo` with `npm install -g @politburo/cli@<version>`; the commands the session kit prints then name plain `politburo` only where the kit can tell that this very copy is the one the shell would run, and `npx` wherever it can't; [the design's decisions](https://github.com/politburo/politburo/blob/main/docs/design.md#decisions) give the cases. A folder with its own copy at that version keeps `./node_modules/.bin/politburo`, and `issue-code`'s prompt keeps `npx` for a session that may have nothing installed. The unscoped npm package `politburo` is someone else's: never install it.
 
 `help` lists every command and its options, and `<command> --help` prints the part about one. Every command that calls a server reads where it is from `POLITBURO_URL` and `POLITBURO_WORKSPACE`, or from `--url` and `--workspace`.
 

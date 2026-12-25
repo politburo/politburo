@@ -1037,13 +1037,15 @@ describe("the CLI started again for a proxy", () => {
 
 // The test's own helper, since a test that meets a process ending during its read fails in its clean-up (#341).
 describe("startTime", () => {
-  const words: Readonly<Record<string, string>> = {
-    ESRCH: "no such process",
-    ENOENT: "no such file or directory",
-    EACCES: "permission denied",
-  };
-  const failing = (code: string) => (): string => {
-    throw Object.assign(new Error(`${code}: ${words[code] ?? "failed"}, read`), { code, syscall: "read" });
+  // Each code with the words and the call a real one comes from: an ENOENT or EACCES from the open, an ESRCH from the read (#347).
+  const raised = {
+    ESRCH: { words: "no such process", syscall: "read" },
+    ENOENT: { words: "no such file or directory", syscall: "open" },
+    EACCES: { words: "permission denied", syscall: "open" },
+  } as const;
+  const failing = (code: keyof typeof raised) => (): string => {
+    const { words, syscall } = raised[code];
+    throw Object.assign(new Error(`${code}: ${words}, ${syscall}`), { code, syscall });
   };
 
   it.skipIf(!existsSync("/proc/self/stat"))(
