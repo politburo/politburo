@@ -39,7 +39,13 @@ export async function endDrain(io: PrintingIo, args: readonly string[]): Promise
   const topology = topologyFrom(io, values.topology);
   if (!topology.ok) return failUsage(io, { json, message: topology.error.message });
   const named = values.position ?? "";
-  const key = isPositionKey(named) && named.length <= POSITION_KEY_MAX_LENGTH ? named : undefined;
+  if (isPositionKey(named) && named.length > POSITION_KEY_MAX_LENGTH) {
+    return failUsage(io, {
+      json,
+      message: `--position takes a position key of at most ${POSITION_KEY_MAX_LENGTH} characters.`,
+    });
+  }
+  const key = isPositionKey(named) ? named : undefined;
   const position = positionId(named);
   // Not repeated: what was given may be a secret pasted in the wrong place.
   if (key === undefined && !position.ok) {

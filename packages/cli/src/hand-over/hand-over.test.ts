@@ -989,4 +989,18 @@ describe("end-drain", () => {
     }
     expect(server.seen).toEqual([]);
   });
+
+  it("takes a key of 1024 characters to the server and refuses one of 1025 before any call (#374)", async () => {
+    const at = await asAda(["end-drain", "--position", `payments/${"w".repeat(1015)}`]);
+    expect(at.stderr).not.toContain("1024 characters");
+    const seenAt = server.seen.length;
+    expect(server.seen.map((seen) => seen.path.split("/").at(-1))).toEqual(["list_positions"]);
+
+    const past = await asAda(["end-drain", "--position", `payments/${"w".repeat(1016)}`]);
+    expect([past.exit, past.stderr]).toEqual([
+      EXIT.usage,
+      "politburo: --position takes a position key of at most 1024 characters.\n",
+    ]);
+    expect(server.seen.length).toBe(seenAt);
+  });
 });
