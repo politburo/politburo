@@ -597,7 +597,9 @@ describe("the alarm's call over a mark whose work throws", () => {
           ),
         DUE_AT,
       ),
-    ).rejects.toThrow("Refused");
+    ).rejects.toThrow(
+      `A host part failed the work due of kind returns for ${worker.position}, not moved, as its move failed too: Refused`,
+    );
     expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
   });
 
@@ -640,7 +642,10 @@ describe("the alarm's call over a mark whose work throws", () => {
           ),
         DUE_AT,
       ),
-    ).rejects.toThrow("Notify failed");
+    ).rejects.toMatchObject({
+      message: `A host part failed the work due of kind returns for ${worker.position}, moved a retry on: Notify failed`,
+      cause: { message: "Notify failed" },
+    });
     expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
   });
 });

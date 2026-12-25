@@ -41,7 +41,9 @@ import type { Wake } from "../wake/wake.ts";
  * reading the marks does; the mark is moved a retry on first all the same,
  * so a refusal that comes back at every call, such as a constraint the
  * work's own statement breaks, holds back none after it at the next. The
- * host's fault is what the run throws even when the move fails too.
+ * run then throws an error that names the mark and says whether it was
+ * moved, with the host's fault as its cause and that fault's message in its
+ * own, even when the move fails too.
  */
 export async function runDue(
   host: Pick<Host, "storage" | "notify" | "wake">,
@@ -60,8 +62,8 @@ export async function runDue(
       await run(watched(host, seen), { work, context });
     } catch (error) {
       if (seen.met) {
-        await postponeAfterHostFault(host, { work, context });
-        throw error;
+        const moved = await postponeAfterHostFault(host, { work, context });
+        throw hostFault({ work, error, moved });
       }
       passedOver({ kind: work.kind, position: work.position, error });
       await postpone(host, { work, context });
@@ -91,12 +93,32 @@ function postpone(
 async function postponeAfterHostFault(
   host: Pick<Host, "storage">,
   task: { readonly work: Due; readonly context: CallContext },
-): Promise<void> {
+): Promise<"moved" | "not_moved"> {
   try {
     await postpone(host, task);
+    return "moved";
   } catch {
-    // The host's fault, thrown by the caller, is the error the run ends with.
+    // The host's fault, thrown by the caller, is the error the run ends with;
+    // that the move failed too is said in its message.
+    return "not_moved";
   }
+}
+
+// The run's error for a host part that failed a mark's work: it names the
+// mark and whether it was moved, which the host's own error cannot, and keeps
+// that error's message, for a host whose log leaves out a cause, and the
+// error itself as its cause.
+function hostFault(fault: {
+  readonly work: Due;
+  readonly error: unknown;
+  readonly moved: "moved" | "not_moved";
+}): Error {
+  const { work, error, moved } = fault;
+  const said = error instanceof Error ? error.message : typeof error;
+  const move = moved === "moved" ? "moved a retry on" : "not moved, as its move failed too";
+  return new Error(`A host part failed the work due of kind ${work.kind} for ${work.position}, ${move}: ${said}`, {
+    cause: error,
+  });
 }
 
 /** A mark whose work threw, passed over by a call of {@link runDue}, and what its work threw. */
