@@ -53,8 +53,9 @@ jobs:
       - run: node packages/cli/tools/build/release-toolchain.ts
       - run: pnpm install --frozen-lockfile
       # The tarball is built, packed and handed on before `pnpm check` runs
-      # the dev dependencies and tests, so none of them can change what is
-      # published. The check still gates it: publish runs only if this job passes.
+      # the tests and the other dev dependencies, so none of those can change
+      # what is published. The build trusts the one it runs, esbuild, and its
+      # tree. The check still gates it: publish runs only if this job passes.
       - name: Build the package from the tag's version
         env:
           TAG: ${{ github.ref_name }}
