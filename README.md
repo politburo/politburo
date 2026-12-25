@@ -24,7 +24,6 @@ Experimental. The numbers below are the work packages of [docs/plan.md](docs/pla
 
 - **Your own Politburo, from nothing** ([#370](https://github.com/politburo/politburo/issues/370)): [docs/your-own.md](docs/your-own.md), one page from a Cloudflare account to a lead and two workers sending mail. Every command on it after the deploy has been run in order against the local host by someone who did not write it; the deploy itself is still to be followed on a deployment made for it.
 - **Wake** ([12](https://github.com/politburo/politburo/issues/14)): a time limit on collecting a message ([#297](https://github.com/politburo/politburo/issues/297)).
-- **The invite's prompt**: answering what a careful session asks before it runs the invite ([#335](https://github.com/politburo/politburo/issues/335)).
 
 **Next.** Changing a position's role in a running topology ([#329](https://github.com/politburo/politburo/issues/329)), tools over MCP ([10](https://github.com/politburo/politburo/issues/12)), a web view with sign-in ([14](https://github.com/politburo/politburo/issues/16)), a directory of sessions ([15](https://github.com/politburo/politburo/issues/17)), and search, timed delivery and bridges ([16](https://github.com/politburo/politburo/issues/18)). Assignments and claims ([11](https://github.com/politburo/politburo/issues/13)) were dropped on 23 Dec 2026 ([#295](https://github.com/politburo/politburo/issues/295)).
 
