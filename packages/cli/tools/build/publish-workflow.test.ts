@@ -193,6 +193,46 @@ it("names no secret and no token: npm's trusted publishing needs none", () => {
   expect(`env:\n  NODE_AUTH_TOKEN: $\{{ secrets.NPM_TOKEN }}`).toMatch(/secrets\./);
 });
 
+/**
+ * Where the build job lets a failed step pass on: `continue-on-error` on the
+ * job, which `needs: build` would then read as a success, or on any of its
+ * steps, whatever its value, since an expression may be true. A failed build, pack or check stops the tag only by failing its step, so that
+ * holds only while no step of the job may fail and carry on (#393, second
+ * review).
+ */
+function mayFailOnward(workflow: unknown): readonly string[] {
+  const job = at(workflow, "jobs", "build");
+  const steps = at(job, "steps");
+  return [
+    ...(Object.hasOwn(Object(job), "continue-on-error") ? ["the build job"] : []),
+    ...(Array.isArray(steps) ? steps : []).flatMap((step, index) =>
+      Object.hasOwn(Object(step), "continue-on-error") ? [`step ${index}`] : [],
+    ),
+  ];
+}
+
+it("lets no step of the build job fail and carry on, so a failed build stops the tag", () => {
+  expect(mayFailOnward(WORKFLOW)).toEqual([]);
+  const build = steps("build").findIndex((step) => String(at(step, "run")).includes("tools/build/build.ts"));
+  const check = steps("build").findIndex((step) => at(step, "run") === "pnpm check");
+  expect(build).toBeGreaterThanOrEqual(0);
+  const edits: Readonly<Record<string, (workflow: unknown) => void>> = {
+    "on the build step": (workflow) => put(workflow, ["jobs", "build", "steps", build], "continue-on-error", true),
+    "as an expression on the build step": (workflow) =>
+      put(workflow, ["jobs", "build", "steps", build], "continue-on-error", `$\{{ true }}`),
+    "on the step after the build": (workflow) =>
+      put(workflow, ["jobs", "build", "steps", build + 1], "continue-on-error", true),
+    "on the check": (workflow) => put(workflow, ["jobs", "build", "steps", check], "continue-on-error", true),
+    "on the build job": (workflow) => put(workflow, ["jobs", "build"], "continue-on-error", true),
+  };
+  const passing = Object.entries(edits).flatMap(([name, edit]) => {
+    const workflow = structuredClone(WORKFLOW);
+    edit(workflow);
+    return mayFailOnward(workflow).length === 0 ? [name] : [];
+  });
+  expect(passing).toEqual([]);
+});
+
 const PUBLISH = "npm publish";
 
 it("packs and hands the tarball on before the check command runs, and publishes it with provenance", () => {
