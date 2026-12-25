@@ -57,6 +57,7 @@ import {
 } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 import {
+  atWorkParagraph,
   boundHomeLine,
   charterAgain,
   enrolStep,
@@ -482,6 +483,17 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
       const other = await otherSessionLine({ ...found, io, bound });
       if (other !== undefined) {
         io.stdout(`${lostLines(found.lost)}${other.line}`);
+        return EXIT.ok;
+      }
+      // A listener for the position runs on this machine, and this start is not of the session bound to it: the texts
+      // would have this one arm a listener in the place of the one at work, which then goes deaf, so the paragraph is
+      // printed alone. A start with no id to tell it by is told so too. It ends with 0, as a start does, since
+      // Claude Code shows the agent a start's output only then (25 Dec 2026, #380 reopened).
+      if (
+        !(bound !== undefined && bound === found.input.session) &&
+        (await listenerRuns(io, found.home, found.state))
+      ) {
+        io.stdout(`${lostLines(found.lost)}${atWorkParagraph(io.cli, { position: found.state.position, bound })}\n`);
         return EXIT.ok;
       }
       // The home's one position is every sharing session's only while no session is bound to it; once one is,

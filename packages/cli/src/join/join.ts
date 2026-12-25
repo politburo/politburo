@@ -9,6 +9,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { charterText, HOOK_OUTPUT_MAX, listenerRuns } from "../hook/hook.ts";
 import {
+  atWorkParagraph,
   charterAgain,
   claimedHomeLine,
   listenerCommand,
@@ -284,13 +285,15 @@ function differs(name: string, what: string): string {
  * takes its position back without a new invite (25 Dec 2026, #380). It takes
  * nothing from a session at work: a binding whose listener runs on this
  * machine is left as it is, unless the long option says to take it, whether
- * the position is bound or not. A bound session may be this one after a
- * compaction, and is told it has nothing to do; with none bound, the listener
- * may be this session's own, after its binding claim lapsed before a hook took
- * it, which the CLI cannot tell from another's, so it is told the option binds
- * the position to it. A stop kept for the state still
+ * the position is bound or not, and the run prints `atWorkParagraph` alone and
+ * ends as a refusal, since the texts it prints otherwise would have the reader
+ * arm a listener in the place of the one at work (25 Dec 2026, #380 reopened).
+ * The session at work may be this one, after a compaction or a binding claim
+ * that lapsed before a hook took it, which the CLI cannot tell from another,
+ * so the paragraph says how the reader can, and that the option prints its
+ * texts again. A stop kept for the state still
  * wins, and nothing is claimed; so does a claim that still waits for its hook,
- * which is left as it is. Each case that binds nothing ends with 0, as a bind
+ * which is left as it is. Those two end with 0, as a bind
  * does: nothing failed, and its text says what to do. Two runs for one
  * position at the same moment can both find no claim waiting, and the later
  * claim is the one kept, so the earlier's hook binds nothing, which its claim
@@ -306,15 +309,10 @@ async function printAgain(
   const text = await joinedText(io.cli, { server, home, state, opening: { kind: "again" } });
   if ((await readStop(home, state)) !== undefined) return printAnswer(io, { text, json: false });
   if (!given.take && (await listenerRuns(io, home, state))) {
-    const bound = await readBinding(home, state);
-    const command = sessionCommand(io.cli, `join --again --${TAKE}`, state.position);
-    // The CLI knows only that a listener runs and that no binding is kept, not whose the listener is: a kit session
-    // whose claim lapsed before a tool-use hook took it is unbound with its own listener running.
-    const advice =
-      bound === undefined
-        ? `position ${state.position} is bound to no session, though a listener for it runs on this machine, so this binds nothing. If that listener is this session's own, as it is for a session whose binding claim lapsed before a hook took it, run \`${command}\`, which binds the position to this session. If it is another session's, leave the position to it; only if your person says to take it from that session, run the same command.`
-        : `position ${state.position} is bound to session ${visibleLine(bound)}, whose listener runs on this machine, so this binds nothing. If that is this session, after a compaction, it holds the position already and has nothing to do. If it is another session at work, leave the position to it; only if your person says to take it from that session, run \`${command}\`.`;
-    return printAnswer(io, { text: `Politburo: ${advice}\n\n${text}`, json: false });
+    // The paragraph alone, as a refusal: the CLI knows only that a listener runs for the state and whether a
+    // binding is kept, not whose the listener is, and the texts would have the reader arm one in its place.
+    io.stderr(`${atWorkParagraph(io.cli, { position: state.position, bound: await readBinding(home, state) })}\n`);
+    return EXIT.refused;
   }
   // A claim that waits is another run's, a join's or enrol's that is binding its session or one of this command's
   // own whose output was cut: replacing it would leave that call's hook nothing to bind with.

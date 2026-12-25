@@ -761,6 +761,32 @@ describe("join", () => {
     expect([none.exit, none.stdout]).toEqual([EXIT.ok, unbound]);
   });
 
+  it("has status tell a position bound to no session, whose listener runs here, the paragraph in place of the advice to report in again (#380 reopened)", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    await cli(["join", await invite("payments/lead")]);
+    const folder = join(home, "sessions", "acme");
+    rmSync(join(folder, `${lead}.binding-claim.json`));
+    const kept = stateOf(lead);
+    writeFileSync(
+      join(folder, `${lead}.listener.json`),
+      `${JSON.stringify({ format: 1, server: kept.server, workspace: "acme", position: lead, generation: kept.generation, id: "run", until: 10_000 + 60_000, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
+    );
+
+    const told = await cli(["status"]);
+    const json = await cli(["status", "--json"]);
+
+    expect(told.exit).toBe(EXIT.ok);
+    const [, line, ...more] = told.stdout.trimEnd().split("\n");
+    expect(more).toEqual([]);
+    expect(line).toMatch(
+      new RegExp(`^Politburo: Position ${lead} is bound to no session, but a session takes its mail`, "u"),
+    );
+    expect(told.stdout).not.toContain("listen");
+    expect(told.stdout).not.toContain("run the same join or enrol again");
+    expect(JSON.parse(json.stdout)).toMatchObject({ binding: "unbound" });
+  });
+
   it("prints commands that name its position, so two positions joined into one home each act as their own session", async () => {
     const { world, positionOf, invite } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");
@@ -1682,6 +1708,35 @@ describe("join", () => {
     expect(withoutClaim(again.stdout)).toBe(
       `${headOf(lead, "this session joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${againOf(lead)}`,
     );
+  });
+
+  it("ends as a refusal, printing the paragraph alone and keeping no claim, when the same invite gives back a session whose listener runs here (#380 reopened)", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const text = await invite("payments/lead");
+    expect((await cli(["join", text])).exit).toBe(EXIT.ok);
+    const folder = join(home, "sessions", "acme");
+    for (const name of readdirSync(folder)) if (name.endsWith(".binding-claim.json")) rmSync(join(folder, name));
+    const kept = stateOf(lead);
+    writeFileSync(
+      join(folder, `${lead}.listener.json`),
+      `${JSON.stringify({ format: 1, server: kept.server, workspace: "acme", position: lead, generation: kept.generation, id: "run", until: 10_000 + 60_000, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
+    );
+
+    const again = await cli(["join", text]);
+    const shown = await cli(["join", "--again"]);
+
+    for (const ran of [again, shown]) {
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+      expect(ran.stderr.trimEnd().split("\n")).toHaveLength(1);
+      expect(ran.stderr).not.toContain("listen");
+      expect(ran.stderr).toContain(`${CLI} join --again --take-from-session-at-work --position ${lead}`);
+    }
+    expect(again.stderr).toMatch(
+      new RegExp(`^Politburo: This join gave back the session this home keeps for position ${lead}, `, "u"),
+    );
+    expect(shown.stderr).toMatch(new RegExp(`^Politburo: Position ${lead} is bound to no session, `, "u"));
+    expect(readdirSync(folder).filter((name) => name.endsWith(".binding-claim.json"))).toEqual([]);
   });
 
   it("is a usage error with --again where no session has joined", async () => {

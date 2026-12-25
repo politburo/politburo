@@ -15,7 +15,8 @@ import { callRetrying } from "../client/client.ts";
 import { ENV, type Server, serverFrom, sessionLinkUnread, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
-import { POSITION_RETIRED, sessionCommand } from "../hook/standing-instructions.ts";
+import { listenerRuns } from "../hook/hook.ts";
+import { atWorkParagraph, POSITION_RETIRED, sessionCommand } from "../hook/standing-instructions.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { noticeLine, returnedLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
@@ -687,6 +688,19 @@ export async function redeem(
         continue;
       if (!(await dropRetired(io, { home, server, position, json }))) break;
     }
+  }
+  // A report-in run again gives back the session kept, which may be at work: its listener runs on this machine.
+  // Keeping a claim would bind it to the session that ran this, and printing its texts would have that session arm a
+  // listener in the place of the one at work, so the paragraph alone is printed, and the run ends as a refusal, with
+  // its state kept as the answer gave it (25 Dec 2026, #380 reopened).
+  if (await listenerRuns(io, home, keeping)) {
+    const bound = await readBinding(home, keeping);
+    io.stderr(
+      json
+        ? `${JSON.stringify({ error: { code: "session_at_work", position: keeping.position } })}\n`
+        : `${atWorkParagraph(io.cli, { position: keeping.position, bound, via: again })}\n`,
+    );
+    return ended(EXIT.refused);
   }
   // The claim the next tool-use hook binds the state with, when the session
   // that runs this command is an agent's and the kit's hooks run: they find

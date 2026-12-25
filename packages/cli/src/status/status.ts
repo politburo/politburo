@@ -2,7 +2,8 @@ import { unreachable } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import { replacedLines, sessionCommand } from "../hook/standing-instructions.ts";
+import { listenerRuns } from "../hook/hook.ts";
+import { atWorkParagraph, replacedLines, sessionCommand } from "../hook/standing-instructions.ts";
 import type { Io } from "../io/io.ts";
 import { joinedElsewhere, positionNamed, SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
 import {
@@ -129,7 +130,14 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
           generation: state.generation,
           binding,
         })}\n`
-      : `${enrolled}\n${bindingLine(binding, sessionCommand(io.cli, "join --again", state.position))}\n`,
+      : `${enrolled}\n${
+          // A position no session is bound to, whose listener runs on this machine, is a session's at work: the join or
+          // enrol the line names would be refused with this paragraph, so it is told in that line's place. A claim
+          // still waiting may be one that join --again --take-from-session-at-work kept, so it keeps its own line.
+          (binding === "unbound" || binding === "claim_lapsed") && (await listenerRuns(io, home, state))
+            ? atWorkParagraph(io.cli, { position: state.position, bound: undefined })
+            : bindingLine(binding, sessionCommand(io.cli, "join --again", state.position))
+        }\n`,
   );
   return EXIT.ok;
 }

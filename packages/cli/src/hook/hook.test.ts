@@ -2329,6 +2329,19 @@ describe("telling a session its listener is gone (#255)", () => {
   const armedLine = (position: string): string =>
     `Your listener is armed already: \`${listenerCommand(CLI, position)}\` still runs from before this compaction, so do not arm a second one; arm it again when its monitor ends, as the standing instructions say.`;
 
+  // What a run that finds a session at work prints, and all it prints: nothing that names the listener, which a
+  // session that does as it is told would arm in the place of the one at work (#380 reopened).
+  const atWorkOnly = (text: string, position: string, bound: string | undefined): void => {
+    const opening =
+      bound === undefined
+        ? `Politburo: Position ${position} is bound to no session, but a session takes its mail on this machine, so this bound nothing: `
+        : `Politburo: Position ${position} is bound to session ${bound}, which takes its mail on this machine, so this bound nothing: `;
+    expect(text.startsWith(opening)).toBe(true);
+    expect(text.trimEnd().split("\n")).toHaveLength(1);
+    expect(text).not.toContain("listen");
+    expect(text).toContain(`${CLI} join --again --take-from-session-at-work --position ${position}`);
+  };
+
   it("tells a compaction whose listener still runs, its promise holding up to its very time, that it is armed already, and not to arm a second (#348)", async () => {
     const { home, position } = await bound();
     for (const until of [now + 60_000, now]) {
@@ -2375,38 +2388,37 @@ describe("telling a session its listener is gone (#255)", () => {
     }
   });
 
-  it("tells a compaction in a home no session is bound to to arm the listener, since the listener kept may be another sharing session's (#348)", async () => {
+  it("tells a compaction in a home no session is bound to, while a listener runs for its position, the paragraph alone, since the listener kept may be another sharing session's (#348, #380)", async () => {
     const { enrol } = await workspace();
     const home = join(root, "shared");
     const { position } = await enrol("payments/lead", home);
     keepListener(home, position, now + 60_000);
 
-    const { stdout } = await sessionStartAs(home, { session_id: "session-a", source: "compact" });
+    const { exit, stdout } = await sessionStartAs(home, { session_id: "session-a", source: "compact" });
 
-    expect(stdout).toContain(armLine(position));
-    expect(stdout).not.toContain(armedLine(position));
+    expect(exit).toBe(EXIT.ok);
+    atWorkOnly(stdout, position, undefined);
   });
 
-  const namingNoSession = async (home: string, position: string): Promise<void> => {
+  const namingNoSession = async (home: string, position: string, bound: string | undefined): Promise<void> => {
     keepListener(home, position, now + 60_000);
 
     const { exit, stdout } = await sessionStartAs(home, { source: "compact" });
 
     expect(exit).toBe(EXIT.ok);
-    expect(stdout).toContain(armLine(position));
-    expect(stdout).not.toContain(armedLine(position));
+    atWorkOnly(stdout, position, bound);
   };
 
-  it("tells a compaction that names no session, in a home bound to a session, to arm the listener, since it cannot tell its own listener from another's (#348)", async () => {
+  it("tells a compaction that names no session, in a home bound to a session whose listener runs, the paragraph alone, since it cannot tell its own listener from another's (#348, #380)", async () => {
     const { home, position } = await bound();
-    await namingNoSession(home, position);
+    await namingNoSession(home, position, "session-a");
   });
 
-  it("tells a compaction that names no session, in a home no session is bound to, to arm the listener, since the listener kept may be another sharing session's (#348)", async () => {
+  it("tells a compaction that names no session, in a home no session is bound to whose listener runs, the paragraph alone, since the listener kept may be another sharing session's (#348, #380)", async () => {
     const { enrol } = await workspace();
     const home = join(root, "shared");
     const { position } = await enrol("payments/lead", home);
-    await namingNoSession(home, position);
+    await namingNoSession(home, position, undefined);
   });
 
   it("tells a compaction of a session the position is not bound to nothing of the bound session's listener (#348)", async () => {
@@ -3743,7 +3755,7 @@ describe("telling a session its listener is gone (#255)", () => {
 
       const cleared = await clear(home, "session-c");
       const refused = await cli(home, ["join", "--again", "--position", position]);
-      const unbound = await toolUseAs(home, bashCall("session-c", refused.stdout));
+      const unbound = await toolUseAs(home, bashCall("session-c", refused.stderr));
       const still = await toolUseAs(home, bashCall("session-a", "ls"));
       const taken = await cli(home, ["join", "--again", "--take-from-session-at-work", "--position", position]);
       const bound = await toolUseAs(home, bashCall("session-c", taken.stdout));
@@ -3751,15 +3763,9 @@ describe("telling a session its listener is gone (#255)", () => {
 
       expect(cleared.stdout).toContain("belongs to another session");
       expect(cleared.stdout).not.toContain("join --again");
-      expect([refused.exit, refused.stderr, refused.calls]).toEqual([EXIT.ok, "", 0]);
-      expect(refused.stdout).toMatch(
-        new RegExp(
-          `^Politburo: position ${position} is bound to session session-a, whose listener runs on this machine, so this binds nothing\\.`,
-          "u",
-        ),
-      );
-      expect(refused.stdout).toContain(`${CLI} join --again --take-from-session-at-work --position ${position}`);
-      expect(refused.stdout).not.toContain("binding claim");
+      expect([refused.exit, refused.stdout, refused.calls]).toEqual([EXIT.refused, "", 0]);
+      atWorkOnly(refused.stderr, position, "session-a");
+      expect(refused.stderr).not.toContain("binding claim");
       expect(unbound.stdout).toContain("belongs to another session");
       expect([still.exit, still.stdout, still.stderr]).toEqual([EXIT.ok, "", ""]);
       expect(taken.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
@@ -3777,20 +3783,14 @@ describe("telling a session its listener is gone (#255)", () => {
       keepListener(home, position, now + 60_000);
 
       const refused = await cli(home, ["join", "--again", "--position", position]);
-      const unbound = await toolUseAs(home, bashCall("session-c", refused.stdout));
+      const unbound = await toolUseAs(home, bashCall("session-c", refused.stderr));
       const taken = await cli(home, ["join", "--again", "--take-from-session-at-work", "--position", position]);
       const bound = await toolUseAs(home, bashCall("session-c", taken.stdout));
       const own = await sessionStartAs(home, { session_id: "session-c", source: "compact" });
 
-      expect([refused.exit, refused.stderr, refused.calls]).toEqual([EXIT.ok, "", 0]);
-      expect(refused.stdout).toMatch(
-        new RegExp(
-          `^Politburo: position ${position} is bound to no session, though a listener for it runs on this machine, so this binds nothing\\. If that listener is this session's own, `,
-          "u",
-        ),
-      );
-      expect(refused.stdout).toContain(`${CLI} join --again --take-from-session-at-work --position ${position}`);
-      expect(refused.stdout).not.toMatch(/binding claim [0-9a-f]{32}/u);
+      expect([refused.exit, refused.stdout, refused.calls]).toEqual([EXIT.refused, "", 0]);
+      atWorkOnly(refused.stderr, position, undefined);
+      expect(refused.stderr).not.toMatch(/binding claim [0-9a-f]{32}/u);
       expect(unbound.stdout).not.toContain("belongs to another session");
       expect(existsSync(join(home, "sessions", "acme", `${position}.binding.json`))).toBe(false);
       expect(taken.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
@@ -3799,7 +3799,7 @@ describe("telling a session its listener is gone (#255)", () => {
       expect(own.stdout).not.toContain("bound to no session");
     });
 
-    it("tells a session whose claim lapsed unbound, with its own listener running, that the option binds the position to it", async () => {
+    it("tells a session whose claim lapsed unbound, with its own listener running, how to tell it is its own and that the option binds the position to it", async () => {
       const { enrol } = await workspace();
       const home = join(root, "lead");
       // Session A enrolled, and its claim lapsed before a tool-use hook took it, while its own listener runs.
@@ -3813,14 +3813,13 @@ describe("telling a session its listener is gone (#255)", () => {
       const bound = await toolUseAs(home, bashCall("session-a", taken.stdout));
       const own = await sessionStartAs(home, { session_id: "session-a", source: "compact" });
 
-      expect([told.exit, told.stderr]).toEqual([EXIT.ok, ""]);
-      expect(told.stdout).toContain(
-        `If that listener is this session's own, as it is for a session whose binding claim lapsed before a hook took it, run \`${command}\`, which binds the position to this session.`,
+      expect([told.exit, told.stdout]).toEqual([EXIT.refused, ""]);
+      atWorkOnly(told.stderr, position, undefined);
+      expect(told.stderr).toContain(
+        `If that session is this one, after a compaction or because its binding claim lapsed before a hook took it, a monitor this session armed for position ${position} is still running among its background tasks, which is how to tell: then run \`${command}\`, which binds the position to this session and prints its texts again`,
       );
-      const advice = told.stdout.split("\n\n")[0];
-      expect(advice).not.toContain("folder");
-      expect(advice).not.toContain("compaction");
-      expect(told.stdout).not.toMatch(/binding claim [0-9a-f]{32}/u);
+      expect(told.stderr).not.toContain("folder");
+      expect(told.stderr).not.toMatch(/binding claim [0-9a-f]{32}/u);
       expect(taken.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
       expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
       expect(existsSync(join(home, "sessions", "acme", `${position}.stop.json`))).toBe(false);

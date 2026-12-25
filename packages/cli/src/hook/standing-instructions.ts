@@ -107,6 +107,39 @@ export function sharedHomeLine(position: string): string {
 }
 
 /**
+ * The whole of what a run that finds a session at work as a position prints,
+ * a run that binds nothing for it (25 Dec 2026, #380 reopened). Nothing else
+ * goes with it, no position line, standing instructions, charter or mail,
+ * since a session that does as it is told would arm a second listener for a
+ * position it does not hold, which takes the place of the one at work, and
+ * that session goes deaf. None of it names the command that listens, nor
+ * holds the word, for the same reason. The session at work may be the reader
+ * after a compaction, which the CLI cannot tell from another, so it says how
+ * the reader can: by a monitor of its own for the position that still runs.
+ * The command it names then prints its texts again, as `join --again` does
+ * for a position no session is at work as. `via` names a report-in that gave
+ * back the session kept, an enrol or a join run again.
+ */
+export function atWorkParagraph(
+  cli: string,
+  given: { readonly position: string; readonly bound: string | undefined; readonly via?: "enrol" | "join" },
+): string {
+  const { position, bound, via } = given;
+  const take = `\`${sessionCommand(cli, "join --again --take-from-session-at-work", position)}\``;
+  const tell = `a monitor this session armed for position ${position} is still running among its background tasks, which is how to tell`;
+  const replaces = "the monitor its texts then say to arm takes the old one's place";
+  const opening =
+    via === undefined
+      ? ""
+      : `This ${via} gave back the session this home keeps for position ${position}, which a session is at work as. `;
+  const body =
+    bound === undefined
+      ? `Position ${position} is bound to no session, but a session takes its mail on this machine, so this bound nothing: this session holds no position by it, and must not act as ${position} or arm anything for it. If that session is this one, after a compaction or because its binding claim lapsed before a hook took it, ${tell}: then run ${take}, which binds the position to this session and prints its texts again, and ${replaces}. If no monitor of this session's runs for it, the session at work is another: leave the position to it; only if your person says to take it from that session, run the same command.`
+      : `Position ${position} is bound to session ${visibleLine(bound)}, which takes its mail on this machine, so this bound nothing: this session holds no position by it, and must not act as ${position} or arm anything for it. If that session is another at work, leave the position to it; only if your person says to take it from that session, run ${take}. If it is this session after a compaction, ${tell}: then this session holds the position already, and ${take} prints its texts again and binds the position to it as before, and ${replaces}.`;
+  return `Politburo: ${opening}${body}`;
+}
+
+/**
  * What is true of a home's one position once a session is bound to it, told
  * to a start that gave no session id: the binding says the position is one
  * session's, but not whether it is this one's, nor that it is the session

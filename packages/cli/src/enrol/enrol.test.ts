@@ -636,6 +636,34 @@ describe("enrol's endings", () => {
     );
   });
 
+  it("ends as a refusal, printing the paragraph alone and keeping no claim, when the same code gives back a session whose listener runs here, in text and JSON (#380 reopened)", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const code = await issue("payments/lead");
+    expect((await enrolWith(code)).exit).toBe(EXIT.ok);
+    const folder = join(home, "sessions", "acme");
+    for (const name of readdirSync(folder)) if (name.endsWith(".binding-claim.json")) rmSync(join(folder, name));
+    const kept = stateOf("acme", lead);
+    writeFileSync(
+      join(folder, `${lead}.listener.json`),
+      `${JSON.stringify({ format: 1, server: kept.server, workspace: "acme", position: lead, generation: kept.generation, id: "run", until: 10_000 + 60_000, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
+    );
+
+    const again = await enrolWith(code);
+    const json = await enrolWith(code, "--json");
+
+    expect([again.exit, again.stdout]).toEqual([EXIT.refused, ""]);
+    expect(again.stderr.trimEnd().split("\n")).toHaveLength(1);
+    expect(again.stderr).toMatch(
+      new RegExp(`^Politburo: This enrol gave back the session this home keeps for position ${lead}, `, "u"),
+    );
+    expect(again.stderr).not.toContain("listen");
+    expect(again.stderr).toContain(`politburo join --again --take-from-session-at-work --position ${lead}`);
+    expect([json.exit, json.stdout]).toEqual([EXIT.refused, ""]);
+    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "session_at_work", position: lead } });
+    expect(readdirSync(folder).filter((name) => name.endsWith(".binding-claim.json"))).toEqual([]);
+  });
+
   it("gives the same session back for a code it already redeemed, and keeps the newer state over an older code's", async () => {
     const { positionOf, issue } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");
