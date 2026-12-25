@@ -1,12 +1,12 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { experimental_readRawConfig, unstable_startWorker } from "wrangler";
-import { BUILT_SETTINGS, BUILT_WORKER, buildHostPackage, workerSettings } from "./build.ts";
+import { BUILT_NOTICES, BUILT_SETTINGS, BUILT_WORKER, buildHostPackage, workerSettings } from "./build.ts";
 
 // What would be published as @politburo/host-cloudflare (#375, step 2): the
 // package is built into a folder of the test's own and packed with npm, and
@@ -68,7 +68,26 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 describe("the host's package", () => {
   it("holds only the built Worker, its settings, the licence and the readme, beside the manifest", () => {
-    expect([...packed].sort()).toEqual(["LICENSE", "README.md", BUILT_SETTINGS, BUILT_WORKER, "package.json"]);
+    expect([...packed].sort()).toEqual([
+      "LICENSE",
+      "README.md",
+      BUILT_NOTICES,
+      BUILT_SETTINGS,
+      BUILT_WORKER,
+      "package.json",
+    ]);
+  });
+
+  it("carries the licence of Zod, which the Worker bundles, as Zod's own file has it", () => {
+    const zod = realpathSync(join(PACKAGE, "..", "core", "node_modules", "zod"));
+    const version = Reflect.get(JSON.parse(readFileSync(join(zod, "package.json"), "utf8")), "version");
+    const licence = readFileSync(join(zod, "LICENSE"), "utf8").trimEnd();
+    const notices = readFileSync(join(out, BUILT_NOTICES), "utf8");
+
+    expect(readFileSync(join(out, BUILT_WORKER), "utf8")).toContain("ZodError");
+    expect(licence).toMatch(/^MIT License\n\nCopyright/);
+    expect(notices).toContain(`zod ${version}\n\n${licence}\n`);
+    expect(notices).not.toContain("@politburo/");
   });
 
   it("has a manifest of its own: the version given, public, with the pinned Wrangler as its one dependency", () => {
@@ -103,15 +122,22 @@ describe("the host's package", () => {
   it("is built whole into a relative folder named from another working folder", async () => {
     const elsewhere = join(scratch, "elsewhere");
     mkdirSync(elsewhere);
-    await run(process.execPath, [join(import.meta.dirname, "build.ts"), "--version", VERSION, "--out", "relative"], {
-      cwd: elsewhere,
-      env: { PATH: process.env.PATH ?? "", HOME: home },
-    });
+    // A build that went wrong puts the folder in the source package, where it
+    // would fail every later run, so it is taken away whatever the test finds.
+    const strayed = join(PACKAGE, "relative");
+    try {
+      await run(process.execPath, [join(import.meta.dirname, "build.ts"), "--version", VERSION, "--out", "relative"], {
+        cwd: elsewhere,
+        env: { PATH: process.env.PATH ?? "", HOME: home },
+      });
 
-    for (const file of ["package.json", BUILT_SETTINGS, BUILT_WORKER]) {
-      expect(existsSync(join(elsewhere, "relative", file)), file).toBe(true);
+      for (const file of ["package.json", BUILT_NOTICES, BUILT_SETTINGS, BUILT_WORKER]) {
+        expect(existsSync(join(elsewhere, "relative", file)), file).toBe(true);
+      }
+      expect(existsSync(strayed)).toBe(false);
+    } finally {
+      rmSync(strayed, { recursive: true, force: true });
     }
-    expect(existsSync(join(PACKAGE, "relative"))).toBe(false);
   }, 60_000);
 
   it("refuses a version that is not one to publish", async () => {

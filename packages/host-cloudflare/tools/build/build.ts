@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "esbuild";
 import { experimental_readRawConfig } from "wrangler";
@@ -18,6 +18,8 @@ const ROOT = join(PACKAGE, "..", "..");
 export const BUILT_WORKER = "dist/worker.js";
 /** The Worker's own settings, relative to the package's folder: what a deployment's file must hold as wrangler.jsonc does. */
 export const BUILT_SETTINGS = "dist/worker-settings.json";
+/** The licences of the packages bundled into the Worker but the project's own, relative to the package's folder. */
+export const BUILT_NOTICES = "dist/third-party-notices.txt";
 
 type Manifest = Readonly<Record<string, unknown>>;
 
@@ -55,10 +57,14 @@ export async function buildHostPackage(given: { readonly version: string; readon
     external: ["cloudflare:*"],
     logLevel: "silent",
     legalComments: "none",
+    metafile: true,
   });
   if (result.errors.length > 0 || result.warnings.length > 0) {
     throw new Error(`The Worker did not build cleanly: ${JSON.stringify([...result.errors, ...result.warnings])}`);
   }
+  // Code bundled from another package carries that package's licence with
+  // it, as MIT asks of every copy, so the package holds each one's notice.
+  writeFileSync(join(out, BUILT_NOTICES), notices(Object.keys(result.metafile.inputs)));
   writeFileSync(join(out, BUILT_SETTINGS), `${JSON.stringify(workerSettings(given.version), null, 2)}\n`);
 
   const manifest: Manifest = {
@@ -88,6 +94,34 @@ export function workerSettings(version: string): Readonly<Record<string, unknown
   const { rawConfig } = experimental_readRawConfig({ config: join(PACKAGE, "wrangler.jsonc") });
   const tested = Object.entries(rawConfig).filter(([key]) => key !== "name" && key !== "main");
   return { ...Object.fromEntries(tested), vars: { ...rawConfig.vars, HOST_VERSION: version } };
+}
+
+/**
+ * The licence of every package an input of the bundle comes from, but the
+ * project's own, which the package's LICENSE covers: each package's name
+ * and version, then its licence file as it is. A bundled package with no
+ * licence file is refused, since nothing could then be published for it.
+ */
+function notices(inputs: readonly string[]): string {
+  const marker = `${sep}node_modules${sep}`;
+  const roots = new Set<string>();
+  for (const input of inputs) {
+    const path = resolve(PACKAGE, input);
+    const at = path.lastIndexOf(marker);
+    if (at === -1) continue;
+    const segments = path.slice(at + marker.length).split(sep);
+    const name = segments[0]?.startsWith("@") === true ? segments.slice(0, 2) : segments.slice(0, 1);
+    roots.add(join(path.slice(0, at + marker.length), ...name));
+  }
+  const sections = [...roots].map((root) => {
+    const manifest = readManifest(join(root, "package.json"));
+    const licence = entriesOf(root).find((file) => /^(licen[cs]e|copying)(\.[a-z]+)?$/i.test(file));
+    if (licence === undefined) throw new Error(`The Worker bundles a package with no licence file: ${root}`);
+    const text = readFileSync(join(root, licence), "utf8").trimEnd();
+    return `${String(field(manifest, "name"))} ${String(field(manifest, "version"))}\n\n${text}\n`;
+  });
+  sections.sort();
+  return `The Worker bundles these packages, whose licences follow.\n\n${sections.join("\n")}`;
 }
 
 function entriesOf(folder: string): readonly string[] {
