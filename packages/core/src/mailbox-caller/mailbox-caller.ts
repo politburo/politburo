@@ -104,8 +104,8 @@ export function judgeCaller(judged: {
       if (reading.kind !== "position") throw new Error("A position caller was judged without its position");
       const { state } = reading.position;
       if (state.status === "absent" || state.topology !== topology) return err({ code: "mailbox_unknown" });
-      // A retired position holds no session: the last one of a drain that ended, by its hand-over or an owner's end,
-      // is told its position retired, where the generation's check would tell it a later session holds it, and one a
+      // A retired position holds no session: the last one of a drain that ended, by its hand-over, an owner's end or
+      // its limit running out, is told its position retired, where the generation's check would tell it a later session holds it, and one a
       // later binding replaced before the drain ended is told it is not current, as before the drain ended (#258).
       if (state.status === "retired") {
         const replaced = reading.position.standing(caller.generation) === "replaced";

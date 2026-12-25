@@ -1,27 +1,33 @@
 import { z } from "zod";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import { type Duration, duration, type Instant, instant } from "../time/time.ts";
+import { addDuration, type Duration, duration, type Instant, instant } from "../time/time.ts";
 
 // Work that falls due at a time (#297): a write-side table of the core, `due`,
 // with one row for each piece of work, keyed by its kind and the stream it is
-// about. A hand-over and an owner's `end-drain` write the row in the
-// transaction that ends the drain, so neither leaves its returns unmarked; an
-// apply's returns write none. The row is taken away once the work is done. It
-// only says where to look: whatever runs the work loads its own streams and judges by them, so a row that outlives its work decides
+// about. A hand-over, an owner's `end-drain` and a drain's expiry write a
+// row for their returns in the transaction that ends the drain, so none
+// leaves its returns unmarked; an apply's returns write none. A drain with a
+// limit has a row of its own, for its expiry, which the expiry, or the
+// alarm's run of a drain already ended, takes away. A row is taken away once
+// its work is done. It only says where to look: whatever runs the work loads
+// its own streams and judges by them, so a row that outlives its work decides
 // nothing, and running it again changes nothing. It holds no fact of the log
 // and is not rebuilt from it: a drain's end whose returns were finished is not
 // an event, only the absence of a row.
 
 /**
- * The kinds of work that fall due. `returns`: a position's drain has ended, and
- * its uncollected mail is to go back to its senders, which the drain's end does
- * at once and the alarm finishes if that run was cut off.
+ * The kinds of work that fall due, each about a position. `returns`: a
+ * position's drain has ended, and its uncollected mail is to go back to its
+ * senders, which the drain's end does at once and the alarm finishes if that
+ * run was cut off. `drain`: a position drains with a limit, and its drain
+ * expires the millisecond after the last instant it may run, `drainEndsBy`,
+ * unless a hand-over or an owner's end comes first (#297).
  */
-export type DueKind = "returns";
+export type DueKind = "returns" | "drain";
 
 /** One piece of work, and the first instant it is due. */
-export type Due = { readonly kind: "returns"; readonly position: PositionId; readonly at: Instant };
+export type Due = { readonly kind: DueKind; readonly position: PositionId; readonly at: Instant };
 
 /**
  * How long after the work's own time a row for returns falls due: one minute.
@@ -32,18 +38,32 @@ export type Due = { readonly kind: "returns"; readonly position: PositionId; rea
  */
 export const DUE_RETRY: Duration = oneMinute();
 
+/** When a drain whose last instant is `drainEndsBy` falls due to expire: the millisecond after it. */
+export function drainDueAt(drainEndsBy: Instant): Instant {
+  return addDuration(drainEndsBy, ONE_MILLISECOND);
+}
+
+const ONE_MILLISECOND: Duration = constantDuration(1);
+
 /** The most rows one call of the alarm reads and runs. A full page asks to be called again at once. */
 export const DUE_PAGE = 100;
 
 function oneMinute(): Duration {
-  const made = duration(60 * 1_000);
+  return constantDuration(60 * 1_000);
+}
+
+function constantDuration(milliseconds: number): Duration {
+  const made = duration(milliseconds);
   if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
   return made.value;
 }
 
+// Every kind, so the compiler asks for a new one here and the reader takes it.
+const DUE_KINDS: { readonly [Kind in DueKind]: Kind } = { returns: "returns", drain: "drain" };
+
 const dueRow = z
   .strictObject({
-    kind: z.literal("returns"),
+    kind: z.enum(DUE_KINDS),
     stream_id: z.string().transform((input, context) => {
       const made = positionId(input);
       if (made.ok) return made.value;

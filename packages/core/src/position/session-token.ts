@@ -4,6 +4,7 @@ import { load } from "../model/model.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { Secret } from "../secret/secret.ts";
+import type { Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import { Position, type SessionStanding } from "./position.ts";
 
@@ -69,17 +70,23 @@ export type SessionPositionDraining = { readonly code: "position_draining" };
 export type SessionTokenError = SessionTokenInvalid | SessionReplaced | SessionPositionRetired;
 
 /**
- * Where a checked token's session stands: `bound` while it holds its
- * position, `draining` while it holds a position that drains, and `replaced`,
- * `retired` or `unbound` as {@link Position.standing} says.
+ * A session token that checked: the caller it makes, and whether its position
+ * drains, which narrows what the caller rule lets it call. A drain whose apply
+ * gave a limit carries its last instant, `drainEndsBy`, so the caller rule
+ * can expire a drain whose time ran out before the call (#297).
  */
-export type SessionHold = "bound" | "draining" | "replaced" | "retired" | "unbound";
+export type CheckedSession = { readonly caller: SessionCaller } & HeldNow;
+
+/** A session that holds its position now: bound, or draining with the limit its apply gave, if any. */
+export type HeldNow = { readonly hold: "bound" } | { readonly hold: "draining"; readonly drainEndsBy?: Instant };
 
 /**
- * A session token that checked: the caller it makes, and whether its position
- * drains, which narrows what the caller rule lets it call.
+ * Where a checked token's session stands: `bound` while it holds its
+ * position, `draining` while it holds a position that drains, with the
+ * drain's limit, and `replaced`, `retired` or `unbound` as
+ * {@link Position.standing} says.
  */
-export type CheckedSession = { readonly caller: SessionCaller; readonly hold: "bound" | "draining" };
+export type Held = HeldNow | { readonly hold: "replaced" | "retired" | "unbound" };
 
 /** What authenticating a token needs of the host: its storage, and the secrets that hold the credential key. */
 export type SessionTokenHost = Pick<Host, "storage" | "secrets">;
@@ -136,11 +143,11 @@ export async function checkSessionToken(
   const token = await key.verify({ kind: "session_token", text: presented, subject: sessionTokenSubject });
   if (!token.ok) return err({ code: "session_token_invalid" });
   const { position, generation } = token.value;
-  const hold = await holdOf(host, token.value);
-  switch (hold) {
+  const held = await holdOf(host, token.value);
+  switch (held.hold) {
     case "bound":
     case "draining":
-      return ok({ caller: { kind: "position", position, generation }, hold });
+      return ok({ caller: { kind: "position", position, generation }, ...held });
     case "replaced":
       return err({ code: "session_replaced" });
     // The last session of a position whose drain ended stops by the state its
@@ -150,24 +157,30 @@ export async function checkSessionToken(
     case "unbound":
       return err({ code: "session_token_invalid" });
     default:
-      return unreachable(hold);
+      return unreachable(held);
   }
 }
 
 /**
  * Where the session a checked token names stands, and whether its position
- * drains, read from its position's stream in a transaction of its own.
+ * drains and until when, read from its position's stream in a transaction of
+ * its own.
  */
-export async function holdOf(host: Pick<Host, "storage">, session: SessionToken): Promise<SessionHold> {
+export async function holdOf(host: Pick<Host, "storage">, session: SessionToken): Promise<Held> {
   const { model } = await host.storage.transaction((tx) => load(tx, Position, session.position));
   const standing = model.standing(session.generation);
   switch (standing) {
-    case "current":
-      return model.state.status === "draining" ? "draining" : "bound";
+    case "current": {
+      const { state } = model;
+      if (state.status !== "draining") return { hold: "bound" };
+      return state.drainEndsBy === undefined
+        ? { hold: "draining" }
+        : { hold: "draining", drainEndsBy: state.drainEndsBy };
+    }
     case "replaced":
     case "retired":
     case "unbound":
-      return standing;
+      return { hold: standing };
     default:
       return unreachable(standing);
   }
