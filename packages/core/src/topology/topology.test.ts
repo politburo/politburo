@@ -20,7 +20,7 @@ import { Position, type PositionEvent } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { err } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
-import { instant } from "../time/time.ts";
+import { duration, instant } from "../time/time.ts";
 import { type NormalisedTopology, normaliseTopology } from "../topology-document/topology-document.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
 import { type PlanHash, planHash, storedPlanHash } from "./plan-hash.ts";
@@ -90,7 +90,7 @@ function applied(
   const later = payload.version !== undefined && payload.version > 1;
   return {
     type: "TopologyApplied",
-    v: 4,
+    v: 5,
     stream: { kind: "topology", id: "build" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(500)),
@@ -131,7 +131,7 @@ describe("applying a topology for the first time", () => {
     };
     expect(result.ok && result.value[0]).toEqual({
       type: "TopologyApplied",
-      v: 4,
+      v: 5,
       stream: { kind: "topology", id: "build" },
       streamVersion: 1,
       sequence: 1,
@@ -878,6 +878,43 @@ describe("a re-apply that removes keys no session was bound to and that hold no 
   });
 });
 
+describe("a re-apply with a drain's limit (#297)", () => {
+  it("gives each position it drains the apply's drain's end, and one it terminates none", async () => {
+    await world.when(apply(), at(5_000));
+    for (const id of ["position-1", "position-4"]) {
+      await world.given({
+        type: "SessionBound",
+        v: 3,
+        stream: { kind: "position", id },
+        assertedBy: { kind: "control_plane" },
+        occurredAt: made(instant(5_500)),
+        commandId: command(`report-${id}`),
+        payload: {
+          generation: 1,
+          boundBy: { kind: "enrolment_code", id: made(enrolmentCodeId(`code-${id}`)) },
+          charterVersion: 1,
+        },
+      });
+    }
+
+    const result = await world.when(
+      {
+        ...apply({ commandId: command("again"), baseVersion: 1, document: SHRUNK }),
+        terminate: [made(parsePositionKey("payments/api/reviewer"))],
+        drainLimit: made(duration(60_000)),
+      },
+      noNewIds(6_000),
+    );
+
+    expect(result.ok && result.value[0]?.payload).toMatchObject({ drainEndsBy: 66_000 });
+    const drained = (await world.loadPosition(made(positionId("position-4")))).model.state;
+    expect(drained.status === "draining" && drained.drainEndsBy).toBe(66_000);
+    const terminated = (await world.loadPosition(made(positionId("position-1")))).model.state;
+    expect(terminated.status).toBe("retired");
+    expect(Object.hasOwn(terminated, "drainEndsBy")).toBe(false);
+  });
+});
+
 describe("a key removed whose position is retired or drains already", () => {
   const bindingAndDrain = [
     {
@@ -1167,7 +1204,7 @@ describe("replaying a topology's stream", () => {
       }
       // A key the map holds twice cannot be split into added and kept once
       // each, so the schema refuses it before the fold sees it.
-      await expect(extra.load(BUILD)).rejects.toThrow(/Event TopologyApplied v4 in topology\/build .* does not parse/);
+      await expect(extra.load(BUILD)).rejects.toThrow(/Event TopologyApplied v5 in topology\/build .* does not parse/);
     } finally {
       for (const each of [missing, swapped, extra]) each.dispose();
     }
@@ -1190,14 +1227,14 @@ describe("replaying a topology's stream", () => {
         },
       },
       { ...event, payload: { ...event.payload, document: { ...event.payload.document, teams: [{ path: "a//b" }] } } },
-      { ...event, v: 5 },
+      { ...event, v: 6 },
     ];
     for (const raw of refused) {
       const each = topologyWorld();
       try {
         await each.given(raw);
         await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v[1-5] in topology\/build at stream version 1 does not parse/,
+          /Event TopologyApplied v[1-6] in topology\/build at stream version 1 does not parse/,
         );
       } finally {
         each.dispose();
@@ -1230,7 +1267,7 @@ describe("replaying a topology's stream", () => {
       try {
         await each.given({ ...event, payload: { ...event.payload, ...split } });
         await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v4 in topology\/build at stream version 1 does not parse/,
+          /Event TopologyApplied v5 in topology\/build at stream version 1 does not parse/,
         );
       } finally {
         each.dispose();
@@ -1507,7 +1544,7 @@ describe("replaying a topology's stream", () => {
       try {
         await each.given({ ...event, payload: { ...event.payload, retired } });
         await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v4 in topology\/build at stream version 1 does not parse/,
+          /Event TopologyApplied v5 in topology\/build at stream version 1 does not parse/,
         );
       } finally {
         each.dispose();
@@ -1549,7 +1586,7 @@ describe("replaying a topology's stream", () => {
       try {
         await each.given(applied(), { ...later, payload: { ...later.payload, terminated } });
         await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v4 in topology\/build at stream version 2 does not parse/,
+          /Event TopologyApplied v5 in topology\/build at stream version 2 does not parse/,
         );
       } finally {
         each.dispose();
@@ -1557,7 +1594,46 @@ describe("replaying a topology's stream", () => {
     }
   });
 
-  it("reads a version 3 event as version 4, terminating nothing, and holds it to version 4's split", async () => {
+  it("loads a drain's end only for a version that retires a key it does not terminate, and never in version 4 (#297)", async () => {
+    const later = shrunkAgain([
+      { key: "payments/api/reviewer", id: "earlier-1" },
+      { key: "payments/workers-2", id: "earlier-4" },
+    ]);
+    const key = (text: string) => made(parsePositionKey(text));
+    const drainEndsBy = made(instant(9_000));
+    await world.given(applied(), {
+      ...later,
+      payload: { ...later.payload, terminated: [key("payments/api/reviewer")], drainEndsBy },
+    });
+    const { state } = (await world.load(BUILD)).model;
+    expect(state.status === "applied" && state.drainEndsBy).toBe(9_000);
+
+    const refused = [
+      { ...later, payload: { ...later.payload, retired: [], drainEndsBy } },
+      {
+        ...later,
+        payload: {
+          ...later.payload,
+          terminated: [key("payments/api/reviewer"), key("payments/workers-2")],
+          drainEndsBy,
+        },
+      },
+      { ...later, v: 4, payload: { ...later.payload, drainEndsBy } },
+    ];
+    for (const event of refused) {
+      const each = topologyWorld();
+      try {
+        await each.given(applied(), event);
+        await expect(each.load(BUILD)).rejects.toThrow(
+          /Event TopologyApplied v[45] in topology\/build at stream version 2 does not parse/,
+        );
+      } finally {
+        each.dispose();
+      }
+    }
+  });
+
+  it("reads a version 3 event as version 5, terminating nothing, and holds it to version 5's split", async () => {
     const { terminated: _terminated, ...older } = applied().payload;
     const [entry] = older.positions;
     if (entry === undefined) throw new Error("The document has no positions");
@@ -1569,7 +1645,7 @@ describe("replaying a topology's stream", () => {
       const { state } = (await read.load(BUILD)).model;
       expect(state.status === "applied" && state.terminated).toEqual([]);
 
-      // A key retired that the map holds is refused, as a version 4 event's is.
+      // A key retired that the map holds is refused, as a version 5 event's is.
       await repeated.given({ ...applied(), v: 3, payload: { ...older, retired: [entry] } });
       await expect(repeated.load(BUILD)).rejects.toThrow(
         /Event TopologyApplied v3 in topology\/build at stream version 1 does not parse/,
@@ -1580,7 +1656,7 @@ describe("replaying a topology's stream", () => {
     }
   });
 
-  it("reads a version 2 event as version 4, retiring and terminating nothing, and holds it to version 4's split", async () => {
+  it("reads a version 2 event as version 5, retiring and terminating nothing, and holds it to version 5's split", async () => {
     const { retired: _retired, terminated: _terminated, ...older } = applied().payload;
     const [entry] = older.positions;
     if (entry === undefined) throw new Error("The document has no positions");
@@ -1592,7 +1668,7 @@ describe("replaying a topology's stream", () => {
       const { state } = (await read.load(BUILD)).model;
       expect(state.status === "applied" && [state.retired, state.terminated]).toEqual([[], []]);
 
-      // A map that repeats a key cannot be split, as a version 4 event's cannot.
+      // A map that repeats a key cannot be split, as a version 5 event's cannot.
       await repeated.given({
         ...applied(),
         v: 2,
@@ -2055,6 +2131,48 @@ describe("re-applies that drop and bring back keys, as a property", () => {
       ]);
       expect(event?.payload.terminated).toEqual(terminated);
     }
+  });
+
+  it("records the drain's end as the apply's time and the limit, only for an apply that drains a key a session holds (#297)", () => {
+    const removing = new Map([
+      [made(positionId("position-1")), positionOf("position-1", "payments/api/reviewer", false)],
+      [made(positionId("position-4")), positionOf("position-4", "payments/workers-2", true)],
+    ]);
+    const worker = made(parsePositionKey("payments/workers-2"));
+    const judgement = { bindings: owner, context: noNewIds(6_000), removing, addingBack: new Map() };
+    const limited = { ...shrink(["position-1", "position-4"]), drainLimit: made(duration(3_600_000)) };
+
+    const [event] = made(first().apply(limited, judgement));
+    expect(event?.payload.drainEndsBy).toBe(6_000 + 3_600_000);
+
+    // No limit given, no drain's end recorded: the key is absent, not undefined.
+    const [unlimited] = made(first().apply(shrink(["position-1", "position-4"]), judgement));
+    expect(unlimited !== undefined && Object.hasOwn(unlimited.payload, "drainEndsBy")).toBe(false);
+
+    // A limit the apply would put on no drain is refused: every key a session
+    // holds terminated, or none held.
+    expect(first().apply({ ...limited, terminate: [worker] }, judgement)).toEqual(
+      err({ code: "topology_drain_limit_unused" }),
+    );
+    expect(first().apply({ ...limited, terminate: "removed" }, judgement)).toEqual(
+      err({ code: "topology_drain_limit_unused" }),
+    );
+    const unheld = new Map([
+      [made(positionId("position-1")), positionOf("position-1", "payments/api/reviewer", false)],
+      [made(positionId("position-4")), positionOf("position-4", "payments/workers-2", false)],
+    ]);
+    expect(first().apply(limited, { ...judgement, removing: unheld })).toEqual(
+      err({ code: "topology_drain_limit_unused" }),
+    );
+  });
+
+  it("refuses a limit on a first apply, which removes nothing and so drains nothing", () => {
+    expect(
+      Topology.fromEvents([]).apply(
+        { ...firstApply(), drainLimit: made(duration(1_000)) },
+        { bindings: owner, context: at(5_000), removing: new Map(), addingBack: new Map() },
+      ),
+    ).toEqual(err({ code: "topology_drain_limit_unused" }));
   });
 
   it("refuses as topology_terminate_not_removed the first key named that the document does not remove, before the hash", async () => {

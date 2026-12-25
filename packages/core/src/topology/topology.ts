@@ -9,6 +9,7 @@ import type { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { addDuration, type Duration, type Instant, instant } from "../time/time.ts";
 import {
   compareText,
   type NormalisedTopology,
@@ -21,7 +22,12 @@ import {
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import { type PlanHash, storedPlanHash } from "./plan-hash.ts";
-import { upcastTopologyAppliedV1, upcastTopologyAppliedV2, upcastTopologyAppliedV3 } from "./topology-upcasters.ts";
+import {
+  upcastTopologyAppliedV1,
+  upcastTopologyAppliedV2,
+  upcastTopologyAppliedV3,
+  upcastTopologyAppliedV4,
+} from "./topology-upcasters.ts";
 
 // The structure of one topology, as applied versions in its own stream. Each
 // apply records what it decided and what it computed: the normalised
@@ -73,10 +79,22 @@ export type TopologyAppliedPayload = {
    */
   readonly terminated: readonly PositionKey[];
   readonly appliedBy: Applier;
+  /**
+   * The last instant the drains this apply begins may run: the apply's time
+   * plus the limit its owner gave (25 Dec 2026, #297). One instant for the
+   * whole apply, which each position it drains records as its own drain's
+   * end. Absent when the owner gave no limit, and from every apply before
+   * version 5, which could take none. Present only when the apply drains a
+   * key, one of `retired` not in `terminated` whose position a session held:
+   * an apply given a limit that drains nothing is refused. The fold can
+   * check only that `retired` holds a key `terminated` does not, since it
+   * holds no position's state; the decision holds the rest.
+   */
+  readonly drainEndsBy?: Instant;
 };
 
 /** Asserted by the control plane: applying is its own decision about its own records. */
-export type TopologyApplied = NewEvent<"TopologyApplied", 4, TopologyAppliedPayload>;
+export type TopologyApplied = NewEvent<"TopologyApplied", 5, TopologyAppliedPayload>;
 export type TopologyEvent = TopologyApplied;
 
 const storedPositionIdEntries = z.array(
@@ -93,6 +111,26 @@ const storedPositionIdEntries = z.array(
 
 const SPLIT_REFUSED =
   "added and kept are not exactly the map's keys, each once, in its order, or retired repeats a key or holds one of the map's, or terminated is not keys of retired, each once, in its order";
+
+const storedInstant = z.int().transform((input, context) => {
+  const made = instant(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
+
+const LIMIT_REFUSED = "drainEndsBy is given, and retired holds no key that terminated does not";
+
+/** Whether an apply that records a drain's end has a key it leaves to drain. */
+function limitsADrain(payload: {
+  readonly retired: readonly { readonly key: string }[];
+  readonly terminated: readonly string[];
+  readonly drainEndsBy?: number;
+}): boolean {
+  if (payload.drainEndsBy === undefined) return true;
+  const terminated = new Set(payload.terminated);
+  return payload.retired.some(({ key }) => !terminated.has(key));
+}
 
 const storedApplier = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("person"), id: z.string().min(1) }),
@@ -114,8 +152,10 @@ const topologyEvents = z.discriminatedUnion("type", [
       })
       .transform((body) => ({
         type: body.type,
-        v: 4 as const,
-        payload: upcastTopologyAppliedV3(upcastTopologyAppliedV2(upcastTopologyAppliedV1(body.payload))),
+        v: 5 as const,
+        payload: upcastTopologyAppliedV4(
+          upcastTopologyAppliedV3(upcastTopologyAppliedV2(upcastTopologyAppliedV1(body.payload))),
+        ),
       }))
       // The upcast event is held to the split a version 4 event must make,
       // so a version 1 map that repeats a key is refused as version 4's is.
@@ -136,8 +176,8 @@ const topologyEvents = z.discriminatedUnion("type", [
       })
       .transform((body) => ({
         type: body.type,
-        v: 4 as const,
-        payload: upcastTopologyAppliedV3(upcastTopologyAppliedV2(body.payload)),
+        v: 5 as const,
+        payload: upcastTopologyAppliedV4(upcastTopologyAppliedV3(upcastTopologyAppliedV2(body.payload))),
       }))
       .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
     z
@@ -155,11 +195,33 @@ const topologyEvents = z.discriminatedUnion("type", [
           appliedBy: storedApplier,
         }),
       })
-      .transform((body) => ({ type: body.type, v: 4 as const, payload: upcastTopologyAppliedV3(body.payload) }))
+      .transform((body) => ({
+        type: body.type,
+        v: 5 as const,
+        payload: upcastTopologyAppliedV4(upcastTopologyAppliedV3(body.payload)),
+      }))
+      .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
+    z
+      .strictObject({
+        type: z.literal("TopologyApplied"),
+        v: z.literal(4),
+        payload: z.strictObject({
+          version: z.int().min(1),
+          document: storedNormalisedTopology,
+          grants: storedGrantSet,
+          positions: storedPositionIdEntries,
+          added: z.array(storedPositionKey),
+          kept: z.array(storedPositionKey),
+          retired: storedPositionIdEntries,
+          terminated: z.array(storedPositionKey),
+          appliedBy: storedApplier,
+        }),
+      })
+      .transform((body) => ({ type: body.type, v: 5 as const, payload: upcastTopologyAppliedV4(body.payload) }))
       .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
     z.strictObject({
       type: z.literal("TopologyApplied"),
-      v: z.literal(4),
+      v: z.literal(5),
       payload: z
         .strictObject({
           version: z.int().min(1),
@@ -171,8 +233,10 @@ const topologyEvents = z.discriminatedUnion("type", [
           retired: storedPositionIdEntries,
           terminated: z.array(storedPositionKey),
           appliedBy: storedApplier,
+          drainEndsBy: storedInstant.exactOptional(),
         })
-        .refine(splitsTheMap, { message: SPLIT_REFUSED }),
+        .refine(splitsTheMap, { message: SPLIT_REFUSED })
+        .refine(limitsADrain, { message: LIMIT_REFUSED }),
     }),
   ]),
 ]);
@@ -259,6 +323,13 @@ export type TopologyError =
    * meets it before the apply.
    */
   | { readonly code: "topology_terminate_not_removed"; readonly key: PositionKey }
+  /**
+   * The apply gives a limit for its drains and drains no key: it removes
+   * none whose position a session holds, or terminates every such key (25
+   * Dec 2026, #297). Refused rather than dropped, so an owner who meant to
+   * limit a drain learns that none would run.
+   */
+  | { readonly code: "topology_drain_limit_unused" }
   /**
    * The base is current, but the apply changes what a re-apply cannot take yet:
    * a kept key's role, or a key added back whose earlier position drains. The detail names the first change of the diff a plan
@@ -391,6 +462,7 @@ export const topologyError: z.ZodType<TopologyError> = z.union([
   z.strictObject({ code: z.literal("topology_name_mismatch") }),
   z.strictObject({ code: z.literal("topology_plan_stale"), current: storedPlanHash }),
   z.strictObject({ code: z.literal("topology_terminate_not_removed"), key: storedPositionKey }),
+  z.strictObject({ code: z.literal("topology_drain_limit_unused") }),
 ]);
 
 /**
@@ -444,6 +516,13 @@ export type ApplyTopology = Command & {
    * next calls.
    */
   readonly terminate?: Termination;
+  /**
+   * How long each drain the apply begins may run from the apply's time,
+   * absent for no limit (25 Dec 2026, #297). An apply given one that drains
+   * no key, since it removes none a session holds or terminates every one,
+   * is refused as `topology_drain_limit_unused`.
+   */
+  readonly drainLimit?: Duration;
 };
 
 /**
@@ -524,6 +603,12 @@ export class Topology {
     if (!judged.ok) return judged;
     const { document, removed, terminating } = judged.value;
     const bound = boundKeys(removed, judgement.removing);
+    // Only the sessions the apply cuts off: a key named whose position no
+    // session holds retires as any such key does, so the log records it one
+    // way, whether or not it was named (#259).
+    const terminated = terminating.filter((key) => bound.has(key));
+    const drains = removed.some(({ key }) => bound.has(key) && !terminated.includes(key));
+    if (command.drainLimit !== undefined && !drains) return err({ code: "topology_drain_limit_unused" });
     const current = this.version;
     const before = this.at(current);
     // A key the version before holds keeps its id; only a new key gets one,
@@ -555,24 +640,22 @@ export class Topology {
       // version's order, under its id: a policy drains its position when a
       // session holds it and retires it when none does.
       retired: (before?.positions ?? []).filter(({ key }) => !kept.has(key)).map(({ key, id }) => ({ key, id })),
-      // Only the sessions the apply cuts off: a key named whose position no
-      // session holds retires as any such key does, so the log records it one
-      // way, whether or not it was named (#259).
-      terminated: terminating.filter((key) => bound.has(key)),
+      terminated,
       // Copied field by field: the event's schema is strict, and a key the
       // caller's object happened to carry would make the stream unloadable.
       appliedBy: { kind: "person", id: command.appliedBy.id },
+      ...(command.drainLimit === undefined ? {} : { drainEndsBy: addDuration(context.now, command.drainLimit) }),
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 4, payload });
+    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 5, payload });
     if (!readBack.success) {
       throw new Error(`ApplyTopology decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "TopologyApplied",
-        v: 4,
+        v: 5,
         stream: Topology.stream(command.topology),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,

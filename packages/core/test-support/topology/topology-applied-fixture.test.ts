@@ -8,8 +8,8 @@ import { at, command, made, type TopologyWorld, topologyWorld } from "./topology
 // written by those versions and are only reopened now: version 1 is read
 // through its upcasters as a first apply that added every key and retired
 // none, version 2 through its own as an apply that retired none, and version 3
-// through its own as an apply that terminated none. Version 4 is what the code
-// writes. The document gives every shape a document can hold: a team with a
+// through its own as an apply that terminated none, and version 4 through its
+// own as an apply that limited no drain. Version 5 is what the code writes. The document gives every shape a document can hold: a team with a
 // parent and one without, a numbered position, a declared role beside the
 // built-in ones, and grants with and without recipient roles. The payload's
 // lists are those of a first apply, so `retired` and `terminated` are empty
@@ -157,8 +157,37 @@ describe("the stored TopologyApplied v3", () => {
 });
 
 describe("the stored TopologyApplied v4", () => {
-  // While v4 is the version the code writes. When v5 arrives, this test moves
-  // to the v5 fixture, and this one is only reopened.
+  it("reopens: it appends to a fresh log unchanged", async () => {
+    const fixture = readEventFixture("TopologyApplied", 4);
+
+    expect(await reopen(fixture)).toEqual([fixture]);
+    expect(Object.keys(fixture.payload)).toEqual([
+      "version",
+      "document",
+      "grants",
+      "positions",
+      "added",
+      "kept",
+      "retired",
+      "terminated",
+      "appliedBy",
+    ]);
+  });
+
+  it("loads through its upcaster as an apply that limited no drain, with no drain's end at all", async () => {
+    const fixture = readEventFixture("TopologyApplied", 4);
+    await reopen(fixture);
+
+    const { state } = (await world.load(BUILD)).model;
+    expect(state).toEqual({ status: "applied", ...fixture.payload, earlier: [] });
+    expect(Object.hasOwn(state, "drainEndsBy")).toBe(false);
+  });
+});
+
+describe("the stored TopologyApplied v5", () => {
+  // While v5 is the version the code writes. When v6 arrives, this test moves
+  // to the v6 fixture, and this one is only reopened. A first apply drains
+  // nothing, so the fixture has no drainEndsBy: the model's tests show one.
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
@@ -166,7 +195,7 @@ describe("the stored TopologyApplied v4", () => {
   });
 
   it("reopens: it appends to a fresh log unchanged and loads into the state it records", async () => {
-    const fixture = readEventFixture("TopologyApplied", 4);
+    const fixture = readEventFixture("TopologyApplied", 5);
 
     expect(await reopen(fixture)).toEqual([fixture]);
     const { state } = (await world.load(BUILD)).model;
