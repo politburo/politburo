@@ -5,6 +5,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
+import type { RefusalCode } from "../refusal/refusal.ts";
 import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
@@ -70,7 +71,12 @@ export async function read(io: PrintingIo, args: readonly string[]): Promise<Exi
 // A receipt acked before, by this session or by a read --ack whose answer was
 // lost, and a delivery already acked as done, leave nothing for --ack to do,
 // so a read run again ends as the first did.
-const SETTLED: ReadonlySet<string> = new Set(["delivery_receipt_already_acked", "delivery_processing_already_acked"]);
+// Typed over the codes the CLI knows, so a code renamed on the server fails
+// the build here instead of turning a settled ack into a refusal.
+const SETTLED: ReadonlySet<string> = new Set<RefusalCode>([
+  "delivery_receipt_already_acked",
+  "delivery_processing_already_acked",
+]);
 
 // The header, a blank line, then the body exactly as stored, with nothing
 // added after it: a body that ends without a newline ends the output so.
