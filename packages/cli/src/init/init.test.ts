@@ -1725,6 +1725,9 @@ describe("the hooks' command lines", () => {
       expect(await startsAs("p-lead")).toBe(false);
       expect(await startsAs("p_worker-2")).toBe(true);
       expect(await startsAs("p_worker-2")).toBe(false);
+      // An id's longest, 64 characters, is still a position's own.
+      expect(await startsAs("p".repeat(64))).toBe(true);
+      expect(existsSync(own("p".repeat(64)))).toBe(true);
       // A session that names no position shares the home's window, which neither spent.
       expect(await startsNpx()).toBe(true);
       expect(await startsAs("p-lead")).toBe(false);
@@ -1732,7 +1735,8 @@ describe("the hooks' command lines", () => {
 
     it("takes the home's window for a POLITBURO_POSITION that is not an id's characters, so it names no path outside the folder", async () => {
       listening();
-      for (const position of ["../p-lead", "p lead", "p/lead", "*", "$(touch nope)"]) {
+      // One past an id's 64 characters reads as no id, whose window's name the file system might refuse.
+      for (const position of ["../p-lead", "p lead", "p/lead", "*", "$(touch nope)", "p".repeat(65)]) {
         rmSync(window(), { force: true });
         rmSync(record, { force: true });
         expect(await shell(prompt(), { ...env(), POLITBURO_POSITION: position })).toEqual({

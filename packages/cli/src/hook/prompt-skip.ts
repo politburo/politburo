@@ -12,7 +12,9 @@ import { ENV } from "../configuration/configuration.ts";
  * position id, so one session's prompt never hides another's check (#330, from
  * #275), and in `sessions/prompt-submit.window` otherwise, where the line cannot
  * tell which session prompts; a value that is not an id's letters, digits, `_`
- * and `-` takes the home's window, so it never names a path outside the folder.
+ * and `-` takes the home's window, so it never names a path outside the folder,
+ * and so does one longer than an id's 64 characters, whose window's name the
+ * file system might refuse, which would end the line at every prompt.
  * No workspace or state is read. It writes the window before it lets the CLI
  * start, on purpose: a CLI that fails to start, such as an `npx` with no
  * network, still spends the minute, or it would be tried again at every prompt,
@@ -31,7 +33,7 @@ export const PROMPT_SUBMIT_SKIP_TEST: string = [
   `d="$\{${ENV.home}:-$HOME/.politburo}/sessions"`,
   'set -- "$d"/*/*.listener.json',
   '[ -e "$1" ] || exit 0',
-  `w="$d/prompt-submit.window"; case "$\{${ENV.position}}" in ""|*[!0-9A-Za-z_-]*) ;; *) w="$d/$\{${ENV.position}}.prompt-submit.window";; esac`,
+  `w="$d/prompt-submit.window"; case "$\{${ENV.position}}" in ""|*[!0-9A-Za-z_-]*) ;; *) [ "$\{#${ENV.position}}" -le 64 ] && w="$d/$\{${ENV.position}}.prompt-submit.window";; esac`,
   "t=$(date +%s 2>/dev/null) || exit 0",
   'if [ -f "$w" ] && { read a b < "$w"; } 2>/dev/null && [ "$a" -le "$t" ] 2>/dev/null && [ "$t" -lt "$b" ] 2>/dev/null; then exit 0; fi',
   `{ printf '%s %s\\n' "$t" "$((t+60))" > "$w"; } 2>/dev/null || exit 0`,
