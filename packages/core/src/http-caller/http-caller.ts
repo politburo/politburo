@@ -305,8 +305,9 @@ function narrowedFor<C>(
  * replaces it when written after (see `recordContact`). For the boundary's
  * caller rules and for report-in, the one route with no token. `link` is the
  * session's web address the request carried, absent when it carried none.
- * A receive that finds the session's mail unread and no mark marks it, in the
- * same transaction, and asks wake once it commits.
+ * A receive, or a report-in that names `marks`, that finds the session's mail
+ * unread and no mark marks it, in the same transaction, and asks wake once it
+ * commits for the mark it wrote or found.
  */
 export async function heardFrom(
   host: Pick<Host, "storage" | "wake">,
@@ -315,9 +316,11 @@ export async function heardFrom(
     readonly now: Instant;
     readonly kind: Contact["kind"];
     readonly link?: SessionLink;
+    /** Set by report-in, whose binding's mail an earlier session may have left unread, though it asks for none. */
+    readonly marks?: "unread_mail";
   },
 ): Promise<void> {
-  const { session, now, kind, link } = heard;
+  const { session, now, kind, link, marks } = heard;
   const due = await host.storage.transaction(async (tx) => {
     await recordContact(tx, {
       position: session.position,
@@ -328,8 +331,10 @@ export async function heardFrom(
     });
     // A listener's ask that finds mail waiting and no mark marks it, so a
     // session told its asks lapsed is judged again once it asks and then
-    // stops (#14, step 2, change 3); any other contact is no ask.
-    return kind === "receive"
+    // stops (#14, step 2, change 3); any other contact is no ask, but for a
+    // report-in, which marks the mail its new binding holds, so a session that
+    // never listens is judged though nothing more is sent to it.
+    return kind === "receive" || marks === "unread_mail"
       ? await markUnasked(tx, { position: session.position, generation: session.generation, now })
       : undefined;
   });

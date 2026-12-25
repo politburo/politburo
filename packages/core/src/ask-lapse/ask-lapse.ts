@@ -89,8 +89,10 @@ export function unaskedDueAt(judged: {
 /**
  * Marks `position`'s unread mail to be judged, in the caller's transaction,
  * unless a mark is there, at the moment `unaskedDueAt` gives for what is
- * unread now; says when, for the caller to ask of wake once it commits, or
- * nothing when it marked nothing. A send marks for each position it reached,
+ * unread now; says when the mark is due, the one it wrote or the one it
+ * found, for the caller to ask of wake once it commits, or nothing when no
+ * mark is there. Giving a mark found as well is what lets a caller whose
+ * first ask of wake was lost have the alarm called for at its next call. A send marks for each position it reached,
  * and a listener's ask for its own session, its `generation`, which may be one
  * a later binding replaced; the ask is the first after a telling, or after
  * mail a mark no longer covered, as one at a position no session held. A
@@ -104,7 +106,8 @@ export async function markUnasked(
   seen: { readonly position: PositionId; readonly now: Instant; readonly generation?: number },
 ): Promise<Instant | undefined> {
   const { position, now, generation } = seen;
-  if ((await dueAt(tx, { kind: "unasked", stream: position })) !== undefined) return undefined;
+  const marked = await dueAt(tx, { kind: "unasked", stream: position });
+  if (marked !== undefined) return marked;
   if (generation !== undefined && (await readUnread(tx, { position, generation })).kind === "none") return undefined;
   const { model } = await load(tx, Position, position);
   const heard = await lastHeardFrom(tx, position);
@@ -218,16 +221,20 @@ export async function lapseUnasked(
   if (!handled.ok && handled.error.code === "position_attended") {
     throw new Error(`Mail the read found unattended was judged attended for ${position}`);
   }
-  const overtaken = !handled.ok && handled.error.code === "position_ask_lapse_recent";
-  const until = addDuration(now, DUE_RETRY);
-  await host.storage.transaction((tx) =>
-    overtaken
-      ? postponeDue(tx, { due: { kind: "unasked", position, at: now }, until })
-      : clearDue(tx, { kind: "unasked", stream: position }),
-  );
-  if (overtaken) {
+  if (!handled.ok && handled.error.code === "position_ask_lapse_recent") {
+    const until = addDuration(now, DUE_RETRY);
+    await host.storage.transaction((tx) => postponeDue(tx, { due: { kind: "unasked", position, at: now }, until }));
     await host.wake.callAt(until);
     return { kind: "moved", until };
   }
+  // An ask after the read found this mark there and wrote none, so the mark
+  // taken away is written again, in the same transaction, for a position that
+  // asked since its lapse and still has mail waiting; a told position with no
+  // ask since, or one no session holds, is marked by nothing.
+  const again = await host.storage.transaction(async (tx) => {
+    await clearDue(tx, { kind: "unasked", stream: position });
+    return markUnasked(tx, { position, now });
+  });
+  if (again !== undefined) await host.wake.callAt(again);
   return handled.ok ? { kind: "lapsed" } : { kind: "cleared" };
 }

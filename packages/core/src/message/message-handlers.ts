@@ -116,7 +116,7 @@ function recipientPositions(events: readonly StoredEvent[]): readonly PositionId
  * under the same command id returns it and notifies again.
  *
  * The command marks each recipient position's unread mail to be judged, when
- * none is marked (#14, step 2, change 3), and after notifying the send asks
+ * none is marked (#14, step 2, change 3), and before notifying the send asks
  * wake for the earliest such mark among its recipients, a retry included, so a
  * call cut off before it asked still has the alarm called for.
  */
@@ -139,19 +139,20 @@ export async function sendMessage(
   }
   const sent = outcome(handled.value);
   if (!sameSender(sent.sender, command.sender)) throw sentByAnother(command);
-  // One after another, after the commit, so a listener that acts on a notice finds the mail.
-  for (const { recipient } of sent.deliveries) {
-    if (recipient.kind === "position") await host.notify.mailWaiting(recipient.position);
-  }
   // Read in a transaction of its own, after the commit, so a retry asks again
   // for the mark its first call wrote, which a lost first ask would otherwise
-  // leave to the next call to meet it.
+  // leave to the next call to meet it; asked before notifying, so a notify
+  // that throws leaves no mark without the alarm called for.
   const positions = sent.deliveries.flatMap(({ recipient }) =>
     recipient.kind === "position" ? [recipient.position] : [],
   );
   const due =
     positions.length === 0 ? undefined : await host.storage.transaction((tx) => earliestUnasked(tx, positions));
   if (due !== undefined) await host.wake.callAt(due);
+  // One after another, after the commit, so a listener that acts on a notice finds the mail.
+  for (const { recipient } of sent.deliveries) {
+    if (recipient.kind === "position") await host.notify.mailWaiting(recipient.position);
+  }
   return ok({ message: sent.message, deliveries: sent.deliveries.map(({ delivery }) => delivery) });
 }
 

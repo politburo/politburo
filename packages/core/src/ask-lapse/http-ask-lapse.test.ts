@@ -113,6 +113,13 @@ async function unaskedRows(): Promise<readonly unknown[]> {
   );
 }
 
+/** Takes every `unasked` mark away, as a run that judged them would, so a test can show what marks a position afresh. */
+async function clearUnasked(): Promise<void> {
+  await world.core((_core, host) =>
+    host.storage.transaction((tx) => tx.exec("DELETE FROM due WHERE kind = 'unasked'", [])),
+  );
+}
+
 async function lapses(): Promise<readonly string[]> {
   return (await world.log()).filter((event) => event.type === "PositionAskLapsed").map((event) => event.stream.id);
 }
@@ -198,6 +205,7 @@ describe("marking a position's unread mail to be judged", () => {
   it("marks a listener's ask that finds mail waiting and no mark, from its own ask, and asks wake for it", async () => {
     await send("mail", spare);
     const session = await reportIn(spare, NOW);
+    await clearUnasked();
     const asked = world.host.wake.asked.length;
 
     await ask(session, ASKED);
@@ -213,6 +221,7 @@ describe("marking a position's unread mail to be judged", () => {
     await send("mail", spare);
     await reportIn(spare, NOW);
     await reportIn(spare, NOW, "again");
+    await clearUnasked();
     const at = made(instant(ASKED));
 
     const marked = await world.core((_core, host) =>
@@ -223,6 +232,45 @@ describe("marking a position's unread mail to be judged", () => {
     );
 
     expect(marked).toEqual({ replaced: undefined, current: MAIL_DUE });
+  });
+
+  it("asks wake again for the mark a listener's ask finds, so a first ask of wake that was lost is made again", async () => {
+    await send("mail", worker.position);
+    const asked = world.host.wake.asked.length;
+
+    await ask(worker, ASKED);
+
+    expect(world.host.wake.asked.slice(asked)).toEqual([MAIL_DUE]);
+  });
+
+  it("marks the mail a new binding holds at its report-in, from the binding, and asks wake for it", async () => {
+    await send("mail", spare);
+    const boundAt = NOW + UNREAD_GAP + 1 + 1_000;
+    const asked = world.host.wake.asked.length;
+
+    await reportIn(spare, boundAt);
+
+    expect(await unaskedRows()).toEqual([{ stream_id: spare, due_at: boundAt + TELL_AFTER }]);
+    expect(world.host.wake.asked.slice(asked)).toEqual([boundAt + TELL_AFTER]);
+  });
+
+  it("marks nothing at a report-in whose binding holds no mail", async () => {
+    const asked = world.host.wake.asked.length;
+
+    await reportIn(spare, NOW);
+
+    expect(await unaskedRows()).toEqual([]);
+    expect(world.host.wake.asked.slice(asked)).toEqual([]);
+  });
+
+  it("asks wake for a send's mark before it notifies, so a notify that throws leaves no mark without the alarm", async () => {
+    world.host.notify.failNext();
+    const asked = world.host.wake.asked.length;
+
+    await expect(send("fails", worker.position)).rejects.toThrow("told to fail");
+
+    expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE }]);
+    expect(world.host.wake.asked.slice(asked)).toEqual([MAIL_DUE]);
   });
 
   it("marks nothing for a listener's ask with nothing waiting", async () => {
@@ -327,7 +375,11 @@ describe("the alarm at a position's mark", () => {
     await runAt(MAIL_DUE, askBetween);
 
     expect(await lapses()).toEqual([worker.position]);
-    expect(await unaskedRows()).toEqual([]);
+    // The ask between found the mark and wrote none, so the run writes it again
+    // from that ask in the transaction that takes the judged one away.
+    const due = MAIL_DUE + LISTENER_WINDOW + 1 + TELL_AFTER;
+    expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: due }]);
+    expect(world.host.wake.asked.at(-1)).toEqual(due);
   });
 
   it("moves the mark a retry on when a session is bound between its reading and its command, and the next run waits from that binding", async () => {
