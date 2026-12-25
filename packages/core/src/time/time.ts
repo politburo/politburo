@@ -29,7 +29,8 @@ export function instant(milliseconds: number): Result<Instant, InstantError> {
  * a number of milliseconds, read through {@link instant}. Every model reads a
  * stored instant with this one schema, so a change to how one reads is made
  * once (#339). It reads over `z.number()`, not `z.int()`, so that `instant` is
- * the one check and a bad value is refused with its code.
+ * the one check of a finite number, and one it refuses is refused with its code.
+ * `z.number()` refuses NaN, an infinity and what is not a number first.
  */
 export const storedInstant: z.ZodType<Instant, number> = z.number().transform((input, context) => {
   const made = instant(input);
