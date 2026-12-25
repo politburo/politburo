@@ -62,8 +62,43 @@ export function reportInAgain(commands: { readonly join: string; readonly enrol:
   return `run ${commands.join} again with the invite this session joined with, or ${commands.enrol} again with the code it enrolled with, whichever way it reported in`;
 }
 
-/** `reportInAgain` for a sentence the agent or a person reads, naming the CLI as `politburo`. */
+/**
+ * `reportInAgain` for a sentence the agent or a person reads, naming the CLI
+ * as `politburo`. A table of sentences is written with it, and the line that
+ * prints one gives it in the form this CLI was run, through `inCommandForm`.
+ */
 export const REPORT_IN_AGAIN: string = reportInAgain({ join: "politburo join", enrol: "politburo enrol" });
+
+/** `reportInAgain` naming the CLI as `cli`, the form a command was run, for a line no table holds. */
+export function reportInAgainAs(cli: string): string {
+  return reportInAgain({ join: `${cli} join`, enrol: `${cli} enrol` });
+}
+
+/**
+ * `text`, a sentence of this CLI's own, with each command it names as
+ * `politburo <command>` named instead as `cli`, the form this CLI was run
+ * (`Io.cli`), so advice a session reads gives a command its shell can run:
+ * one that ran through npx has no `politburo` on its PATH (#373). Every table
+ * of sentences is written with bare `politburo`, which the CLI's own name
+ * never is elsewhere in them, as a test of every table shows; text another
+ * party wrote, such as a message's body, never goes through it. Only a bare
+ * word is a command: one that ends a path, such as an installed form
+ * `./node_modules/.bin/politburo`, follows a `/` and is left as it is, so
+ * text given in this form already comes out unchanged. A path can still hold
+ * the word bare, after a space, so only text with no path in it goes through
+ * here: a line that names a file, such as a usage error, names its commands
+ * in `cli` as it is written. The form itself is left
+ * as it is wherever the text holds it already, as a charter's advice does,
+ * since a path in it, such as `node '/srv/my politburo checkout/main.ts'`,
+ * may hold the word bare.
+ */
+export function inCommandForm(text: string, cli: string): string {
+  if (cli === "politburo") return text;
+  return text
+    .split(cli)
+    .map((piece) => piece.replaceAll(/(?<=^|[\s`'"(])politburo (?=[a-z])/g, () => `${cli} `))
+    .join(cli);
+}
 
 /** One sentence for each code, without its code, ending with a full stop. */
 export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
@@ -99,7 +134,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   hand_over_session_not_current:
     "A later session has reported in for this position, so this one must stop working as it; nothing was handed over, which is that session's to do.",
   position_not_draining:
-    "That position is not draining, so there is no drain to hand over or end: a session carries on working as it, and an owner finds the positions that drain with positions --as-person.",
+    "That position is not draining, so there is no drain to hand over or end: a session carries on working as it, and an owner finds the positions that drain with politburo positions --as-person.",
   drain_end_not_owner:
     "Only an owner of the topology may end a drain: check --topology or POLITBURO_TOPOLOGY and the owner token, or ask an owner of the topology to end it.",
   message_sender_earlier_session:
@@ -107,11 +142,11 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   message_recipient_unknown:
     "No position or person with that name is in this topology: check the position id, or that the topology has an owner.",
   message_recipient_retired:
-    "An apply or the end of its drain has retired that position, so nothing is delivered to it again: run positions to find whom to send to now.",
+    "An apply or the end of its drain has retired that position, so nothing is delivered to it again: run politburo positions to find whom to send to now.",
   position_draining:
-    "A position the call names is draining, since an apply no longer holds it: this session's own, or the recipient of a send. A draining position's session may only receive, read and ack its mail, send its heartbeat, fetch its charter, run `positions`, inform the positions `positions` lists for it, with `send --to <position> --kind inform`, and the owners, whom it never lists, with `send --to-owners`, who stay open when `positions` lists no one, and run `hand-over` once it has handed over, which retires the position. Only the positions that may direct a draining position, and the owners, may send to it. Nothing was done, and no message was sent.",
+    "A position the call names is draining, since an apply no longer holds it: this session's own, or the recipient of a send. A draining position's session may only receive, read and ack its mail, send its heartbeat, fetch its charter, run `politburo positions`, inform the positions `politburo positions` lists for it, with `politburo send --to <position> --kind inform`, and the owners, whom it never lists, with `politburo send --to-owners`, who stay open when `politburo positions` lists no one, and run `politburo hand-over` once it has handed over, which retires the position. Only the positions that may direct a draining position, and the owners, may send to it. Nothing was done, and no message was sent.",
   send_not_authorised:
-    "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `charter` prints again. A message to the owners is always an inform. To another position, a directive needs a `may direct` mark in `positions`, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `positions` does not list.",
+    "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `politburo charter` prints again. A message to the owners is always an inform. To another position, a directive needs a `may direct` mark in what `politburo positions` prints, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `politburo positions` does not list.",
   message_body_empty: "The body is empty: give the message's text, at least one character.",
   message_body_too_large:
     "The body is longer than 64 KiB of UTF-8: send a shorter one, or put the rest where a reference can point.",
@@ -121,25 +156,26 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   mailbox_unknown: `The server does not know this session's mailbox in its topology: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
   mailbox_session_not_current:
     "A later session has reported in for this position, so this one must stop working as it.",
-  receive_cursor_invalid: "The cursor is not one the server takes: run inbox with --all to read from the start.",
+  receive_cursor_invalid:
+    "The cursor is not one the server takes: run politburo inbox with --all to read from the start.",
   delivery_unknown:
-    "No delivery with that id is in this session's mailbox: check the id, which inbox prints first on each line. Read a delivery handed to this session with read, and one returned to it, which inbox marks returned, with fetch-return.",
+    "No delivery with that id is in this session's mailbox: check the id, which politburo inbox prints first on each line. Read a delivery handed to this session with politburo read, and one returned to it, which politburo inbox marks returned, with politburo fetch-return.",
   delivery_not_handed_over:
-    "The delivery has not been handed over yet: read it, or list it with inbox, before acking receipt.",
+    "The delivery has not been handed over yet: read it, or list it with politburo inbox, before acking receipt.",
   delivery_receipt_already_acked:
     "This session has already acked receipt of the delivery: nothing more is needed for receipt.",
   delivery_receipt_not_acked:
-    "This session has not acked receipt of the delivery: run politburo ack with the delivery id first, then ack it as done with --done.",
+    "This session has not acked receipt of the delivery: run politburo ack with the delivery id first, then run it again with --done to ack it as done.",
   delivery_processing_already_acked:
     "The delivery has already been acked as done, which ends it: nothing more is needed.",
   topology_invalid:
     "The topology file has faults, each listed with its code and path: put them right and run the command again, which for apply is a new command once the file changes.",
   topology_not_owner:
-    "Only an owner of the topology may apply it once it exists: ask an owner to bind you with bind-role, then apply again with --fresh.",
+    "Only an owner of the topology may apply it once it exists: ask an owner to bind you with politburo bind-role, then run politburo apply again with --fresh.",
   topology_version_conflict:
     "The topology is at another version than --base-version names, shown as current: pass the version shown as --base-version. Shown as current 0, the topology had not been applied when that answer was made, and a first apply needs no plan: pass --base-version 0. If you ran this same command before, with the same file, --base-version and --plan-hash if you gave one, and gave no --fresh this time, this is that first run's answer and the version may have moved: run politburo plan on the file to see the version now, which stores nothing, and pass that one; plan refuses a topology never applied, whose version now is 0, and a caller who is not one of its owners. apply --fresh tries the apply again on purpose, and passes this check if the version now is the one --base-version names; after an apply --fresh whose answer was lost, this conflict can mean that run applied the file, so run politburo plan and apply with the version shown only if it lists a change. If you sent --plan-hash, check that this command calls the server and workspace you planned in, then run politburo plan again and, if it lists a change, apply with the base version and the hash it prints.",
   topology_version_moved:
-    "The topology moved while the server was reading it for this one: another apply came, or a refusal the reading met, such as of a caller not yet an owner or a base not yet current, was gone by the time the apply ran, so this apply was not judged as the topology now stands. The answer is stored under this command, so run politburo plan on the file to see what it would change now and, if it lists a change you want, run apply again with --fresh.",
+    "The topology moved while the server was reading it for this one: another apply came, or a refusal the reading met, such as of a caller not yet an owner or a base not yet current, was gone by the time the apply ran, so this apply was not judged as the topology now stands. The answer is stored under this command, so run politburo plan on the file to see what it would change now and, if it lists a change you want, run politburo apply again with --fresh.",
   topology_reapply_not_supported:
     "Applying a topology again may add positions, remove any position and change the teams, memberships and roles, but may not yet change a position's role: the change shown as detail is not built yet. A key removed that no session holds retires at once and the mail no session collected goes back to its senders; one a session holds is left to drain, its session handing its mail over, unless it is named with --terminate or covered by --terminate-removed, when its session is cut off and the mail it has not collected goes back. Shown as a key added with heldBy drain, the topology held that key before and the position it had is still draining, its session handing over: the refusal lasts until the drain ends, when its session runs politburo hand-over or an owner runs politburo end-drain; once it ends, the same file goes through, applied with --fresh, since this answer is stored under the file's command. Shown as a removal, with heldBy session or mail or with none, as a change to the teams, memberships or roles, or with no detail, the refusal was stored before an apply could take that change: apply again with --fresh.",
   topology_terminate_not_removed:
@@ -149,15 +185,15 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_name_mismatch:
     "The topology file names another topology than the one the command sent it for, which this CLI does not send: report it as a bug.",
   topology_plan_stale:
-    "The topology or the file has changed since plan printed that hash, or the plan was made in another workspace. If you ran this same command before, with the same file, --base-version and --plan-hash, and gave no --fresh this time, this is that first run's answer, and the hash shown as current is the one plan would have printed then. Check that this command calls the server and workspace you planned in, then run plan again and, if it lists a change, apply with the base version and the hash it prints.",
+    "The topology or the file has changed since plan printed that hash, or the plan was made in another workspace. If you ran this same command before, with the same file, --base-version and --plan-hash, and gave no --fresh this time, this is that first run's answer, and the hash shown as current is the one plan would have printed then. Check that this command calls the server and workspace you planned in, then run politburo plan again and, if it lists a change, apply with the base version and the hash it prints.",
   topology_plan_not_owner:
-    "Only an owner of the topology may plan an apply over it, and only once it is applied: check the topology the file names, or ask an owner to bind you with bind-role. A first apply needs no plan: if the topology has never been applied, as after a first apply whose answer was lost and that applied nothing, run apply again, with --fresh if you gave it.",
+    "Only an owner of the topology may plan an apply over it, and only once it is applied: check the topology the file names, or ask an owner to bind you with politburo bind-role. A first apply needs no plan: if the topology has never been applied, as after a first apply whose answer was lost and that applied nothing, run politburo apply again, with --fresh if you gave it.",
   enrolment_code_not_owner:
-    "Only an owner of the topology may issue its codes: check --topology or POLITBURO_TOPOLOGY, or ask an owner to bind you with bind-role.",
+    "Only an owner of the topology may issue its codes: check --topology or POLITBURO_TOPOLOGY, or ask an owner to bind you with politburo bind-role.",
   position_unknown:
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
   position_retired:
-    "An apply or the end of its drain has retired that position, so no session works as it again: run positions --as-person to find the positions the topology holds now. An end-drain refused this way still returns any of its mail a cut-off end left.",
+    "An apply or the end of its drain has retired that position, so no session works as it again: run politburo positions --as-person to find the positions the topology holds now. An end-drain refused this way still returns any of its mail a cut-off end left.",
   enrolment_code_lifetime_out_of_range:
     "The server refused the code's lifetime, which this CLI does not choose: report it as a bug.",
   role_binding_not_owner:
@@ -170,9 +206,9 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   role_binding_last_owner:
     "A topology always keeps an owner, and this is its last: bind another owner first, then unbind this one.",
   position_list_not_owner:
-    "Only an owner of the topology may list its positions: check --topology or POLITBURO_TOPOLOGY, and the owner token, or ask an owner to bind you with bind-role.",
+    "Only an owner of the topology may list its positions: check --topology or POLITBURO_TOPOLOGY, and the owner token, or ask an owner to bind you with politburo bind-role.",
   role_invite_not_owner:
-    "Only an owner of the topology may issue its role invites: check --topology or POLITBURO_TOPOLOGY, or ask an owner to bind you with bind-role.",
+    "Only an owner of the topology may issue its role invites: check --topology or POLITBURO_TOPOLOGY, or ask an owner to bind you with politburo bind-role.",
   role_unknown:
     "The topology has no positions of that role in that team: check --team and --role against the positions apply printed, and --topology.",
   role_invite_uses_out_of_range:
@@ -235,7 +271,7 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   message_recipient_unknown:
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
   message_recipient_retired:
-    "An apply or the end of its drain has retired that position, so nothing is delivered to it again: run positions --as-person to find the positions the topology holds now.",
+    "An apply or the end of its drain has retired that position, so nothing is delivered to it again: run politburo positions --as-person to find the positions the topology holds now.",
   position_draining:
     "That position is draining, since an apply no longer holds it, and only an owner or a position that may direct it may send to it: an owner's send to it goes through, so this is the server's fault: report it as a bug.",
   message_body_empty: REFUSAL_SENTENCES.message_body_empty,
@@ -243,17 +279,17 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   message_body_invalid: REFUSAL_SENTENCES.message_body_invalid,
   message_reference_invalid: REFUSAL_SENTENCES.message_reference_invalid,
   mailbox_unknown:
-    "You hold no role in this topology, so you have no mailbox in it: check --topology or POLITBURO_TOPOLOGY and the owner token, or ask an owner to bind you with bind-role.",
+    "You hold no role in this topology, so you have no mailbox in it: check --topology or POLITBURO_TOPOLOGY and the owner token, or ask an owner to bind you with politburo bind-role.",
   mailbox_session_not_current: SESSION_ONLY,
   receive_cursor_invalid:
-    "The cursor is not one the server takes: run inbox --as-person without --after to list from the start.",
+    "The cursor is not one the server takes: run politburo inbox --as-person without --after to list from the start.",
   delivery_unknown:
-    "No delivery with that id is in your mailbox: check the id, which inbox --as-person prints first on each line. Read a delivery handed to you with read --as-person, and one returned to you, which inbox marks returned, with fetch-return --as-person.",
+    "No delivery with that id is in your mailbox: check the id, which politburo inbox --as-person prints first on each line. Read a delivery handed to you with politburo read --as-person, and one returned to you, which politburo inbox marks returned, with politburo fetch-return --as-person.",
   delivery_not_handed_over:
-    "The delivery has not been handed over yet: read it, or list it with inbox --as-person, before acking receipt.",
+    "The delivery has not been handed over yet: read it, or list it with politburo inbox --as-person, before acking receipt.",
   delivery_receipt_already_acked: "You have already acked receipt of the delivery: nothing more is needed for receipt.",
   delivery_receipt_not_acked:
-    "You have not acked receipt of the delivery: run politburo ack --as-person with the delivery id first, then ack it as done with --done.",
+    "You have not acked receipt of the delivery: run politburo ack --as-person with the delivery id first, then run it again with --done to ack it as done.",
   delivery_processing_already_acked: REFUSAL_SENTENCES.delivery_processing_already_acked,
 };
 

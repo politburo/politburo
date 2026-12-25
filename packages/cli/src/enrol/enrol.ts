@@ -733,7 +733,7 @@ function withoutTokens(answer: SessionAnswer): object {
 function describe(cli: string, answer: SessionAnswer, state: SessionState, file: string): string {
   return [
     visibleLine(
-      `Enrolled as position ${answer.position} (${answer.key}): role ${answer.role} in team ${answer.team} of topology ${state.topology}, generation ${answer.generation}.`,
+      `Reported in as position ${answer.position} (${answer.key}): role ${answer.role} in team ${answer.team} of topology ${state.topology}, generation ${answer.generation}.`,
     ),
     "",
     ...answer.charters.map((charter) => visibleBody(charter.text)),

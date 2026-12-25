@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { access, readFile, realpath, stat } from "node:fs/promises";
-import { basename, delimiter, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { isFileSystemError } from "../state/kept-heartbeat.ts";
 import { BARE_CLI, INSTALLED_CLI } from "./shell-word.ts";
 
@@ -35,12 +35,15 @@ export async function installedHere(cwd: string): Promise<{ readonly installedHe
 }
 
 /**
- * Whether the first `politburo` on the agent's shell's `PATH` is this very
- * copy, as `cliCommand` takes it: the first file of that name a shell would
- * run resolves to this copy's entry point, which is how a global install
- * links its bin (#354). Another tool's `politburo`, another install of this
- * one or a shim a package manager writes instead of a link is not this copy,
- * and the kit then prints `npx`. It prints `npx` too where a folder the `PATH`
+ * Whether the first `politburo` on the agent's shell's `PATH` runs this
+ * version of this package, as `cliCommand` takes it: the first file of that
+ * name a shell would run resolves to this copy's entry point, which is how a
+ * global install links its bin (#354), or to the bin of another install of
+ * `@politburo/cli` at this same version, as a global install is when npx runs
+ * a copy of its own (#373). Another tool's `politburo`, an install of another
+ * version, or a shim a package manager writes instead of a link is not it,
+ * and the kit then prints `npx`. Nothing is started to find out: the
+ * package's manifest is read, nearest above the file found, as Node finds it. It prints `npx` too where a folder the `PATH`
  * names relatively, an empty entry included, comes before this copy, since
  * such a folder's meaning moves with the folder a command runs in, whatever
  * it holds now.
@@ -65,18 +68,23 @@ export async function installedHere(cwd: string): Promise<{ readonly installedHe
 export async function onPath(given: {
   readonly path: string | undefined;
   readonly main: string;
+  /** This copy's own version, which another install must have to be named. */
+  readonly version: string;
   readonly startedBy: StartedBy;
-}): Promise<{ readonly onPath?: "this copy" }> {
+}): Promise<{ readonly onPath?: "this version" }> {
   const readings = shellPaths(given);
   if (readings.length === 0) return {};
   for (const folders of readings) {
-    if (!(await firstIsThisCopy(folders, given.main))) return {};
+    if (!(await firstIsThisVersion(folders, given))) return {};
   }
-  return { onPath: "this copy" };
+  return { onPath: "this version" };
 }
 
-/** Whether the first `politburo` a shell would find in `folders` is this very copy. */
-async function firstIsThisCopy(folders: readonly string[], main: string): Promise<boolean> {
+/** Whether the first `politburo` a shell would find in `folders` is this copy or an install of this version. */
+async function firstIsThisVersion(
+  folders: readonly string[],
+  given: { readonly main: string; readonly version: string },
+): Promise<boolean> {
   for (const folder of folders) {
     // A folder the PATH names relatively means another folder after a cd, whatever it holds now, so it ends the search before it is read.
     if (!isAbsolute(folder)) return false;
@@ -93,14 +101,75 @@ async function firstIsThisCopy(folders: readonly string[], main: string): Promis
     }
     let self: string;
     try {
-      self = await realpath(main);
+      self = await realpath(given.main);
     } catch (error) {
       if (isFileSystemError(error)) return false;
       throw error;
     }
-    return found === self;
+    return found === self || (await isBinOf(found, given.version));
   }
   return false;
+}
+
+const PACKAGE = "@politburo/cli";
+
+/**
+ * Whether `found`, a real path, is the `politburo` bin of an install of this
+ * package at `version`: the nearest manifest above it names the package and
+ * the version, and its bin resolves to `found`. A manifest that does not read
+ * names none.
+ */
+async function isBinOf(found: string, version: string): Promise<boolean> {
+  for (let folder = dirname(found); ; folder = dirname(folder)) {
+    let text: string | undefined;
+    try {
+      text = await readFile(join(folder, "package.json"), "utf8");
+    } catch (error) {
+      if (!isFileSystemError(error)) throw error;
+    }
+    if (text !== undefined) return await manifestRuns({ text, folder, found, version });
+    if (dirname(folder) === folder) return false;
+  }
+}
+
+/** Whether the manifest `text`, in `folder`, is this package at `version` with `found` as its `politburo` bin. */
+async function manifestRuns(given: {
+  readonly text: string;
+  readonly folder: string;
+  readonly found: string;
+  readonly version: string;
+}): Promise<boolean> {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(given.text);
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
+  if (typeof manifest !== "object" || manifest === null) return false;
+  if (!("name" in manifest) || manifest.name !== PACKAGE) return false;
+  if (!("version" in manifest) || manifest.version !== given.version) return false;
+  if (!("bin" in manifest)) return false;
+  const bin = binEntry(manifest.bin);
+  if (bin === undefined) return false;
+  try {
+    return (await realpath(resolve(given.folder, bin))) === given.found;
+  } catch (error) {
+    if (isFileSystemError(error)) return false;
+    throw error;
+  }
+}
+
+/**
+ * The manifest's `politburo` bin, from a bin object; a string bin is named
+ * after the package, not `politburo`. A path holding a NUL names no file, and
+ * `realpath` would refuse it with an argument error, not a file system's, so
+ * it is no bin.
+ */
+function binEntry(bin: unknown): string | undefined {
+  if (typeof bin !== "object" || bin === null || !Object.hasOwn(bin, "politburo")) return undefined;
+  const entry: unknown = Object.getOwnPropertyDescriptor(bin, "politburo")?.value;
+  return typeof entry === "string" && !entry.includes("\0") ? entry : undefined;
 }
 
 /** What started the CLI: a person's or an agent's shell, or a package runner such as npx, which changes the `PATH` it hands on. */

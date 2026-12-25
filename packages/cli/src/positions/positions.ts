@@ -1,8 +1,11 @@
 import {
   type Addressing,
+  CONTACT_GRANULARITY,
+  LISTENER_WINDOW,
   type ListedPositionsAnswer,
   listedPositionsAnswer,
   type MailWatchAnswer,
+  PRESENCE_WINDOW,
   unreachable,
 } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
@@ -96,9 +99,7 @@ export async function positions(io: PrintingIo, args: readonly string[]): Promis
     ? `${visibleJson({ positions: shown, next, more })}\n`
     : waiting && shown.length === 0
       ? // Past the page bound the rest was never read, so the line says only what was.
-        more
-        ? `No position in the first ${POSITIONS_PAGES_MAX} pages has mail waiting with nobody listening.\n`
-        : "No position has mail waiting with nobody listening.\n"
+        `${more ? `No position in the first ${POSITIONS_PAGES_MAX} pages has` : "No position has"} mail waiting with nobody listening.\n${noneWaitingYet({ listed, now, more })}`
       : shown.map((position) => `${lineOf(position, now)}\n`).join("");
   const printed = await printAnswer(io, { text, json });
   if (printed !== EXIT.ok) return printed;
@@ -186,6 +187,33 @@ function mailText(position: Position, mail: MailWatchAnswer, now: number): reado
     listening,
     ...(mail.unattended ? [`mail waiting, no listener: ${unattendedText(position)}`] : []),
   ];
+}
+
+/**
+ * What an empty `--waiting` list adds: when a position would be listed, and,
+ * where mail waits now but has not been marked, how much and for how long, so
+ * an all-clear does not read as no mail at all (#373). The minutes are the
+ * server's gap, a presence window and a contact's granularity, which the mark
+ * is read from, so the line moves with them; a list that stopped at its last
+ * page counts only the pages it read, and says so as the line above it does.
+ */
+function noneWaitingYet(given: {
+  readonly listed: readonly Position[];
+  readonly now: number;
+  readonly more: boolean;
+}): string {
+  const { listed, now, more } = given;
+  const gap = Math.round((PRESENCE_WINDOW + CONTACT_GRANULARITY) / 60_000);
+  const listening = Math.round(LISTENER_WINDOW / 60_000);
+  const rule = `A position is listed once its mail has waited about ${gap} minutes and no listener has asked for about ${listening}.\n`;
+  const since = listed.flatMap((position) =>
+    position.mail?.oldestUnreadAt === undefined ? [] : [position.mail.oldestUnreadAt],
+  );
+  if (since.length === 0) return rule;
+  const holding = since.length === 1 ? "1 position" : `${since.length} positions`;
+  const where = more ? ` in the first ${POSITIONS_PAGES_MAX} pages` : "";
+  const has = since.length === 1 ? "has" : "have";
+  return `${rule}${holding}${where} ${has} unread mail now, the oldest for ${age(now - Math.min(...since))}.\n`;
 }
 
 /** What a person can do for a position whose mail waits with nobody listening. */

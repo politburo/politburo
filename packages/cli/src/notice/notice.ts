@@ -1,6 +1,6 @@
 import type { ReceivedAnswer } from "@politburo/core";
 import type { DrainDeadline } from "../client/client.ts";
-import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
+import { reportInAgainAs } from "../refusal/refusal.ts";
 import { age, when } from "../time-text/time-text.ts";
 import { visibleLine } from "../visible/visible.ts";
 
@@ -118,8 +118,8 @@ export function charterNotKeptLine(version: number): string {
  * command runs as the session without its state, `fetch-charter` among
  * them, so the line says to report in before fetching it (#250).
  */
-export function charterUnreadLine(version: number): string {
-  return `charter changed: the charter at topology version ${version} was fetched but not kept, since this session's state can no longer be read, and mail waits until it reports in again; ${REPORT_IN_AGAIN}, then read the charter with the charter command`;
+export function charterUnreadLine(version: number, cli: string): string {
+  return `charter changed: the charter at topology version ${version} was fetched but not kept, since this session's state can no longer be read, and mail waits until it reports in again; ${reportInAgainAs(cli)}, then read the charter with the charter command`;
 }
 
 /**
@@ -130,8 +130,8 @@ export function charterUnreadLine(version: number): string {
  * `charter` command among them, so mail waits until it reports in again, and
  * the line says to report in before reading it (#250).
  */
-export function charterStandingLine(version: number): string {
-  return `charter changed: a later charter, at topology version ${version}, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; ${REPORT_IN_AGAIN}, then read the charter with the charter command`;
+export function charterStandingLine(version: number, cli: string): string {
+  return `charter changed: a later charter, at topology version ${version}, is already kept and stands, but this session's state can no longer be read, and mail waits until it reports in again; ${reportInAgainAs(cli)}, then read the charter with the charter command`;
 }
 
 /**

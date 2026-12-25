@@ -491,6 +491,21 @@ describe("init", () => {
     }
   });
 
+  it("names a settings file whose path holds the word politburo as it is", async () => {
+    // A usage error is printed as written, so a folder named with the word after a space keeps its name (#373).
+    repository = join(root, "my politburo topology");
+    mkdirSync(join(repository, ".git"), { recursive: true });
+    mkdirSync(join(repository, ".claude"));
+    writeFileSync(settingsFile(), "[]");
+
+    const ran = await cli(["init", "--write"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+    expect(ran.stderr).toBe(
+      `politburo: ${settingsFile()} does not read as a JSON object of settings: put it right, or add the hooks init prints to it by hand.\n`,
+    );
+  });
+
   it("refuses a settings folder or file that is a link, writing nothing through it", async () => {
     const elsewhere = join(root, "elsewhere");
     mkdirSync(elsewhere);

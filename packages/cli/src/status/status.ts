@@ -61,14 +61,14 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
         io.stdout(
           json
             ? `${visibleJson({ kept: false, server: base, workspace })}\n`
-            : `${elsewhere ?? `No session is kept here for workspace ${workspace} at ${base}: run politburo join with an invite, or politburo enrol with a code, first.`}\n`,
+            : `${elsewhere ?? `No session is kept here for workspace ${workspace} at ${base}: run ${io.cli} join with an invite, or ${io.cli} enrol with a code, first.`}\n`,
         );
         return STATUS_NONE_KEPT;
       }
       case "state_ambiguous":
       case "state_position_invalid":
       case "state_unreadable":
-        return failUsage(io, { json, message: stateMessage(found.error, server) });
+        return failUsage(io, { json, message: stateMessage(found.error, { server, cli: io.cli }) });
       default:
         return unreachable(found.error);
     }
@@ -87,7 +87,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
   // A stop is kept per position, so in a home of several it is told for its own position alone.
   const stop = await readStop(home, state);
   const enrolled = visibleLine(
-    `Enrolled as position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}, at ${base} in workspace ${workspace}.`,
+    `Reported in as position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}, at ${base} in workspace ${workspace}.`,
   );
   if (stop !== undefined) {
     io.stdout(

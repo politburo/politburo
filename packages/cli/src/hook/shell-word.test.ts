@@ -22,11 +22,11 @@ describe("cliCommand", () => {
 
   it("runs plain politburo when the first on the PATH is this very copy, after the folder's own copy (#354)", () => {
     const main = "/usr/local/lib/node_modules/@politburo/cli/dist/main.js";
-    expect(cliCommand({ main, version: "1.2.3", onPath: "this copy" })).toBe("politburo");
-    expect(cliCommand({ main, version: "1.2.3", installedHere: "1.2.3", onPath: "this copy" })).toBe(
+    expect(cliCommand({ main, version: "1.2.3", onPath: "this version" })).toBe("politburo");
+    expect(cliCommand({ main, version: "1.2.3", installedHere: "1.2.3", onPath: "this version" })).toBe(
       "./node_modules/.bin/politburo",
     );
-    expect(cliCommand({ main, version: "1.2.3", installedHere: "1.2.4", onPath: "this copy" })).toBe("politburo");
+    expect(cliCommand({ main, version: "1.2.3", installedHere: "1.2.4", onPath: "this version" })).toBe("politburo");
     expect(cliCommand({ main, version: "1.2.3" })).toBe("npx -y @politburo/cli@1.2.3");
   });
 
@@ -36,7 +36,7 @@ describe("cliCommand", () => {
     ).toBe("node /home/ada/politburo/packages/cli/src/main.ts");
     // A checkout linked onto the PATH, as npm link does, still prints Node on its entry point.
     expect(
-      cliCommand({ main: "/home/ada/politburo/packages/cli/src/main.ts", version: "0.0.0", onPath: "this copy" }),
+      cliCommand({ main: "/home/ada/politburo/packages/cli/src/main.ts", version: "0.0.0", onPath: "this version" }),
     ).toBe("node /home/ada/politburo/packages/cli/src/main.ts");
   });
 

@@ -21,6 +21,7 @@ import type { ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, failCall, failUsage } from "../failure/failure.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
+import { inCommandForm } from "../refusal/refusal.ts";
 import { errorCode } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { openOwner } from "./owner.ts";
@@ -78,7 +79,7 @@ export async function apply(io: PrintingIo, args: readonly string[]): Promise<Ex
   // the session at each key to terminate (#259). The server leaves the hash
   // optional, so this rule is the CLI's.
   if (terminate.value !== undefined && planHash.value === undefined) {
-    return failUsage(io, { json, message: TERMINATE_NEEDS_PLAN_HASH });
+    return failUsage(io, { json, message: inCommandForm(TERMINATE_NEEDS_PLAN_HASH, io.cli) });
   }
   const drainLimit = drainLimitFrom(values["drain-within"]);
   if (!drainLimit.ok) return failUsage(io, { json, message: drainLimit.error.message });
@@ -123,6 +124,7 @@ export async function apply(io: PrintingIo, args: readonly string[]): Promise<Ex
     text: json
       ? `${visibleJson(applied)}\n`
       : describe(applied, {
+          cli: io.cli,
           ran: values.fresh === true ? "fresh" : "same_again",
           terminate: terminate.value,
           drainLimit: drainLimit.value,
@@ -409,10 +411,12 @@ async function readAtMost(path: string, max: number): Promise<Read> {
 function describe(
   applied: AppliedTopologyAnswer,
   {
+    cli,
     ran,
     terminate,
     drainLimit,
   }: {
+    readonly cli: string;
     readonly ran: "fresh" | "same_again";
     readonly terminate: Termination | undefined;
     readonly drainLimit: number | undefined;
@@ -434,7 +438,7 @@ function describe(
     ...(drainLimit === undefined
       ? []
       : [
-          `Each session left to drain has ${drainWithinText(drainLimit)} from this apply to hand over: once that has passed, its drain expires, it is cut off and the mail it has not collected goes back to its senders. politburo positions --as-person shows when each drain ends.`,
+          `Each session left to drain has ${drainWithinText(drainLimit)} from this apply to hand over: once that has passed, its drain expires, it is cut off and the mail it has not collected goes back to its senders. ${cli} positions --as-person shows when each drain ends.`,
         ]),
     ...(unreturned === 0
       ? []
@@ -442,7 +446,7 @@ function describe(
           `${unreturned === 1 ? "1 delivery" : `${unreturned} deliveries`} at the positions retired ${unreturned === 1 ? "is" : "are"} still to go back to ${unreturned === 1 ? "its sender" : "their senders"}: ${
             ran === "same_again"
               ? "run this same apply again, which applies nothing more and sends them back."
-              : "an apply run with --fresh cannot be run again as a retry, so run politburo end-drain on each position retired, which sends its mail back."
+              : `an apply run with --fresh cannot be run again as a retry, so run ${cli} end-drain on each position retired, which sends its mail back.`
           }`,
         ]),
     "",

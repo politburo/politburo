@@ -654,7 +654,7 @@ describe("join", () => {
     expect(joined.stdout.split("\n")[0]).toBe(
       `Politburo: binding claim ${claim}, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. \`${CLI} status --position ${lead}\` says whether it is bound to a session.`,
     );
-    const head = `Enrolled as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.`;
+    const head = `Reported in as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.`;
     const causes = `Either the folder the session runs in has none of the kit's hooks, since a harness runs the hooks of that folder, not of the repository it works on: give it them with init --write, adding --here unless that folder is a repository's top. Without them nothing tells the session its charter or to arm its listener after a restart or a compaction: run \`${CLI} join --again --position ${lead}\` then. Or its hooks are the ones init 0.1.0 or 0.2.0 wrote, which read no tool call's output and so bind no session: put today's in their place with init --replace --write, adding --here unless that folder is a repository's top. Or the claim was not in the tool call's own output, as when that output was redirected or cut, and the hook reads only that output. Whichever it was, once it is put right, run the same join or enrol again as a tool call of this session, its output neither redirected nor cut: it gives the same session back and keeps a new claim.`;
     const waiting = `${head}\nIt is not bound to a session yet: a binding claim waits for the kit's tool-use hook, which binds the session whose tool call printed it as that call ends. If that call has ended, the hook did not bind it. ${causes}\n`;
     const lapsed = `${head}\nIt is not bound to a session: the binding claim enrol or join printed has lapsed with no hook binding it, kept more than 5 minutes ago or more than 1 minute ahead of this clock. ${causes}\n`;
@@ -728,7 +728,7 @@ describe("join", () => {
     const folder = join(home, "sessions", "acme");
     const claimFile = join(folder, `${lead}.binding-claim.json`);
     const claim = JSON.parse(readFileSync(claimFile, "utf8"));
-    const unbound = `Enrolled as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.\nIt is bound to no session, so every session that shares this home can act as it. A tool-use hook takes away a binding claim that lapsed, so this is also what a session sees whose enrol or join no hook bound: if this session's was not bound, run the same join or enrol again as a tool call of this session, its output neither redirected nor cut, and run status again to see what is to happen.\n`;
+    const unbound = `Reported in as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.\nIt is bound to no session, so every session that shares this home can act as it. A tool-use hook takes away a binding claim that lapsed, so this is also what a session sees whose enrol or join no hook bound: if this session's was not bound, run the same join or enrol again as a tool call of this session, its output neither redirected nor cut, and run status again to see what is to happen.\n`;
 
     // A claim kept for another generation of the position is none of this session's.
     writeFileSync(claimFile, JSON.stringify({ ...claim, generation: 2 }));
@@ -845,11 +845,14 @@ describe("join", () => {
     const { positionOf, invite } = await workspaceWithTopology();
     await cli(["join", await invite("payments/lead")]);
     const lead = positionOf("payments/lead");
-    const again =
-      "run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in";
+    // Named as the CLI is run, since a session that ran it through npx has no politburo on its PATH (#373).
+    const again = `run ${CLI} join again with the invite this session joined with, or ${CLI} enrol again with the code it enrolled with, whichever way it reported in`;
     rmSync(join(home, "sessions", "acme", `${lead}.charter.json`));
 
     const charter = await cli(["charter"]);
+    // A form that ends in `politburo` is named once, not twice: the advice already holds it.
+    const installed = "./node_modules/.bin/politburo";
+    const charterInstalled = await cli(["charter"], { cli: installed });
     const state = join(home, "sessions", "acme", `${lead}.json`);
     writeFileSync(state, "not json");
     const inbox = await cli(["inbox"]);
@@ -859,8 +862,45 @@ describe("join", () => {
     expect(charter.stderr).toBe(
       `politburo: No charter is kept for this session, which reported in before the CLI kept one or lost the one kept: run \`${CLI} fetch-charter --position ${lead}\`, which asks the server for it and keeps it, or run \`${CLI} join - <<'INVITE'\` (the invite on the line after it, and \`INVITE\` on the next) again with the invite this session joined with, or \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code it enrolled with, whichever way it reported in, which gives the same session back and keeps its charter.\n`,
     );
+    expect(charterInstalled.stderr).toBe(
+      `politburo: No charter is kept for this session, which reported in before the CLI kept one or lost the one kept: run \`${installed} fetch-charter --position ${lead}\`, which asks the server for it and keeps it, or run \`${installed} join - <<'INVITE'\` (the invite on the line after it, and \`INVITE\` on the next) again with the invite this session joined with, or \`${installed} enrol <<'CODE'\` (the code on the line after it, and \`CODE\` on the next) again with the code it enrolled with, whichever way it reported in, which gives the same session back and keeps its charter.\n`,
+    );
     expect([inbox.exit, inbox.stdout]).toEqual([EXIT.usage, ""]);
     expect(inbox.stderr).toBe(`politburo: The session's state in ${state} cannot be read: ${again}.\n`);
+  });
+
+  it("names a file whose path holds the word politburo as it is, in every command that cannot read the state", async () => {
+    // A path may hold the word bare, after a space; only the commands the line names are in the CLI's form (#373).
+    home = join(root, "my politburo topology");
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+    const state = join(home, "sessions", "acme", `${lead}.json`);
+    writeFileSync(state, "not json");
+    const again = `run ${CLI} join again with the invite this session joined with, or ${CLI} enrol again with the code it enrolled with, whichever way it reported in`;
+
+    const commands = [["inbox"], ["status"], ["charter"], ["send", "--to", lead, "--kind", "inform"]];
+    const ran: (readonly unknown[])[] = [];
+    for (const argv of commands) {
+      const each = await cli(argv, { stdin: "hello" });
+      ran.push([argv, each.exit, each.stdout, each.stderr]);
+    }
+
+    // Compared together, so a failure shows every command's line at once.
+    expect(ran).toEqual(
+      commands.map((argv) => [
+        argv,
+        EXIT.usage,
+        "",
+        `politburo: The session's state in ${state} cannot be read: ${again}.\n`,
+      ]),
+    );
+    const joined = join(home, "joined.json");
+    writeFileSync(joined, "not json");
+    const unjoined = await cli(["inbox"], { env: { POLITBURO_URL: "", POLITBURO_WORKSPACE: "" } });
+    expect(unjoined.stderr).toBe(
+      `politburo: Where this session joined, kept in ${joined}, cannot be read: run ${CLI} join again.\n`,
+    );
   });
 
   it("refuses, before any call, to join another server or workspace from a home whose joined session is still kept", async () => {
@@ -1327,7 +1367,7 @@ describe("join", () => {
 
     expect([broken.exit, broken.stderr]).toEqual([
       EXIT.usage,
-      `politburo: Where this session joined, kept in ${join(home, "joined.json")}, cannot be read: run politburo join again.\n`,
+      `politburo: Where this session joined, kept in ${join(home, "joined.json")}, cannot be read: run ${CLI} join again.\n`,
     ]);
     expect([again.exit, fixed.exit]).toEqual([EXIT.ok, EXIT.ok]);
   });

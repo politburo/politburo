@@ -73,6 +73,8 @@ type Ran = {
 
 type Given = {
   readonly env?: Readonly<Record<string, string>>;
+  /** How the CLI was run, which the commands it names follow; plain `politburo` when absent. */
+  readonly cli?: string;
   readonly stdin?: string | Uint8Array;
   readonly stdinIsTerminal?: boolean;
   readonly stdoutIsTerminal?: boolean;
@@ -118,7 +120,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
     },
     now: () => 10_000,
     interrupt: new AbortController().signal,
-    cli: "politburo",
+    cli: given.cli ?? "politburo",
     machine: thisMachine(),
     startDetached: () => {
       throw new Error("Only a hook starts a process of its own");
@@ -378,8 +380,8 @@ describe("send", () => {
     expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
     expect(ran.stderr).toBe(
       'politburo: refused: send_not_authorised {"grantKind":"direct"}\n' +
-        "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `charter` prints again. " +
-        "A message to the owners is always an inform. To another position, a directive needs a `may direct` mark in `positions`, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `positions` does not list.\n",
+        "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `politburo charter` prints again. " +
+        "A message to the owners is always an inform. To another position, a directive needs a `may direct` mark in what `politburo positions` prints, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `politburo positions` does not list.\n",
     );
   });
 
@@ -750,7 +752,7 @@ describe("inbox", () => {
   });
 
   // The state keeps no record of how the session reported in, so the advice names both ways.
-  it("says, when the cursor cannot be kept, to advance again or to run its join or enrol again", async () => {
+  it("says, when the cursor cannot be kept, to advance again or to run its join or enrol again, in the form the CLI runs in", async () => {
     const { enrol } = await workspace();
     const worker = await enrol("payments/worker");
     interceptions.push((seen) => {
@@ -758,11 +760,12 @@ describe("inbox", () => {
       return undefined;
     });
 
-    const ran = await worker.as(["inbox", "--advance"]);
+    const ran = await worker.as(["inbox", "--advance"], { cli: "npx -y @politburo/cli@1.2.3" });
 
     expect(ran.exit).toBe(EXIT.fault);
+    // The commands it names are in the form the CLI was run in (#373).
     expect(ran.stderr).toBe(
-      "politburo: the notices were listed, but the cursor could not be kept (state_absent). Run inbox --advance again, or run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+      "politburo: the notices were listed, but the cursor could not be kept (state_absent). Run inbox --advance again, or run npx -y @politburo/cli@1.2.3 join again with the invite this session joined with, or npx -y @politburo/cli@1.2.3 enrol again with the code it enrolled with, whichever way it reported in.\n",
     );
   });
 });
@@ -1563,6 +1566,9 @@ describe("refusals", () => {
 
       expect(sentence).toMatch(/^[A-Z][^\n]*\.$/);
       if (answer.stop === true) {
+        // A stop's sentence is printed as it is, never in the command form the
+        // CLI runs in, so it may name no command.
+        expect(sentence).not.toMatch(/\bpolitburo [a-z]/);
         expect([ran.exit, ran.stderr]).toEqual([
           EXIT.stop,
           `politburo: this session must stop (${code}): ${sentence}\n`,

@@ -21,6 +21,7 @@ import { INVITE_VERSION, type Invite, parseInvite } from "../invite/invite.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { joinedHomeKept, openSession } from "../mail/session.ts";
 import { printAnswer } from "../output/output.ts";
+import { inCommandForm } from "../refusal/refusal.ts";
 import { readBinding } from "../state/kept-binding.ts";
 import { readCharters } from "../state/kept-charter.ts";
 import { readStop } from "../state/kept-heartbeat.ts";
@@ -59,7 +60,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
   const kept = args.some(carriesInvite) ? argumentKept(io.env) : undefined;
   if (kept !== undefined) io.stderr(`${kept}\n`);
   const parsed = parseJoin(args);
-  if (parsed.kind === "usage") return failUsage(io, { json: false, message: parsed.message });
+  if (parsed.kind === "usage") return failUsage(io, { json: false, message: inCommandForm(parsed.message, io.cli) });
   if (parsed.kind === "again") return printAgain(io, parsed.position);
 
   // The argument, or standard input for `-`: a person who runs join by hand can keep it out of the shell's history.

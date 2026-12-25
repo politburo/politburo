@@ -4,7 +4,7 @@ import type { Server } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { CallFailure } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
-import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
+import { reportInAgainAs } from "../refusal/refusal.ts";
 import {
   CHARTER_FORMAT,
   type KeptCharters,
@@ -195,8 +195,8 @@ export async function obtainCharter(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason: now.error.code } })}\n`
         : standing === undefined
-          ? `politburo: the charter was fetched, but this session's state can no longer be read (${now.error.code}), so it was not kept: to keep it, ${REPORT_IN_AGAIN}.\n`
-          : `politburo: a later charter of this session, already kept, stands in place of the one fetched, and this session's state can no longer be read (${now.error.code}): to keep the session, ${REPORT_IN_AGAIN}.\n`,
+          ? `politburo: the charter was fetched, but this session's state can no longer be read (${now.error.code}), so it was not kept: to keep it, ${reportInAgainAs(io.cli)}.\n`
+          : `politburo: a later charter of this session, already kept, stands in place of the one fetched, and this session's state can no longer be read (${now.error.code}): to keep the session, ${reportInAgainAs(io.cli)}.\n`,
     );
     return standing === undefined
       ? { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched", state: "unread", ...drain }

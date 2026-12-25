@@ -23,8 +23,8 @@ export const BARE_CLI = "politburo";
  * How to run this CLI again, as a command a person or an agent can paste:
  * the folder's own installed copy when it is this very version, since a
  * harness's allow rule can name that and never `npx` (#288); else plain
- * `politburo` when `onPath` can tell this very copy is the one the agent's
- * shell would run (#354); else the published package by its version through
+ * `politburo` when `onPath` can tell the one the agent's shell would run is
+ * this copy or an install of this version (#354, #373); else the published package by its version through
  * `npx` when this one was installed from it; else Node on this checkout's
  * entry point.
  */
@@ -33,11 +33,11 @@ export function cliCommand(given: {
   readonly version: string;
   /** The version of the copy installed in the folder this runs in, when one is. */
   readonly installedHere?: string;
-  /** Present when `onPath` can tell this very copy is the one the agent's shell would run. */
-  readonly onPath?: "this copy";
+  /** Present when `onPath` can tell the `politburo` the agent's shell would run is this copy or an install of this version. */
+  readonly onPath?: "this version";
 }): string {
   if (!given.main.replaceAll("\\", "/").includes(INSTALLED)) return `node ${shellWord(given.main)}`;
   if (given.installedHere === given.version) return INSTALLED_CLI;
-  if (given.onPath === "this copy") return BARE_CLI;
+  if (given.onPath === "this version") return BARE_CLI;
   return `npx -y ${shellWord(`@politburo/cli@${given.version}`)}`;
 }

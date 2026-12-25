@@ -36,9 +36,9 @@ export const FETCH_RETURN_ROUTE_UNKNOWN =
  */
 const DELIVERY_UNKNOWN = {
   session:
-    "No message that came back to this session's position has that id: check the id, which inbox prints first on each line, followed by returned for a return. A delivery handed to this session is read with read.",
+    "No message that came back to this session's position has that id: check the id, which politburo inbox prints first on each line, followed by returned for a return. A delivery handed to this session is read with politburo read.",
   person:
-    "No message that came back to you has that id: check the id, which inbox --as-person prints first on each line, followed by returned for a return. A delivery handed to you is read with read --as-person.",
+    "No message that came back to you has that id: check the id, which politburo inbox --as-person prints first on each line, followed by returned for a return. A delivery handed to you is read with politburo read --as-person.",
 } as const;
 
 export async function fetchReturn(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {

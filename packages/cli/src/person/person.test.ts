@@ -97,6 +97,8 @@ type Given = {
   readonly version?: string;
   /** The CLI's clock, 10 000 unless given: the server's, as the world serves it. */
   readonly now?: number;
+  /** How the CLI is run, as `Io.cli`: plain `politburo` unless given. */
+  readonly cli?: string;
 };
 
 /** Runs the CLI in-process as Ada, with her owner token in the environment unless `given.env` says otherwise. */
@@ -141,7 +143,7 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
     sleep: () => Promise.resolve(),
     now: () => given.now ?? 10_000,
     interrupt: new AbortController().signal,
-    cli: "politburo",
+    cli: given.cli ?? "politburo",
     machine: thisMachine(),
     startDetached: () => {
       throw new Error("Only a hook starts a process of its own");
@@ -325,6 +327,26 @@ describe("apply", () => {
     );
   });
 
+  it("names politburo plan in the form the CLI runs in, in a lost --fresh run's line and in the conflict after", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+    const npx = "npx -y @politburo/cli@1.2.3";
+    interceptions.push((seen) => (seen.path.endsWith("/apply_topology") ? { kind: "lose" } : undefined));
+
+    const lost = await cli(["apply", path, "--fresh"], { cli: npx });
+    interceptions.length = 0;
+    const again = await cli(["apply", path, "--fresh"], { cli: npx });
+
+    expect(lost.exit).toBe(EXIT.fault);
+    expect(lost.stderr).toContain(
+      `Such a conflict can mean the first was applied, or that another apply moved the version: run ${npx} plan, which says`,
+    );
+    expect(again.exit).toBe(EXIT.refused);
+    expect(again.stderr).toContain(`so run ${npx} plan and apply with the version shown only if it lists a change.`);
+    for (const printed of [lost.stderr, again.stderr]) {
+      expect(printed.replaceAll(/^politburo: /gm, "")).not.toMatch(/\bpolitburo [a-z]/);
+    }
+  });
+
   it("tells a person whose first apply --fresh was lost before it applied that plan's refusal means apply again", async () => {
     const path = file("team.yaml", YAML_TEAM);
     interceptions.push((seen) => (seen.path.endsWith("/apply_topology") ? { kind: "drop" } : undefined));
@@ -344,7 +366,7 @@ describe("apply", () => {
       `politburo: refused: topology_plan_not_owner\n${REFUSAL_SENTENCES.topology_plan_not_owner}\n`,
     ]);
     expect(REFUSAL_SENTENCES.topology_plan_not_owner).toContain(
-      "A first apply needs no plan: if the topology has never been applied, as after a first apply whose answer was lost and that applied nothing, run apply again, with --fresh if you gave it.",
+      "A first apply needs no plan: if the topology has never been applied, as after a first apply whose answer was lost and that applied nothing, run politburo apply again, with --fresh if you gave it.",
     );
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(again.stdout).toMatch(/^Applied topology build at version 1\.\n/);
@@ -604,23 +626,42 @@ describe("apply", () => {
       ["--fresh"],
       "an apply run with --fresh cannot be run again as a retry, so run politburo end-drain on each position retired, which sends its mail back.",
     ],
-  ])("says how much mail is still to go back, and to run %s (#259)", async (_name, options, advice) => {
-    const result = { topology: "build", version: 2, positions: [], terminated: ["payments/worker"], unreturned: 2 };
-    interceptions.push(() => ({ kind: "answer", status: 200, body: JSON.stringify({ result }) }));
+    [
+      "end-drain after --fresh, in the form the CLI runs in (#373)",
+      ["--fresh"],
+      "an apply run with --fresh cannot be run again as a retry, so run npx -y @politburo/cli@1.2.3 end-drain on each position retired, which sends its mail back.",
+      "npx -y @politburo/cli@1.2.3",
+    ],
+  ])(
+    "says how much mail is still to go back, and to run %s (#259)",
+    async (_name, options, advice, form = "politburo") => {
+      const result = { topology: "build", version: 2, positions: [], terminated: ["payments/worker"], unreturned: 2 };
+      interceptions.push(() => ({ kind: "answer", status: 200, body: JSON.stringify({ result }) }));
 
-    const ran = await cli([
-      "apply",
-      file("team.yaml", YAML_TEAM),
-      "--terminate-removed",
-      "--plan-hash",
-      "a".repeat(64),
-      ...options,
-    ]);
+      const ran = await cli(
+        ["apply", file("team.yaml", YAML_TEAM), "--terminate-removed", "--plan-hash", "a".repeat(64), ...options],
+        { cli: form },
+      );
+
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+      expect(ran.stdout).toContain(
+        `\n2 deliveries at the positions retired are still to go back to their senders: ${advice}\n`,
+      );
+    },
+  );
+
+  it("names positions --as-person in the form the CLI runs in, after an apply with a drain limit (#373)", async () => {
+    const result = { topology: "build", version: 2, positions: [] };
+    interceptions.push(() => ({ kind: "answer", status: 200, body: JSON.stringify({ result }) }));
+    const npx = "npx -y @politburo/cli@1.2.3";
+
+    const ran = await cli(
+      ["apply", file("team.yaml", YAML_TEAM), "--drain-within", "1h", "--plan-hash", "a".repeat(64)],
+      { cli: npx },
+    );
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
-    expect(ran.stdout).toContain(
-      `\n2 deliveries at the positions retired are still to go back to their senders: ${advice}\n`,
-    );
+    expect(ran.stdout).toContain(`senders. ${npx} positions --as-person shows when each drain ends.\n`);
   });
 
   it("says --terminate-removed names no key when the file removes none (#259)", async () => {
@@ -1500,7 +1541,7 @@ describe("plan", () => {
       "If you ran this same command before, with the same file, --base-version and --plan-hash, and gave no --fresh this time, this is that first run's answer, and the hash shown as current is the one plan would have printed then.",
     );
     expect(REFUSAL_SENTENCES.topology_plan_stale).toContain(
-      "then run plan again and, if it lists a change, apply with the base version and the hash it prints.",
+      "then run politburo plan again and, if it lists a change, apply with the base version and the hash it prints.",
     );
   });
 
@@ -1736,7 +1777,7 @@ describe("issue-code", () => {
     expect(ran.stderr).not.toContain(code);
     const enrolled = await cli(["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } });
     expect(enrolled.exit).toBe(EXIT.ok);
-    expect(enrolled.stdout).toContain(`Enrolled as position ${lead} (payments/lead)`);
+    expect(enrolled.stdout).toContain(`Reported in as position ${lead} (payments/lead)`);
   });
 
   it("prints no prompt, and ends with the fault code, for a code no invite carries, whose line break would end the heredoc (#335)", async () => {

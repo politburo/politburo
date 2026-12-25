@@ -7,7 +7,7 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { cursorOf, type Mail, mailInOrder, type Notice, type Returned } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
-import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
+import { reportInAgainAs } from "../refusal/refusal.ts";
 import { keepCursor } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { callerOf, failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
@@ -142,7 +142,7 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
       io.stderr(
         json
           ? `${JSON.stringify({ error: { code: "state_not_kept", reason: kept.reason } })}\n`
-          : `politburo: the notices were listed, but the cursor could not be kept (${kept.reason}). Run inbox --advance again, or ${REPORT_IN_AGAIN}.\n`,
+          : `politburo: the notices were listed, but the cursor could not be kept (${kept.reason}). Run inbox --advance again, or ${reportInAgainAs(io.cli)}.\n`,
       );
       return EXIT.fault;
     default:

@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { PERSON_SENTENCES, REFUSAL_SENTENCES, REPORT_IN_AGAIN } from "./refusal.ts";
+import { commandNames } from "../run/run.ts";
+import {
+  ISSUE_CODE_SENTENCES,
+  inCommandForm,
+  PERSON_SENTENCES,
+  REFUSAL_SENTENCES,
+  REPORT_IN_AGAIN,
+  REPORT_IN_SENTENCES,
+  reportInAgainAs,
+} from "./refusal.ts";
 
 const AGAIN =
   "run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in";
@@ -28,5 +37,78 @@ describe("the advice to report in again", () => {
 
     expect(sentences.filter((sentence) => sentence.includes(REPORT_IN_AGAIN))).toHaveLength(5);
     expect(left.filter((sentence) => /\benrol(s|ling)? again\b/.test(sentence))).toEqual([]);
+  });
+});
+
+describe("the commands a sentence names, in the form the CLI was run (#373)", () => {
+  const NPX = "npx -y @politburo/cli@1.2.3";
+  const TABLES = { REFUSAL_SENTENCES, PERSON_SENTENCES, REPORT_IN_SENTENCES, ISSUE_CODE_SENTENCES };
+  const every = Object.entries(TABLES).flatMap(([table, sentences]) =>
+    Object.entries(sentences).map(([code, sentence]) => ({ at: `${table}.${code}`, sentence })),
+  );
+
+  it("names each command as politburo and a command the CLI has, and nothing else as politburo and a word", () => {
+    const commands = new Set(commandNames());
+    const named = every.flatMap(({ at, sentence }) =>
+      [...sentence.matchAll(/\bpolitburo ([a-z][a-z-]*)/g)].map((match) => ({ at, command: match[1] })),
+    );
+
+    // Enough commands are named that a table read for none would fail.
+    expect(named.length).toBeGreaterThan(10);
+    expect(named.filter(({ command }) => command === undefined || !commands.has(command))).toEqual([]);
+  });
+
+  it("names no command to run without politburo before it, so the CLI's form reaches every one", () => {
+    const commands = [...commandNames()].sort((a, b) => b.length - a.length).join("|");
+    // A command a sentence tells the reader to run follows one of these words and a space, or a backtick.
+    const bare = new RegExp(`(?:\\b(?:run|with|by|then) |\`)(?:${commands})(?![a-z-])`, "g");
+    const bareIn = (sentence: string): readonly string[] => [...sentence.matchAll(bare)].map((match) => match[0]);
+    // The check sees each way a command is named, and passes over one named after politburo.
+    expect(bareIn("Run `positions`, or run charter, then ack: `politburo inbox` lists it.")).toEqual([
+      "`positions",
+      "run charter",
+      "then ack",
+    ]);
+    const found = every.flatMap(({ at, sentence }) => bareIn(sentence).map((named) => ({ at, named })));
+    expect(found).toEqual([]);
+  });
+
+  it("leaves no bare politburo command in any sentence once given as the CLI was run through npx", () => {
+    for (const { at, sentence } of every) {
+      const given = inCommandForm(sentence, NPX);
+      expect({ at, bare: /\bpolitburo [a-z]/.test(given) }).toEqual({ at, bare: false });
+      expect(given.split(NPX).length - 1).toBe([...sentence.matchAll(/\bpolitburo [a-z]/g)].length);
+    }
+  });
+
+  it("changes nothing as politburo, nor a package's name or the project's", () => {
+    const sentence = "run politburo plan; see Politburo's README and @politburo/cli, then politburo: done.";
+
+    expect(inCommandForm(sentence, "politburo")).toBe(sentence);
+    expect(inCommandForm(sentence, NPX)).toBe(
+      `run ${NPX} plan; see Politburo's README and @politburo/cli, then politburo: done.`,
+    );
+    // Only a bare word is a command: the end of a path, a folder in one or a form given already is left.
+    expect(inCommandForm("run ./node_modules/.bin/politburo join", "./node_modules/.bin/politburo")).toBe(
+      "run ./node_modules/.bin/politburo join",
+    );
+    expect(inCommandForm("kept in /home/u/politburo work/state.json", NPX)).toBe(
+      "kept in /home/u/politburo work/state.json",
+    );
+    expect(inCommandForm("`politburo ack` or 'politburo read' (politburo send)", "pb")).toBe(
+      "`pb ack` or 'pb read' (pb send)",
+    );
+    // A form holding a replacement pattern is given as it is.
+    expect(inCommandForm("run politburo plan", "node '$&' main.ts")).toBe("run node '$&' main.ts plan");
+    // A form whose path holds the word bare is left whole where the text holds it already.
+    const spaced = "node '/srv/my politburo checkout/packages/cli/src/main.ts'";
+    expect(inCommandForm(`run ${spaced} charter, or politburo join`, spaced)).toBe(
+      `run ${spaced} charter, or ${spaced} join`,
+    );
+  });
+
+  it("gives the advice to report in again with the form given", () => {
+    expect(reportInAgainAs("politburo")).toBe(REPORT_IN_AGAIN);
+    expect(reportInAgainAs(NPX)).toBe(inCommandForm(REPORT_IN_AGAIN, NPX));
   });
 });

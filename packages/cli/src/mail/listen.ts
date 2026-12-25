@@ -30,7 +30,7 @@ import {
   TAKEN_OVER_LINE,
 } from "../notice/notice.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
-import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
+import { reportInAgainAs } from "../refusal/refusal.ts";
 import { readBinding } from "../state/kept-binding.ts";
 import { charterDue, clearCharterDue } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold } from "../state/kept-heartbeat.ts";
@@ -564,9 +564,9 @@ class Listener {
           : kept
             ? charterChangedLine(version)
             : printed === "standing"
-              ? charterStandingLine(version)
+              ? charterStandingLine(version, this.#io.cli)
               : obtained.state === "unread"
-                ? charterUnreadLine(version)
+                ? charterUnreadLine(version, this.#io.cli)
                 : charterNotKeptLine(version);
         const printedLine = await this.#io.print(`${line}\n`);
         if (printedLine !== "written") return this.#unwritten(printedLine.unwritten);
@@ -756,7 +756,7 @@ class Listener {
         this.#io.stderr(
           this.#json
             ? `${JSON.stringify({ error: { code: "state_not_kept", reason: kept.reason } })}\n`
-            : `politburo: ${what} could not be kept in the session's state (${kept.reason}). Run listen again, or ${REPORT_IN_AGAIN}.\n`,
+            : `politburo: ${what} could not be kept in the session's state (${kept.reason}). Run listen again, or ${reportInAgainAs(this.#io.cli)}.\n`,
         );
         return { kind: "end", exit: EXIT.fault };
       default:

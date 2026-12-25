@@ -131,8 +131,7 @@ export async function hook(io: Io, args: readonly string[]): Promise<ExitCode> {
       // Not a hook's run, since the settings name one of the three: a person's mistake, told as one.
       return failUsage(io, {
         json: false,
-        message:
-          "Name the hook: politburo hook session-start, politburo hook tool-use, or politburo hook prompt-submit.",
+        message: `Name the hook: ${io.cli} hook session-start, ${io.cli} hook tool-use, or ${io.cli} hook prompt-submit.`,
       });
   }
 }

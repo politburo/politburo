@@ -29,8 +29,8 @@ describe("the listener's charter lines and the standing instructions", () => {
   });
 
   it.each([
-    ["a charter fetched and not kept", charterUnreadLine(3)],
-    ["a later charter standing", charterStandingLine(3)],
+    ["a charter fetched and not kept", charterUnreadLine(3, "politburo")],
+    ["a later charter standing", charterStandingLine(3, "politburo")],
   ])("name that case in the line for %s while the state no longer reads", (_name, line) => {
     expect(line).toContain(UNREAD);
   });
@@ -51,9 +51,9 @@ describe("the listener's charter lines and the standing instructions", () => {
     const bullet = charterBullet();
     const unread = bullet.indexOf(`When the line says ${UNREAD}`);
     const fetch = bullet.indexOf("with `politburo fetch-charter");
-    expect(charterUnreadLine(3)).toContain("not kept");
-    expect(charterUnreadLine(3)).not.toContain("fetch-charter");
-    expect(charterStandingLine(3)).not.toContain("fetch-charter");
+    expect(charterUnreadLine(3, "politburo")).toContain("not kept");
+    expect(charterUnreadLine(3, "politburo")).not.toContain("fetch-charter");
+    expect(charterStandingLine(3, "politburo")).not.toContain("fetch-charter");
     expect(unread).toBeGreaterThan(-1);
     expect(fetch).toBeGreaterThan(unread);
   });

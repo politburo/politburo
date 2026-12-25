@@ -268,6 +268,7 @@ export {
   CONTACT_GRANULARITY,
   type Contact,
   type LastHeard,
+  LISTENER_WINDOW,
   type Listening,
   lastHeardFrom,
   PRESENCE_WINDOW,

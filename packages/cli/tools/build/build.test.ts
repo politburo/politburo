@@ -146,7 +146,7 @@ describe("the first run from the tarball, with no registry for the CLI", () => {
 
     const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(scratch, "state") };
     const enrolled = await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code });
-    expect(enrolled).toContain(`Enrolled as position ${position} (payments/lead)`);
+    expect(enrolled).toContain(`Reported in as position ${position} (payments/lead)`);
     expect(await politburo(["status"], env)).toContain(position);
     // Run from the folder it is installed in, the CLI names that copy in the commands it prints for an agent, which
     // the allow rules `init` writes match (#288); run from any other folder, it names its published version.
@@ -161,12 +161,15 @@ describe("the first run from the tarball, with no registry for the CLI", () => {
 
 describe("a global install, as the session kit's hooks run it through npx (#354)", () => {
   const global = join(scratch, "global");
+  /** A global prefix with nothing installed, so npx fetches a copy of its own into its cache, as a pasted prompt's npx does. */
+  const noGlobal = join(scratch, "no-global");
   const work = join(scratch, "kit-work");
   /** A registry of the test's own that knows only this version, so npx finds the global copy as it would a published one. */
   let registry: http.Server;
   let registryUrl = "";
   beforeAll(async () => {
     mkdirSync(work);
+    mkdirSync(noGlobal);
     await npm(["install", "--global", "--prefix", global, tarball], scratch);
     registry = http.createServer((_request, response) => {
       const manifest = { name: "@politburo/cli", version: VERSION, bin: { politburo: BUILT_MAIN } };
@@ -199,7 +202,10 @@ describe("a global install, as the session kit's hooks run it through npx (#354)
   }
 
   /** The hook's line for an invite, run as the kit's settings run it, `npx` and all, or straight from the shell. */
-  async function inviteLine(how: "through npx" | "from the shell", path: string): Promise<string> {
+  async function inviteLine(
+    how: "through npx" | "through npx, a copy of its own" | "from the shell",
+    path: string,
+  ): Promise<string> {
     const env = {
       PATH: path,
       HOME: join(scratch, "kit-home"),
@@ -208,15 +214,18 @@ describe("a global install, as the session kit's hooks run it through npx (#354)
       npm_config_cache: join(scratch, "npm-cache"),
       npm_config_userconfig: join(scratch, "user-npmrc"),
       npm_config_globalconfig: join(scratch, "global-npmrc"),
-      npm_config_prefix: global,
-      npm_config_registry: registryUrl,
+      npm_config_prefix: how === "through npx, a copy of its own" ? noGlobal : global,
+      // A copy of npx's own takes its dependencies from the npm cache the global install filled, offline.
+      npm_config_registry: how === "through npx, a copy of its own" ? "https://registry.npmjs.org/" : registryUrl,
       npm_config_update_notifier: "false",
       NO_PROXY: "127.0.0.1",
     };
     const [file, argv] =
       how === "through npx"
         ? ["npx", ["--prefer-offline", "-y", `@politburo/cli@${VERSION}`, "hook", "session-start"]]
-        : [join(global, "bin", "politburo"), ["hook", "session-start"]];
+        : how === "through npx, a copy of its own"
+          ? ["npx", ["--offline", "-y", "--package", tarball, "politburo", "hook", "session-start"]]
+          : [join(global, "bin", "politburo"), ["hook", "session-start"]];
     const { stdout } = await run(file, argv, { cwd: work, env, timeout: 60_000 });
     return stdout.split("\n").find((line) => line.includes("With an invite, run")) ?? stdout;
   }
@@ -227,6 +236,15 @@ describe("a global install, as the session kit's hooks run it through npx (#354)
   it("names plain politburo when the global copy is the first on the shell's PATH", async () => {
     expect(await inviteLine("from the shell", shellPath(join(global, "bin")))).toContain(bare);
     expect(await inviteLine("through npx", shellPath(join(global, "bin")))).toContain(bare);
+  }, 120_000);
+
+  it("names plain politburo when npx runs a copy of its own and the shell's first is a global install of this version (#373)", async () => {
+    expect(await inviteLine("through npx, a copy of its own", shellPath(join(global, "bin")))).toContain(bare);
+    // The copy npx ran is in its cache, and the global one is not it: only the version is the same.
+    expect(await inviteLine("through npx, a copy of its own", shellPath())).toContain(npx);
+    expect(await inviteLine("through npx, a copy of its own", shellPath(stranger(), join(global, "bin")))).toContain(
+      npx,
+    );
   }, 120_000);
 
   it("names npx when npx runs the global copy and the shell finds none, or another tool's first", async () => {

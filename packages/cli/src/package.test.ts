@@ -254,7 +254,7 @@ it("runs a lead's path with the CLI alone: it finds the worker's id with positio
   // The worker the list named is the one the owner applied, and the directive is in its mailbox.
   const workerCode = inviteIn(await as("owner", ["issue-code", worker], owner)).code;
   const workerEnrolled = await as("worker", ["enrol"], { POLITBURO_ENROLMENT_CODE: workerCode });
-  expect(workerEnrolled.stdout).toContain(`Enrolled as position ${worker} (payments/worker)`);
+  expect(workerEnrolled.stdout).toContain(`Reported in as position ${worker} (payments/worker)`);
   // Report-in handed over the mail that waited, so it is listed from the start.
   const inbox = await as("worker", ["inbox", "--all"]);
   const [delivery = "", message = ""] = inbox.stdout.trimEnd().split(" ");
