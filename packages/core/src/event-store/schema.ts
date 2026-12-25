@@ -93,6 +93,22 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * Step 16 adds to each `last_heard` row the web address its binding's
  * session gave, NULL until it gives one and for every row written before the
  * step (#309). See `last-heard`.
+ *
+ * Step 17 is the marks of work due: one row per piece of work that falls
+ * due at a time, by its kind and stream, written with the command that makes
+ * it due and taken away once the work is done (#297). See `due`.
+ *
+ * Step 18 adds to each `position_list` row the last instant of its drain,
+ * where the apply gave it a limit, NULL otherwise and for every row written
+ * before the step; the position list's version 4 rebuilds it (#297). See
+ * `position-list`.
+ *
+ * Step 19 adds to each inbox row the mailbox and the generation of the
+ * session that sent it, and a partial index over them, so a session lists
+ * the mail it sent. The inbox's projector moved to version 6 with this step,
+ * so the open that runs it rebuilds the inbox and fills both for every
+ * delivery already made; a person's send has no generation and is left out
+ * of the index (#348). See `inbox`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -345,6 +361,23 @@ END`,
       // written before the step. The position list's version 4 rebuilds the
       // table on the open that runs this step (#297).
       "ALTER TABLE position_list ADD COLUMN drain_ends_by INTEGER",
+    ],
+  },
+  {
+    step: 19,
+    name: "inbox_by_sender",
+    statements: [
+      // The mailbox and session that sent each delivery, so a session finds
+      // the mail it sent without reading every mailbox (#348). Both are set
+      // once, when the delivery is created, so the index costs a row per
+      // delivery and nothing at a handover or an ack. The inbox's version 6
+      // rebuilds the table on the open that runs this step, which fills them
+      // for every delivery already made. A person's send has no generation,
+      // and no read lists a person's sends, so the index leaves its rows out;
+      // `sender_generation = ?` implies the index's condition, so SQLite uses it.
+      "ALTER TABLE inbox ADD COLUMN sender_mailbox TEXT",
+      "ALTER TABLE inbox ADD COLUMN sender_generation INTEGER",
+      "CREATE INDEX inbox_by_sender ON inbox (sender_mailbox, sender_generation, sequence) WHERE sender_generation IS NOT NULL",
     ],
   },
 ];

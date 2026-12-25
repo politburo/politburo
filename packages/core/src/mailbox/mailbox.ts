@@ -29,6 +29,11 @@ import {
   readOpenDeliveries,
   readReturn,
   readReturns,
+  readSent,
+  readSentDelivery,
+  SENT_PAGE_MAX,
+  type SentEntry,
+  type SentFilter,
 } from "../inbox/inbox.ts";
 import {
   type CallerError,
@@ -737,6 +742,76 @@ export async function listReturns(
       next: page.next,
       more: beyond.entries.length > 0,
     });
+  });
+}
+
+/** Which of its sent mail a session asks for: a page, newest first, or one delivery. */
+export type SentSelection =
+  | { readonly kind: "page"; readonly before?: number; readonly filter: SentFilter }
+  | { readonly kind: "delivery"; readonly delivery: DeliveryId };
+
+/** List the mail a session sent, as its sender, judged in `topology` as a receive is. */
+export type ListSent = {
+  readonly topology: TopologyName;
+  readonly caller: Extract<MailboxCaller, { readonly kind: "position" }>;
+  readonly select: SentSelection;
+};
+
+/**
+ * A page of a session's sent mail, newest first, at most
+ * {@link SENT_PAGE_MAX}; `next` is the cursor of the last delivery given, to
+ * pass as `before` for the next page, absent when none is, and `more` says
+ * whether one more delivery the selection gives follows the page.
+ */
+export type SentList = {
+  readonly sent: readonly SentEntry[];
+  readonly next?: number;
+  readonly more: boolean;
+};
+
+/** Why a session's list of its sent mail was refused. */
+export type ListSentError = CallerError | { readonly code: "delivery_unknown" };
+
+/**
+ * Lists the mail the calling session sent, and where each delivery stands: a
+ * read, which stores nothing and takes no command id (#348). Only the
+ * session's own sends, by its position in its generation: an earlier session
+ * of the same position is another sender, and its mail is not this one's to
+ * follow (the lead's ruling on #348). A delivery asked for by id that this
+ * session did not send is refused as `delivery_unknown`, whether it is
+ * another position's, an earlier session's or one no one made, so the
+ * refusal tells nothing of mail not the caller's own. The caller is judged
+ * as a receive judges it, so a draining session may still list its mail.
+ */
+export async function listSent(
+  host: MailboxHost,
+  call: { readonly request: ListSent },
+): Promise<Result<SentList, ListSentError>> {
+  const { topology, caller, select } = call.request;
+  return host.storage.transaction(async (tx) => {
+    const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
+    const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
+    if (!judged.ok) return judged;
+    const by = { position: caller.position, generation: caller.generation };
+    switch (select.kind) {
+      case "delivery": {
+        const entry = await readSentDelivery(tx, { by, delivery: select.delivery });
+        if (entry === undefined) return err({ code: "delivery_unknown" });
+        return ok({ sent: [entry], more: false });
+      }
+      case "page": {
+        const page = await readSent(tx, {
+          by,
+          before: select.before,
+          limit: SENT_PAGE_MAX,
+          filter: select.filter,
+        });
+        const last = page.entries.at(-1);
+        return ok({ sent: page.entries, ...(last === undefined ? {} : { next: last.cursor }), more: page.more });
+      }
+      default:
+        return unreachable(select);
+    }
   });
 }
 
