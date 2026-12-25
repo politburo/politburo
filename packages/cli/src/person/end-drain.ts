@@ -5,6 +5,7 @@ import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
+import { failKey, isPositionKey, lookUpKeys, POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { openOwner, topologyFrom } from "./owner.ts";
 
@@ -37,22 +38,36 @@ export async function endDrain(io: PrintingIo, args: readonly string[]): Promise
   const values = options.value;
   const topology = topologyFrom(io, values.topology);
   if (!topology.ok) return failUsage(io, { json, message: topology.error.message });
-  const position = positionId(values.position ?? "");
+  const named = values.position ?? "";
+  const key = isPositionKey(named) && named.length <= POSITION_KEY_MAX_LENGTH ? named : undefined;
+  const position = positionId(named);
   // Not repeated: what was given may be a secret pasted in the wrong place.
-  if (!position.ok) {
+  if (key === undefined && !position.ok) {
     return failUsage(io, {
       json,
-      message: "Name the position with --position <id>: positions --as-person prints each position's id.",
+      message:
+        "Name the position with --position <key or id>: positions --as-person prints each position's key and id.",
     });
   }
   const owner = await openOwner(io, values);
   if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
+  let id: string;
+  if (key === undefined) {
+    id = named;
+  } else {
+    const looked = await lookUpKeys(io, { ...owner.value, topology: topology.value, keys: [key] });
+    if (looked.kind === "failed") return failCall(io, { json, failure: looked.failure, caller: "person" });
+    if (looked.kind === "refused") return failKey(io, { json, code: looked.code, message: looked.message });
+    const found = looked.ids.get(key);
+    if (found === undefined) throw new Error("a lookup that found its keys gave no id for one");
+    id = found;
+  }
 
   const result = await callRetrying(
     {
       server: owner.value.server,
       operation: "end_drain",
-      body: { commandId: io.newCommandId(), topology: topology.value, position: position.value },
+      body: { commandId: io.newCommandId(), topology: topology.value, position: id },
       credential: owner.value.credential,
       answer: drainEndedAnswer,
     },

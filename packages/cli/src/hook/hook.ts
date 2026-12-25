@@ -313,7 +313,12 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
       case "state_position_invalid":
         return {
           kind: "line",
-          line: `${ENV.position} does not name a position id. Tell the person who started this session.`,
+          line: `${ENV.position} does not name a position key or id. Tell the person who started this session.`,
+        };
+      case "state_key_unknown":
+        return {
+          kind: "line",
+          line: `${ENV.position} names a key that no session kept in this home staffs. Tell the person who started this session.`,
         };
       default:
         return unreachable(found.error);

@@ -984,7 +984,7 @@ describe("end-drain", () => {
 
     for (const ran of [none, bad]) {
       expect(ran.exit).toBe(EXIT.usage);
-      expect(ran.stderr).toContain("Name the position with --position <id>");
+      expect(ran.stderr).toContain("Name the position with --position <key or id>");
       expect(ran.stderr).not.toContain("not an id!");
     }
     expect(server.seen).toEqual([]);

@@ -20,6 +20,7 @@ import { z } from "zod";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
+import { POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
 import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { INBOX_RECEIVES_MAX } from "./inbox.ts";
@@ -405,7 +406,7 @@ describe("send", () => {
     const cases: readonly (readonly [readonly string[], string])[] = [
       [["--body", "x"], "Name the recipient once"],
       [["--to", lead.position, "--to-owners", "--body", "x"], "Name the recipient once"],
-      [["--to", "pasted.secret", "--body", "x"], "--to takes a position id"],
+      [["--to", "pasted.secret", "--body", "x"], "--to takes a position key, such as app/workers-1, or its id"],
       [["--to-owners", "--kind", "order", "--body", "x"], "--kind is direct or inform."],
       [["--to-owners", "--body", "x", "--body-file", "y"], "Give the body once"],
     ];
@@ -498,6 +499,152 @@ describe("send", () => {
     expect(ran.stderr).toBe(
       `politburo: refused: message_sender_earlier_session\n${REFUSAL_SENTENCES.message_sender_earlier_session}\n`,
     );
+  });
+});
+
+describe("send --to a key (#374)", () => {
+  it("looks the key up in one list call, sends to its id, and says nothing of the lookup", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+
+    const ran = await lead.as(["send", "--to", "payments/worker", "--body", "By key."]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(callsTo("list_positions")).toHaveLength(1);
+    expect(bodyOf(callsTo("send")[0])).toMatchObject({ to: { kind: "position", position: worker.position } });
+    expect(await inboxOf(worker)).toHaveLength(1);
+    printedIds.add(ran.stdout.trimEnd());
+  });
+
+  it("gives one sentence for a key no position has and one the sender may not address, and sends nothing", async () => {
+    const { world, enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const widened = { ...TEAM, teams: { ...TEAM.teams, audit: { clerk: { role: "worker" } } } };
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: nextId("apply"), topology: "build", baseVersion: 1, document: widened },
+        ADA,
+      ),
+    );
+    const listed = await worker.as(["positions"]);
+    expect(listed.stdout).not.toContain("audit/clerk");
+
+    const unknown = await worker.as(["send", "--to", "payments/nobody", "--body", "Hello."]);
+    const unaddressable = await worker.as(["send", "--to", "audit/clerk", "--body", "Hello."]);
+
+    expect([unknown.exit, unknown.stdout]).toEqual([EXIT.refused, ""]);
+    expect([unaddressable.exit, unaddressable.stdout]).toEqual([EXIT.refused, ""]);
+    expect(unknown.stderr).toBe(
+      "politburo: No position you may address has the key payments/nobody: positions lists those you may.\n",
+    );
+    expect(unaddressable.stderr).toBe(unknown.stderr.replace("payments/nobody", "audit/clerk"));
+    expect(callsTo("send")).toEqual([]);
+    expect(unaddressable.made).toEqual([]);
+  });
+
+  it("acts as the session kept under the key --position names, and refuses a key no session here staffs", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+
+    const found = await worker.as(["inbox", "--position", "payments/worker"]);
+    const other = await worker.as(["inbox", "--position", "payments/lead"]);
+
+    expect(found.exit).toBe(EXIT.ok);
+    expect([other.exit, other.stdout, other.stderr]).toEqual([
+      EXIT.usage,
+      "",
+      "politburo: No session kept here in workspace acme staffs the position with the key payments/lead: name the position by its id, or report in as it first.\n",
+    ]);
+    expect(callsTo("receive")).toHaveLength(1);
+  });
+
+  it("refuses with a code of its own in JSON", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+
+    const ran = await lead.as(["send", "--to", "payments/nobody", "--body", "Hello.", "--json"]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(JSON.parse(ran.stderr)).toMatchObject({ error: { code: "position_key_unknown" } });
+  });
+
+  it("refuses a key past its bound before any call, and still reads one at the bound", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const atBound = `payments/${"w".repeat(POSITION_KEY_MAX_LENGTH - "payments/".length)}`;
+
+    const past = await lead.as(["send", "--to", `${atBound}x`, "--body", "Hello."]);
+    const at = await lead.as(["send", "--to", atBound, "--body", "Hello."]);
+
+    expect([past.exit, past.stderr]).toEqual([
+      EXIT.usage,
+      `politburo: --to takes a position key of at most ${POSITION_KEY_MAX_LENGTH} characters.\n`,
+    ]);
+    expect(at.exit).toBe(EXIT.refused);
+    expect(at.stderr).toContain("No position you may address has the key");
+    expect(callsTo("list_positions")).toHaveLength(1);
+  });
+
+  it("asks for the id where the server has no list of positions", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? {
+            kind: "answer",
+            status: 404,
+            body: JSON.stringify({ error: { code: "route_unknown", message: "No such route." } }),
+          }
+        : undefined,
+    );
+
+    const ran = await lead.as(["send", "--to", "payments/worker", "--body", "Hello."]);
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.refused,
+      "politburo: This server cannot list positions, so a key cannot be looked up on it: give the position's id instead.\n",
+    ]);
+    expect(callsTo("send")).toEqual([]);
+  });
+
+  it("sends to the id the list gave, so a key removed and added back after the list is refused, not sent on", async () => {
+    const { world, enrol, positionOf } = await workspace();
+    const lead = await enrol("payments/lead");
+    const before = await lead.as(["positions", "--json"]);
+    // Never staffed, so an apply that removes it retires it at once.
+    const retired = positionOf("payments/worker");
+    const without = { ...TEAM, teams: { payments: { lead: { role: "lead" } } } };
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: nextId("apply"), topology: "build", baseVersion: 1, document: without },
+        ADA,
+      ),
+    );
+    const again = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          { commandId: nextId("apply"), topology: "build", baseVersion: 2, document: TEAM },
+          ADA,
+        ),
+      ),
+    );
+    const added = again.positions.find((position) => position.key === "payments/worker")?.id;
+    expect(added).not.toBe(retired);
+    // The list as it was read before the change, as a send whose lookup ran first would have read it.
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: JSON.parse(before.stdout) }) }
+        : undefined,
+    );
+
+    const ran = await lead.as(["send", "--to", "payments/worker", "--body", "To the old one."]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(bodyOf(callsTo("send")[0])).toMatchObject({ to: { kind: "position", position: retired } });
   });
 });
 

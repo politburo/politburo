@@ -253,7 +253,9 @@ export function stateMessage(error: StateError, given: { readonly server: Server
     case "state_ambiguous":
       return `Several positions have reported in here in workspace ${server.workspace} (${error.positions.join(", ")}), and none is named, so the CLI cannot tell which is this session's. Name this session's own with --position on each command; if it is not clear which is this session's, tell the person who started it.`;
     case "state_position_invalid":
-      return "The position named is not a position id.";
+      return "The position named is not a position key or id.";
+    case "state_key_unknown":
+      return `No session kept here in workspace ${server.workspace} staffs the position with the key ${visibleLine(error.key)}: name the position by its id, or report in as it first.`;
     case "state_unreadable":
       return `The session's state in ${error.file} cannot be read: ${reportInAgainAs(cli)}.`;
     default:

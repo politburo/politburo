@@ -236,9 +236,48 @@ describe("finding the state a command acts as", () => {
       ok: false,
       error: { code: "state_absent", file: stateFile(home, { workspace: "acme", position: "nobody" }) },
     });
-    expect(await findState({ home, workspace: "acme", position: "../acme/lead-1" })).toEqual({
+    expect(await findState({ home, workspace: "acme", position: "..\\acme\\lead-1" })).toEqual({
       ok: false,
       error: { code: "state_position_invalid" },
+    });
+    // A name with a slash is a key, matched against what each state keeps and never made into a path.
+    expect(await findState({ home, workspace: "acme", position: "../acme/lead-1" })).toEqual({
+      ok: false,
+      error: { code: "state_key_unknown", key: "../acme/lead-1" },
+    });
+  });
+
+  it("finds the one state whose position has the key named (#374)", async () => {
+    const home = join(root, "home");
+    const worker = { ...STORED, position: "worker-1", key: "payments/worker" };
+    await writeState(home, STATE);
+    await writeState(home, held(worker));
+
+    expect(revealed(await findState({ home, workspace: "acme", position: "payments/worker" }))).toEqual({
+      ok: true,
+      value: worker,
+    });
+    expect(await findState({ home, workspace: "acme", position: "payments/nobody" })).toEqual({
+      ok: false,
+      error: { code: "state_key_unknown", key: "payments/nobody" },
+    });
+  });
+
+  it("asks which by id when two states keep the key, and passes over a state that does not read", async () => {
+    const home = join(root, "home");
+    const later = { ...STORED, position: "lead-2" };
+    await writeState(home, STATE);
+    await writeState(home, held(later));
+    writeFileSync(join(home, "sessions", "acme", "lead-0.json"), "{}");
+
+    expect(await findState({ home, workspace: "acme", position: "payments/lead" })).toEqual({
+      ok: false,
+      error: { code: "state_ambiguous", positions: ["lead-1", "lead-2"] },
+    });
+    rmSync(stateFile(home, { workspace: "acme", position: "lead-2" }));
+    expect(revealed(await findState({ home, workspace: "acme", position: "payments/lead" }))).toEqual({
+      ok: true,
+      value: STORED,
     });
   });
 

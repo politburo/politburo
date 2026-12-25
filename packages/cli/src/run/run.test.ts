@@ -296,7 +296,7 @@ describe("help", () => {
 
     expect(help).toContain("already retired it is refused and ends with 1, but still");
     expect(help).toContain("returns any mail a cut-off end of its drain left.");
-    expect(help).toContain("--position <id>      The draining position, or one retired.");
+    expect(help).toContain("--position <key|id>  The draining position, or one retired.");
   });
 
   it("prints only the command's own part, never another's", async () => {
