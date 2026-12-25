@@ -191,6 +191,13 @@ export type PositionAskLapsedPayload = {
   readonly unread: number;
   /** When the oldest of them was created. */
   readonly unreadSince: Instant;
+  /**
+   * The first instant the mail was unattended, as `attendanceOf` gave it: the
+   * later of the mail passing its gap and the binding's listener window ending
+   * after its ask kept. Recorded so no reader works it out again from the
+   * windows of the code it runs.
+   */
+  readonly unattendedSince: Instant;
   /** The gap unread mail waited before it could be unattended, {@link UNREAD_GAP} when the event was decided. */
   readonly gap: Duration;
   /** How long it stayed unattended before the event, {@link TELL_AFTER} when the event was decided. */
@@ -341,6 +348,7 @@ const positionEvents = z.discriminatedUnion("type", [
       present: z.boolean(),
       unread: z.int().min(1),
       unreadSince: storedInstant,
+      unattendedSince: storedInstant,
       gap: storedDuration,
       tellAfter: storedDuration,
     }),
@@ -1080,6 +1088,7 @@ export class Position {
       present: presenceOf(seen).present,
       unread: unread.count,
       unreadSince: unread.oldestAt,
+      unattendedSince: attendance.since,
       gap: UNREAD_GAP,
       tellAfter: TELL_AFTER,
     };

@@ -72,8 +72,11 @@ export const UNREAD_GAP: Duration = constant(PRESENCE_WINDOW + CONTACT_GRANULARI
  * A listener that ends and is armed again passes through `unattended` for a
  * while: one held under an agent's monitor is armed again at the agent's next
  * turn, which waits behind a tool call of up to ten minutes, so fifteen leaves
- * such a listener untold, and a person hears at most about 35 minutes after the
- * last ask kept: the listener's window, then this.
+ * such a listener untold. A person hears this long after the mail became
+ * unattended, the later of the mail passing {@link UNREAD_GAP} and the
+ * listener's window ending after its last ask: about 35 minutes after the last
+ * ask when mail was already waiting, and about 31 after the mail when it came
+ * to a position no listener asked for.
  */
 export const TELL_AFTER: Duration = constant(15 * 60_000);
 

@@ -121,6 +121,7 @@ describe("deciding that a position's asks lapsed", () => {
             present: false,
             unread: 3,
             unreadSince: MAIL_AT,
+            unattendedSince: PAST_GAP,
             gap: UNREAD_GAP,
             tellAfter: TELL_AFTER,
           },
@@ -174,7 +175,12 @@ describe("deciding that a position's asks lapsed", () => {
       ok: false,
       error: { code: "position_ask_lapse_recent" },
     });
-    expect(lapsedAt(model, listening, lapsed).payload).toMatchObject({ generation: 1, askedAt, present: false });
+    expect(lapsedAt(model, listening, lapsed).payload).toMatchObject({
+      generation: 1,
+      askedAt,
+      present: false,
+      unattendedSince: askedAt + LISTENER_WINDOW + 1,
+    });
   });
 
   // The leftover of PR #379 (issuecomment-8068827276): the decision is given `last_heard`'s row as it is, so it must

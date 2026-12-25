@@ -17,6 +17,7 @@ import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { duration, instant } from "../time/time.ts";
 import type { ApplyTopology } from "../topology/topology.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
+import { TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
 import {
   type ApplyPositionVersion,
   type BindSession,
@@ -57,6 +58,9 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 const BUILD = made(topologyName("build"));
+
+/** A step's time for a lapse in the fold's property: past mail from the epoch's gap and the wait before telling. */
+const LAPSE_FROM = UNREAD_GAP + 1 + TELL_AFTER;
 
 const DOCUMENT = {
   topology: "build",
@@ -414,6 +418,10 @@ describe("one bound session at a time", () => {
   // owner's command, in a retirement at the version that began it; the
   // position then keeps its last session's generation, reads it as retired,
   // admits no token and refuses every decision, as one an apply retired does.
+  // A lapse of a bound session's asks, its mail long unattended, is recorded
+  // once per binding, whether the position is bound or draining, and refused
+  // as told until another binding; the session holds it through applies,
+  // charters handed over and a drain, and a new binding holds none.
   it("holds the latest binding alone, numbered by how many came before it, each at the version it was made at", () => {
     const step = fc.oneof(
       {
@@ -433,6 +441,7 @@ describe("one bound session at a time", () => {
       // Rarer than the others, so most runs bind and apply for a while first.
       { arbitrary: fc.record({ kind: fc.constant("retire" as const) }), weight: 1 },
       { arbitrary: fc.record({ kind: fc.constant("drain" as const) }), weight: 1 },
+      { arbitrary: fc.record({ kind: fc.constant("lapse" as const) }), weight: 2 },
       // A drain's end by the draining session's hand-over, whose generation is
       // as far from the bound one's as `offset` says, or by an owner.
       {
@@ -459,6 +468,18 @@ describe("one bound session at a time", () => {
         let drainAppliedIn: number | undefined;
         // Whether the position's drain has ended.
         let drainEnded: "hand_over" | "owner" | undefined;
+        // Whether a lapse of the asks was recorded since the latest binding.
+        let lapsed = false;
+        // Mail unread since the epoch, and no contact: unattended, and long enough to record, at any step's time.
+        const lapseAsk = (position: Position, index: number) =>
+          position.lapseAsk(
+            {
+              commandId: command(`lapse-${index}`),
+              position: id("position-1"),
+              unread: { kind: "waiting", count: 1, oldestAt: made(instant(0)) },
+            },
+            at(LAPSE_FROM + index),
+          );
         const endDrain = (
           position: Position,
           each: { readonly by: "hand-over" | "owner"; readonly offset: number },
@@ -498,7 +519,12 @@ describe("one bound session at a time", () => {
                       ? position.drain(drain(later), context)
                       : each.kind === "endDrain"
                         ? endDrain(position, each, index, context)
-                        : position.handOverCharter(handOver(Math.max(0, versionsBound.length + each.offset)), context);
+                        : each.kind === "lapse"
+                          ? lapseAsk(position, index)
+                          : position.handOverCharter(
+                              handOver(Math.max(0, versionsBound.length + each.offset)),
+                              context,
+                            );
             expect(decided).toEqual({ ok: false, error: { code: "position_retired" } });
             return;
           }
@@ -530,6 +556,26 @@ describe("one bound session at a time", () => {
               ],
             ]);
             drainEnded = each.by === "hand-over" ? "hand_over" : "owner";
+            events = [...events, ...decided.value];
+            return;
+          }
+          if (each.kind === "lapse") {
+            const decided = lapseAsk(position, index);
+            if (versionsBound.length === 0) {
+              expect(decided).toEqual({ ok: false, error: { code: "position_session_not_bound" } });
+              return;
+            }
+            if (lapsed) {
+              expect(decided).toEqual({ ok: false, error: { code: "position_ask_lapse_told" } });
+              return;
+            }
+            if (!decided.ok) throw new Error(`A lapse was refused: ${decided.error.code}`);
+            expect(
+              decided.value.map((event) =>
+                event.type === "PositionAskLapsed" ? event.payload.generation : event.type,
+              ),
+            ).toEqual([versionsBound.length]);
+            lapsed = true;
             events = [...events, ...decided.value];
             return;
           }
@@ -592,6 +638,7 @@ describe("one bound session at a time", () => {
             codes.push(each.code);
             versionsBound.push(version);
             handedOver = undefined;
+            lapsed = false;
           }
           const decided =
             each.kind === "bind"
@@ -641,6 +688,7 @@ describe("one bound session at a time", () => {
             boundBy: { kind: "enrolment_code", id: last },
             charterVersion: versionsBound.at(-1),
             ...(handedOver === undefined ? {} : { charterHandedOver: handedOver }),
+            ...(lapsed ? { askLapsed: {} } : {}),
           };
           expect(position.state).toEqual({
             ...created("position-1", { topologyVersion: version }).payload,

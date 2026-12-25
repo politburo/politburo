@@ -100,6 +100,7 @@ describe("the stored PositionAskLapsed v1", () => {
       present: false,
       unread: 2,
       unreadSince: MAIL_AT,
+      unattendedSince: MAIL_AT + 960_001,
       gap: 960_000,
       tellAfter: 900_000,
     });
