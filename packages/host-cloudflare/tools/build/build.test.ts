@@ -6,7 +6,14 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { experimental_readRawConfig, unstable_startWorker } from "wrangler";
-import { BUILT_NOTICES, BUILT_SETTINGS, BUILT_WORKER, buildHostPackage, workerSettings } from "./build.ts";
+import {
+  BUILT_NOTICES,
+  BUILT_SETTINGS,
+  BUILT_WORKER,
+  buildHostPackage,
+  bundledNotices,
+  workerSettings,
+} from "./build.ts";
 
 // What would be published as @politburo/host-cloudflare (#375, step 2): the
 // package is built into a folder of the test's own and packed with npm, and
@@ -113,6 +120,23 @@ describe("the host's package", () => {
       dependencies: { wrangler },
     });
     expect(Object.hasOwn(Object(manifest), "private")).toBe(false);
+  });
+
+  it("refuses to bundle a package that carries no licence file, and takes one that does", () => {
+    const modules = join(scratch, "notices", "node_modules");
+    const bundled = (name: string, files: Readonly<Record<string, string>>) => {
+      mkdirSync(join(modules, name), { recursive: true });
+      writeFileSync(join(modules, name, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+      for (const [file, text] of Object.entries(files)) writeFileSync(join(modules, name, file), text);
+      return join(modules, name, "index.js");
+    };
+    const licensed = bundled("@scope/licensed", { "LICENSE.md": "The licensed package's licence.\n" });
+    const unlicensed = bundled("unlicensed", { "README.md": "No licence here.\n" });
+
+    expect(bundledNotices([licensed])).toContain("@scope/licensed 1.0.0\n\nThe licensed package's licence.\n");
+    expect(() => bundledNotices([licensed, unlicensed])).toThrow(
+      `The Worker bundles a package with no licence file: ${join(modules, "unlicensed")}`,
+    );
   });
 
   it("refuses a folder that holds anything, which the manifest would publish", async () => {

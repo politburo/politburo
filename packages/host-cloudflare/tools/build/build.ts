@@ -64,7 +64,7 @@ export async function buildHostPackage(given: { readonly version: string; readon
   }
   // Code bundled from another package carries that package's licence with
   // it, as MIT asks of every copy, so the package holds each one's notice.
-  writeFileSync(join(out, BUILT_NOTICES), notices(Object.keys(result.metafile.inputs)));
+  writeFileSync(join(out, BUILT_NOTICES), bundledNotices(Object.keys(result.metafile.inputs)));
   writeFileSync(join(out, BUILT_SETTINGS), `${JSON.stringify(workerSettings(given.version), null, 2)}\n`);
 
   const manifest: Manifest = {
@@ -101,8 +101,10 @@ export function workerSettings(version: string): Readonly<Record<string, unknown
  * project's own, which the package's LICENSE covers: each package's name
  * and version, then its licence file as it is. A bundled package with no
  * licence file is refused, since nothing could then be published for it.
+ * An input is a path from the package's folder, as esbuild's metafile
+ * names it, or an absolute one.
  */
-function notices(inputs: readonly string[]): string {
+export function bundledNotices(inputs: readonly string[]): string {
   const marker = `${sep}node_modules${sep}`;
   const roots = new Set<string>();
   for (const input of inputs) {
