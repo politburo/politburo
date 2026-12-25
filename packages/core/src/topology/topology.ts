@@ -157,8 +157,8 @@ const topologyEvents = z.discriminatedUnion("type", [
           upcastTopologyAppliedV3(upcastTopologyAppliedV2(upcastTopologyAppliedV1(body.payload))),
         ),
       }))
-      // The upcast event is held to the split a version 4 event must make,
-      // so a version 1 map that repeats a key is refused as version 4's is.
+      // The upcast event is held to the split a version 5 event must make,
+      // so a version 1 map that repeats a key is refused as version 5's is.
       .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
     z
       .strictObject({
@@ -737,12 +737,14 @@ export class Topology {
   }
 
   /**
-   * Every check an apply makes before it decides its event, in order: the
-   * owner, the base, the document, its name, the keys to terminate, the
-   * ids the command names as removed and added back, the plan's hash, then
-   * each change of the diff, the keys added back held as `holdsOf` says. When
-   * all pass, the normalised document, the keys removed with their ids, and
-   * the keys to terminate.
+   * Every check an apply makes before it decides its event but one, in
+   * order: the owner, the base, the document, its name, the keys to
+   * terminate, the ids the command names as removed and added back, the
+   * plan's hash, then each change of the diff, the keys added back held as
+   * `holdsOf` says. When all pass, the normalised document, the keys removed
+   * with their ids, and the keys to terminate. The one left, that a limit
+   * given puts an end on some drain, is `apply`'s own after these, since it
+   * needs the sessions of the keys removed.
    */
   #judge(
     command: ApplyTopology,

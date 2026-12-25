@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { enrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.ts";
 import type { StoredEvent } from "../../src/event/event.ts";
+import { positionId } from "../../src/position-id/position-id.ts";
+import { duration, instant } from "../../src/time/time.ts";
 import { topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "./topology-world.ts";
@@ -9,14 +12,19 @@ import { at, command, made, type TopologyWorld, topologyWorld } from "./topology
 // through its upcasters as a first apply that added every key and retired
 // none, version 2 through its own as an apply that retired none, and version 3
 // through its own as an apply that terminated none, and version 4 through its
-// own as an apply that limited no drain. Version 5 is what the code writes. The document gives every shape a document can hold: a team with a
-// parent and one without, a numbered position, a declared role beside the
-// built-in ones, and grants with and without recipient roles. The payload's
-// lists are those of a first apply, so `retired` and `terminated` are empty
-// in each fixture as read, the older ones through their upcasters, though
-// those older files lack the keys their versions did not record. A list that
-// holds keys is shown by the model's tests, since a first apply removes
-// nothing.
+// own as an apply that limited no drain. The document gives every shape a
+// document can hold: a team with a parent and one without, a numbered
+// position, a declared role beside the built-in ones, and grants with and
+// without recipient roles. The payloads of versions 1 to 4 are those of a
+// first apply, so `retired` and `terminated` are empty in each fixture as
+// read, the older ones through their upcasters, though those older files lack
+// the keys their versions did not record.
+//
+// Version 5 is what the code writes, and its fixture is written by a second
+// apply, which drains under a limit the second worker's position a session
+// holds, so it holds `drainEndsBy`, the key version 5 adds, beside `kept` and
+// `retired` with keys, and pins their shape (#297, change 4). No deployment
+// had written version 5 when the fixture was written again from this scenario.
 
 const BUILD = made(topologyName("build"));
 
@@ -45,7 +53,12 @@ beforeEach(() => {
 });
 afterEach(() => world.dispose());
 
-async function writtenByThisVersion(): Promise<StoredEvent> {
+const FIRST_APPLIED_AT = 1_765_756_800_000;
+const APPLIED_AGAIN_AT = FIRST_APPLIED_AT + 120_000;
+const DRAIN_LIMIT = 3_600_000;
+
+/** The first apply, as every fixture's version wrote it. */
+async function firstApply(): Promise<void> {
   const result = await world.when(
     {
       commandId: command("apply"),
@@ -54,15 +67,50 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
       document: DOCUMENT,
       appliedBy: { kind: "person", id: "ada" },
     },
-    at(1_765_756_800_000),
+    at(FIRST_APPLIED_AT),
   );
   // The apply's own event comes first; the positions it creates follow it.
   const [event] = result.ok ? result.value : [];
+  if (event?.type !== "TopologyApplied") throw new Error("Expected the apply to record TopologyApplied first");
+}
+
+/** The second apply's event: one worker fewer, the position of the one dropped held by a session, drained under a limit. */
+async function writtenByThisVersion(): Promise<StoredEvent> {
+  await firstApply();
+  const position = made(positionId("position-4"));
+  const bound = (await world.loadPosition(position)).model.bind(
+    {
+      commandId: command("report"),
+      position,
+      boundBy: { kind: "enrolment_code", id: made(enrolmentCodeId("code-1")) },
+    },
+    at(FIRST_APPLIED_AT + 60_000),
+  );
+  if (!bound.ok) throw new Error(`Expected a session bound, got ${bound.error.code}`);
+  await world.record(bound.value, made(instant(FIRST_APPLIED_AT + 60_000)));
+  const result = await world.when(
+    {
+      commandId: command("apply-again"),
+      topology: BUILD,
+      baseVersion: 1,
+      document: SHRUNK,
+      appliedBy: { kind: "person", id: "ada" },
+      drainLimit: made(duration(DRAIN_LIMIT)),
+    },
+    at(APPLIED_AGAIN_AT),
+  );
+  if (!result.ok) throw new Error(`Expected the second apply, got ${result.error.code}`);
+  const [event] = result.value;
   if (event?.type !== "TopologyApplied") throw new Error("Expected the apply to record TopologyApplied first");
   return event;
 }
 
 const KEYS = ["payments/api/reviewer", "payments/lead", "payments/workers-1", "payments/workers-2"];
+/** The document applied again: one worker, so the second worker's key is removed. */
+const SHRUNK = {
+  ...DOCUMENT,
+  teams: { payments: { ...DOCUMENT.teams.payments, workers: { role: "worker", count: 1 } } },
+};
 const POSITIONS = KEYS.map((key, index) => ({ key, id: `position-${index + 1}` }));
 
 /** Appends a stored fixture to the world's fresh log, recorded when the fixture says, and gives the log. */
@@ -186,22 +234,41 @@ describe("the stored TopologyApplied v4", () => {
 
 describe("the stored TopologyApplied v5", () => {
   // While v5 is the version the code writes. When v6 arrives, this test moves
-  // to the v6 fixture, and this one is only reopened. A first apply drains
-  // nothing, so the fixture has no drainEndsBy: the model's tests show one.
+  // to the v6 fixture, and this one is only reopened.
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
     expect(eventFixture(written)).toEqual(written);
   });
 
-  it("reopens: it appends to a fresh log unchanged and loads into the state it records", async () => {
+  it("reopens after the first apply: it appends unchanged but for its sequence, and loads into the state it records, with the last instant its drains may run", async () => {
     const fixture = readEventFixture("TopologyApplied", 5);
+    await firstApply();
+    const before = (await world.log()).length;
 
-    expect(await reopen(fixture)).toEqual([fixture]);
+    const log = await reopen(fixture);
+    // Written after the session's binding as well, it moves by that one event in a log without it.
+    expect(log.slice(before)).toEqual([{ ...fixture, sequence: fixture.sequence - 1 }]);
+    expect(fixture.streamVersion).toBe(2);
+    // The apply's time plus its limit, computed once by the decision and kept, so replay never computes it.
+    expect(fixture.payload.drainEndsBy).toBe(APPLIED_AGAIN_AT + DRAIN_LIMIT);
     const { state } = (await world.load(BUILD)).model;
-    expect(state).toEqual({ status: "applied", ...fixture.payload, earlier: [] });
     expect(
-      state.status === "applied" && [state.positions, state.added, state.kept, state.retired, state.terminated],
-    ).toEqual([POSITIONS, KEYS, [], [], []]);
+      state.status === "applied" && [
+        state.positions,
+        state.added,
+        state.kept,
+        state.retired,
+        state.terminated,
+        state.drainEndsBy,
+      ],
+    ).toEqual([
+      POSITIONS.slice(0, 3),
+      [],
+      KEYS.slice(0, 3),
+      [{ key: "payments/workers-2", id: "position-4" }],
+      [],
+      APPLIED_AGAIN_AT + DRAIN_LIMIT,
+    ]);
   });
 });

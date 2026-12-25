@@ -144,7 +144,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_terminate_not_removed:
     "A key given to --terminate, shown as key, is not one the file removes, so nothing was applied: run politburo plan on the file, which lists each position it removes, and give --terminate only those, or --terminate-removed for all of them.",
   topology_drain_limit_unused:
-    "The apply gave a limit for its drains, and drains no position: the file removes none a session holds, or every one it removes is terminated, so nothing was applied. Run politburo plan on the file, which lists each position it removes and whether a session holds it, and apply again without a limit.",
+    "The apply gave a limit for its drains, and drains no position: the file removes none a session holds, or every one a session holds is terminated, so nothing was applied. Run politburo plan on the file, which lists each position it removes and whether a session holds it, and apply again without a limit, or, once a session holds a position the file removes and does not terminate, with --fresh, since this answer is stored under the file's command.",
   topology_name_mismatch:
     "The topology file names another topology than the one the command sent it for, which this CLI does not send: report it as a bug.",
   topology_plan_stale:

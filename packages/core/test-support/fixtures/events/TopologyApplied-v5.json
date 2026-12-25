@@ -5,16 +5,16 @@
     "kind": "topology",
     "id": "build"
   },
-  "streamVersion": 1,
-  "sequence": 1,
+  "streamVersion": 2,
+  "sequence": 8,
   "assertedBy": {
     "kind": "control_plane"
   },
-  "occurredAt": 1765756800000,
-  "recordedAt": 1765756800000,
-  "commandId": "apply",
+  "occurredAt": 1765756920000,
+  "recordedAt": 1765756920000,
+  "commandId": "apply-again",
   "payload": {
-    "version": 1,
+    "version": 2,
     "document": {
       "topology": "build",
       "teams": [
@@ -41,12 +41,6 @@
         },
         {
           "key": "payments/workers-1",
-          "team": "payments",
-          "name": "workers",
-          "role": "worker"
-        },
-        {
-          "key": "payments/workers-2",
           "team": "payments",
           "name": "workers",
           "role": "worker"
@@ -218,24 +212,25 @@
       {
         "key": "payments/workers-1",
         "id": "position-3"
-      },
+      }
+    ],
+    "added": [],
+    "kept": [
+      "payments/api/reviewer",
+      "payments/lead",
+      "payments/workers-1"
+    ],
+    "retired": [
       {
         "key": "payments/workers-2",
         "id": "position-4"
       }
     ],
-    "added": [
-      "payments/api/reviewer",
-      "payments/lead",
-      "payments/workers-1",
-      "payments/workers-2"
-    ],
-    "kept": [],
-    "retired": [],
     "terminated": [],
     "appliedBy": {
       "kind": "person",
       "id": "ada"
-    }
+    },
+    "drainEndsBy": 1765760520000
   }
 }
