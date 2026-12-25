@@ -16,9 +16,11 @@ import type { StorageTransaction } from "../storage/storage.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 
-// A drain ends in one of two ways (23 Dec 2026, #258): the draining session
-// declares that it has handed over, or an owner of the position's topology
-// ends it, whatever the session has done. Either way the position retires,
+// A drain ends in one of three ways: the draining session declares that it
+// has handed over, or an owner of the position's topology ends it, whatever
+// the session has done (23 Dec 2026, #258); or, when its apply gave a limit,
+// the control plane expires it once the limit has run out (25 Dec 2026, #297).
+// Each way the position retires,
 // and its last session's tokens stop by that state at their next call. Each
 // is a command through `handle` on the position's one stream; the owner's
 // reads the topology's role bindings too, to judge the owner. Once the
@@ -276,7 +278,9 @@ const expireDrainHandler: Handler<ExpireDrain, StoredExpireDrainRefusal> = {
  * `drainEndsBy`: the expiry and the retirement, then the session's held
  * receive told, so its next ask meets the stop, then the uncollected mail
  * returned, giving `drain_expired`. A drain that ended first, refused as
- * `position_retired`, finishes its returns, as an owner's end refused so does;
+ * `position_retired`, tells its session again and finishes its returns, as an
+ * owner's end refused does the returns, so an expiry cut off after its commit
+ * still ends a held receive;
  * every other refusal leaves the log as it is. Either way the position's
  * mark that its drain is due (`due`, kind `drain`) is taken away last, in a
  * transaction of its own, so a run cut off is run again by the alarm; a mark
@@ -303,7 +307,12 @@ export async function expireDrain(
   if (!handled.ok) {
     const { position: judged, ...error } = handled.error;
     if (judged !== position) throw new Error(`A new command id ${made.value} was handled for another position`);
-    if (error.code === "position_retired") await returnUncollected(host, { position, context });
+    if (error.code === "position_retired") {
+      // An expiry cut off after its commit told no session, so the run that finds it retired tells it, as a
+      // notice is a hint that may come twice; a drain another end retired is told again, which changes nothing.
+      await host.notify.mailWaiting(position);
+      await returnUncollected(host, { position, context });
+    }
     // A mark that came before its drain's time is moved to that time, so the drain still expires by the alarm;
     // a mark for a drain with no limit, or for a position that does not drain, is taken away.
     const moved = await host.storage.transaction(async (tx) => {

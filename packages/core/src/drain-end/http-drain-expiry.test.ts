@@ -77,6 +77,15 @@ async function dueRows(): Promise<readonly unknown[]> {
   );
 }
 
+/** When the worker's position was last heard from, as `last_heard` keeps it. */
+async function heardAt(): Promise<readonly unknown[]> {
+  return world.core((_core, host) =>
+    host.storage.transaction((tx) =>
+      tx.query("SELECT heard_at FROM last_heard WHERE position_id = ?", [worker.position]),
+    ),
+  );
+}
+
 /** The alarm's call: fires the fake wake at `at` and runs `runDue` at that time, as the host does. */
 async function alarm(at: number): Promise<void> {
   world.host.wake.fire(made(instant(at)));
@@ -234,6 +243,39 @@ describe("the alarm at a drain's mark", () => {
     expect(await statusOf(mail)).toBe("returned: drain_expired");
     expect(await dueRows()).toEqual([]);
   });
+  it("cut off just after the expiry's commit, tells the session at the next alarm, so its held receive ends", async () => {
+    await send("mail");
+    world.host.wake.fire(made(instant(EXPIRES_AT)));
+    const told = world.host.notify.sent.length;
+    // `runDue` asks wake for a retry first; the expiry asks before its command and again after its commit,
+    // before it tells the session.
+    let asks = 0;
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            {
+              ...host,
+              wake: {
+                callAt: (at) => {
+                  asks += 1;
+                  return asks === 3 ? Promise.reject(new Error("Cut off")) : host.wake.callAt(at);
+                },
+              },
+            },
+            { context },
+          ),
+        EXPIRES_AT,
+      ),
+    ).rejects.toThrow("Cut off");
+    expect((await positionEvents()).slice(-2)).toEqual(["PositionDrainExpired", "PositionRetired"]);
+    expect(world.host.notify.sent.slice(told)).not.toContain(worker.position);
+
+    await alarm(EXPIRES_AT + DUE_RETRY);
+
+    expect(world.host.notify.sent.slice(told)).toContain(worker.position);
+    expect(await dueRows()).toEqual([]);
+  });
 });
 
 describe("the alarm at a drain mark that is not due by its drain", () => {
@@ -338,6 +380,8 @@ describe("a draining session's call", () => {
 
     expect((await positionEvents()).slice(-2)).toEqual(["PositionDrainExpired", "PositionRetired"]);
     expect(await statusOf(mail)).toBe("returned: drain_expired");
+    // The listener's contact is recorded before the expiry refuses its receive, as the caller rule's is.
+    expect(await heardAt()).toEqual([{ heard_at: EXPIRES_AT }]);
   });
 
   it("by its listener at the limit is served", async () => {

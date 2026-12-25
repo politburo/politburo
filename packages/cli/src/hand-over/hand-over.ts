@@ -27,7 +27,10 @@ export const HAND_OVER_OPTIONS: Options = OPTIONS;
 // stored outcome. That stop is what a hand-over leaves, so this command
 // reads it as done, and says so, with exit 0; it says too that the position
 // may have retired by an owner's end of the drain instead, which the stop
-// alone cannot tell apart (point 1 of the owners' ruling on #258).
+// alone cannot tell apart (point 1 of the owners' ruling on #258), or by its
+// limit running out before this run, a first hand-over that came late
+// included (#297). `handedOver: "earlier"` says only that the position was
+// retired before this run, by whichever end; the session is to stop either way.
 //
 // Either way the stop is kept beside the session's state, as any command
 // keeps one, so the hooks tell the session to stop rather than to arm its
@@ -39,7 +42,7 @@ export const HAND_OVER_OPTIONS: Options = OPTIONS;
 // the line for an answer that could not be written both carry it; the JSON carries the fact instead, as the
 // CLI's other answers do, with `uncollected: "unknown"`, never a count or a flag a script would read as mail left.
 const UNCOLLECTED =
-  "If the hand-over or the owner's end of the drain was cut off before it returned the uncollected mail, a server that finishes such returns itself does so within minutes, and on one that does not, that mail waits until an owner runs `end-drain` for the position: tell your person so.";
+  "If whatever ended the drain, a hand-over, an owner's end or its limit running out, was cut off before it returned the uncollected mail, a server that finishes such returns itself does so within minutes, and on one that does not, that mail waits until an owner runs `end-drain` for the position: tell your person so.";
 
 export async function handOver(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
@@ -61,7 +64,7 @@ export async function handOver(io: PrintingIo, args: readonly string[]): Promise
     return printAnswer(io, {
       text: json
         ? `${JSON.stringify(answer)}\n`
-        : `Position ${state.position} is already retired: an earlier hand-over, whose answer was lost, or an owner ended its drain. Nothing more is handed over. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
+        : `Position ${state.position} is already retired: an earlier hand-over, whose answer was lost, an owner's end of its drain, or its drain's limit running out. Nothing more is handed over. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
       json,
       taken: {
         said: `position ${state.position} is retired. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.`,

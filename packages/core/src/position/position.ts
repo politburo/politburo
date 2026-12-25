@@ -315,9 +315,10 @@ export type BoundSession = SessionBoundPayload & { readonly charterHandedOver?: 
  * position is retired, and how the drain ended, `drainEndedBy`, which a
  * return of its uncollected mail gives as its reason. A draining position
  * keeps all a bound one holds, its session included, at the version it last held, with the version whose
- * apply began the drain beside it, and, once its session has declared its
- * hand-over, that it has: the retirement follows in the same command, so a
- * position is seen declared only while a stream is folded.
+ * apply began the drain beside it, its limit when its apply gave one, and,
+ * once its session has declared its hand-over or its limit has run out, that
+ * it has: the retirement follows in the same command, so a position is seen
+ * declared or expired only while a stream is folded.
  */
 export type PositionState =
   | { readonly status: "absent" }
@@ -409,7 +410,8 @@ export type PositionError =
    * The position is draining: an apply no longer holds its key while a session
    * is bound to it. A binding is refused, so no session takes its place, and so
    * are a later version, a second drain and an apply's retirement: a drain
-   * ends only by the session's hand-over or an owner's command. Only policies
+   * ends only by the session's hand-over, an owner's command or its limit
+   * running out, never by an apply. Only policies
    * decide these, so it is a bug where it is seen.
    */
   | { readonly code: "position_draining" }
@@ -731,7 +733,7 @@ export class Position {
         return err({ code: "position_retired" });
       case "bound":
         return err({ code: "position_session_bound" });
-      // A drain ends only by its session's hand-over or an owner's command, never by an apply.
+      // A drain ends only by its session's hand-over, an owner's command or its limit running out, never by an apply.
       case "draining":
         return err({ code: "position_draining" });
       case "created":
