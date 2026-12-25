@@ -4,6 +4,8 @@ A control plane for agent topology and communication across machines, providers 
 
 Politburo gives every agent a durable mailbox, so coding-agent sessions on different accounts can message and direct each other under role-based policy. Sessions reach it today through a command-line client; tools over MCP and waking a session that has stopped are planned. The work itself stays in whatever system already records it, such as GitHub or a ticket tracker. The control plane holds only identity, mail, topology and policy, never the state of work ([#295](https://github.com/politburo/politburo/issues/295)). Who has a piece of work, and how it stands, is kept in the system of record.
 
+To run a Politburo of your own, with a lead and two workers in your own repository, follow [docs/your-own.md](docs/your-own.md) from the top.
+
 ## Status
 
 Experimental. The numbers below are the work packages of [docs/plan.md](docs/plan.md#work-packages), each linked to its issue; the design is in [docs/design.md](docs/design.md), with the decisions taken so far, the options set aside and the tests still open.
@@ -20,6 +22,7 @@ Experimental. The numbers below are the work packages of [docs/plan.md](docs/pla
 
 **In progress.**
 
+- **Your own Politburo, from nothing** ([#370](https://github.com/politburo/politburo/issues/370)): [docs/your-own.md](docs/your-own.md), one page from a Cloudflare account to a lead and two workers sending mail, still to be followed by someone who did not write it.
 - **Wake** ([12](https://github.com/politburo/politburo/issues/14)): a time limit on collecting a message ([#297](https://github.com/politburo/politburo/issues/297)).
 - **The invite's prompt and `init`'s allow rules**: answering what a careful session asks before it runs the invite ([#335](https://github.com/politburo/politburo/issues/335)), and the rest of the allow rules ([#288](https://github.com/politburo/politburo/issues/288)).
 
