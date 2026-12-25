@@ -16,6 +16,8 @@ declare global {
       readonly DEPLOYMENT_SECRET?: string;
       /** Setting. The host's limit on a held receive, in milliseconds, from 1000 to 300000. Absent: 50000. */
       readonly RECEIVE_HOLD_LIMIT_MS?: string;
+      /** Setting. The host's version, which the published package's settings name, told to the owner alone. Absent: told to nobody. */
+      readonly HOST_VERSION?: string;
     }
 
     // The main module, so `exports.default` in the tests is typed as the Worker.

@@ -15,6 +15,9 @@ const config: ViteUserConfig = defineConfig({
           OWNER_TOKEN: "test-owner-token-for-tests-only-0001",
           OWNER_PERSON_ID: "test-owner-person-7f3",
           DEPLOYMENT_SECRET: "test-deployment-secret-for-tests-only",
+          // As a published package's settings name it (#375); a deployment
+          // from source names none, which its own test gives.
+          HOST_VERSION: "0.9.1-test.1",
           // Short enough that a test of a hold reaching the limit runs in
           // seconds. Fake timers cannot stand in: a timer the test's clock
           // fires runs outside the object, which then cannot touch its
