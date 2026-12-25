@@ -79,9 +79,12 @@ async function positionEvents(): Promise<readonly string[]> {
   );
 }
 
+// The send marks its recipient's unread mail to be judged (`unasked`); the ask-lapse tests are about that mark.
 async function dueRows(): Promise<readonly unknown[]> {
   return world.core((_core, host) =>
-    host.storage.transaction((tx) => tx.query("SELECT kind, due_at FROM due ORDER BY kind", [])),
+    host.storage.transaction((tx) =>
+      tx.query("SELECT kind, due_at FROM due WHERE kind <> 'unasked' ORDER BY kind", []),
+    ),
   );
 }
 
@@ -184,7 +187,7 @@ describe("the alarm at a drain's mark", () => {
     const marks = (): Promise<readonly unknown[]> =>
       world.core((_core, host) =>
         host.storage.transaction((tx) =>
-          tx.query("SELECT kind, stream_id, due_at FROM due ORDER BY kind, stream_id", []),
+          tx.query("SELECT kind, stream_id, due_at FROM due WHERE kind <> 'unasked' ORDER BY kind, stream_id", []),
         ),
       );
 

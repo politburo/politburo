@@ -1056,6 +1056,24 @@ export class Position {
   }
 
   /**
+   * Whether the alarm should judge this position's unread mail: a session
+   * holds it, bound or draining, and that session's lapse is not recorded
+   * without an ask since. Says which generation holds it, for reading the
+   * session's mail and ask, and when it was bound, from which {@link lapseAsk}
+   * waits at the earliest; or nothing. `heard` and `now` read the ask kept as
+   * {@link lapseAsk} reads it.
+   */
+  unaskedWatch(seen: {
+    readonly heard?: LastHeard;
+    readonly now: Instant;
+  }): { readonly generation: number; readonly boundAt: Instant } | undefined {
+    if (this.state.status !== "bound" && this.state.status !== "draining") return undefined;
+    const { session } = this.state;
+    const { lastAskedAt } = listeningOf({ generation: session.generation, heard: seen.heard, now: seen.now });
+    return lapseTold(session, lastAskedAt) ? undefined : { generation: session.generation, boundAt: session.boundAt };
+  }
+
+  /**
    * Record that the position's asks lapsed (#14, step 2): its mail has been
    * unattended, as `attendanceOf` judges it for the owner's list, for
    * {@link TELL_AFTER}, and its binding has not already been recorded so
@@ -1095,9 +1113,7 @@ export class Position {
     const waitFrom = session.boundAt > attendance.since ? session.boundAt : attendance.since;
     if (now < addDuration(waitFrom, TELL_AFTER)) return err({ code: "position_ask_lapse_recent" });
     const { lastAskedAt } = listening;
-    if (session.askLapsed !== undefined && !askedSince(session.askLapsed.askedAt, lastAskedAt)) {
-      return err({ code: "position_ask_lapse_told" });
-    }
+    if (lapseTold(session, lastAskedAt)) return err({ code: "position_ask_lapse_told" });
     const lapsed: PositionAskLapsedPayload = {
       generation: session.generation,
       ...(lastAskedAt === undefined ? {} : { askedAt: lastAskedAt }),
@@ -1451,6 +1467,19 @@ function readBack<E extends PositionEvent>(event: E, decidedBy: string): E {
     throw new Error(`${decidedBy} decided an event its own schema refuses:\n${z.prettifyError(read.error)}`);
   }
   return event;
+}
+
+/**
+ * Whether `session`'s lapse is recorded and it has not asked since, its ask
+ * kept being `lastAskedAt` as `listeningOf` reads it for its generation: a
+ * lapse is recorded once per silence, and the alarm that judges one is not
+ * marked again for a session in it (the lead's ruling on #14, 25 Dec 2026).
+ */
+function lapseTold(
+  session: { readonly askLapsed?: { readonly askedAt?: Instant } },
+  lastAskedAt: Instant | undefined,
+): boolean {
+  return session.askLapsed !== undefined && !askedSince(session.askLapsed.askedAt, lastAskedAt);
 }
 
 /** Whether the ask kept `now` is later than the one `then`, absent for a binding that had never asked. */

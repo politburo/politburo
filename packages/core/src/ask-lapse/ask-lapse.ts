@@ -1,0 +1,233 @@
+import { z } from "zod";
+import { clearDue, DUE_RETRY, type Due, dueAt, markDue, postponeDue } from "../due/due.ts";
+import { commandId } from "../event/event.ts";
+import type { CallContext } from "../handler/call-context.ts";
+import { type Handler, handle } from "../handler/handler.ts";
+import type { Host } from "../host/host.ts";
+import { readUnread } from "../inbox/inbox.ts";
+import { lastHeardFrom, listeningOf } from "../last-heard/last-heard.ts";
+import { storedPositionId } from "../message-party/message-party.ts";
+import { load } from "../model/model.ts";
+import { type LapseAsk, Position } from "../position/position.ts";
+import type { PositionId } from "../position-id/position-id.ts";
+import { err } from "../result/result.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
+import { addDuration, type Instant } from "../time/time.ts";
+import { type Attendance, attendanceOf, TELL_AFTER } from "../unattended/unattended.ts";
+
+// Judging whether a position's asks lapsed with mail waiting (#14, step 2,
+// change 3). The alarm runs a position's `unasked` mark; the run reads the
+// position, its last contact and its unread mail, judges them by
+// `attendanceOf`, as the owner's list does, and records `PositionAskLapsed`
+// once the mail has been unattended for `TELL_AFTER`. Nobody is told yet:
+// that is the next change, which reads the event.
+
+/** Why a lapse is refused, as the position's decision gives it. */
+type LapseRefusal =
+  | { readonly code: "position_unknown" }
+  | { readonly code: "position_session_not_bound" }
+  | { readonly code: "position_retired" }
+  | { readonly code: "position_attended" }
+  | { readonly code: "position_ask_lapse_recent" }
+  | { readonly code: "position_ask_lapse_told" };
+
+type StoredLapseRefusal = LapseRefusal & { readonly position: PositionId };
+
+const LAPSE_REFUSALS: { readonly [Code in LapseRefusal["code"]]: Code } = {
+  position_unknown: "position_unknown",
+  position_session_not_bound: "position_session_not_bound",
+  position_retired: "position_retired",
+  position_attended: "position_attended",
+  position_ask_lapse_recent: "position_ask_lapse_recent",
+  position_ask_lapse_told: "position_ask_lapse_told",
+};
+
+const lapseRefusal: z.ZodType<StoredLapseRefusal> = z.strictObject({
+  code: z.enum(LAPSE_REFUSALS),
+  position: storedPositionId,
+});
+
+const lapseAskHandler: Handler<LapseAsk, StoredLapseRefusal> = {
+  name: "LapseAsk",
+  error: lapseRefusal,
+  streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
+  async decide(models, command, context) {
+    const { model } = await models.load(Position, command.position);
+    const decided = model.lapseAsk(command, context);
+    if (decided.ok) return decided;
+    switch (decided.error.code) {
+      case "position_unknown":
+      case "position_session_not_bound":
+      case "position_retired":
+      case "position_attended":
+      case "position_ask_lapse_recent":
+      case "position_ask_lapse_told":
+        return err({ code: decided.error.code, position: command.position });
+      default:
+        throw new Error(`A lapse of a position's asks was refused as ${decided.error.code} for ${command.position}`);
+    }
+  },
+};
+
+/**
+ * When a position whose unread mail stands as `attendance`, held by a session
+ * bound at `boundAt`, falls due to be judged: `TELL_AFTER` after the mail is,
+ * or would be, unattended, or after the binding where that is later, as
+ * `Position.lapseAsk` waits. Mail still attended is judged that long after
+ * the moment it would stop being, so a listener that keeps asking moves the
+ * mark on, and a lapse is judged at the first instant it could be recorded.
+ */
+export function unaskedDueAt(judged: {
+  readonly attendance: Exclude<Attendance, { readonly kind: "nothing_unread" }>;
+  readonly boundAt: Instant;
+}): Instant {
+  const { attendance, boundAt } = judged;
+  const unattended = attendance.kind === "attended" ? attendance.from : attendance.since;
+  return addDuration(boundAt > unattended ? boundAt : unattended, TELL_AFTER);
+}
+
+/**
+ * Marks `position`'s unread mail to be judged, in the caller's transaction,
+ * unless a mark is there, at the moment `unaskedDueAt` gives for what is
+ * unread now; says when, for the caller to ask of wake once it commits, or
+ * nothing when it marked nothing. A send marks for each position it reached,
+ * and a listener's ask for its own session, its `generation`, which may be one
+ * a later binding replaced; the ask is the first after a telling, or after
+ * mail a mark no longer covered, as one at a position no session held. A
+ * position no session holds marks nothing, nor does one whose lapse is
+ * recorded with no ask since: a told position rings no alarm until it asks
+ * again (the lead's ruling on #14, 25 Dec 2026). The checks go cheapest first,
+ * so an ask that finds a mark, or no mail, reads no position.
+ */
+export async function markUnasked(
+  tx: StorageTransaction,
+  seen: { readonly position: PositionId; readonly now: Instant; readonly generation?: number },
+): Promise<Instant | undefined> {
+  const { position, now, generation } = seen;
+  if ((await dueAt(tx, { kind: "unasked", stream: position })) !== undefined) return undefined;
+  if (generation !== undefined && (await readUnread(tx, { position, generation })).kind === "none") return undefined;
+  const { model } = await load(tx, Position, position);
+  const heard = await lastHeardFrom(tx, position);
+  const watch = model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now });
+  if (watch === undefined || (generation !== undefined && watch.generation !== generation)) return undefined;
+  const unread = await readUnread(tx, { position, generation: watch.generation });
+  const attendance = attendanceOf({
+    unread,
+    listening: listeningOf({ generation: watch.generation, heard, now }),
+    now,
+  });
+  if (attendance.kind === "nothing_unread") return undefined;
+  const due: Due = { kind: "unasked", position, at: unaskedDueAt({ attendance, boundAt: watch.boundAt }) };
+  await markDue(tx, due);
+  return due.at;
+}
+
+/**
+ * The earliest of the `unasked` marks of `positions`, or nothing when none is
+ * marked: what a send asks of wake once it commits, whether its own command
+ * or an earlier one wrote the mark, since asking again changes nothing.
+ */
+export async function earliestUnasked(
+  tx: StorageTransaction,
+  positions: readonly PositionId[],
+): Promise<Instant | undefined> {
+  let earliest: Instant | undefined;
+  // One after another: calls on one storage transaction are never made together.
+  for (const position of positions) {
+    const at = await dueAt(tx, { kind: "unasked", stream: position });
+    if (at !== undefined && (earliest === undefined || at < earliest)) earliest = at;
+  }
+  return earliest;
+}
+
+/** What one judging of a position's mail did: recorded a lapse, moved its mark to `until`, or took it away. */
+export type UnaskedJudged =
+  | { readonly kind: "lapsed" }
+  | { readonly kind: "moved"; readonly until: Instant }
+  | { readonly kind: "cleared" };
+
+type Read =
+  | { readonly kind: "done"; readonly judged: UnaskedJudged }
+  | { readonly kind: "lapse"; readonly command: Omit<LapseAsk, "commandId"> };
+
+/**
+ * Judge whether `position`'s asks lapsed with mail waiting, as the alarm finds
+ * its `unasked` mark due. A read in a transaction of its own takes the
+ * position's current binding, its last contact and its unread mail, since a
+ * handler declares its streams before it loads and the decision does no I/O.
+ * Nothing unread, a position no session holds, or one whose lapse is
+ * recorded with no ask since, takes the mark away; mail not yet unattended
+ * for `TELL_AFTER` moves it to the first moment it could be. Otherwise the
+ * lapse is a command of its own, under an id from the call context, and the
+ * mark goes in a transaction after it. The command carries the contact and
+ * the unread mail the read found, so an ask or a receipt between the read and
+ * the command is not seen by it: the lapse is recorded from the reading, and
+ * the ask moves the told position on as any later ask does. A lapse recorded,
+ * or one refused as already told, retired or no longer bound, takes the mark
+ * away, so a told position rings no alarm until it asks again (the lead's
+ * ruling on #14, 25 Dec 2026). A refusal as recent can come only from a
+ * session bound between, whose wait starts at its binding: it moves the mark
+ * a retry on, so the next run reads that binding afresh. A run cut off before
+ * the mark went is run again, and finds the lapse told.
+ */
+export async function lapseUnasked(
+  host: Pick<Host, "storage" | "wake">,
+  call: { readonly position: PositionId; readonly context: CallContext },
+): Promise<UnaskedJudged> {
+  const { position, context } = call;
+  const now = context.now;
+  const read = await host.storage.transaction(async (tx): Promise<Read> => {
+    const { model } = await load(tx, Position, position);
+    const heard = await lastHeardFrom(tx, position);
+    const watch = model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now });
+    if (watch === undefined) {
+      await clearDue(tx, { kind: "unasked", stream: position });
+      return { kind: "done", judged: { kind: "cleared" } };
+    }
+    const { generation, boundAt } = watch;
+    const unread = await readUnread(tx, { position, generation });
+    const attendance = attendanceOf({ unread, listening: listeningOf({ generation, heard, now }), now });
+    if (attendance.kind === "nothing_unread") {
+      await clearDue(tx, { kind: "unasked", stream: position });
+      return { kind: "done", judged: { kind: "cleared" } };
+    }
+    const until = unaskedDueAt({ attendance, boundAt });
+    if (now < until) {
+      await postponeDue(tx, { due: { kind: "unasked", position, at: now }, until });
+      return { kind: "done", judged: { kind: "moved", until } };
+    }
+    return { kind: "lapse", command: { position, ...(heard === undefined ? {} : { heard }), unread } };
+  });
+  if (read.kind === "done") {
+    if (read.judged.kind === "moved") await host.wake.callAt(read.judged.until);
+    return read.judged;
+  }
+  const made = commandId(context.newId());
+  if (!made.ok) throw new Error(`The call context gave a new id that does not parse: ${made.error.code}`);
+  const handled = await handle(host.storage, {
+    handler: lapseAskHandler,
+    command: { ...read.command, commandId: made.value },
+    context,
+  });
+  if (!handled.ok && handled.error.position !== position) {
+    throw new Error(`A new command id ${made.value} was handled for another position`);
+  }
+  // The decision judges the reading the command carries at the read's time, so
+  // mail the read found unattended is unattended to it: only the binding it
+  // loads can differ from the read's.
+  if (!handled.ok && handled.error.code === "position_attended") {
+    throw new Error(`Mail the read found unattended was judged attended for ${position}`);
+  }
+  const overtaken = !handled.ok && handled.error.code === "position_ask_lapse_recent";
+  const until = addDuration(now, DUE_RETRY);
+  await host.storage.transaction((tx) =>
+    overtaken
+      ? postponeDue(tx, { due: { kind: "unasked", position, at: now }, until })
+      : clearDue(tx, { kind: "unasked", stream: position }),
+  );
+  if (overtaken) {
+    await host.wake.callAt(until);
+    return { kind: "moved", until };
+  }
+  return handled.ok ? { kind: "lapsed" } : { kind: "cleared" };
+}

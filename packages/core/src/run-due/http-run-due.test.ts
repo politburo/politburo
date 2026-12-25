@@ -9,6 +9,7 @@ import { positionId } from "../position-id/position-id.ts";
 import type { PassedOver } from "../run-due/run-due.ts";
 import type { Storage, StorageRow } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
+import { TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
 import { noWake } from "../wake/wake.ts";
 
 // Given a worker whose position drains, with mail from its lead no session
@@ -61,8 +62,27 @@ async function statusOf(delivery: string): Promise<string> {
   );
 }
 
+// The send marks its recipient's unread mail to be judged (`unasked`); the ask-lapse tests are about that mark.
 async function dueRows(): Promise<readonly unknown[]> {
-  return world.core((_core, host) => host.storage.transaction((tx) => tx.query("SELECT * FROM due", [])));
+  return world.core((_core, host) =>
+    host.storage.transaction((tx) => tx.query("SELECT * FROM due WHERE kind <> 'unasked'", [])),
+  );
+}
+
+/**
+ * Takes away the `unasked` mark the send wrote, for a test of how a run asks
+ * wake, which a mark due later would otherwise have it ask for too.
+ */
+async function withoutUnaskedMark(): Promise<number> {
+  await world.core((_core, host) =>
+    host.storage.transaction((tx) => tx.exec("DELETE FROM due WHERE kind = 'unasked'", [])),
+  );
+  return world.host.wake.asked.length;
+}
+
+/** What wake was asked for since the send, whose own ask is for its recipient's `unasked` mark. */
+function askedSince(asked: number): readonly number[] {
+  return world.host.wake.asked.slice(asked);
 }
 
 /** A storage that fails the transaction at `index`, counted from 0, as a restart between two would. */
@@ -100,9 +120,22 @@ async function alarm(at: number): Promise<void> {
   await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), at);
 }
 
+describe("mail to a draining session", () => {
+  it("is marked to be judged as a bound session's is, since its asks can lapse until the drain ends", async () => {
+    await send("mail");
+
+    const marks = await world.core((_core, host) =>
+      host.storage.transaction((tx) => tx.query("SELECT stream_id, due_at FROM due WHERE kind = 'unasked'", [])),
+    );
+
+    expect(marks).toEqual([{ stream_id: worker.position, due_at: NOW + UNREAD_GAP + 1 + TELL_AFTER }]);
+  });
+});
+
 describe("a drain's end", () => {
   it("marks its returns due a retry after it, asks wake for that time, and takes the mark away once returned", async () => {
     const mail = await send("mail");
+    const asked = world.host.wake.asked.length;
 
     expect(
       await world.post("hand_over", { commandId: "hand-over" }, { authorization: `Bearer ${worker.token}` }),
@@ -110,13 +143,14 @@ describe("a drain's end", () => {
       status: 200,
     });
 
-    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT]);
+    expect(askedSince(asked)).toEqual([DUE_AT, DUE_AT]);
     expect(await dueRows()).toEqual([]);
     expect(await statusOf(mail)).toBe("returned: hand_over");
   });
 
   it("by an owner does the same", async () => {
     const mail = await send("mail");
+    const asked = world.host.wake.asked.length;
 
     expect(
       await world.post(
@@ -126,7 +160,7 @@ describe("a drain's end", () => {
       ),
     ).toMatchObject({ status: 200 });
 
-    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT]);
+    expect(askedSince(asked)).toEqual([DUE_AT, DUE_AT]);
     expect(await dueRows()).toEqual([]);
     expect(await statusOf(mail)).toBe("returned: owner_ended");
   });
@@ -206,6 +240,7 @@ describe("a drain's end", () => {
 
   it("under a host with no wake returns the mail all the same", async () => {
     const mail = await send("mail");
+    const asked = world.host.wake.asked.length;
 
     const handed = await world.core((core, host, context) =>
       core.handOver(
@@ -218,7 +253,7 @@ describe("a drain's end", () => {
     );
 
     expect(handed).toMatchObject({ ok: true });
-    expect(world.host.wake.asked).toEqual([]);
+    expect(askedSince(asked)).toEqual([]);
     expect(await statusOf(mail)).toBe("returned: hand_over");
   });
 });
@@ -226,18 +261,19 @@ describe("a drain's end", () => {
 describe("the alarm's call", () => {
   it("finishes returns a drain's end left, asks a retry first, and asks nothing once done", async () => {
     const mail = await send("mail");
+    const asked = await withoutUnaskedMark();
     await handOverCutOff();
 
     await alarm(DUE_AT);
 
     expect(await statusOf(mail)).toBe("returned: hand_over");
     expect(await dueRows()).toEqual([]);
-    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT, DUE_AT + DUE_RETRY]);
+    expect(askedSince(asked)).toEqual([DUE_AT, DUE_AT, DUE_AT + DUE_RETRY]);
 
     // The retry it asked for finds nothing, and asks nothing more: no chain of calls for ever.
     const log = await world.log();
     await alarm(DUE_AT + DUE_RETRY);
-    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT, DUE_AT + DUE_RETRY]);
+    expect(askedSince(asked)).toEqual([DUE_AT, DUE_AT, DUE_AT + DUE_RETRY]);
     expect(world.host.wake.waiting).toBeUndefined();
     expect(await world.log()).toEqual(log);
   });
@@ -278,13 +314,14 @@ describe("the alarm's call", () => {
 
   it("before the mark's time returns nothing and asks again for the mark's time", async () => {
     const mail = await send("mail");
+    const asked = await withoutUnaskedMark();
     await handOverCutOff();
 
     await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), DUE_AT - 1);
 
     expect(await statusOf(mail)).toBe("created");
     expect(await dueRows()).toHaveLength(1);
-    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT, DUE_AT]);
+    expect(askedSince(asked)).toEqual([DUE_AT, DUE_AT, DUE_AT]);
   });
 
   // Wake keeps one time: a later mark's ask while an earlier time waits

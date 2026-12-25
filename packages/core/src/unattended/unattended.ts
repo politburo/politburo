@@ -74,10 +74,10 @@ export const UNREAD_GAP: Duration = constant(PRESENCE_WINDOW + CONTACT_GRANULARI
  * turn, which waits behind a tool call of up to ten minutes, so fifteen leaves
  * such a listener untold. A person hears this long after the mail became
  * unattended, the later of the mail passing {@link UNREAD_GAP} and the
- * listener's window ending after its last ask, or after the binding, when that
- * is later, since a session just bound has had no time to ask: about 35 minutes after the last
+ * listener's window ending after its last ask: about 35 minutes after the last
  * ask when mail was already waiting, and about 31 after the mail when it came
- * to a position no listener asked for.
+ * to a position no listener asked for. The wait runs from the binding instead
+ * when that is later, since a session just bound has had no time to ask.
  */
 export const TELL_AFTER: Duration = constant(15 * 60_000);
 

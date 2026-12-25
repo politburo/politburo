@@ -287,7 +287,9 @@ describe("the rows a call writes", () => {
       "an empty receive with no wait": 1,
       "an empty held receive": 0,
       "a heartbeat": 0,
-      "a send to one position": 13,
+      // Three of them are the mark of the recipient's unread mail to be judged (#14, step 2, change 3): the row,
+      // its primary key's index and `due_by_time`, as a drain's end's mark counts.
+      "a send to one position": 16,
       "a receive that hands over a notice": 6,
       "a fetch": 4,
       "an ack of receipt": 6,
@@ -361,8 +363,10 @@ describe("the rows a call writes", () => {
     const stub = env.WORKSPACE.getByName(workspace);
     // The apply above removes a key, so it asked wake for its returns' time before its command (#330, point 2);
     // the test takes that time and the alarm away, so the hand-over measured meets no time waiting, as it would
-    // once that alarm had run.
+    // once that alarm had run. It takes away the send's mark of the worker's unread mail too (#14, step 2,
+    // change 3), which the send's own count above covers, so the alarms measured meet only the drain's mark.
     await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM due WHERE kind = 'unasked'");
       await state.storage.delete(WAKE_AT_KEY);
       await state.storage.deleteAlarm();
     });
