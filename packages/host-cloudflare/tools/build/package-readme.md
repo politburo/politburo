@@ -25,7 +25,7 @@ npx @politburo/host-cloudflare@latest deploy --name my-team --domain politburo.e
 
 The command does four things, in this order:
 
-1. It keeps the deployment's settings in `~/.config/politburo/<name>/deployment.json`, or under `$XDG_CONFIG_HOME/politburo` when that is set. The folder is yours alone (mode 700). It holds no secret.
+1. It keeps the deployment's settings in `~/.config/politburo/<name>/deployment.json`, or under `$XDG_CONFIG_HOME/politburo` when that is set. The folder is yours alone (mode 700). It holds no secret. The Worker's address and an `--owner-token-file` you give are kept there only once the deploy has worked, since a later run sends the owner token to that address, read from that file.
 2. It deploys the Worker.
 3. It sets `DEPLOYMENT_SECRET` to 32 random bytes, which nobody needs to read and which no file keeps. Every workspace's credential key is derived from it.
 4. It makes the owner token, keeps it in `owner-token` beside the settings (mode 600) and sets `OWNER_TOKEN` to it. Copy the token to your password manager: Cloudflare cannot give a secret back.

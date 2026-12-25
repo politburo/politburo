@@ -296,6 +296,62 @@ describe("the deploy command's first run", () => {
     expect(asked).toEqual(["https://my-team.example-account.workers.dev/"]);
   });
 
+  it("keeps a domain's address only once its deploy worked, so a later run sends the token to no address a failed deploy named", async () => {
+    const at = folders();
+    expect((await run({ args: ["deploy", "--name", "my-team"], at, version: "1.0.0" })).code).toBe(0);
+    const listed = { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"},{"name":"OWNER_TOKEN"}]' };
+    const failed = await run({
+      args: ["deploy", "--name", "my-team", "--domain", "politburo.example.org"],
+      at,
+      answer: (args) => (args[1] === "list" ? listed : { code: 1, out: "The domain is not on this account." }),
+      fetch: async () => new Response(null, { status: 404 }),
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.kept).toMatchObject({
+      domain: "politburo.example.org",
+      address: "https://my-team.example-account.workers.dev",
+    });
+
+    const asked: string[] = [];
+    const again = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) => (args[1] === "list" ? listed : DEPLOYED),
+      fetch: async (url) => {
+        asked.push(url);
+        return new Response(null, { status: 404 });
+      },
+    });
+    expect(again.code, again.err.join("\n")).toBe(0);
+    expect(asked).toEqual(["https://my-team.example-account.workers.dev/"]);
+    expect(again.kept).toMatchObject({ domain: "politburo.example.org", address: "https://politburo.example.org" });
+  });
+
+  it("keeps a token file given only once the deploy worked, so a later run reads no token from a file a failed deploy named", async () => {
+    const at = folders();
+    expect((await run({ args: ["deploy", "--name", "my-team"], at })).code).toBe(0);
+    const file = join(at.home, "..", "another-token");
+    writeFileSync(file, `${"u".repeat(40)}\n`);
+    const listed = { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"},{"name":"OWNER_TOKEN"}]' };
+    const failed = await run({
+      args: ["deploy", "--name", "my-team", "--owner-token-file", file],
+      at,
+      answer: (args) => (args[1] === "list" ? listed : { code: 1, out: "Not deployed." }),
+      fetch: async () => new Response(null, { status: 404 }),
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.kept).not.toHaveProperty("ownerTokenFile");
+
+    const given = await run({
+      args: ["deploy", "--name", "my-team", "--owner-token-file", file],
+      at,
+      answer: (args) => (args[1] === "list" ? listed : DEPLOYED),
+      fetch: async () => new Response(null, { status: 404 }),
+    });
+    expect(given.code, given.err.join("\n")).toBe(0);
+    expect(given.kept).toMatchObject({ ownerTokenFile: file });
+  });
+
   it("refuses a token file that is a folder, calling no Wrangler", async () => {
     const at = folders();
     const file = join(at.home, "..", "a-folder");

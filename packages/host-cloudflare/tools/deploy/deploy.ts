@@ -131,7 +131,10 @@ export async function deploy(io: DeployIo): Promise<number> {
   const tokenPath = ownerTokenFile ?? join(folder, "owner-token");
   const domain = parsed.domain ?? before?.domain;
   const holdLimitMs = parsed.holdLimitMs ?? before?.holdLimitMs;
-  const address = parsed.domain === undefined ? before?.address : `https://${parsed.domain}`;
+  // The address is kept only once a deploy to it has worked: a later run sends the owner token there, and a
+  // domain whose deploy failed serves no deployment. Until then the address an earlier deploy recorded stays.
+  const address = before?.address;
+  const intended = domain === undefined ? before?.address : `https://${domain}`;
   const kept: Kept = {
     name,
     ownerPersonId: parsed.ownerPersonId ?? before?.ownerPersonId ?? "owner",
@@ -140,7 +143,8 @@ export async function deploy(io: DeployIo): Promise<number> {
     observability: before?.observability ?? OBSERVABILITY,
     ...(address === undefined ? {} : { address }),
     ...(before?.version === undefined ? {} : { version: before.version }),
-    ...(ownerTokenFile === undefined ? {} : { ownerTokenFile }),
+    // Kept, as the address is, only once the deploy has worked: a later run reads the token there and sends it.
+    ...(before?.ownerTokenFile === undefined ? {} : { ownerTokenFile: before.ownerTokenFile }),
   };
 
   if (parsed.dryRun) return dryRun(io, kept);
@@ -224,11 +228,16 @@ export async function deploy(io: DeployIo): Promise<number> {
     const deployed = await io.wrangler(["deploy", "--config", config], inFolder);
     if (deployed.code !== 0) return fail("Wrangler did not deploy the Worker:", deployed.out);
     progress = { ...progress, worker: "deployed" };
-    const at = kept.address ?? workersDevAddress(deployed.out);
+    const at = intended ?? workersDevAddress(deployed.out);
     writeKept({
       folder,
       path: keptPath,
-      kept: { ...kept, ...(at === undefined ? {} : { address: at }), version: io.version },
+      kept: {
+        ...kept,
+        ...(at === undefined ? {} : { address: at }),
+        version: io.version,
+        ...(ownerTokenFile === undefined ? {} : { ownerTokenFile }),
+      },
     });
 
     if (!progress.deploymentSecret) {
