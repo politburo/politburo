@@ -2288,6 +2288,68 @@ describe("telling a session its listener is gone (#255)", () => {
     return { home, position };
   };
 
+  const armLine = (position: string): string =>
+    `Now arm the listener: run \`${listenerCommand(CLI, position)}\` under the Monitor tool.`;
+  const armedLine = (position: string): string =>
+    `Your listener is armed already: \`${listenerCommand(CLI, position)}\` still runs from before this compaction, so do not arm a second one; arm it again when its monitor ends, as the standing instructions say.`;
+
+  it("tells a compaction whose listener still runs, its promise holding up to its very time, that it is armed already, and not to arm a second (#348)", async () => {
+    const { home, position } = await bound();
+    for (const until of [now + 60_000, now]) {
+      keepListener(home, position, until);
+
+      const { exit, stdout } = await sessionStartAs(home, { session_id: "session-a", source: "compact" });
+
+      expect(exit).toBe(EXIT.ok);
+      expect(stdout, String(until - now)).toContain(armedLine(position));
+      expect(stdout, String(until - now)).not.toContain(armLine(position));
+    }
+  });
+
+  it("tells a resume, and every start but a compaction, to arm the listener, though the same listener still runs (#348)", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now + 60_000);
+
+    for (const source of ["resume", "startup", "clear", undefined]) {
+      const { stdout } = await sessionStartAs(home, {
+        session_id: "session-a",
+        ...(source === undefined ? {} : { source }),
+      });
+      expect(stdout, String(source)).toContain(armLine(position));
+      expect(stdout, String(source)).not.toContain(armedLine(position));
+    }
+  });
+
+  it("tells a compaction to arm the listener when its listener ended, lapsed one past its time, has no process, ran on another machine or was kept for another generation (#348)", async () => {
+    const { home, position } = await bound();
+    const cases: readonly (readonly [string, () => void])[] = [
+      ["none kept", () => {}],
+      ["ended", () => keepListener(home, position, now + 60_000, undefined, { state: "ended" })],
+      ["lapsed", () => keepListener(home, position, now - 1)],
+      ["no process", () => keepListener(home, position, now + 60_000, undefined, { process: 4_194_305 })],
+      ["another machine", () => keepListener(home, position, now + 60_000, undefined, { machine: "elsewhere" })],
+      ["another generation", () => keepListener(home, position, now + 60_000, 99)],
+    ];
+    for (const [name, keep] of cases) {
+      rmSync(listenerFile(home, position), { force: true });
+      keep();
+      const { stdout } = await sessionStartAs(home, { session_id: "session-a", source: "compact" });
+      expect(stdout, name).toContain(armLine(position));
+      expect(stdout, name).not.toContain(armedLine(position));
+    }
+  });
+
+  it("tells a compaction to arm the listener when the file and the machine both name no machine, since the process it names may be another machine's (#348)", async () => {
+    machine = { ...thisMachine(), name: "" };
+    const { home, position } = await bound();
+    keepListener(home, position, now + 60_000, undefined, { machine: "" });
+
+    const { stdout } = await sessionStartAs(home, { session_id: "session-a", source: "compact" });
+
+    expect(stdout).toContain(armLine(position));
+    expect(stdout).not.toContain(armedLine(position));
+  });
+
   it("tells a bound session on standard error, with exit 2, once its listener's promise has passed, and keeps its heartbeat going", async () => {
     const { home, position } = await bound();
     now += HEARTBEAT_INTERVAL;

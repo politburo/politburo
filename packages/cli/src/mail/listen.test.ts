@@ -696,6 +696,29 @@ describe("listen", () => {
     expect(stateIn(worker.file).cursor).toBe(notice?.cursor);
   });
 
+  it("prints the same notice from each of two listeners of one home held at once, which is why a compaction is told its listener is armed (#348)", async () => {
+    const { lead, worker } = await team();
+    holding = true;
+    let holds = 0;
+    const bothHeld = new Promise<void>((resolve) => {
+      onHeld = () => {
+        holds += 1;
+        if (holds === 2) resolve();
+      };
+    });
+
+    const [first, second, message] = await Promise.all([
+      worker.as(["listen", "--once"]),
+      worker.as(["listen", "--once"]),
+      bothHeld.then(() => send(lead, worker)),
+    ]);
+
+    expect([first.exit, first.stderr, second.exit, second.stderr]).toEqual([EXIT.ok, "", EXIT.ok, ""]);
+    expect(lines(first.stdout).map((line) => line.message)).toEqual([message]);
+    expect(lines(second.stdout).map((line) => line.message)).toEqual([message]);
+    expect(first.stdout).toBe(second.stdout);
+  });
+
   it("resumes from its cursor: what it printed is not printed again, and what came while it was stopped is", async () => {
     const { lead, worker } = await team();
     const first = await send(lead, worker, "One.");
