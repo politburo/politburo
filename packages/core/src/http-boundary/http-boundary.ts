@@ -141,7 +141,10 @@ const PATH = /^\/v1\/(?<operation>[a-z_]+)$/;
  * sending it. A host that holds it waits for the notice for `wait.position`'s
  * mail (see `Notify`), at most `wait.longest` and no longer than its own
  * limit; at the notice it serves the same request again, as a new call with
- * a new context, and sends that answer instead. Serving reads the request's
+ * a new context, and sends that answer instead, and when the wait runs out it
+ * serves it a last time and sends that answer, so what the answer says is
+ * true when it is sent, a draining session's time left among it (#362).
+ * Serving reads the request's
  * body, so the host serves a `clone()` it took before the first serve, or a
  * request it builds afresh, never the one already served. A host that offers no waiting
  * receive sends `response` at once, which is a correct answer: the wait asked

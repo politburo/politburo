@@ -5,9 +5,11 @@ export function when(milliseconds: number): string {
 }
 
 /**
- * A time since, in whole seconds under two minutes, minutes under two hours,
- * hours under two days, and days after. Never negative: the server's clock
- * may be a little ahead of this one, so a contact can seem to come from the
+ * A length of time, past or left, rounded down, in whole seconds under two
+ * minutes, minutes under two hours, hours under two days, and days after.
+ * Rounded down, a time left never says more than there is, so a session told
+ * "in 10m" has at least ten minutes. Never negative: the server's clock may
+ * be a little ahead of this one, so a contact can seem to come from the
  * future.
  */
 export function age(milliseconds: number): string {

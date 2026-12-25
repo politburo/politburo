@@ -645,8 +645,15 @@ describe("listen", () => {
     expect(callsTo("receive")).toHaveLength(1);
   });
 
-  /** Answers the session's next fetch of its charter with the server's own answer and the header a draining position's calls carry, running `during` first. */
-  async function fetchTellsDrain(worker: { readonly file: string }, during: () => void = () => {}): Promise<void> {
+  /**
+   * Answers the session's next fetch of its charter with the server's own answer and the header a draining
+   * position's calls carry, and the limit's headers `limit` gives, running `during` first.
+   */
+  async function fetchTellsDrain(
+    worker: { readonly file: string },
+    during: () => void = () => {},
+    limit: Readonly<Record<string, string>> = {},
+  ): Promise<void> {
     const handedOver = await server
       .world("acme")
       .post(
@@ -662,7 +669,7 @@ describe("listen", () => {
         kind: "answer",
         status: 200,
         body: JSON.stringify(handedOver.body),
-        headers: { [DRAIN_HEADER]: DRAIN_TOLD },
+        headers: { [DRAIN_HEADER]: DRAIN_TOLD, ...limit },
       };
     });
   }
@@ -678,6 +685,19 @@ describe("listen", () => {
     expect(heard.stdout).toBe(
       "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop\n" +
         "charter changed: the charter at topology version 1 is kept; read it with the charter command\n",
+    );
+  });
+
+  it("says the limit a drain the charter's fetch told gave (#362)", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+    await fetchTellsDrain(worker, () => {}, limitHeaders("1798200000000", "600000"));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout.split("\n")[0]).toBe(
+      DRAINING_PLAIN.replace("so hand over:", "so hand over by 2026-12-25T12:00:00.000Z, in 10m:"),
     );
   });
 
@@ -1510,6 +1530,27 @@ describe("listen", () => {
         "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop\n",
       );
       expect(callsTo("receive")).toEqual([]);
+    });
+
+    it("says the limit a drain its renewal told gave (#362)", async () => {
+      const { worker } = await team();
+      clock = stateIn(worker.file).mailboxToken.validUntil;
+      interceptions.push((seen) => {
+        if (!seen.path.endsWith("/issue_mailbox_token")) return undefined;
+        rmSync(worker.file);
+        return {
+          kind: "answer",
+          status: 200,
+          body: JSON.stringify({ result: { text: "a-token-never-kept", validUntil: clock + HOUR } }),
+          headers: { [DRAIN_HEADER]: DRAIN_TOLD, ...limitHeaders("1798200000000", "600000") },
+        };
+      });
+
+      const heard = await worker.as(["listen"]);
+
+      expect(heard.stdout).toBe(
+        `${DRAINING_PLAIN.replace("so hand over:", "so hand over by 2026-12-25T12:00:00.000Z, in 10m:")}\n`,
+      );
     });
 
     it("ends when standard output closes on a drain its renewal told, keeping no token and receiving nothing (#258)", async () => {

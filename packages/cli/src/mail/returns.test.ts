@@ -313,7 +313,10 @@ describe("read --ack while the position drains (#348)", () => {
       expect(read.stderr).toBe(
         json
           ? `${JSON.stringify({ ackSent: false, reason: "position_draining", drainEndsBy: endsBy, drainLeft: 90 * 60_000 })}\n`
-          : `\n${NOT_ACKED.replace("being removed,", "being removed by 2026-12-24T10:30:00.000Z, in 90m,")}`,
+          : `\n${NOT_ACKED.replace("being removed,", "being removed by 2026-12-24T10:30:00.000Z, in 90m,").replace(
+              "at the hand-over;",
+              "at the hand-over, or when that time passes;",
+            )}`,
       );
     });
   }

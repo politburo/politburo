@@ -103,7 +103,7 @@ function parted(printed: string): string {
 // A drain with a limit says by when it ends and how long is left, in the words the listener's line uses (#362).
 function drainingNotAcked(limit: DrainDeadline | undefined): string {
   const by = limit === undefined ? "" : ` ${drainDeadlineText(limit)}`;
-  return `this position is being removed${by}, so read --ack acked nothing. Mail whose receipt no session has acked goes back to its sender at the hand-over; mail acked before does not. Ack receipt with ack <delivery> only of mail this session will deal with.`;
+  return `this position is being removed${by}, so read --ack acked nothing. Mail whose receipt no session has acked goes back to its sender at the hand-over${limit === undefined ? "" : ", or when that time passes"}; mail acked before does not. Ack receipt with ack <delivery> only of mail this session will deal with.`;
 }
 
 const DONE_BEFORE: RefusalCode = "delivery_processing_already_acked";

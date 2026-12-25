@@ -97,8 +97,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             could not be printed is not acked, and one acked as done
             already is said to be so on standard error, but for --json.
             While the position drains it acks nothing, and says so on
-            standard error: ack <delivery> acks receipt of mail you will
-            deal with.
+            standard error, with the time the drain ends by and how long
+            is left when its apply gave it a limit: ack <delivery> acks
+            receipt of mail you will deal with.
 `,
   },
   {
@@ -154,6 +155,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             with --json {"charter":{"changed":true,"version":N,"kept":K}}.
             When the server says the position drains, prints a line that
             begins "draining:", or with --json {"draining":true}, once a run.
+            When its apply gave the drain a limit, the line says the time it
+            ends by and how long is left, and the JSON adds "drainEndsBy",
+            that time, and "drainLeft", the time left, both in milliseconds.
             A message this session sent that came back, since no session of
             its recipient's position said it had it, is a line that begins
             "returned:", or with --json {"returned":{...}}, in its place

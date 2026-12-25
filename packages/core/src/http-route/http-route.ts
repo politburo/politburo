@@ -93,8 +93,9 @@ export const DRAIN_ENDS_BY_HEADER = "politburo-drain-ends-by";
  * The answer header that tells a draining session how long its drain has
  * left, in milliseconds, by the server's clock at the moment of the answer,
  * sent with {@link DRAIN_ENDS_BY_HEADER}. A client whose clock is off would
- * misstate the time left from the instant alone; a held receive's answer is
- * served afresh when the hold ends, so it says what is left then (#362).
+ * misstate the time left from the instant alone; a host serves a held
+ * receive afresh when its hold ends, as `Served` asks, so it says what is
+ * left then (#362).
  */
 export const DRAIN_LEFT_HEADER = "politburo-drain-left";
 

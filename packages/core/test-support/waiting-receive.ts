@@ -4,8 +4,9 @@ import type { FakeNotify } from "./fake-notify.ts";
 // receive that asked to wait and found nothing, `serveHttp` gives the host,
 // beside the response, the position whose notice ends the wait and the
 // longest wait. The host holds the call and serves the same request again at
-// the notice, or sends the answer it has when the wait ends. The core keeps
-// nothing between the asks: each is a call of its own.
+// the notice, and once more when the wait ends, so the answer sent is made at
+// the moment it is sent, as the Cloudflare host's is. The core keeps nothing
+// between the asks: each is a call of its own.
 
 /** One ask as the host sees it: the answer, and the wait to hold first when the core gave one. */
 export type HeldAsk<A> = {
@@ -16,9 +17,10 @@ export type HeldAsk<A> = {
 /**
  * Serves a request with `serve` and, while the core asks for a wait, holds it:
  * until the next notice for the wait's position, then serves it again, or
- * until the promise `limit` makes from the longest wait settles, then gives
- * the last answer. The limit runs from the first ask, as a host's hold on one
- * call does.
+ * until the promise `limit` makes from the longest wait settles, then serves
+ * it a last time and gives that answer, since an answer made when the hold
+ * began says what held then: a draining session's time left among it (#362).
+ * The limit runs from the first ask, as a host's hold on one call does.
  *
  * The host learns the position only from the first answer, so it takes its
  * hold on the next notice and then serves the request once more before it
@@ -37,6 +39,6 @@ export async function holdReceive<A>(
     const notice = notify.nextNotice(position).then(() => "notice" as const);
     const asked = await held.serve();
     if (asked.wait === undefined) return asked.answer;
-    if ((await Promise.race([notice, limit])) === "limit") return asked.answer;
+    if ((await Promise.race([notice, limit])) === "limit") return (await held.serve()).answer;
   }
 }
