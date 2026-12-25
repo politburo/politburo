@@ -15,6 +15,13 @@ import { type Server, serverFrom, type UsageError, usage } from "../configuratio
 /** The prefix of an invite this CLI reads and writes. */
 export const INVITE_VERSION = "pb1";
 
+/**
+ * The line that ends the heredoc an invite is given in, on `join -`'s
+ * standard input. No invite can be this line: every invite begins with its
+ * version's prefix and a dot.
+ */
+export const INVITE_DELIMITER = "INVITE";
+
 /** What an invite carries: where to report in, and the code to report in with. */
 export type Invite = {
   readonly server: Server;

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { Secret } from "@politburo/core";
 import type { Options } from "../arguments/arguments.ts";
@@ -16,7 +17,7 @@ import {
   sharedHomeLine,
   standingInstructions,
 } from "../hook/standing-instructions.ts";
-import { type Invite, parseInvite } from "../invite/invite.ts";
+import { INVITE_VERSION, type Invite, parseInvite } from "../invite/invite.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { joinedHomeKept, openSession } from "../mail/session.ts";
 import { printAnswer } from "../output/output.ts";
@@ -51,6 +52,12 @@ const GIVE_ONE =
   "Give the invite: politburo join <invite>, or politburo join - to read it from standard input. With --again, give none, and --position to name the position whose session to print.";
 
 export async function join(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
+  // Prompts printed before #335 give the invite as an argument, so join still
+  // takes one, and says where npm may have kept it when npm may have started
+  // the CLI. It is told before any usage error, since an invite that was not
+  // redeemed is the one most worth removing from the log.
+  const kept = args.some(carriesInvite) ? argumentKept(io.env) : undefined;
+  if (kept !== undefined) io.stderr(`${kept}\n`);
   const parsed = parseJoin(args);
   if (parsed.kind === "usage") return failUsage(io, { json: false, message: parsed.message });
   if (parsed.kind === "again") return printAgain(io, parsed.position);
@@ -142,6 +149,47 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
   // The claim's line went with the lost answer, so nothing can bind with it.
   if (printed !== EXIT.ok && redeemed.claim !== undefined) await dropClaim(home, state, redeemed.claim);
   return printed;
+}
+
+/**
+ * What a session is told when its invite came as an argument and npm started
+ * the CLI: npm writes the command line into its debug log as `verbose argv`,
+ * so `npx … join <invite>` leaves the invite in a file (24 Dec 2026, #335).
+ * npm sets `npm_command` for every process below it, so it says npm is
+ * somewhere above this one, not that npm was given this command line: under
+ * `npm run`, a script that ran join is told too, which costs a line too many
+ * and nothing more. A process with no npm above it is told nothing. npm passes
+ * on its cache and any logs folder set apart from it, the logs folder in the
+ * case it was set in (`NPM_CONFIG_LOGS_DIR` stays upper case), so the
+ * settings are read in lower case first, which is how npm sets them for the
+ * run, then in any case, and npm's default named otherwise.
+ */
+function argumentKept(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  const given = (value: string | undefined): string | undefined => (value === "" ? undefined : value);
+  // The lower-case name first: it is the one npm sets for this run, as
+  // `--logs-dir` does over an exported upper-case one. Any case only after.
+  const set = (name: string): string | undefined =>
+    given(env[name]) ??
+    Object.entries(env).find(([key, value]) => key.toLowerCase() === name && given(value) !== undefined)?.[1];
+  if (set("npm_command") === undefined) return undefined;
+  const logs = set("npm_config_logs_dir");
+  const cache = set("npm_config_cache");
+  const where =
+    logs !== undefined
+      ? visibleLine(logs)
+      : cache !== undefined
+        ? visibleLine(path.join(cache, "_logs"))
+        : "the npm cache's _logs folder (~/.npm/_logs by default)";
+  return [
+    `politburo: the invite was given as an argument, and npm may have kept the command line, invite and all, in its debug log under ${where}; a shell may have kept it in its history too.`,
+    "Remove the log that holds it, whether or not this session joins.",
+    "Next time give the invite on standard input, as the prompt now does: join - <<'INVITE', then the invite on a line of its own, then INVITE.",
+  ].join(" ");
+}
+
+/** Whether an argument holds an invite: its version's prefix and a dot, on its own or after an option's `=`. */
+function carriesInvite(argument: string): boolean {
+  return argument.includes(`${INVITE_VERSION}.`);
 }
 
 // The home keeps one command id per invite, so a second session joining by

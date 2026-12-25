@@ -191,8 +191,8 @@ describe("the entry point", () => {
     expect([applied.exit, applied.stderr]).toEqual([EXIT.ok, ""]);
     expect(applied.stdout).toMatch(/^Applied topology build at version 1\.\n\S+ payments\/lead\n$/);
     expect(issued.exit).toBe(EXIT.ok);
-    expect(issued.stdout).toContain("npx -y @politburo/cli@1.2.3 join pb1.");
-    expect(issued.stdout).toMatch(/ pb1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[0-9a-f]{64}\b/);
+    expect(issued.stdout).toContain("npx -y @politburo/cli@1.2.3 join - <<'INVITE'\npb1.");
+    expect(issued.stdout).toMatch(/^pb1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[0-9a-f]{64}$/m);
     expect(issued.stderr).toMatch(/^The code for position \S+ expires at \S+\. It is used once\.\n$/);
     expect(`${applied.stdout}${applied.stderr}${issued.stdout}${issued.stderr}`).not.toContain(token);
   }, 30_000);

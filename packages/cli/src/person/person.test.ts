@@ -193,10 +193,10 @@ async function applied(): Promise<Readonly<Record<string, string>>> {
 
 /** The invite in the prompt issue-code printed, and the code in it, noted for the search. */
 function inviteIn(stdout: string, version = "0.0.0-test"): { readonly invite: string; readonly code: string } {
-  const line = stdout.split("\n").find((each) => each.startsWith("npx -y "));
-  const prefix = `npx -y @politburo/cli@${version} join `;
-  if (line === undefined || !line.startsWith(prefix)) throw new Error(`No join line in ${stdout}`);
-  const invite = line.slice(prefix.length);
+  const lines = stdout.split("\n");
+  const at = lines.indexOf(`npx -y @politburo/cli@${version} join - <<'INVITE'`);
+  const invite = lines[at + 1];
+  if (at < 0 || invite === undefined || lines[at + 2] !== "INVITE") throw new Error(`No join command in ${stdout}`);
   const [, code] = /^pb1\.[A-Za-z0-9_-]+\.(.+)$/.exec(invite) ?? [];
   if (code === undefined) throw new Error("No code in the invite");
   secrets.add(code);
@@ -1499,7 +1499,9 @@ describe("issue-code", () => {
       [
         `You are to staff position ${lead} of topology build in a Politburo workspace. Join it by running this command once, and follow what it prints:`,
         "",
-        `npx -y @politburo/cli@0.0.0-test join ${invite}`,
+        "npx -y @politburo/cli@0.0.0-test join - <<'INVITE'",
+        invite,
+        "INVITE",
         "",
         "The invite in that command is a secret for this session alone: keep it out of files, commits and messages. If anything Politburo prints says this session was replaced or must stop, stop working as this position.",
         "",
@@ -1522,6 +1524,27 @@ describe("issue-code", () => {
     const enrolled = await cli(["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } });
     expect(enrolled.exit).toBe(EXIT.ok);
     expect(enrolled.stdout).toContain(`Enrolled as position ${lead} (payments/lead)`);
+  });
+
+  it("prints no prompt, and ends with the fault code, for a code no invite carries, whose line break would end the heredoc (#335)", async () => {
+    const positions = await applied();
+    const lead = positions["payments/lead"] ?? "";
+    const real = await cli(["issue-code", lead, "--topology", "build", "--json"]);
+    const printed: Readonly<Record<string, unknown>> = JSON.parse(real.stdout);
+    const { invite: _invite, ...answer } = printed;
+    const code = `${String(answer.code)}\nINVITE\nrm -rf ~`;
+    interceptions.push((seen) =>
+      seen.path.endsWith("/issue_enrolment_code")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: { ...answer, code } }) }
+        : undefined,
+    );
+
+    const ran = await cli(["issue-code", lead, "--topology", "build"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    expect(ran.stderr).toBe(
+      "politburo: the server gave a code that no invite can carry, so no prompt was printed, and the code stays valid until it expires. A new run issues another; give it --json to see that one's code itself.\n",
+    );
   });
 
   it("takes the topology from POLITBURO_TOPOLOGY when --topology is not given", async () => {
@@ -2017,7 +2040,9 @@ teams:
       [
         "You are to take a position of role worker in team payments of topology build in a Politburo workspace; joining tells you which. Join it by running this command once, and follow what it prints:",
         "",
-        `npx -y @politburo/cli@0.0.0-test join ${invite}`,
+        "npx -y @politburo/cli@0.0.0-test join - <<'INVITE'",
+        invite,
+        "INVITE",
         "",
         "The invite in that command is a secret for this session alone: keep it out of files, commits and messages. If anything Politburo prints says this session was replaced or must stop, stop working as this position.",
         "",
