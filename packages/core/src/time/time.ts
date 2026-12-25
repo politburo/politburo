@@ -26,11 +26,12 @@ export function instant(milliseconds: number): Result<Instant, InstantError> {
 
 /**
  * An instant as storage keeps it, in an event's payload or a table's column:
- * an integer of milliseconds, read through {@link instant}. Every model reads
- * a stored instant with this one schema, so a change to how one reads is made
- * once (#339).
+ * a number of milliseconds, read through {@link instant}. Every model reads a
+ * stored instant with this one schema, so a change to how one reads is made
+ * once (#339). It reads over `z.number()`, not `z.int()`, so that `instant` is
+ * the one check and a bad value is refused with its code.
  */
-export const storedInstant: z.ZodType<Instant, number> = z.int().transform((input, context) => {
+export const storedInstant: z.ZodType<Instant, number> = z.number().transform((input, context) => {
   const made = instant(input);
   if (made.ok) return made.value;
   context.issues.push({ code: "custom", input, message: made.error.code });

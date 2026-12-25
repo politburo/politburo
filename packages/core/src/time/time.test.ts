@@ -61,6 +61,18 @@ describe("storedInstant", () => {
     expect(storedInstant.safeParse(stored).success).toBe(false);
   });
 
+  // `instant` is the reader's one check of a finite number (Zod's `z.number()` refuses NaN and an infinity), so a
+  // number it refuses is refused with its code.
+  it.each([
+    ["a fraction", 0.5],
+    ["one past the largest safe integer", MAX + 1],
+    ["one before the smallest safe integer", MIN - 1],
+  ])("refuses %s as instant_not_integer", (_name, stored) => {
+    const read = storedInstant.safeParse(stored);
+    expect(read.success).toBe(false);
+    expect(read.error?.issues.map((issue) => issue.message)).toEqual(["instant_not_integer"]);
+  });
+
   it("reads negative zero as zero", () => {
     expect(Object.is(storedInstant.parse(-0), 0)).toBe(true);
   });
