@@ -467,12 +467,14 @@ describe("the alarm's call over a mark of a kind it does not know", () => {
     const mail = await send("mail");
     await withoutUnaskedMark();
     await handOverCutOff();
-    await markRows([[UNKNOWN, "earlier", DUE_AT - 1]]);
+    // About the same position as the known mark, as a rollback would leave
+    // them, so a run that took away every kind's mark for it would show.
+    await markRows([[UNKNOWN, worker.position, DUE_AT - 1]]);
 
     await alarm(DUE_AT);
 
     expect(await statusOf(mail)).toBe("returned: hand_over");
-    expect(await dueRows()).toEqual([{ kind: UNKNOWN, stream_id: "earlier", due_at: DUE_AT - 1 }]);
+    expect(await dueRows()).toEqual([{ kind: UNKNOWN, stream_id: worker.position, due_at: DUE_AT - 1 }]);
     expect(world.host.wake.waiting).toBe(DUE_AT + DUE_RETRY);
   });
 
@@ -498,6 +500,35 @@ describe("the alarm's call over a mark of a kind it does not know", () => {
     ]);
 
     expect(await askedAt(DUE_AT)).toBe(DUE_AT + 5_000);
+  });
+
+  it("asks wake for the earliest known mark before it, whichever was written first", async () => {
+    // Named against their order in time, so no order but time's gives it.
+    await markRows([
+      [UNKNOWN, "earlier", DUE_AT - 1],
+      ["returns", "a-later", DUE_AT + 8_000],
+      ["returns", "z-sooner", DUE_AT + 5_000],
+    ]);
+
+    expect(await askedAt(DUE_AT)).toBe(DUE_AT + 5_000);
+  });
+
+  it("asks wake for a known mark due at the same time as it", async () => {
+    await markRows([
+      [UNKNOWN, "earlier", DUE_AT + 1_000],
+      ["returns", "beside", DUE_AT + 1_000],
+    ]);
+
+    expect(await askedAt(DUE_AT)).toBe(DUE_AT + 1_000);
+  });
+
+  it("asks wake for the earliest of two, whichever was written first", async () => {
+    await markRows([
+      [UNKNOWN, "a-later", DUE_AT + 3 * DUE_RETRY],
+      [UNKNOWN, "z-sooner", DUE_AT + 2 * DUE_RETRY],
+    ]);
+
+    expect(await askedAt(DUE_AT)).toBe(DUE_AT + 2 * DUE_RETRY);
   });
 
   it("asks wake for it before a known mark that waits longer", async () => {
