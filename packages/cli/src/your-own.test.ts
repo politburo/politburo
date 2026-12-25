@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Io } from "./io/io.ts";
+import { type Io, utf8Text } from "./io/io.ts";
 import { thisMachine } from "./machine/machine.ts";
 import { run } from "./run/run.ts";
 
@@ -22,6 +22,8 @@ import { run } from "./run/run.ts";
 const PAGE_FILE = new URL("../../../docs/your-own.md", import.meta.url);
 /** The version of the CLI the page was checked with, which this run reports as its own; set from the page. */
 let version = "";
+/** The workspace the owner is signed in to, which the page must export. */
+const WORKSPACE = "my-team";
 const OWNER_TOKEN = "owner-token-for-the-your-own-page-7c2e9a4b1d";
 const MINUTE = 60_000;
 /** 25 Dec 2026, 12:00 UTC: when the page's run was made, near enough. */
@@ -43,7 +45,10 @@ const NOT_RUN: readonly { readonly starts: string; readonly why: string }[] = [
     why: "deploying needs Cloudflare; the loopback server stands in for the Worker",
   },
   { starts: "npm install -g @politburo/cli@", why: "the test runs the CLI from source, at the version it reports" },
-  { starts: "cd ~/politburo-deploy", why: "the test writes the prompts to its deploy folder by name" },
+  {
+    starts: "cd ~/politburo-deploy",
+    why: "the test runs each block in the folder the page means, its own temporary one",
+  },
 ];
 
 type Block = { readonly lang: string; readonly text: string; readonly line: number };
@@ -64,12 +69,15 @@ function blocksOf(page: string): readonly Block[] {
 }
 
 /** What may differ between the page's run and this one, made neutral, ids numbered by their first appearance. */
-function neutral(text: string, swaps: readonly (readonly [string, string])[]): string {
+function neutral(
+  text: string,
+  swaps: readonly (readonly [string, string])[],
+  ids: Map<string, string> = new Map(),
+): string {
   let out = text;
   for (const [from, to] of swaps) out = out.split(from).join(to);
   // An invite holds a code, whose subject is an id, so it goes first.
   out = out.replace(/pb1\.\S+/g, "pb1.…");
-  const ids = new Map<string, string>();
   // The page's ids are a deployed server's UUIDs; the loopback server's world numbers its own, `id-1` and on.
   out = out.replace(ID, (id) => {
     const named = ids.get(id) ?? `<id ${ids.size + 1}>`;
@@ -97,26 +105,32 @@ let server: LoopbackServer;
 let root: string;
 let now: number;
 let commands: number;
-/** How many receives the server has held. */
-let holds: number;
+/** The authorization of each receive the server has held, in order; a mailbox token begins with its position's id. */
+let holds: string[];
+/** The listeners a test started, stopped after it, whatever its ending. */
+let started: { readonly stop: AbortController; readonly ran: Promise<unknown> }[];
 
 beforeEach(async () => {
   now = START;
   commands = 0;
-  holds = 0;
+  holds = [];
+  started = [];
   server = await loopbackServer({
     hold: {
       limit: (longest) => setTimeout(Math.min(longest, HOLD_LIMIT)),
-      held: () => {
-        holds += 1;
+      held: (request) => {
+        holds.push(request.headers.authorization ?? "");
       },
     },
     now: () => now,
   });
-  server.world("my-team").host.identity.signIn(OWNER_TOKEN, "owner");
+  server.world(WORKSPACE).host.identity.signIn(OWNER_TOKEN, "owner");
   root = mkdtempSync(join(tmpdir(), "politburo-your-own-"));
 });
 afterEach(async () => {
+  // A listener left running by a failed step would ask a closed server again and again.
+  for (const listener of started) listener.stop.abort();
+  await Promise.allSettled(started.map((listener) => listener.ran));
   await server.close();
   rmSync(root, { recursive: true, force: true });
 });
@@ -170,7 +184,7 @@ async function cli(argv: readonly string[], given: Given): Promise<Ran> {
 
 const state = (folder: string): boolean => existsSync(folder);
 
-/** The words of a shell line, for the simple lines the page's commands are: quotes, no expansion but `~`. */
+/** The words of a shell line, for the simple lines the page's commands are: double quotes, and no expansion at all. */
 function wordsOf(line: string): readonly string[] {
   const words: string[] = [];
   for (const match of line.matchAll(/"([^"]*)"|(\S+)/g)) words.push(match[1] ?? match[2] ?? "");
@@ -179,7 +193,8 @@ function wordsOf(line: string): readonly string[] {
 
 describe("docs/your-own.md", () => {
   it("runs as the page says, and prints what the page shows", { timeout: 120_000 }, async () => {
-    const page = readFileSync(PAGE_FILE, "utf8");
+    const page = utf8Text(readFileSync(PAGE_FILE));
+    if (page === undefined) throw new Error("docs/your-own.md is not UTF-8");
     const blocks = blocksOf(page).filter((block) => block.lang !== "mermaid");
     const named = /@politburo\/cli@(\d+\.\d+\.\d+)/.exec(page)?.[1];
     if (named === undefined) throw new Error("The page names no version of the CLI");
@@ -214,18 +229,32 @@ describe("docs/your-own.md", () => {
       return block;
     };
     /** Compares the next text block with what a run printed, whole or only its beginning. */
+    /** The neutral name of each of the run's ids, shared by every block, so a block that names another position than the run's fails. */
+    const names = new Map<string, string>();
     const shows = (printed: string, how: "whole" | "begins" | "line" = "whole"): void => {
       const block = take("text");
-      const expected = neutral(block.text, swapsOfPage);
-      const actual = neutral(printed.replace(/\n$/, ""), swapsOfRun);
       const where = `the text block at line ${block.line} of docs/your-own.md`;
-      // Once a block compares, its ids and the run's pair in order of first appearance, so a later command of the page that names one runs with the run's.
-      const pageIds = idsIn(block.text);
-      const ranIds = idsIn(printed);
-      for (const [index, pageId] of pageIds.entries()) {
-        const ranId = ranIds[index];
-        if (ranId !== undefined && !runIds.has(pageId)) runIds.set(pageId, ranId);
+      // A block that is the whole run, or its beginning, pairs its ids with the run's in order of first appearance; a pair
+      // that differs from one made before is a block naming another id than the run's, so a later command of the page that
+      // names one runs with the run's, and the page's ids are compared as the run's.
+      if (how !== "line") {
+        const ranIds = idsIn(printed);
+        for (const [index, pageId] of idsIn(block.text).entries()) {
+          const ranId = ranIds[index];
+          if (ranId === undefined) continue;
+          const before = runIds.get(pageId);
+          if (before !== undefined && before !== ranId)
+            throw new Error(`${where} names ${pageId} where the run's id differs from before`);
+          for (const [otherPage, otherRun] of runIds)
+            if (otherRun === ranId && otherPage !== pageId)
+              throw new Error(`${where} names ${pageId} where the page named ${otherPage} before`);
+          runIds.set(pageId, ranId);
+        }
       }
+      let paged = block.text;
+      for (const [pageId, runId] of runIds) paged = paged.split(pageId).join(runId);
+      const expected = neutral(paged, swapsOfPage, names);
+      const actual = neutral(printed.replace(/\n$/, ""), swapsOfRun, names);
       if (how === "whole") expect(actual, where).toBe(expected);
       else if (how === "line") expect(actual.split("\n"), where).toContain(expected);
       else {
@@ -249,6 +278,8 @@ describe("docs/your-own.md", () => {
         const exported = /^export (\w+)=(\S+)$/.exec(line);
         if (exported !== null) {
           const [, name = "", value = ""] = exported;
+          if (name === "POLITBURO_WORKSPACE" && value !== WORKSPACE)
+            throw new Error(`The page exports the workspace ${value}; the test signs the owner in to ${WORKSPACE}`);
           owner[name] = name === "POLITBURO_URL" ? server.url : value;
           continue;
         }
@@ -334,10 +365,16 @@ describe("docs/your-own.md", () => {
     now += 8 * 1000;
     await joins("workers-2-prompt.txt");
     // The lead and workers-1 arm their listeners; workers-2 has not yet.
-    type Listener = { readonly stop: AbortController; readonly ran: Promise<Ran>; readonly printed: () => string };
+    type Listener = {
+      readonly stop: AbortController;
+      readonly ran: Promise<Ran>;
+      readonly printed: () => string;
+      readonly ended: () => Ran | undefined;
+    };
     const listens = (position: string): Listener => {
       const stop = new AbortController();
       let printed = "";
+      let ended: Ran | undefined;
       const ran = cli(["listen", "--position", position], {
         env: session,
         cwd: repo,
@@ -345,12 +382,29 @@ describe("docs/your-own.md", () => {
         printing: (text) => {
           printed += text;
         },
+      }).then((result) => {
+        ended = result;
+        return result;
       });
-      return { stop, ran, printed: () => printed };
+      started.push({ stop, ran });
+      return { stop, ran, printed: () => printed, ended: () => ended };
     };
+    /** Waits until `done`, failing with a listener's ending if one ends first. */
+    const until = async (done: () => boolean, listeners: readonly Listener[]): Promise<void> => {
+      while (!done()) {
+        for (const listener of listeners) {
+          const ended = listener.ended();
+          if (ended !== undefined)
+            throw new Error(`A listener ended with ${ended.exit} before the test went on: ${ended.stderr}`);
+        }
+        await setTimeout(10);
+      }
+    };
+    const heldFor = (position: string): number =>
+      holds.filter((authorization) => authorization.includes(position)).length;
     /** What a listener prints next, once it has printed a whole line. */
     const noticeOf = async (listener: Listener, after: number): Promise<string> => {
-      while (!listener.printed().slice(after).includes("\n")) await setTimeout(10);
+      await until(() => listener.printed().slice(after).includes("\n"), [listener]);
       return listener.printed().slice(after).split("\n")[0] ?? "";
     };
     const asSession = async (position: string, argv: readonly string[]): Promise<Ran> => {
@@ -358,10 +412,13 @@ describe("docs/your-own.md", () => {
       expect(ran.exit, `${argv.join(" ")}: ${ran.stderr}`).toBe(0);
       return ran;
     };
-    const heldBefore = holds;
+    // Each listener's own hold, by the position its token names: the lead's asks again every hold, so a count of all
+    // holds could rise by two before workers-1 held at all.
+    const leadHeld = heldFor(lead);
+    const workersHeld = heldFor(workers1);
     const leadListens = listens(lead);
     const workersListens = listens(workers1);
-    while (holds < heldBefore + 2) await setTimeout(10);
+    await until(() => heldFor(lead) > leadHeld && heldFor(workers1) > workersHeld, [leadListens, workersListens]);
     now += 15 * 1000;
     shows(only(await runs(team)).stdout);
     expect(state(stateFolder)).toBe(true);
