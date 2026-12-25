@@ -3,7 +3,7 @@ import type { Host } from "../host/host.ts";
 import type { MailboxTokenCaller } from "../mailbox-caller/mailbox-caller.ts";
 import {
   authenticateSessionToken,
-  type CheckedSession,
+  type HeldNow,
   holdOf,
   type SessionPositionRetired,
   type SessionReplaced,
@@ -152,7 +152,7 @@ export async function checkMailboxToken(
  * A mailbox token that checked: the listener it makes, and whether its
  * position drains, as {@link CheckedSession} says of a session token.
  */
-export type CheckedListener = { readonly caller: MailboxTokenCaller; readonly hold: CheckedSession["hold"] };
+export type CheckedListener = { readonly caller: MailboxTokenCaller } & HeldNow;
 
 /**
  * {@link checkMailboxToken}, with whether the listener's position drains,
@@ -172,11 +172,11 @@ export async function checkListenerToken(
   // An expired token is no token: the session learns of its replacement at
   // its next call with its session token, which does not expire.
   if (call.now > validUntil) return err({ code: "mailbox_token_invalid" });
-  const hold = await holdOf(host, token.value);
-  switch (hold) {
+  const held = await holdOf(host, token.value);
+  switch (held.hold) {
     case "bound":
     case "draining":
-      return ok({ caller: { kind: "mailbox_token", position, generation }, hold });
+      return ok({ caller: { kind: "mailbox_token", position, generation }, ...held });
     case "replaced":
       return err({ code: "session_replaced" });
     // As the session token's check: the last session of a drain that ended stops by state.
@@ -185,7 +185,7 @@ export async function checkListenerToken(
     case "unbound":
       return err({ code: "mailbox_token_invalid" });
     default:
-      return unreachable(hold);
+      return unreachable(held);
   }
 }
 

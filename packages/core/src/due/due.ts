@@ -14,14 +14,17 @@ import { type Duration, duration, type Instant, instant } from "../time/time.ts"
 // an event, only the absence of a row.
 
 /**
- * The kinds of work that fall due. `returns`: a position's drain has ended, and
- * its uncollected mail is to go back to its senders, which the drain's end does
- * at once and the alarm finishes if that run was cut off.
+ * The kinds of work that fall due, each about a position. `returns`: a
+ * position's drain has ended, and its uncollected mail is to go back to its
+ * senders, which the drain's end does at once and the alarm finishes if that
+ * run was cut off. `drain`: a position drains with a limit, and its drain
+ * expires the millisecond after the last instant it may run, `drainEndsBy`,
+ * unless a hand-over or an owner's end comes first (#297).
  */
-export type DueKind = "returns";
+export type DueKind = "returns" | "drain";
 
 /** One piece of work, and the first instant it is due. */
-export type Due = { readonly kind: "returns"; readonly position: PositionId; readonly at: Instant };
+export type Due = { readonly kind: DueKind; readonly position: PositionId; readonly at: Instant };
 
 /**
  * How long after the work's own time a row for returns falls due: one minute.
@@ -41,9 +44,12 @@ function oneMinute(): Duration {
   return made.value;
 }
 
+// Every kind, so the compiler asks for a new one here and the reader takes it.
+const DUE_KINDS: { readonly [Kind in DueKind]: Kind } = { returns: "returns", drain: "drain" };
+
 const dueRow = z
   .strictObject({
-    kind: z.literal("returns"),
+    kind: z.enum(DUE_KINDS),
     stream_id: z.string().transform((input, context) => {
       const made = positionId(input);
       if (made.ok) return made.value;

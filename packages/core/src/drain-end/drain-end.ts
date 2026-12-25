@@ -1,13 +1,13 @@
 import { z } from "zod";
 import { returnUncollected } from "../delivery-return/delivery-return.ts";
-import { DUE_RETRY, markDue } from "../due/due.ts";
-import type { StoredEvent } from "../event/event.ts";
+import { clearDue, DUE_RETRY, markDue } from "../due/due.ts";
+import { commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { storedPositionId } from "../message-party/message-party.ts";
 import { parseEvent } from "../model/model.ts";
-import { Position, type PositionEvent } from "../position/position.ts";
+import { type ExpireDrain, Position, type PositionEvent } from "../position/position.ts";
 import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
@@ -104,7 +104,7 @@ const handOverHandler: Handler<HandOver, StoredHandOverRefusal> = {
   name: "HandOver",
   error: handOverRefusal,
   streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
-  writeIndexes: (tx, command, context) => markReturnsDue(tx, { position: command.position, context }),
+  writeIndexes: (tx, { command, context }) => markReturnsDue(tx, { position: command.position, context }),
   async decide(models, command, context) {
     const { model } = await models.load(Position, command.position);
     const decided = model.declareHandOver(command, context);
@@ -137,7 +137,7 @@ const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
     reads: [RoleBindings.stream(command.topology), Position.stream(command.position)],
     writes: [Position.stream(command.position)],
   }),
-  writeIndexes: (tx, command, context) => markReturnsDue(tx, { position: command.position, context }),
+  writeIndexes: (tx, { command, context }) => markReturnsDue(tx, { position: command.position, context }),
   async decide(models, command, context) {
     const judged = { position: command.position, endedBy: command.endedBy.id };
     const { model: bindings } = await models.load(RoleBindings, command.topology);
@@ -228,6 +228,99 @@ export async function endDrain(
   await host.wake.callAt(returnsDueAt(context));
   await returnUncollected(host, { position: command.position, context });
   return ok({ position: command.position, retiredIn: retired.payload.topologyVersion });
+}
+
+/** The control plane ends the drain of `position` because its limit ran out. Its command id is the call's own. */
+export type ExpireDrainFor = { readonly position: PositionId };
+
+/**
+ * Why an expiry is refused: the drain ended first, by a hand-over, an owner or
+ * an expiry before, so the position is retired; its time has not run out, or
+ * its apply gave no limit; or it holds its key, which no mark of a drain finds.
+ */
+export type ExpireDrainRefusal =
+  | { readonly code: "position_retired" }
+  | { readonly code: "drain_not_expired" }
+  | { readonly code: "position_not_draining" };
+
+type StoredExpireDrainRefusal = ExpireDrainRefusal & { readonly position: PositionId };
+
+const expireDrainRefusal: z.ZodType<StoredExpireDrainRefusal> = z.strictObject({
+  code: z.enum(["position_retired", "drain_not_expired", "position_not_draining"]),
+  position: storedPositionId,
+});
+
+const expireDrainHandler: Handler<ExpireDrain, StoredExpireDrainRefusal> = {
+  name: "ExpireDrain",
+  error: expireDrainRefusal,
+  streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
+  writeIndexes: (tx, { command, context }) => markReturnsDue(tx, { position: command.position, context }),
+  async decide(models, command, context) {
+    const { model } = await models.load(Position, command.position);
+    const decided = model.expireDrain(command, context);
+    if (decided.ok) return decided;
+    switch (decided.error.code) {
+      case "position_retired":
+      case "drain_not_expired":
+      case "position_not_draining":
+        return err({ code: decided.error.code, position: command.position });
+      default:
+        throw new Error(`An expiry of a drain was refused as ${decided.error.code} for position ${command.position}`);
+    }
+  },
+};
+
+/**
+ * End a drain whose limit ran out (25 Dec 2026, #297), as the alarm finds its
+ * mark due or a caller rule finds a draining session's call past its
+ * `drainEndsBy`: the expiry and the retirement, then the session's held
+ * receive told, so its next ask meets the stop, then the uncollected mail
+ * returned, giving `drain_expired`. A drain that ended first, refused as
+ * `position_retired`, finishes its returns, as an owner's end refused so does;
+ * every other refusal leaves things as they are. Either way the position's
+ * mark that its drain is due (`due`, kind `drain`) is taken away last, in a
+ * transaction of its own, so a run cut off is run again by the alarm. Each
+ * call is a command of its own, under an id from the call context, since no
+ * caller sends one: a second call for a drain expired is refused, and
+ * changes nothing.
+ */
+export async function expireDrain(
+  host: Pick<Host, "storage" | "notify" | "wake">,
+  call: { readonly command: ExpireDrainFor; readonly context: CallContext },
+): Promise<Result<DrainEnded, ExpireDrainRefusal>> {
+  const { context } = call;
+  const { position } = call.command;
+  const made = commandId(context.newId());
+  if (!made.ok) throw new Error(`The call context gave a new id that does not parse: ${made.error.code}`);
+  await host.wake.callAt(returnsDueAt(context));
+  const handled = await handle(host.storage, {
+    handler: expireDrainHandler,
+    command: { commandId: made.value, position },
+    context,
+  });
+  if (!handled.ok) {
+    const { position: judged, ...error } = handled.error;
+    if (judged !== position) throw new Error(`A new command id ${made.value} was handled for another position`);
+    if (error.code === "position_retired") await returnUncollected(host, { position, context });
+    await host.storage.transaction((tx) => clearDue(tx, { kind: "drain", stream: position }));
+    return err(error);
+  }
+  const [expired, retired, ...rest] = handled.value.map((stored) => parsedPositionEvent(stored));
+  if (
+    expired?.type !== "PositionDrainExpired" ||
+    retired?.type !== "PositionRetired" ||
+    rest.length > 0 ||
+    retired.stream.id !== position
+  ) {
+    throw new Error(`A new command id ${made.value} was handled for another command`);
+  }
+  await host.wake.callAt(returnsDueAt(context));
+  // After the commit, as an apply that terminates tells its session: its held
+  // receive ends, and its next ask meets the stop.
+  await host.notify.mailWaiting(position);
+  await returnUncollected(host, { position, context });
+  await host.storage.transaction((tx) => clearDue(tx, { kind: "drain", stream: position }));
+  return ok({ position, retiredIn: retired.payload.topologyVersion });
 }
 
 function parsedPositionEvent(stored: StoredEvent): StoredEvent & PositionEvent {
