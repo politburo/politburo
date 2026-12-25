@@ -788,15 +788,23 @@ describe("join", () => {
       // Run again without the option, a join or enrol would be refused with the paragraph.
       expect(text.stdout).not.toContain("run the same join or enrol again as a tool call");
       expect(JSON.parse(json.stdout)).toMatchObject({ binding, atWork: true });
-      // A claim waiting has causes a person must put right, which a position with no claim has not (second review).
+      // A claim waiting has causes a person must put right (second review), and a position with no claim keeps the
+      // line that says the output must be neither redirected nor cut (third review). Each names the option only where
+      // the paragraph lets the session take the position, since join --again without it ends at the paragraph.
+      const when =
+        "if this session is the one at work, as the paragraph above says how to tell, or your person says to take the position from the session at work, ";
+      expect(more).toHaveLength(1);
+      expect(more[0]).toContain(
+        `${when}run the same join or enrol again, adding \`--take-from-session-at-work\`, as a tool call of this session, its output neither redirected nor cut`,
+      );
       if (binding === "claimed") {
-        expect(more).toHaveLength(1);
         expect(more[0]).toMatch(/^It is not bound to a session yet: a binding claim waits/u);
         expect(more[0]).toContain(
-          "run the same join or enrol again, adding `--take-from-session-at-work`, as a tool call of this session, its output neither redirected nor cut",
+          `${when}run \`${CLI} join --again --take-from-session-at-work --position ${lead}\` then, which prints them again`,
         );
+        expect(more[0]).not.toContain(`run \`${CLI} join --again --position ${lead}\``);
       } else {
-        expect(more).toEqual([]);
+        expect(more[0]).toMatch(/^It is bound to no session, so every session that shares this home can act as it/u);
       }
     }
   });
@@ -1794,7 +1802,7 @@ describe("join", () => {
     // A role invite run again from this home gives back this home's session, whichever session runs it, so one
     // after a position of its own is told what takes one; the line about an earlier join is never reached here.
     expect(again.stderr).toContain(
-      "A session that joined by a role invite to take a position of its own needs a home of its own: join with the invite again with POLITBURO_HOME set to a folder no other session uses.",
+      "A session that joined by a role invite to take a position of its own needs a home of its own: set POLITBURO_HOME to a folder no other session uses, and keep it set for that session's later commands and its hooks, which read the home from the environment, then join with the invite again.",
     );
     expect(shown.stderr).not.toContain("home of its own");
     expect(shown.stderr).toMatch(new RegExp(`^Politburo: Position ${lead} is bound to no session, `, "u"));

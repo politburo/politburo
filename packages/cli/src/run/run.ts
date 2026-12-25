@@ -54,12 +54,15 @@ const SESSION_SECTIONS: readonly Section[] = [
               --position <id>    With --again, the position whose session
                                  to print, when a home keeps several.
               --take-from-session-at-work
-                                 Bind this session to the position and
-                                 print its texts even while a listener for
-                                 it runs on this machine: for the session
-                                 at work after a compaction, whose own
-                                 listener that is, or when a person says
-                                 to take the position from another.
+                                 Print the position's texts and keep a
+                                 binding claim on it, which the kit's
+                                 tool-use hook takes to bind this session,
+                                 even while a listener for it runs on this
+                                 machine: for the session at work after a
+                                 compaction, whose own listener that is,
+                                 or when a person says to take the
+                                 position, as one may for a session
+                                 resumed.
 `,
   },
   {

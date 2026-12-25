@@ -3862,9 +3862,14 @@ describe("telling a session its listener is gone (#255)", () => {
       atWorkOnly(resumed.stdout, position, undefined);
       // A resume finds none of its monitors running, so the test the paragraph gives a compaction would send it away.
       expect(resumed.stdout).not.toContain("If no monitor of this session's runs for it");
+      // Nothing the hook sees tells a resumed session's old listener from another session's, so the text claims
+      // neither, and the session takes the position only on its person's word (third review).
       expect(resumed.stdout).toContain(
-        `This session was resumed, and the monitors it armed before ended with the process it ran in, so none of its own runs now to tell by. If this session held position ${position} before it was resumed, the process that takes the mail is its own, which nothing reads now: run \`${command}\`, which binds the position to this session and prints its texts again`,
+        `This session was resumed, and the monitors it armed before ended with the process it ran in, so none of its own runs now to tell by, and nothing here tells whether the process that takes the mail is this session's old one or another session's: another session may have taken the position since, or this conversation may be open somewhere else. Only if your person says this session holds position ${position}, run \`${command}\`, which binds the position to this session and prints its texts again`,
       );
+      expect(resumed.stdout).toContain("Otherwise leave the position to the session at work, and tell your person.");
+      expect(resumed.stdout).not.toContain("is its own");
+      expect(resumed.stdout).not.toMatch(/If this session held position/u);
       expect(started.exit).toBe(EXIT.ok);
       atWorkOnly(started.stdout, position, undefined);
       expect(started.stdout).toContain("If no monitor of this session's runs for it, the session at work is another");
