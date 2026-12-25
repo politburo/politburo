@@ -1,9 +1,9 @@
 import { type CommandId, commandId, type NewEvent, type StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
 import { recordOutcome } from "../../src/handler/command-outcome.ts";
+import type { Host } from "../../src/host/host.ts";
 import type { JsonObject } from "../../src/json/json.ts";
 import type { Loaded } from "../../src/model/model.ts";
-import type { Notify } from "../../src/notify/notify.ts";
 import type { Position } from "../../src/position/position.ts";
 import type { PositionId } from "../../src/position-id/position-id.ts";
 import type { Result } from "../../src/result/result.ts";
@@ -75,10 +75,12 @@ export function topologyWorld(): TopologyWorld {
   const harness = createHarness();
   const core = (): Promise<Core> => import("../../src/index.ts");
 
-  function call<T>(run: (loaded: Core, storage: Storage, notify: Notify) => Promise<T>): Promise<T> {
+  function call<T>(
+    run: (loaded: Core, storage: Storage, parts: Pick<Host, "notify" | "wake">) => Promise<T>,
+  ): Promise<T> {
     return harness.call(core, async (loaded, host) => {
       await loaded.openWorkspace(host.storage, { at: GIVEN_AT });
-      return run(loaded, host.storage, host.notify);
+      return run(loaded, host.storage, host);
     });
   }
 
@@ -103,13 +105,15 @@ export function topologyWorld(): TopologyWorld {
     given: (...events) => record(events, GIVEN_AT),
     record,
     when: async (command, context) => {
-      const applied = await call((loaded, storage, notify) =>
-        loaded.applyTopology({ storage, notify }, { command, context }),
+      const applied = await call((loaded, storage, { notify, wake }) =>
+        loaded.applyTopology({ storage, notify, wake }, { command, context }),
       );
       return applied.ok ? { ok: true, value: applied.value.events } : applied;
     },
     applied: (command, context) =>
-      call((loaded, storage, notify) => loaded.applyTopology({ storage, notify }, { command, context })),
+      call((loaded, storage, { notify, wake }) =>
+        loaded.applyTopology({ storage, notify, wake }, { command, context }),
+      ),
     bind: (command, context) =>
       call((loaded, storage) => loaded.handle(storage, { handler: loaded.bindRole, command, context })),
     unbind: (command, context) =>

@@ -41,6 +41,8 @@ export type PositionListEntry = {
   readonly topologyVersion: number;
   /** When the position began to drain, the `recordedAt` of its `PositionDrainApplied`; absent while it does not. */
   readonly drainingSince?: Instant;
+  /** The last instant of its drain, where the apply gave the drain a limit; absent for a drain with none, and while it does not drain (#297). */
+  readonly drainEndsBy?: Instant;
   /**
    * For a position whose drain ended, by its session's hand-over, an owner's
    * end or its limit running out, the version whose apply began the drain, which it retired
@@ -78,8 +80,9 @@ export type PositionListRead = { readonly topology: TopologyName; readonly after
 export const positionListProjector: Projector<EventBody<PositionEvent>> = {
   name: "position_list",
   // Version 2 keeps the version each position is at and when it began to drain (#257); version 3 keeps the row of a
-  // position whose drain ended, with the version it retired in (#258).
-  version: 3,
+  // position whose drain ended, with the version it retired in (#258); version 4 keeps the last instant of a drain
+  // given a limit (#297).
+  version: 4,
   source: Position,
   tables: ["position_list"],
   async project(tx, event) {
@@ -115,17 +118,19 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         // session and no drain left, and a retirement with no session takes it away, as before.
         storedVersion.parse(event.payload.topologyVersion);
         await tx.exec(
-          "UPDATE position_list SET retired_in = ?, generation = NULL, draining_since = NULL WHERE position_id = ? AND draining_since IS NOT NULL",
+          "UPDATE position_list SET retired_in = ?, generation = NULL, draining_since = NULL, drain_ends_by = NULL WHERE position_id = ? AND draining_since IS NOT NULL",
           [event.payload.topologyVersion, event.stream.id],
         );
         await tx.exec("DELETE FROM position_list WHERE position_id = ? AND retired_in IS NULL", [event.stream.id]);
         return;
       case "PositionDrainApplied":
         // When the drain began is the event's own time, which the payload does not repeat. A draining position
-        // keeps its binding and the version it last held, so only the time changes.
+        // keeps its binding and the version it last held, so only the times change: when it began, and when it
+        // ends where the apply gave it a limit.
         storedInstant.parse(event.recordedAt);
-        await tx.exec("UPDATE position_list SET draining_since = ? WHERE position_id = ?", [
+        await tx.exec("UPDATE position_list SET draining_since = ?, drain_ends_by = ? WHERE position_id = ?", [
           event.recordedAt,
+          event.payload.drainEndsBy === undefined ? null : storedInstant.parse(event.payload.drainEndsBy),
           event.stream.id,
         ]);
         return;
@@ -206,6 +211,7 @@ const COLUMNS = [
   "generation",
   "topology_version",
   "draining_since",
+  "drain_ends_by",
   "retired_in",
 ] as const;
 
@@ -223,6 +229,7 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
     generation: null,
     topology_version: payload.topologyVersion,
     draining_since: null,
+    drain_ends_by: null,
     retired_in: null,
   };
   // Through the reader's parser first, so no row is written that could not be read.
@@ -259,6 +266,7 @@ const positionListRow = z.strictObject({
   generation: z.union([z.null(), storedGeneration]),
   topology_version: storedVersion,
   draining_since: z.union([z.null(), storedInstant]),
+  drain_ends_by: z.union([z.null(), storedInstant]),
   retired_in: z.union([z.null(), storedVersion]),
 });
 
@@ -276,6 +284,7 @@ function parseRow(row: StorageRow): PositionListEntry {
     ...(columns.generation === null ? {} : { generation: columns.generation }),
     topologyVersion: columns.topology_version,
     ...(columns.draining_since === null ? {} : { drainingSince: columns.draining_since }),
+    ...(columns.drain_ends_by === null ? {} : { drainEndsBy: columns.drain_ends_by }),
     ...(columns.retired_in === null ? {} : { retiredIn: columns.retired_in }),
   };
 }

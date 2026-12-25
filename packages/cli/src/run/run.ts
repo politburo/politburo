@@ -334,6 +334,14 @@ const PERSON_SECTIONS: readonly Section[] = [
                                    none.
               --terminate-removed  Terminate every key the file removes,
                                    with --plan-hash.
+              --drain-within <d>   How long each session left to drain
+                                   has to hand over, such as 90m, 12h or
+                                   1d12h: from 15m to 30d. Once it has
+                                   passed, the drain expires: its session
+                                   is cut off and the mail it has not
+                                   collected goes back. Refused when the
+                                   apply drains no key. Default: none,
+                                   and a drain lasts until it ends.
               --plan-hash <hash>   The hash plan printed: the apply is
                                    refused if the topology, the file or
                                    a session at a key it removes has
@@ -344,9 +352,10 @@ const PERSON_SECTIONS: readonly Section[] = [
               --fresh              Send a new command id, for a re-run
                                    after a refusal whose cause is put
                                    right. Without it the id is made from
-                                   the file, the base, the plan hash and
-                                   the keys to terminate when they are
-                                   given, so a re-run of the
+                                   the file, the base, the plan hash,
+                                   the keys to terminate and the drain's
+                                   limit when they are given, so a
+                                   re-run of the
                                    same file with the same hash is a
                                    retry, and a refusal comes back as
                                    it was the first time, its current
@@ -372,6 +381,8 @@ const PERSON_SECTIONS: readonly Section[] = [
                                    removed; give it once for each key.
               --terminate-removed  Plan the apply that terminates every
                                    key the file removes.
+              --drain-within <d>   Plan the apply that gives its drains
+                                   this limit, which the hash covers.
 `,
   },
   {

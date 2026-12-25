@@ -6,7 +6,14 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
-import { olderServerSentence, type Termination, terminationFrom, topologyDocumentFrom } from "./apply.ts";
+import {
+  drainLimitFrom,
+  drainWithinText,
+  olderServerSentence,
+  type Termination,
+  terminationFrom,
+  topologyDocumentFrom,
+} from "./apply.ts";
 import { age, when } from "./issue-code.ts";
 import { openOwner } from "./owner.ts";
 
@@ -23,6 +30,7 @@ const OPTIONS = {
   json: { type: "boolean" },
   terminate: { type: "string", multiple: true },
   "terminate-removed": { type: "boolean" },
+  "drain-within": { type: "string" },
 } as const;
 
 /** The options the command parses, which its help is made from. */
@@ -36,6 +44,8 @@ export async function plan(io: PrintingIo, args: readonly string[]): Promise<Exi
 
   const terminate = terminationFrom(values);
   if (!terminate.ok) return failUsage(io, { json, message: terminate.error.message });
+  const drainLimit = drainLimitFrom(values["drain-within"]);
+  if (!drainLimit.ok) return failUsage(io, { json, message: drainLimit.error.message });
   const document = await topologyDocumentFrom(path);
   if (!document.ok) return failUsage(io, { json, message: document.error.message });
   const owner = await openOwner(io, values);
@@ -49,6 +59,7 @@ export async function plan(io: PrintingIo, args: readonly string[]): Promise<Exi
         topology: document.value.topology,
         document: document.value.json,
         ...(terminate.value === undefined ? {} : { terminate: terminate.value }),
+        ...(drainLimit.value === undefined ? {} : { drainLimit: drainLimit.value }),
       },
       credential: owner.value.credential,
       answer: topologyPlanAnswer,
@@ -60,10 +71,17 @@ export async function plan(io: PrintingIo, args: readonly string[]): Promise<Exi
       json,
       failure: result,
       caller: "person",
-      ...olderServerSentence({ failure: result, terminate: terminate.value, what: "nothing was planned" }),
+      ...olderServerSentence({
+        failure: result,
+        terminate: terminate.value,
+        drainLimit: drainLimit.value,
+        what: "nothing was planned",
+      }),
     });
   return printAnswer(io, {
-    text: json ? `${visibleJson(result.value)}\n` : describe(result.value, terminate.value, io.now()),
+    text: json
+      ? `${visibleJson(result.value)}\n`
+      : describe(result.value, { terminate: terminate.value, drainLimit: drainLimit.value, now: io.now() }),
     json,
   });
 }
@@ -227,7 +245,14 @@ function leftOver(outstanding: number, uncollected: number | undefined): string 
 // the keys to terminate it was given, as resolved against the positions the
 // file removes, the positions that drain, and last the hash, the one line
 // apply needs.
-function describe(planned: TopologyPlanAnswer, terminate: Termination | undefined, now: number): string {
+function describe(
+  planned: TopologyPlanAnswer,
+  {
+    terminate,
+    drainLimit,
+    now,
+  }: { readonly terminate: Termination | undefined; readonly drainLimit: number | undefined; readonly now: number },
+): string {
   const { positions, olderCharters, standingDirectives, draining } = planned.consequences;
   const mail = (count: number) => (count === 1 ? "1 delivery open" : `${count} deliveries open`);
   return [
@@ -243,6 +268,12 @@ function describe(planned: TopologyPlanAnswer, terminate: Termination | undefine
         `  ${visibleLine(position.key)} ${position.fate}, ${position.bound ? "a session bound" : "no session bound"}, ${mail(position.outstanding)}${endingOf(position, now)}`,
     ),
     ...terminationLines(positions, terminate),
+    // The server refuses a plan with a limit and nothing to drain, so a plan given one drains at least one key.
+    ...(drainLimit === undefined
+      ? []
+      : [
+          `Each session left to drain has ${drainWithinText(drainLimit)} from the apply to hand over, then its drain expires and it is cut off. The hash covers the limit: apply with the same --drain-within.`,
+        ]),
     `Sessions left on an older charter: ${
       olderCharters.map(({ key, generation }) => `${visibleLine(key)} (generation ${generation})`).join(", ") || "none"
     }.`,

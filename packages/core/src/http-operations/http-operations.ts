@@ -151,7 +151,44 @@ export type ApplyTopologyRequest = {
    * Absent for none (24 Dec 2026, #259).
    */
   readonly terminate?: Termination;
+  /**
+   * How long, in milliseconds, each session the apply leaves to drain may
+   * take to hand over before its drain expires: whole minutes from
+   * `DRAIN_LIMIT_MIN` to `DRAIN_LIMIT_MAX`. Absent for no limit (25 Dec 2026,
+   * #297).
+   */
+  readonly drainLimit?: Duration;
 };
+
+/**
+ * The shortest drain limit an apply takes: 15 minutes, the presence window,
+ * since a session working well may go that long between asks for mail during
+ * one long tool call (the owners' ruling on #297, 24 Dec 2026).
+ */
+export const DRAIN_LIMIT_MIN = 900_000;
+
+/**
+ * The longest drain limit an apply takes: 30 days, near enough that the owner
+ * who set it still remembers why. A limit is bounded where the route parses
+ * it, so the apply's end, its time plus the limit, is a number the log holds
+ * exactly and the decision never throws on one.
+ */
+export const DRAIN_LIMIT_MAX = 2_592_000_000;
+
+/** A drain limit is given in whole minutes, as the owners ruled on #297. */
+const DRAIN_LIMIT_STEP = 60_000;
+
+const givenDrainLimit: z.ZodType<Duration> = z
+  .int()
+  .min(DRAIN_LIMIT_MIN)
+  .max(DRAIN_LIMIT_MAX)
+  .multipleOf(DRAIN_LIMIT_STEP)
+  .transform((milliseconds, issues) => {
+    const made = duration(milliseconds);
+    if (made.ok) return made.value;
+    issues.addIssue({ code: "custom", message: made.error.code });
+    return z.NEVER;
+  });
 
 // Required, though any JSON value parses: what the document holds is the topology's to judge.
 const givenDocument = z.custom<unknown>((value) => value !== undefined);
@@ -165,6 +202,7 @@ export const applyTopologyRequest: z.ZodType<ApplyTopologyRequest> = z.strictObj
   document: givenDocument,
   planHash: storedPlanHash.exactOptional(),
   terminate: givenTermination.exactOptional(),
+  drainLimit: givenDrainLimit.exactOptional(),
 });
 
 /** What an apply made: the version, and each position's key with the id it was given. */
@@ -203,6 +241,7 @@ const applyTopologyRoute: Route<CallerRefusal | TopologyError> = route({
         appliedBy: caller,
         ...(input.planHash === undefined ? {} : { planHash: input.planHash }),
         ...(input.terminate === undefined ? {} : { terminate: input.terminate }),
+        ...(input.drainLimit === undefined ? {} : { drainLimit: input.drainLimit }),
       },
       context,
     });
@@ -1197,12 +1236,15 @@ export type PlanTopologyRequest = {
   readonly document: unknown;
   /** The keys removed the apply would terminate, as the apply takes them (#259). */
   readonly terminate?: Termination;
+  /** The drain limit the apply would give, as the apply takes it, which the hash covers (#297). */
+  readonly drainLimit?: Duration;
 };
 
 export const planTopologyRequest: z.ZodType<PlanTopologyRequest> = z.strictObject({
   topology: idOf(topologyName),
   document: givenDocument,
   terminate: givenTermination.exactOptional(),
+  drainLimit: givenDrainLimit.exactOptional(),
 });
 
 /** A plan as the boundary answers it: keys, never ids. */
@@ -1338,6 +1380,7 @@ const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
       caller,
       document: input.document,
       ...(input.terminate === undefined ? {} : { terminate: input.terminate }),
+      ...(input.drainLimit === undefined ? {} : { drainLimit: input.drainLimit }),
     };
     const plan = await planTopology(host, { request });
     // `draining`, and a position's `uncollected`, `ending` and
@@ -1398,6 +1441,8 @@ export type ListedPositionAnswer = {
   readonly generation?: number;
   /** When it began to drain, in milliseconds since the epoch; absent while it does not. */
   readonly drainingSince?: number;
+  /** The last instant of its drain, in milliseconds since the epoch, where the apply gave it a limit; absent otherwise (#297). */
+  readonly drainEndsBy?: number;
   /** For a position whose drain ended, the version it retired in; absent for one not retired, and for a session. */
   readonly retiredIn?: number;
   /**
@@ -1457,6 +1502,7 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
       role: z.string(),
       generation: z.int().exactOptional(),
       drainingSince: z.int().exactOptional(),
+      drainEndsBy: z.int().exactOptional(),
       retiredIn: z.int().exactOptional(),
       lastHeardAt: z.int().exactOptional(),
       link: z.string().exactOptional(),
@@ -1489,7 +1535,7 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
       request: { topology: input.topology, caller, after: input.after },
       context,
     });
-    // `mail`, `drainingSince`, `retiredIn` and `link` came after the released CLIs
+    // `mail`, `drainingSince`, `drainEndsBy`, `retiredIn` and `link` came after the released CLIs
     // up to 0.5.0, which read this answer with a strict schema and would refuse
     // any of them: they go only to a client whose request says it reads the
     // charter header, as every CLI from #205 does, and which passes over a
@@ -1503,7 +1549,14 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
 
 /** A listed position with only the keys the released CLIs up to 0.5.0 read: without its mail, its drain, its retirement or its session's link. */
 function asReleased(position: PositionList["positions"][number]): PositionList["positions"][number] {
-  const { mail: _mail, drainingSince: _drainingSince, retiredIn: _retiredIn, link: _link, ...rest } = position;
+  const {
+    mail: _mail,
+    drainingSince: _drainingSince,
+    drainEndsBy: _drainEndsBy,
+    retiredIn: _retiredIn,
+    link: _link,
+    ...rest
+  } = position;
   return rest;
 }
 

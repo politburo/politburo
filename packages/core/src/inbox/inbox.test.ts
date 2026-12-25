@@ -1262,6 +1262,8 @@ describe("the directives a plan reads", () => {
         // Step 16's column too, the session's link.
         await tx.exec("ALTER TABLE last_heard DROP COLUMN link", []);
         await tx.exec("DROP TABLE due", []);
+        // Step 18's column too, the drain's last instant.
+        await tx.exec("ALTER TABLE position_list DROP COLUMN drain_ends_by", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 11", []);
         await tx.exec("UPDATE projector_versions SET version = 2 WHERE projector = 'inbox'", []);
       }),
@@ -1288,6 +1290,8 @@ describe("the directives a plan reads", () => {
         // Step 16's column too, the session's link.
         await tx.exec("ALTER TABLE last_heard DROP COLUMN link", []);
         await tx.exec("DROP TABLE due", []);
+        // Step 18's column too, the drain's last instant.
+        await tx.exec("ALTER TABLE position_list DROP COLUMN drain_ends_by", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 15", []);
         await tx.exec("UPDATE projector_versions SET version = 4 WHERE projector = 'inbox'", []);
       }),
@@ -1324,6 +1328,8 @@ describe("the directives a plan reads", () => {
         // Step 16's column too, the session's link.
         await tx.exec("ALTER TABLE last_heard DROP COLUMN link", []);
         await tx.exec("DROP TABLE due", []);
+        // Step 18's column too, the drain's last instant.
+        await tx.exec("ALTER TABLE position_list DROP COLUMN drain_ends_by", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 9", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'inbox'", []);
       }),

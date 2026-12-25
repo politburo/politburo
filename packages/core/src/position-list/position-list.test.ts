@@ -118,8 +118,11 @@ function retired(id: string, topologyVersion: number): PositionRetired {
   };
 }
 
-/** The PositionDrainApplied an apply at `topologyVersion` would have recorded for `id` bound at `generation`. */
-function drained(id: string, topologyVersion: number, generation: number): PositionDrainApplied {
+/**
+ * The PositionDrainApplied an apply at `topologyVersion` would have recorded for `id` bound at `generation`, with the
+ * drain's last instant where the apply gave it a limit.
+ */
+function drained(id: string, topologyVersion: number, generation: number, drainEndsBy?: number): PositionDrainApplied {
   return {
     type: "PositionDrainApplied",
     v: 2,
@@ -127,7 +130,11 @@ function drained(id: string, topologyVersion: number, generation: number): Posit
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(900 + topologyVersion)),
     commandId: command(`drain-${topologyVersion}`),
-    payload: { topologyVersion, generation },
+    payload: {
+      topologyVersion,
+      generation,
+      ...(drainEndsBy === undefined ? {} : { drainEndsBy: made(instant(drainEndsBy)) }),
+    },
   };
 }
 
@@ -299,7 +306,9 @@ const positions = fc
       // retirement at the drain's version; nothing follows either.
       if (!retire) return events;
       sequence += 1;
-      const event = generation > 0 ? drained(id, version + 1, generation) : retired(id, version + 1);
+      // Every other drain is given a limit, so both kinds are drawn.
+      const limit = version % 2 === 0 ? { drainEndsBy: 5_000 + version } : {};
+      const event = generation > 0 ? drained(id, version + 1, generation, limit.drainEndsBy) : retired(id, version + 1);
       const ended = [...events, { ...event, streamVersion: steps.length + 2, sequence, recordedAt: event.occurredAt }];
       if (generation === 0 || !endDrain) return ended;
       sequence += 1;
@@ -391,6 +400,9 @@ function expected(events: readonly StoredEvent[]): readonly PositionListPage[] {
           ...(generation === 0 ? {} : { generation }),
           topologyVersion: versions.at(-1) ?? 1,
           ...(drain === undefined ? {} : { drainingSince: drain.recordedAt }),
+          ...(drain === undefined || typeof drain.payload.drainEndsBy !== "number"
+            ? {}
+            : { drainEndsBy: made(instant(drain.payload.drainEndsBy)) }),
         };
       });
     return { entries, next: entries.at(-1)?.cursor ?? 0, more: false };
@@ -466,7 +478,7 @@ describe("rebuilding the position list", () => {
       await world.query(
         "SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'position_list'",
       ),
-    ).toEqual([{ projector: "position_list", version: 3, rebuilt_at: GIVEN_AT }]);
+    ).toEqual([{ projector: "position_list", version: 4, rebuilt_at: GIVEN_AT }]);
   });
 
   it("is done when the workspace is opened over a list built at version 1, whose rows hold no version and no drain", async () => {
@@ -492,19 +504,22 @@ describe("rebuilding the position list", () => {
         // Step 16's column too, the session's link.
         await tx.exec("ALTER TABLE last_heard DROP COLUMN link", []);
         await tx.exec("DROP TABLE due", []);
+        // Step 18's column too, the drain's last instant.
+        await tx.exec("ALTER TABLE position_list DROP COLUMN drain_ends_by", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),
     );
 
     expect(await everyTopology()).toEqual(before);
-    // The two steps this list's columns came in, so a later step's row does not change the answer.
-    expect(await world.query("SELECT step FROM schema_migrations WHERE step IN (12, 13)")).toEqual([
+    // The three steps this list's columns came in, so a later step's row does not change the answer.
+    expect(await world.query("SELECT step FROM schema_migrations WHERE step IN (12, 13, 18)")).toEqual([
       { step: 12 },
       { step: 13 },
+      { step: 18 },
     ]);
     expect(await world.query("SELECT version FROM projector_versions WHERE projector = 'position_list'")).toEqual([
-      { version: 3 },
+      { version: 4 },
     ]);
     const entries = before.flatMap((page) => page.entries);
     expect(entries.find((each) => each.position === WORKER)).toMatchObject({
@@ -699,6 +714,26 @@ describe("a drain given to the position list", () => {
     expect(worker).toMatchObject({ position: WORKER, generation: 1, topologyVersion: 2, drainingSince: GIVEN_AT });
     expect(lead).toMatchObject({ position: LEAD, topologyVersion: 1 });
     expect(lead === undefined || Object.hasOwn(lead, "drainingSince")).toBe(false);
+    expect(worker === undefined || Object.hasOwn(worker, "drainEndsBy")).toBe(false);
+  });
+
+  it("shows the drain's last instant where the apply gave it a limit", async () => {
+    await givenProjected(created(WORKER, "worker"), bound(WORKER, 1), drained(WORKER, 2, 1, 70_000));
+
+    const [worker] = (await read(BUILD)).entries;
+
+    expect(worker).toMatchObject({ position: WORKER, drainingSince: GIVEN_AT, drainEndsBy: 70_000 });
+  });
+
+  it("keeps no last instant once the drain ends", async () => {
+    await givenProjected(created(WORKER, "worker"), bound(WORKER, 1), drained(WORKER, 2, 1, 70_000));
+    await world.given(retired(WORKER, 2));
+    await rebuildOnNextOpen();
+
+    const [worker] = (await read(BUILD)).entries;
+
+    expect(worker).toMatchObject({ position: WORKER, retiredIn: 2 });
+    expect(worker === undefined || Object.hasOwn(worker, "drainEndsBy")).toBe(false);
   });
 });
 

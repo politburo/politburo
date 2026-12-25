@@ -3,6 +3,8 @@ import { open } from "node:fs/promises";
 import {
   type AppliedTopologyAnswer,
   appliedTopologyAnswer,
+  DRAIN_LIMIT_MAX,
+  DRAIN_LIMIT_MIN,
   ok,
   parsePlainJson,
   parsePositionKey,
@@ -38,6 +40,7 @@ const OPTIONS = {
   fresh: { type: "boolean" },
   terminate: { type: "string", multiple: true },
   "terminate-removed": { type: "boolean" },
+  "drain-within": { type: "string" },
 } as const;
 
 /** The options the command parses, which its help is made from. */
@@ -77,6 +80,8 @@ export async function apply(io: PrintingIo, args: readonly string[]): Promise<Ex
   if (terminate.value !== undefined && planHash.value === undefined) {
     return failUsage(io, { json, message: TERMINATE_NEEDS_PLAN_HASH });
   }
+  const drainLimit = drainLimitFrom(values["drain-within"]);
+  if (!drainLimit.ok) return failUsage(io, { json, message: drainLimit.error.message });
   const document = await topologyDocumentFrom(path);
   if (!document.ok) return failUsage(io, { json, message: document.error.message });
   const owner = await openOwner(io, values);
@@ -88,6 +93,7 @@ export async function apply(io: PrintingIo, args: readonly string[]): Promise<Ex
     document: document.value.json,
     ...(planHash.value === undefined ? {} : { planHash: planHash.value }),
     ...(terminate.value === undefined ? {} : { terminate: terminate.value }),
+    ...(drainLimit.value === undefined ? {} : { drainLimit: drainLimit.value }),
   };
   const result = await callRetrying(
     {
@@ -105,13 +111,22 @@ export async function apply(io: PrintingIo, args: readonly string[]): Promise<Ex
       failure: result,
       caller: "person",
       rerun: values.fresh === true ? "fresh_apply" : "safe",
-      ...olderServerSentence({ failure: result, terminate: terminate.value, what: "nothing was applied" }),
+      ...olderServerSentence({
+        failure: result,
+        terminate: terminate.value,
+        drainLimit: drainLimit.value,
+        what: "nothing was applied",
+      }),
     });
   const applied = result.value;
   return printAnswer(io, {
     text: json
       ? `${visibleJson(applied)}\n`
-      : describe(applied, { ran: values.fresh === true ? "fresh" : "same_again", terminate: terminate.value }),
+      : describe(applied, {
+          ran: values.fresh === true ? "fresh" : "same_again",
+          terminate: terminate.value,
+          drainLimit: drainLimit.value,
+        }),
     json,
     taken: {
       said:
@@ -146,6 +161,7 @@ export function contentCommandId(request: {
   readonly document: unknown;
   readonly planHash?: string;
   readonly terminate?: Termination;
+  readonly drainLimit?: number;
 }): string {
   const sent = [
     request.topology,
@@ -154,6 +170,8 @@ export function contentCommandId(request: {
     ...(request.planHash === undefined ? [] : [request.planHash]),
     // In an object of its own, so `removed` never reads as a plan's hash.
     ...(request.terminate === undefined ? [] : [{ terminate: request.terminate }]),
+    // So an apply with no limit keeps the id it had before limits existed, and one with a limit is a command of its own.
+    ...(request.drainLimit === undefined ? [] : [{ drainLimit: request.drainLimit }]),
   ];
   return createHash("sha256").update(JSON.stringify(sent)).digest("hex");
 }
@@ -192,23 +210,66 @@ export function terminationFrom(values: {
 /**
  * A server from before #259 reads a request with a strict schema, so it
  * refuses `terminate` itself as `request_invalid` at that one key, having
- * applied or planned nothing. The keys were checked before the call, so a
- * server that takes the option does not refuse them there.
+ * applied or planned nothing; one from before #297 refuses `drainLimit` the
+ * same way. The keys and the limit were checked before the call, against the
+ * same bounds the server keeps, so a server that takes the option does not
+ * refuse them there.
  */
 export function olderServerSentence(given: {
   readonly failure: CallFailure;
   readonly terminate: Termination | undefined;
+  readonly drainLimit: number | undefined;
   readonly what: string;
 }): { readonly sentences?: Readonly<Record<string, string>> } {
-  const { failure, terminate, what } = given;
-  if (terminate === undefined || failure.kind !== "refused" || failure.code !== "request_invalid") return {};
+  const { failure, terminate, drainLimit, what } = given;
+  if (failure.kind !== "refused" || failure.code !== "request_invalid") return {};
   const path = failure.fields.path;
-  if (!Array.isArray(path) || path.length !== 1 || path[0] !== "terminate") return {};
-  return {
-    sentences: {
-      request_invalid: `The server is older than this CLI and takes no --terminate or --terminate-removed, so ${what}: on that server, leave both out, and every key the file removes that a session holds is left to drain.`,
-    },
-  };
+  if (!Array.isArray(path) || path.length !== 1) return {};
+  if (terminate !== undefined && path[0] === "terminate") {
+    return {
+      sentences: {
+        request_invalid: `The server is older than this CLI and takes no --terminate or --terminate-removed, so ${what}: on that server, leave both out, and every key the file removes that a session holds is left to drain.`,
+      },
+    };
+  }
+  if (drainLimit !== undefined && path[0] === "drainLimit") {
+    return {
+      sentences: {
+        request_invalid: `The server is older than this CLI and keeps no limit on a drain, so ${what}: on that server, leave --drain-within out, and every drain lasts until its session hands over or an owner runs politburo end-drain.`,
+      },
+    };
+  }
+  return {};
+}
+
+/** The usage error for a drain limit, which names the bounds the server keeps. */
+const DRAIN_WITHIN_USAGE = `--drain-within is how long each session the apply leaves to drain has to hand over, in whole minutes, hours or days, such as 90m, 12h, 1d12h or 7d: at least ${DRAIN_LIMIT_MIN / 60_000}m and at most ${DRAIN_LIMIT_MAX / 86_400_000}d.`;
+
+/** Milliseconds in each unit `--drain-within` takes. */
+const DRAIN_UNITS: Readonly<Record<"d" | "h" | "m", number>> = { d: 86_400_000, h: 3_600_000, m: 60_000 };
+
+/**
+ * The drain limit an apply or a plan gives, in milliseconds, from days, hours
+ * and minutes written in that order, each at most once. It is checked against
+ * the bounds the server keeps (the owners' ruling on #297), so a limit out of
+ * them is a usage error, not a refusal stored under the file's command.
+ */
+export function drainLimitFrom(given: string | undefined): Result<number | undefined, UsageError> {
+  if (given === undefined) return ok(undefined);
+  const parts = /^(?:(\d{1,5})d)?(?:(\d{1,5})h)?(?:(\d{1,7})m)?$/.exec(given);
+  if (parts === null || given === "") return usage(DRAIN_WITHIN_USAGE);
+  const [, days, hours, minutes] = parts;
+  const limit =
+    Number(days ?? 0) * DRAIN_UNITS.d + Number(hours ?? 0) * DRAIN_UNITS.h + Number(minutes ?? 0) * DRAIN_UNITS.m;
+  return limit < DRAIN_LIMIT_MIN || limit > DRAIN_LIMIT_MAX ? usage(DRAIN_WITHIN_USAGE) : ok(limit);
+}
+
+/** A drain limit as `--drain-within` takes it, in the largest units that write it whole. */
+export function drainWithinText(limit: number): string {
+  const days = Math.floor(limit / DRAIN_UNITS.d);
+  const hours = Math.floor((limit % DRAIN_UNITS.d) / DRAIN_UNITS.h);
+  const minutes = Math.floor((limit % DRAIN_UNITS.h) / DRAIN_UNITS.m);
+  return `${days === 0 ? "" : `${days}d`}${hours === 0 ? "" : `${hours}h`}${minutes === 0 ? "" : `${minutes}m`}`;
 }
 
 /**
@@ -344,7 +405,15 @@ async function readAtMost(path: string, max: number): Promise<Read> {
 // the option named every key removed and none had a session to cut off.
 function describe(
   applied: AppliedTopologyAnswer,
-  { ran, terminate }: { readonly ran: "fresh" | "same_again"; readonly terminate: Termination | undefined },
+  {
+    ran,
+    terminate,
+    drainLimit,
+  }: {
+    readonly ran: "fresh" | "same_again";
+    readonly terminate: Termination | undefined;
+    readonly drainLimit: number | undefined;
+  },
 ): string {
   const terminated = applied.terminated ?? [];
   const unreturned = applied.unreturned ?? 0;
@@ -357,6 +426,12 @@ function describe(
         : []
       : [
           `Terminated: ${terminated.map(visibleLine).join(", ")}. The server no longer takes a call from ${terminated.length === 1 ? "its session" : "their sessions"}, but nothing stops ${terminated.length === 1 ? "that session's process" : "those sessions' processes"}: stop ${terminated.length === 1 ? "it" : "them"} where ${terminated.length === 1 ? "it runs" : "they run"}.`,
+        ]),
+    // The server refuses a limit with nothing to drain, so an apply that took one drained at least one key.
+    ...(drainLimit === undefined
+      ? []
+      : [
+          `Each session left to drain has ${drainWithinText(drainLimit)} from this apply to hand over: once that has passed, its drain expires, it is cut off and the mail it has not collected goes back to its senders. politburo positions --as-person shows when each drain ends.`,
         ]),
     ...(unreturned === 0
       ? []

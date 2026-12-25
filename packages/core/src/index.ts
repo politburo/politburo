@@ -147,6 +147,8 @@ export {
   applyTopologyRequest,
   bindRoleRequest,
   type CharterAnswer,
+  DRAIN_LIMIT_MAX,
+  DRAIN_LIMIT_MIN,
   type DrainEndedAnswer,
   drainEndedAnswer,
   ENROLMENT_CODE_TEXT_MAX,
