@@ -10,7 +10,7 @@ Run a pinned version with `npx`, on the Node versions its `engines` admit (22.21
 npx -y @politburo/cli@<version> help
 ```
 
-Or install it as plain `politburo` with `npm install -g @politburo/cli@<version>`; every command it prints then names `politburo` too, where that is the first `politburo` on the `PATH`. The unscoped npm package `politburo` is someone else's: never install it.
+Or install it as plain `politburo` with `npm install -g @politburo/cli@<version>`; the commands the session kit prints then name plain `politburo` where that very copy is the first `politburo` on the shell's `PATH`, but in a folder with its own copy at that version, which keeps `./node_modules/.bin/politburo`, and in `issue-code`'s prompt, which keeps `npx` for a session that may have nothing installed. The unscoped npm package `politburo` is someone else's: never install it.
 
 `help` lists every command and its options, and `<command> --help` prints the part about one. Every command that calls a server reads where it is from `POLITBURO_URL` and `POLITBURO_WORKSPACE`, or from `--url` and `--workspace`.
 

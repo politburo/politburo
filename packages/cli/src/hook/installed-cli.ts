@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { access, readFile, realpath, stat } from "node:fs/promises";
-import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
+import { basename, delimiter, isAbsolute, join } from "node:path";
 import { isFileSystemError } from "../state/kept-heartbeat.ts";
 import { BARE_CLI, INSTALLED_CLI } from "./shell-word.ts";
 
@@ -35,27 +35,31 @@ export async function installedHere(cwd: string): Promise<{ readonly installedHe
 }
 
 /**
- * Whether the first `politburo` on the `PATH` is this very copy, as
- * `cliCommand` takes it: the first file of that name a shell would run
- * resolves to this copy's entry point, which is how a global install links
- * its bin (#354). Another tool's `politburo`, another install of this one,
- * a shim a package manager writes instead of a link, a match in a package's
- * own `node_modules/.bin`, which a runner such as npx puts on the PATH of
- * the process it starts and not of the agent's shell, or a match in a folder
- * the `PATH` names relatively, whose meaning moves with the folder a command
- * runs in, is not this copy, and the kit then prints `npx`.
+ * Whether the first `politburo` on the agent's shell's `PATH` is this very
+ * copy, as `cliCommand` takes it: the first file of that name a shell would
+ * run resolves to this copy's entry point, which is how a global install
+ * links its bin (#354). Another tool's `politburo`, another install of this
+ * one, a shim a package manager writes instead of a link, or a match in a
+ * folder the `PATH` names relatively, whose meaning moves with the folder a
+ * command runs in, is not this copy, and the kit then prints `npx`.
+ *
+ * A package runner hands the process it starts a `PATH` the shell never sees:
+ * npx puts npm's global bin first when it runs a global copy, then each
+ * `node_modules/.bin` up from the folder, then npm's own `node-gyp-bin`, and
+ * only then the `PATH` it was given. So under a runner only what follows the
+ * last `node-gyp-bin` folder is the shell's, and a runner that leaves no such
+ * folder gives no `PATH` to read, which names none. A shell's own `PATH` is
+ * read whole, a `node_modules/.bin` on it included, since the shell runs
+ * what it finds there.
  */
 export async function onPath(given: {
   readonly path: string | undefined;
   readonly main: string;
+  readonly startedBy: StartedBy;
 }): Promise<{ readonly onPath?: "this copy" }> {
-  if (given.path === undefined) return {};
-  for (const folder of given.path.split(delimiter)) {
-    // npx, npm run and pnpm exec put the package's own `node_modules/.bin`
-    // first on the PATH of the process they start, and npx's link there
-    // resolves to the copy it runs; the agent's shell has no such folder, so
-    // a match there says nothing about what it will find (#354).
-    if (isPackageBin(folder)) continue;
+  const folders = shellPath(given);
+  if (folders === undefined) return {};
+  for (const folder of folders) {
     const candidate = join(folder, BARE_CLI);
     let found: string;
     try {
@@ -79,8 +83,22 @@ export async function onPath(given: {
   return {};
 }
 
-/** Whether a PATH folder is a package's own `node_modules/.bin`, which a runner adds for the process it starts. */
-function isPackageBin(folder: string): boolean {
-  const trimmed = folder.replace(/[\\/]+$/u, "");
-  return basename(trimmed) === ".bin" && basename(dirname(trimmed)) === "node_modules";
+/** What started the CLI: a person's or an agent's shell, or a package runner such as npx, which changes the `PATH` it hands on. */
+export type StartedBy = "a shell" | "a package runner";
+
+/** What started the CLI, from what npm, pnpm and yarn set for each process they start. */
+export function startedBy(env: Readonly<Record<string, string | undefined>>): StartedBy {
+  return env.npm_command !== undefined || env.npm_config_user_agent !== undefined ? "a package runner" : "a shell";
+}
+
+/** The folders of the shell's own `PATH`, or none to read when a runner left no mark of where its own additions end. */
+function shellPath(given: {
+  readonly path: string | undefined;
+  readonly startedBy: StartedBy;
+}): readonly string[] | undefined {
+  if (given.path === undefined) return undefined;
+  const folders = given.path.split(delimiter);
+  if (given.startedBy === "a shell") return folders;
+  const last = folders.findLastIndex((folder) => basename(folder) === "node-gyp-bin");
+  return last === -1 ? undefined : folders.slice(last + 1);
 }

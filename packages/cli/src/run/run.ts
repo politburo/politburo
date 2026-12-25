@@ -280,7 +280,10 @@ const SESSION_SECTIONS: readonly Section[] = [
             end-drain and init. Rules an earlier init wrote stay where
             this one writes none, to be removed by hand.
             Anywhere else, or with --hooks-only, it writes the hooks
-            alone, and says what to add unless --hooks-only was given.
+            and no rules for ./node_modules/.bin/politburo, and says
+            what to add unless --hooks-only was given. --allow-bare
+            writes its rules for plain politburo with or without a pin,
+            and is refused with --hooks-only.
             It never edits package.json and installs nothing.
               --write              Write the file instead of printing it.
               --replace            Put this version's hooks in place of

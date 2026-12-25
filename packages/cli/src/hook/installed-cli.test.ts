@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { installedHere, onPath } from "./installed-cli.ts";
+import { installedHere, onPath, startedBy } from "./installed-cli.ts";
 
 let folder: string;
 beforeEach(() => {
@@ -77,15 +77,17 @@ describe("onPath", () => {
     const here = globalInstall("global");
     const path = [join(folder, "empty"), here.bin, stranger("later")].join(":");
 
-    expect(await onPath({ path, main: here.main })).toEqual({ onPath: "this copy" });
+    expect(await onPath({ path, main: here.main, startedBy: "a shell" })).toEqual({ onPath: "this copy" });
   });
 
   it("names none when another tool's politburo comes first, or another install of this one", async () => {
     const here = globalInstall("global");
     const other = globalInstall("other");
 
-    expect(await onPath({ path: [stranger("first"), here.bin].join(":"), main: here.main })).toEqual({});
-    expect(await onPath({ path: [other.bin, here.bin].join(":"), main: here.main })).toEqual({});
+    expect(
+      await onPath({ path: [stranger("first"), here.bin].join(":"), main: here.main, startedBy: "a shell" }),
+    ).toEqual({});
+    expect(await onPath({ path: [other.bin, here.bin].join(":"), main: here.main, startedBy: "a shell" })).toEqual({});
   });
 
   it("passes over a folder, a file it may not run and a missing folder named politburo, as a shell does", async () => {
@@ -97,27 +99,95 @@ describe("onPath", () => {
     const path = [join(folder, "dir"), join(folder, "plain"), join(folder, "gone"), here.bin].join(":");
 
     // Even root may not run a file with no execute bit, so the check holds whoever runs the tests.
-    expect(await onPath({ path, main: here.main })).toEqual({ onPath: "this copy" });
+    expect(await onPath({ path, main: here.main, startedBy: "a shell" })).toEqual({ onPath: "this copy" });
   });
 
-  it("passes over a package's own node_modules/.bin, which npx puts first for the copy it runs", async () => {
-    // As npx lays out its cache: the package under the entry's node_modules, its bin linked in node_modules/.bin.
-    const entry = join(folder, "_npx", "0123abcd", "node_modules");
-    const cli = join(entry, "@politburo", "cli");
-    mkdirSync(join(cli, "dist"), { recursive: true });
-    writeFileSync(join(cli, "dist", "main.js"), "");
-    chmodSync(join(cli, "dist", "main.js"), 0o755);
-    mkdirSync(join(entry, ".bin"), { recursive: true });
-    symlinkSync(join("..", "@politburo", "cli", "dist", "main.js"), join(entry, ".bin", "politburo"));
-    const main = join(cli, "dist", "main.js");
-
-    expect(await onPath({ path: join(entry, ".bin"), main })).toEqual({});
-    expect(await onPath({ path: `${join(entry, ".bin")}/`, main })).toEqual({});
-    // Passed over, not taken as the first: a global install of this very copy after it is still found.
+  it("reads a node_modules/.bin on a shell's own PATH, since the shell runs what it finds there", async () => {
     const here = globalInstall("global");
-    expect(await onPath({ path: [join(entry, ".bin"), here.bin].join(":"), main: here.main })).toEqual({
+    const project = globalInstall(join("project", "node_modules", ".pnpm", "older"));
+    const projectBin = join(folder, "project", "node_modules", ".bin");
+    mkdirSync(projectBin, { recursive: true });
+    symlinkSync(project.main, join(projectBin, "politburo"));
+
+    // Another version first: the shell runs it, so this copy is not what a printed `politburo` reaches.
+    expect(await onPath({ path: [projectBin, here.bin].join(":"), main: here.main, startedBy: "a shell" })).toEqual({});
+    expect(await onPath({ path: [projectBin, here.bin].join(":"), main: project.main, startedBy: "a shell" })).toEqual({
       onPath: "this copy",
     });
+  });
+
+  describe("under a package runner, which puts folders of its own before the shell's PATH", () => {
+    /** npm's own folder for node-gyp, which npx and npm run put after their additions and before the PATH they were given. */
+    function nodeGypBin(): string {
+      return join(folder, "npm", "node_modules", "@npmcli", "run-script", "lib", "node-gyp-bin");
+    }
+    /** The folders npx puts first, as it does to run a global copy: the global bin, then each node_modules/.bin up from the folder. */
+    function npxAdds(global: string): readonly string[] {
+      return [global, join(folder, "work", "node_modules", ".bin"), join(folder, "node_modules", ".bin"), nodeGypBin()];
+    }
+
+    it("reads only what follows npm's node-gyp-bin, so the global bin npx puts first names none", async () => {
+      const here = globalInstall("global");
+      const runner = "a package runner";
+
+      // The shell finds no politburo, or another tool's first: the global copy npx ran is not what a printed one reaches.
+      expect(
+        await onPath({
+          path: [...npxAdds(here.bin), join(folder, "empty")].join(":"),
+          main: here.main,
+          startedBy: runner,
+        }),
+      ).toEqual({});
+      expect(
+        await onPath({
+          path: [...npxAdds(here.bin), stranger("first"), here.bin].join(":"),
+          main: here.main,
+          startedBy: runner,
+        }),
+      ).toEqual({});
+      // The shell's own PATH has this copy first, after npx's additions: it is found.
+      expect(
+        await onPath({ path: [...npxAdds(here.bin), here.bin].join(":"), main: here.main, startedBy: runner }),
+      ).toEqual({
+        onPath: "this copy",
+      });
+      expect(
+        await onPath({
+          path: [...npxAdds(here.bin).slice(0, -1), `${nodeGypBin()}/`, here.bin].join(":"),
+          main: here.main,
+          startedBy: runner,
+        }),
+      ).toEqual({
+        onPath: "this copy",
+      });
+    });
+
+    it("reads after the last node-gyp-bin, when one runner starts another", async () => {
+      const here = globalInstall("global");
+      const path = [
+        ...npxAdds(here.bin),
+        here.bin,
+        stranger("between"),
+        nodeGypBin(),
+        stranger("first"),
+        here.bin,
+      ].join(":");
+
+      expect(await onPath({ path, main: here.main, startedBy: "a package runner" })).toEqual({});
+    });
+
+    it("names none when the runner left no node-gyp-bin, whatever comes first", async () => {
+      const here = globalInstall("global");
+
+      expect(await onPath({ path: here.bin, main: here.main, startedBy: "a package runner" })).toEqual({});
+      expect(await onPath({ path: here.bin, main: here.main, startedBy: "a shell" })).toEqual({ onPath: "this copy" });
+    });
+  });
+
+  it("takes a package runner from what npm, pnpm and yarn set, and a shell otherwise", () => {
+    expect(startedBy({ npm_command: "exec" })).toBe("a package runner");
+    expect(startedBy({ npm_config_user_agent: "pnpm/10.0.0 npm/? node/v22.21.0 linux x64" })).toBe("a package runner");
+    expect(startedBy({ PATH: "/usr/bin" })).toBe("a shell");
   });
 
   it("names none when the first politburo is in a folder the PATH names relatively, or there is no PATH", async () => {
@@ -125,11 +195,13 @@ describe("onPath", () => {
     const cwd = process.cwd();
     process.chdir(folder);
     try {
-      expect(await onPath({ path: [join("global", "bin"), here.bin].join(":"), main: here.main })).toEqual({});
+      expect(
+        await onPath({ path: [join("global", "bin"), here.bin].join(":"), main: here.main, startedBy: "a shell" }),
+      ).toEqual({});
     } finally {
       process.chdir(cwd);
     }
-    expect(await onPath({ path: undefined, main: here.main })).toEqual({});
-    expect(await onPath({ path: "", main: here.main })).toEqual({});
+    expect(await onPath({ path: undefined, main: here.main, startedBy: "a shell" })).toEqual({});
+    expect(await onPath({ path: "", main: here.main, startedBy: "a shell" })).toEqual({});
   });
 });
