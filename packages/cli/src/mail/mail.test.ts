@@ -1563,6 +1563,9 @@ describe("refusals", () => {
 
       expect(sentence).toMatch(/^[A-Z][^\n]*\.$/);
       if (answer.stop === true) {
+        // A stop's sentence is printed as it is, never in the command form the
+        // CLI runs in, so it may name no command.
+        expect(sentence).not.toMatch(/\bpolitburo [a-z]/);
         expect([ran.exit, ran.stderr]).toEqual([
           EXIT.stop,
           `politburo: this session must stop (${code}): ${sentence}\n`,

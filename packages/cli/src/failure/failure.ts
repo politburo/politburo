@@ -2,7 +2,7 @@ import { unreachable } from "@politburo/core";
 import type { CallResult } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { PrintingIo } from "../io/io.ts";
-import { type Caller, refusalSentence } from "../refusal/refusal.ts";
+import { type Caller, inCommandForm, refusalSentence } from "../refusal/refusal.ts";
 import { visibleJson } from "../visible/visible.ts";
 
 // How a command ends when it did not do its work: a line on standard error
@@ -51,7 +51,8 @@ function wholeSeconds(milliseconds: number): number {
 
 /** Writes a usage error and gives its exit code. */
 export function failUsage(io: PrintingIo, given: { readonly json: boolean; readonly message: string }): ExitCode {
-  const { json, message } = given;
+  const { json } = given;
+  const message = inCommandForm(given.message, io.cli);
   io.stderr(json ? `${JSON.stringify({ error: { code: "usage", message } })}\n` : `politburo: ${message}\n`);
   return EXIT.usage;
 }
@@ -110,7 +111,7 @@ export function failCall(
       io.stderr(
         json
           ? `${visibleJson({ ...timed, error: { ...failure.fields, code: failure.code, ...printed } })}\n`
-          : `${start}refused: ${failure.code}${fields}\n${sentenceLine(failure.code, caller, given.sentences)}`,
+          : `${start}refused: ${failure.code}${fields}\n${inCommandForm(sentenceLine(failure.code, caller, given.sentences), io.cli)}`,
       );
       return EXIT.refused;
     }
@@ -126,7 +127,7 @@ export function failCall(
       io.stderr(
         json
           ? `${JSON.stringify({ ...timed, error: failure.kind === "fault" ? { code: "fault", status: failure.status, reason: failure.reason, ...printed } : { code: "network", reason: failure.reason, ...printed } })}\n`
-          : `${start}${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${RERUN[rerun]}${failure.kind === "fault" && caller === "person" ? ` ${FAULT_POINTER}` : ""}\n`,
+          : `${start}${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${inCommandForm(RERUN[rerun], io.cli)}${failure.kind === "fault" && caller === "person" ? ` ${FAULT_POINTER}` : ""}\n`,
       );
       return EXIT.fault;
     default:

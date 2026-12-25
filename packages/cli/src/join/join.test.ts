@@ -845,8 +845,8 @@ describe("join", () => {
     const { positionOf, invite } = await workspaceWithTopology();
     await cli(["join", await invite("payments/lead")]);
     const lead = positionOf("payments/lead");
-    const again =
-      "run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in";
+    // Named as the CLI is run, since a session that ran it through npx has no politburo on its PATH (#373).
+    const again = `run ${CLI} join again with the invite this session joined with, or ${CLI} enrol again with the code it enrolled with, whichever way it reported in`;
     rmSync(join(home, "sessions", "acme", `${lead}.charter.json`));
 
     const charter = await cli(["charter"]);
@@ -1327,7 +1327,7 @@ describe("join", () => {
 
     expect([broken.exit, broken.stderr]).toEqual([
       EXIT.usage,
-      `politburo: Where this session joined, kept in ${join(home, "joined.json")}, cannot be read: run politburo join again.\n`,
+      `politburo: Where this session joined, kept in ${join(home, "joined.json")}, cannot be read: run ${CLI} join again.\n`,
     ]);
     expect([again.exit, fixed.exit]).toEqual([EXIT.ok, EXIT.ok]);
   });

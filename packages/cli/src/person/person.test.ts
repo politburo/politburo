@@ -97,6 +97,8 @@ type Given = {
   readonly version?: string;
   /** The CLI's clock, 10 000 unless given: the server's, as the world serves it. */
   readonly now?: number;
+  /** How the CLI is run, as `Io.cli`: plain `politburo` unless given. */
+  readonly cli?: string;
 };
 
 /** Runs the CLI in-process as Ada, with her owner token in the environment unless `given.env` says otherwise. */
@@ -141,7 +143,7 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
     sleep: () => Promise.resolve(),
     now: () => given.now ?? 10_000,
     interrupt: new AbortController().signal,
-    cli: "politburo",
+    cli: given.cli ?? "politburo",
     machine: thisMachine(),
     startDetached: () => {
       throw new Error("Only a hook starts a process of its own");
@@ -323,6 +325,24 @@ describe("apply", () => {
     expect(lost.stderr).toContain(
       "The apply may have been applied: running apply --fresh again is a new command, refused as a version conflict if the first was applied. Such a conflict can mean the first was applied, or that another apply moved the version: run politburo plan, which says 'No change.' when this file is applied already, and apply again only if it lists a change, since applying the same file at the version shown applies it again. After a first apply, plan is refused as topology_plan_not_owner while the topology is still not applied, since it plans only over an applied one: a first apply needs no plan, so run apply --fresh again.",
     );
+  });
+
+  it("names politburo plan in the form the CLI runs in, in a lost --fresh run's line and in the conflict after", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+    const npx = "npx -y @politburo/cli@1.2.3";
+    interceptions.push((seen) => (seen.path.endsWith("/apply_topology") ? { kind: "lose" } : undefined));
+
+    const lost = await cli(["apply", path, "--fresh"], { cli: npx });
+    interceptions.length = 0;
+    const again = await cli(["apply", path, "--fresh"], { cli: npx });
+
+    expect(lost.exit).toBe(EXIT.fault);
+    expect(lost.stderr).toContain(`Such a conflict can mean the first was applied, or that another apply moved the version: run ${npx} plan, which says`);
+    expect(again.exit).toBe(EXIT.refused);
+    expect(again.stderr).toContain(`so run ${npx} plan and apply with the version shown only if it lists a change.`);
+    for (const printed of [lost.stderr, again.stderr]) {
+      expect(printed.replaceAll(/^politburo: /gm, "")).not.toMatch(/\bpolitburo [a-z]/);
+    }
   });
 
   it("tells a person whose first apply --fresh was lost before it applied that plan's refusal means apply again", async () => {

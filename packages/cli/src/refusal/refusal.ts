@@ -62,8 +62,30 @@ export function reportInAgain(commands: { readonly join: string; readonly enrol:
   return `run ${commands.join} again with the invite this session joined with, or ${commands.enrol} again with the code it enrolled with, whichever way it reported in`;
 }
 
-/** `reportInAgain` for a sentence the agent or a person reads, naming the CLI as `politburo`. */
+/**
+ * `reportInAgain` for a sentence the agent or a person reads, naming the CLI
+ * as `politburo`. A table of sentences is written with it, and the line that
+ * prints one gives it in the form this CLI was run, through `inCommandForm`.
+ */
 export const REPORT_IN_AGAIN: string = reportInAgain({ join: "politburo join", enrol: "politburo enrol" });
+
+/** `reportInAgain` naming the CLI as `cli`, the form a command was run, for a line no table holds. */
+export function reportInAgainAs(cli: string): string {
+  return reportInAgain({ join: `${cli} join`, enrol: `${cli} enrol` });
+}
+
+/**
+ * `text`, a sentence of this CLI's own, with each command it names as
+ * `politburo <command>` named instead as `cli`, the form this CLI was run
+ * (`Io.cli`), so advice a session reads gives a command its shell can run:
+ * one that ran through npx has no `politburo` on its PATH (#373). Every table
+ * of sentences is written with bare `politburo`, which the CLI's own name
+ * never is elsewhere in them, as a test of every table shows; text another
+ * party wrote, such as a message's body, never goes through it.
+ */
+export function inCommandForm(text: string, cli: string): string {
+  return cli === "politburo" ? text : text.replaceAll(/\bpolitburo (?=[a-z])/g, () => `${cli} `);
+}
 
 /** One sentence for each code, without its code, ending with a full stop. */
 export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {

@@ -1109,7 +1109,8 @@ describe("hook", () => {
     for (const ran of [none, unknown]) {
       expect([ran.exit, ran.stdout, ran.calls, ran.started]).toEqual([EXIT.usage, "", 0, []]);
       expect(ran.stderr).toBe(
-        "politburo: Name the hook: politburo hook session-start, politburo hook tool-use, or politburo hook prompt-submit.\n",
+        // Each hook is named as the CLI is run (#373).
+        `politburo: Name the hook: ${cliRun} hook session-start, ${cliRun} hook tool-use, or ${cliRun} hook prompt-submit.\n`,
       );
     }
   });
