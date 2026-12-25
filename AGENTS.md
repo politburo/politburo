@@ -247,7 +247,7 @@ Events are permanent, so these rules matter more than the rest.
 - **Derive, don't duplicate.** The event union is the single source; the fold, each projector's list of handled events and the schemas derive from it.
 - **Keep types readable.** If a type needs a paragraph to explain, simplify the design.
 - **Absent means absent.** Use a missing key, not `null`, and never both.
-- **Let bugs crash.** No catch-and-continue, and no defensive checks for what the types guarantee. An invariant that should never break throws.
+- **Let bugs crash.** No catch-and-continue, and no defensive checks for what the types guarantee. An invariant that should never break throws. The one exception is the due-work runner, `runDue`, which passes over a mark whose work throws and gives the fault to the host to log (25 Dec 2026, the owners' ruling on #330).
 - **No abstraction before the third use.**
 - **Comments say why, not what.** Contracts get doc comments.
 

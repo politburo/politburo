@@ -165,6 +165,44 @@ describe("the alarm at a drain's mark", () => {
     ]);
   });
 
+  it("whose own statement storage refuses at every call is moved a retry on, so the marks after it still run", async () => {
+    // A returns row the position already holds, written far ahead so no call
+    // reads it: the expiry's mark of its returns then breaks the table's key at
+    // every try, as a bug in the work would. A mark after it, of a position
+    // with no mail, finishes at once whenever it is run.
+    const ahead = EXPIRES_AT + 100 * DUE_RETRY;
+    await world.core((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", [
+          "returns",
+          worker.position,
+          ahead,
+        ]);
+        await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", ["returns", "after", EXPIRES_AT]);
+      }),
+    );
+    const marks = (): Promise<readonly unknown[]> =>
+      world.core((_core, host) =>
+        host.storage.transaction((tx) =>
+          tx.query("SELECT kind, stream_id, due_at FROM due ORDER BY kind, stream_id", []),
+        ),
+      );
+
+    await expect(alarm(EXPIRES_AT)).rejects.toThrow("UNIQUE");
+    expect(await marks()).toEqual([
+      { kind: "drain", stream_id: worker.position, due_at: EXPIRES_AT + DUE_RETRY },
+      { kind: "returns", stream_id: "after", due_at: EXPIRES_AT },
+      { kind: "returns", stream_id: worker.position, due_at: ahead },
+    ]);
+    await expect(alarm(EXPIRES_AT + DUE_RETRY)).rejects.toThrow("UNIQUE");
+
+    expect(await marks()).toEqual([
+      { kind: "drain", stream_id: worker.position, due_at: EXPIRES_AT + 2 * DUE_RETRY },
+      { kind: "returns", stream_id: worker.position, due_at: ahead },
+    ]);
+    expect(await positionEvents()).not.toContain("PositionDrainExpired");
+  });
+
   it("a millisecond before the mark finds nothing due and expires nothing", async () => {
     const mail = await send("mail");
 
@@ -242,8 +280,9 @@ describe("the alarm at a drain's mark", () => {
         EXPIRES_AT,
       ),
     ).rejects.toThrow("Cut off");
+    // The drain's mark is moved a retry on, as a mark whose work storage failed is.
     expect(await dueRows()).toEqual([
-      { kind: "drain", due_at: EXPIRES_AT },
+      { kind: "drain", due_at: EXPIRES_AT + DUE_RETRY },
       { kind: "returns", due_at: EXPIRES_AT + DUE_RETRY },
     ]);
 

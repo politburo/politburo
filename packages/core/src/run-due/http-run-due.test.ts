@@ -490,7 +490,7 @@ describe("the alarm's call over a mark whose work throws", () => {
     expect(await dueRows()).toEqual([{ kind: "drain", stream_id: "broken", due_at: DUE_AT + 2 * DUE_RETRY }]);
   });
 
-  it("ends the run when storage refuses a statement of the work, and moves no mark", async () => {
+  it("ends the run when storage refuses a statement of the work, and moves the mark a retry on first", async () => {
     const mail = await send("mail");
     await handOverCutOff();
     world.host.wake.fire(made(instant(DUE_AT)));
@@ -503,11 +503,11 @@ describe("the alarm's call over a mark whose work throws", () => {
         DUE_AT,
       ),
     ).rejects.toThrow("Refused");
-    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
     expect(await statusOf(mail)).not.toBe("returned: hand_over");
   });
 
-  it("ends the run when storage refuses a write of the work, and moves no mark", async () => {
+  it("ends the run when storage refuses a write of the work, and moves the mark a retry on first", async () => {
     await send("mail");
     await handOverCutOff();
     world.host.wake.fire(made(instant(DUE_AT)));
@@ -523,10 +523,10 @@ describe("the alarm's call over a mark whose work throws", () => {
         DUE_AT,
       ),
     ).rejects.toThrow("Refused");
-    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
   });
 
-  it("ends the run when a transaction of the work is not committed, and moves no mark", async () => {
+  it("ends the run when a transaction of the work is not committed, and moves the mark a retry on first", async () => {
     await send("mail");
     await handOverCutOff();
     world.host.wake.fire(made(instant(DUE_AT)));
@@ -539,7 +539,7 @@ describe("the alarm's call over a mark whose work throws", () => {
         DUE_AT,
       ),
     ).rejects.toThrow("Not committed");
-    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
   });
 
   it("gives a mark it passed over before a later fault ends the run", async () => {
@@ -562,7 +562,71 @@ describe("the alarm's call over a mark whose work throws", () => {
     expect(given.map(({ position }) => position)).toEqual(["broken"]);
   });
 
-  it("ends the run when notify fails, and moves no mark", async () => {
+  it("gives a mark whose work threw before its move, so a move that fails loses none", async () => {
+    await broken("broken");
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    // The marks are read in the first transaction, the broken expiry's load
+    // throws in the second, and its move is the third.
+    const given: PassedOver[] = [];
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            { ...host, storage: failingAt(host.storage, 2) },
+            { context, passedOver: (mark) => given.push(mark) },
+          ),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Cut off");
+    expect(given.map(({ position }) => position)).toEqual(["broken"]);
+  });
+
+  it("ends the run with the host's fault when the move after it fails too", async () => {
+    await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    // The returns' statements are refused in the second transaction, and the move is the third.
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            { ...host, storage: refusingStatementsIn(failingAt(host.storage, 2), 1) },
+            { context, passedOver: unexpected },
+          ),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Refused");
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
+  });
+
+  it("ends the run when notify throws before it gives a promise, as when it rejects", async () => {
+    await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            {
+              ...host,
+              notify: {
+                mailWaiting: (): Promise<void> => {
+                  throw new Error("Notify threw");
+                },
+              },
+            },
+            { context, passedOver: unexpected },
+          ),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Notify threw");
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
+  });
+
+  it("ends the run when notify fails, and moves the mark a retry on first", async () => {
     await send("mail");
     await handOverCutOff();
     world.host.wake.fire(made(instant(DUE_AT)));
@@ -577,7 +641,7 @@ describe("the alarm's call over a mark whose work throws", () => {
         DUE_AT,
       ),
     ).rejects.toThrow("Notify failed");
-    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
   });
 });
 
