@@ -25,7 +25,7 @@ import { markTell, TELL_GATHER, tellingText, tellLapsed } from "./tell-lapse.ts"
 type Session = { readonly position: string; readonly token: string; readonly mailboxToken: string };
 
 const ADA = { person: "ada-credential" } as const;
-const TEAMS = { payments: { lead: { role: "lead" }, worker: { role: "worker", count: 9 } } };
+const TEAMS = { payments: { lead: { role: "lead" }, worker: { role: "worker", count: 10 } } };
 
 /** The world's own time, at which its calls are served unless a test says otherwise. */
 const NOW = 10_000;
@@ -111,6 +111,27 @@ async function send(to: Session, at = NOW, topology = "build", from = lead): Pro
   return delivery;
 }
 
+/** Applies `build` again with `count` workers, at {@link NOW} and a second, ending the `terminate` keys at once. */
+async function reapply(commandId: string, count: number, terminate?: readonly string[]): Promise<void> {
+  resultOf(
+    await world.post(
+      "apply_topology",
+      {
+        commandId,
+        topology: "build",
+        baseVersion: 1,
+        document: { topology: "build", teams: { payments: { ...TEAMS.payments, worker: { role: "worker", count } } } },
+        ...(terminate === undefined ? {} : { terminate }),
+      },
+      { ...ADA, now: NOW + 1_000 },
+    ),
+  );
+}
+
+async function drained(): Promise<readonly string[]> {
+  return (await world.log()).filter((event) => event.type === "PositionDrainApplied").map((event) => event.stream.id);
+}
+
 async function tellRows(): Promise<readonly unknown[]> {
   return world.core((_core, host) =>
     host.storage.transaction((tx) =>
@@ -177,14 +198,15 @@ describe("telling a person of a lapse", () => {
     expect(await tellRows()).toEqual([]);
   });
 
-  it("gives one telling for nine positions whose last asks are spread over the ask kept's granularity", async () => {
+  it("gives one telling for nine positions whose last asks are spread over more than the ask kept's granularity", async () => {
     // Nine sessions of one machine: each was sent mail and asked once, its
-    // ask 35 seconds after the one before, so the asks span 280 seconds of
-    // the five minutes an ask kept moves by, and each lapse is recorded at
-    // the alarm's own run of its mark, over as long.
+    // ask 40 seconds after the one before, so the asks span 320 seconds, more
+    // than the five minutes an ask kept moves by and less than the gathering,
+    // and each lapse is recorded at the alarm's own run of its mark, over as
+    // long. A gathering of the granularity alone tells the ninth apart.
     const sessions = [first, second, third];
     for (let n = 4; n <= 9; n += 1) sessions.push(await reportIn(build(`payments/worker-${n}`), "build"));
-    const askedAt = sessions.map((_each, index) => NOW + 60_000 + index * 35_000);
+    const askedAt = sessions.map((_each, index) => NOW + 60_000 + index * 40_000);
     for (const each of sessions) await send(each);
     for (const [index, each] of sessions.entries()) {
       resultOf(
@@ -198,11 +220,48 @@ describe("telling a person of a lapse", () => {
     const lapsedAt = askedAt.map((at) => at + LISTENER_WINDOW + 1 + TELL_AFTER);
     for (const at of lapsedAt) await alarm(at);
     expect(await lapses()).toHaveLength(9);
-    expect((lapsedAt.at(-1) ?? 0) - (lapsedAt[0] ?? 0)).toBeLessThan(ASK_GRANULARITY);
+    const spread = (lapsedAt.at(-1) ?? 0) - (lapsedAt[0] ?? 0);
+    expect(spread).toBeGreaterThan(ASK_GRANULARITY);
+    expect(spread).toBeLessThan(TELL_GATHER);
 
     await alarm((lapsedAt[0] ?? 0) + TELL_GATHER);
 
     expect(told()).toEqual([sessions.map((_each, index) => `payments/worker-${index + 1}`)]);
+    expect(await tellRows()).toEqual([]);
+  });
+
+  it("lists the positions of a team by their number, the tenth after the second", async () => {
+    const tenth = await reportIn(build("payments/worker-10"), "build");
+    await send(tenth);
+    await send(second);
+    await alarm(MAIL_DUE);
+
+    await alarm(TELL_DUE);
+
+    expect(told()).toEqual([["payments/worker-2", "payments/worker-10"]]);
+  });
+
+  it("tells of a draining position, whose session still holds its mail", async () => {
+    const tenth = await reportIn(build("payments/worker-10"), "build");
+    await send(tenth);
+    await reapply("drain", 9);
+    await alarm(MAIL_DUE);
+
+    await alarm(TELL_DUE);
+
+    expect(await drained()).toEqual([tenth.position]);
+    expect(told()).toEqual([["payments/worker-10"]]);
+  });
+
+  it("tells nothing of a position whose session ended between its lapse and its telling, and takes its mark away", async () => {
+    const tenth = await reportIn(build("payments/worker-10"), "build");
+    await send(tenth);
+    await alarm(MAIL_DUE);
+    await reapply("terminate", 9, ["payments/worker-10"]);
+
+    await alarm(TELL_DUE);
+
+    expect(told()).toEqual([]);
     expect(await tellRows()).toEqual([]);
   });
 

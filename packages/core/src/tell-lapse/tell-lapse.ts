@@ -25,6 +25,8 @@ import type { TopologyName } from "../topology-document/topology-names.ts";
  * granularity apart, so their lapses are recorded over as long, and one
  * telling takes them all.
  */
+const KEY_ORDER = new Intl.Collator("en", { numeric: true });
+
 export const TELL_GATHER: Duration = gatherFor(ASK_GRANULARITY + DUE_RETRY);
 
 function gatherFor(milliseconds: number): Duration {
@@ -37,7 +39,8 @@ function gatherFor(milliseconds: number): Duration {
  * Marks `position` to be told of its lapse, recorded at `lapsedAt`, in the
  * lapse's transaction: due {@link TELL_GATHER} after it, unless a mark is
  * there, which a lapse whose telling has not yet run left, and which stands
- * for both. Says when the mark is due, for the caller to ask of wake.
+ * for both. Says when the mark is due. The lapse's own run asks wake for the
+ * earliest mark at its end, so the caller need ask nothing of it.
  */
 export async function markTell(
   tx: StorageTransaction,
@@ -127,7 +130,10 @@ async function gather(
     if (found === undefined) await clearDue(tx, { kind: "tell", stream: mark.position });
     else told.push(found);
   }
-  told.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  // By key, a counted position's number read as a number, so a team's tenth
+  // follows its second; the collator is fixed to one locale, so the order
+  // does not change with the host's.
+  told.sort((a, b) => KEY_ORDER.compare(a.key, b.key));
   return { topology, told };
 }
 
