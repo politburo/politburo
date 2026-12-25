@@ -2,8 +2,9 @@ import { defineConfig, type ViteUserConfig } from "vitest/config";
 
 const config: ViteUserConfig = defineConfig({
   // The host's tools run in Node, not in the Workers runtime: the deploy
-  // configuration and the smoke run, which the tests drive against the Worker
-  // run locally by Wrangler, over real HTTP on the loopback interface.
+  // configuration, the package's build and the smoke run, which the tests
+  // drive against the Worker run locally by Wrangler, over real HTTP on the
+  // loopback interface.
   test: {
     name: "host-cloudflare-tools",
     environment: "node",

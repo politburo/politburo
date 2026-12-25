@@ -1,7 +1,9 @@
 {
-  // The host's tools and their tests run in Node: the smoke run and the
-  // checks of the deploy configuration. They stay out of the Worker's bundle,
-  // which starts at src/index.ts, and out of its check for the Workers types.
+  // The host's tools and their tests run in Node: the smoke run, the checks
+  // of the deploy configuration and the package's build. They stay out of the
+  // Worker's bundle, which starts at src/index.ts, and out of its check for
+  // the Workers types. The build imports src/release-version, which is checked
+  // here with Node's types too, so it must import nothing.
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "types": ["node"]

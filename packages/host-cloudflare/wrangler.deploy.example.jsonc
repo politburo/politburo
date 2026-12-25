@@ -28,6 +28,10 @@
     // 1000 to 300000; 50000 when left out. Keep it below the idle timeout of
     // anything between a listener and the Worker.
     "RECEIVE_HOLD_LIMIT_MS": "50000"
+    // No HOST_VERSION: a deployment from a checkout leaves it unset, and a
+    // published package's settings will set it to its own version (#375). Set
+    // by hand, anything but a release's version as npm writes it, such as
+    // "v1.2.3", answers every request the owner makes 500.
   },
   // Keep the Worker's log in Workers Logs. A fault line is the one record of
   // a call that failed, and the platform keeps no line without this setting.
