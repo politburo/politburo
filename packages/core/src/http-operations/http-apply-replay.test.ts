@@ -34,9 +34,10 @@ describe("a retry of an apply stored at TopologyApplied version 4", () => {
     // The apply's own event under the command id the route scopes, and the
     // command's outcome naming it. A real first apply's outcome also covers
     // the events its policies wrote, the positions created and the owner
-    // bound; they are left out, since the answer reads the apply's event
-    // alone. The request does not send `politburo-charter: reads`, so the
-    // answer shows no `terminated` or `unreturned`, as for a released CLI.
+    // bound; they are left out, since a first apply retires nothing, so none
+    // of them changes the answer. The request does not send
+    // `politburo-charter: reads`, so the answer shows no `terminated` or
+    // `unreturned`, as for a CLI up to 0.5.0.
     await world.core(async (loaded, host) =>
       host.storage.transaction(async (tx) => {
         const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
