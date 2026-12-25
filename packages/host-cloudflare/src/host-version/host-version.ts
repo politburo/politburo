@@ -15,7 +15,7 @@ const VERSION = new RegExp(
 /** The longest version npm's `semver` reads. */
 const VERSION_MAX_LENGTH = 256;
 
-/** Whether npm would read the text as a release's version: within its length, and each number a safe integer, as `semver` requires and the CLI's `exactVersion` checks. */
+/** Whether the text is a release's version as npm writes it, a subset of what npm reads (which also takes a leading `v` and build metadata): within npm's length, and each number a safe integer, as `semver` requires and the CLI's `exactVersion` checks. */
 function releaseVersion(text: string): boolean {
   if (text.length > VERSION_MAX_LENGTH) return false;
   const matched = VERSION.exec(text);
