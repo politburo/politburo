@@ -222,12 +222,19 @@ describe("the Worker", () => {
       ...asked,
     });
 
+    const answered = Date.now();
+
     for (const answer of [beat, received]) {
       expect(answer.headers.get(DRAIN_HEADER)).toBe(DRAIN_TOLD);
       expect(answer.headers.get(DRAIN_ENDS_BY_HEADER)).toBe(String(drainEndsBy));
+      // Read as digits, so a header left out, which `Number(null)` reads as 0, fails here and not as a deadline.
+      expect(answer.headers.get(DRAIN_LEFT_HEADER)).toMatch(/^\d+$/);
     }
+    // Measured at the answer, so between a whole wait after the receive was sent and the answer's arrival: a time
+    // left too large fails the first bound, and one too small, as a header left out would be, the second.
     const measuredAt = drainEndsBy - Number(received.headers.get(DRAIN_LEFT_HEADER));
     expect(measuredAt).toBeGreaterThanOrEqual(sent + 1_000);
+    expect(measuredAt).toBeLessThanOrEqual(answered);
     // The heartbeat's time left was measured between its sending and its answer, so a time left too small fails too.
     const beatAt = drainEndsBy - Number(beat.headers.get(DRAIN_LEFT_HEADER));
     expect(beatAt).toBeGreaterThanOrEqual(beatSent);
