@@ -1071,7 +1071,7 @@ function youngGuardSentence(given: {
   if (age === undefined) return "";
   const days = Number(age) === 1 ? "1 day" : `${age} days`;
   const said = `\npolitburo: the ${NPMRC_FILE} npm reads here (${visibleLine(file)}) sets min-release-age to ${days}, so npm from 11.10 refuses a release of ${CLI_PACKAGE} younger than that`;
-  const workspace = ` Where a workspace above names the folder that holds it, npm reads the workspace root's ${NPMRC_FILE} instead, which the session-start hook names once npx has failed.`;
+  const workspace = ` Where a workspace above names the folder that holds it, npm reads the workspace root's ${NPMRC_FILE} instead, and the session-start hook gives the setting npm applies, if there is one, once npx has failed.`;
   return pinned === undefined
     ? `${said}, the hooks' own included: until the version the hooks run is that old, the session-start hook says it could not start the CLI, so where it is younger, name an older version with --cli-version.${workspace}`
     : `${said}, so it installs no ${CLI_PACKAGE}@${pinned} until it is that old, and where none is installed, the session-start hook says it could not start the CLI: where it is younger, pin an older version in ${PACKAGE_FILE} and install it.${workspace}`;

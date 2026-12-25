@@ -132,7 +132,7 @@ describe("init", () => {
 
   describe("in a repository whose .npmrc refuses young releases (#334)", () => {
     const WORKSPACE_ABOVE =
-      " Where a workspace above names the folder that holds it, npm reads the workspace root's .npmrc instead, which the session-start hook names once npx has failed.";
+      " Where a workspace above names the folder that holds it, npm reads the workspace root's .npmrc instead, and the session-start hook gives the setting npm applies, if there is one, once npx has failed.";
     const guard = (days: string, file = ".npmrc"): string =>
       `\npolitburo: the .npmrc npm reads here (${file}) sets min-release-age to ${days}, so npm from 11.10 refuses a release of @politburo/cli younger than that, the hooks' own included: until the version the hooks run is that old, the session-start hook says it could not start the CLI, so where it is younger, name an older version with --cli-version.${WORKSPACE_ABOVE}`;
 
@@ -180,7 +180,7 @@ describe("init", () => {
       expect(ran.exit).toBe(EXIT.ok);
       expect(ran.stderr).toMatch(
         new RegExp(
-          `\\npolitburo: the \\.npmrc npm reads here \\(\\.npmrc\\) sets min-release-age to 2 days, so npm from 11\\.10 refuses a release of @politburo/cli younger than that, so it installs no @politburo/cli@${VERSION.replaceAll(".", "\\.")} until it is that old, and where none is installed, the session-start hook says it could not start the CLI: where it is younger, pin an older version in package\\.json and install it\\. Where a workspace above names the folder that holds it, npm reads the workspace root's \\.npmrc instead, which the session-start hook names once npx has failed\\.\\n$`,
+          `\\npolitburo: the \\.npmrc npm reads here \\(\\.npmrc\\) sets min-release-age to 2 days, so npm from 11\\.10 refuses a release of @politburo/cli younger than that, so it installs no @politburo/cli@${VERSION.replaceAll(".", "\\.")} until it is that old, and where none is installed, the session-start hook says it could not start the CLI: where it is younger, pin an older version in package\\.json and install it\\. Where a workspace above names the folder that holds it, npm reads the workspace root's \\.npmrc instead, and the session-start hook gives the setting npm applies, if there is one, once npx has failed\\.\\n$`,
         ),
       );
       expect(ran.stderr).not.toContain("with --cli-version.");
