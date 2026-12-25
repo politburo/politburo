@@ -38,7 +38,7 @@ export const SENT_ROUTE_UNKNOWN =
 
 /** A delivery the session did not send, an earlier session's of the same position among them. */
 const DELIVERY_UNKNOWN =
-  "This session sent no delivery with that id: check the id, which send prints and sent lists first on each line. Mail an earlier session of this position sent is not this session's to list.";
+  "This session sent no delivery with that id: check the id, which sent lists first on each line and send --json gives under deliveries; plain send prints the message's id, not a delivery's. Mail an earlier session of this position sent is not this session's to list.";
 
 type Sent = ListedSentAnswer["sent"][number];
 
@@ -110,7 +110,7 @@ function selection(given: {
     // Not repeated: what was given may be a secret pasted in the wrong place.
     if (!delivery.ok) {
       return usage(
-        "That is not a delivery id: send prints one for each message, and sent lists them first on each line.",
+        "That is not a delivery id: sent lists them first on each line, and send --json gives them under deliveries.",
       );
     }
     return ok({ kind: "delivery", delivery: delivery.value });
@@ -167,6 +167,6 @@ function pageHint(listed: ListedSentAnswer, page: Page): string | undefined {
       : "politburo: nothing this session sent comes before that cursor.";
   }
   return page.filter === "receipt_not_acked"
-    ? "politburo: every delivery this session sent has its receipt acked or came back."
+    ? "politburo: nothing this session sent waits for its receipt to be acked."
     : "politburo: no mail sent: this session has sent none.";
 }

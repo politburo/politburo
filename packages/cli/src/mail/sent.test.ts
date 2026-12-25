@@ -302,6 +302,8 @@ describe("sent", () => {
     const { lead, worker } = await enrolled();
 
     const none = await cli(lead.home, ["sent"]);
+    // Said before anything is sent too, where "every delivery … acked" would read as word that mail arrived.
+    const noneSentWaits = await cli(lead.home, ["sent", "--not-acked"]);
     await ackReceipt(worker, await send(lead, ["--to", worker.position, "--body", "Acked."]));
     const noneWaits = await cli(lead.home, ["sent", "--not-acked"]);
     const noneBefore = await cli(lead.home, ["sent", "--before", "1"]);
@@ -311,16 +313,34 @@ describe("sent", () => {
       stdout: "",
       stderr: "politburo: no mail sent: this session has sent none.\n",
     });
+    expect(noneSentWaits).toEqual(noneWaits);
     expect(noneWaits).toEqual({
       exit: EXIT.ok,
       stdout: "",
-      stderr: "politburo: every delivery this session sent has its receipt acked or came back.\n",
+      stderr: "politburo: nothing this session sent waits for its receipt to be acked.\n",
     });
     expect(noneBefore).toEqual({
       exit: EXIT.ok,
       stdout: "",
       stderr: "politburo: nothing this session sent comes before that cursor.\n",
     });
+  });
+
+  it("finds a delivery where its refusal says to look, and not by the id plain send prints", async () => {
+    const { lead, worker } = await enrolled();
+    const plain = await cli(lead.home, ["send", "--to", worker.position, "--body", "Take the bug."]);
+    const message = plain.stdout.trim();
+
+    // The sentence names sent's first field and send --json's deliveries; plain send gives a message's id.
+    const listed = (await cli(lead.home, ["sent"])).stdout.split(" ")[0];
+    const sentJsonId = await send(lead, ["--to", worker.position, "--body", "Take another."]);
+    const byMessage = await cli(lead.home, ["sent", message]);
+
+    expect(plain.exit).toBe(EXIT.ok);
+    expect(byMessage.exit).toBe(EXIT.refused);
+    expect(byMessage.stderr).toContain("plain send prints the message's id, not a delivery's");
+    expect((await sentJson(lead, [listed ?? ""])).sent).toEqual([expect.objectContaining({ message })]);
+    expect((await sentJson(lead, [sentJsonId])).sent).toEqual([expect.objectContaining({ delivery: sentJsonId })]);
   });
 
   it("lists one delivery by its id, and refuses one the session did not send in its own words", async () => {
@@ -339,7 +359,7 @@ describe("sent", () => {
       exit: EXIT.refused,
       stdout: "",
       stderr:
-        "politburo: refused: delivery_unknown\nThis session sent no delivery with that id: check the id, which send prints and sent lists first on each line. Mail an earlier session of this position sent is not this session's to list.\n",
+        "politburo: refused: delivery_unknown\nThis session sent no delivery with that id: check the id, which sent lists first on each line and send --json gives under deliveries; plain send prints the message's id, not a delivery's. Mail an earlier session of this position sent is not this session's to list.\n",
     });
   });
 
