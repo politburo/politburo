@@ -549,7 +549,7 @@ describe("hook session-start", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stdout).toBe(
-      `${beforeCharter(position)}The charter kept for this session cannot be printed (charter_absent): run \`${CLI} fetch-charter --position ${position}\`, which asks the server for it and keeps it, or run \`${CLI} join -\` with the invite on its standard input again with the invite this session joined with, or \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code it enrolled with, whichever way it reported in, which gives the same session back and keeps its charter.\n`,
+      `${beforeCharter(position)}The charter kept for this session cannot be printed (charter_absent): run \`${CLI} fetch-charter --position ${position}\`, which asks the server for it and keeps it, or run \`${CLI} join -\` again with the invite this session joined with, or \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code it enrolled with, whichever way it reported in, which gives the same session back and keeps its charter.\n`,
     );
     expect(ran.stdout).toContain(standingInstructions(CLI, position));
     expect(ran.stdout).toContain(listenerCommand(CLI, position));

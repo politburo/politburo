@@ -358,7 +358,7 @@ describe("charter", () => {
       expect(ran.stderr).toContain(`fetch-charter --position ${lead.position}\``);
       // The state keeps no record of how the session reported in, so the fallback names both ways.
       expect(ran.stderr).toContain(
-        "join -` with the invite on its standard input again with the invite this session joined with, or `POLITBURO_ENROLMENT_CODE=<the code> politburo enrol` again with the code it enrolled with, whichever way it reported in,",
+        "join -` again with the invite this session joined with, or `POLITBURO_ENROLMENT_CODE=<the code> politburo enrol` again with the code it enrolled with, whichever way it reported in,",
       );
     }
     expect(nobody.stderr).toBe(

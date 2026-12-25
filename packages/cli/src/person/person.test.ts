@@ -1549,12 +1549,22 @@ describe("issue-code", () => {
         : undefined,
     );
 
-    const ran = await cli(["issue-code", lead, "--topology", "build"]);
+    const said =
+      "politburo: the server gave a code that no invite can carry, so no prompt was printed, and the code stays valid until it expires.";
+    // Without a command id a new run issues another code; with one, the same id shows this one.
+    const runs = [
+      [[], `${said} A new run issues another; give it --json to see that one's code itself.\n`],
+      [
+        ["--command-id", "issue-bad-1"],
+        `${said} Run issue-code again with --json and the same --command-id to see this one's code itself.\n`,
+      ],
+    ] as const;
+    for (const [extra, expected] of runs) {
+      const ran = await cli(["issue-code", lead, "--topology", "build", ...extra]);
 
-    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
-    expect(ran.stderr).toBe(
-      "politburo: the server gave a code that no invite can carry, so no prompt was printed, and the code stays valid until it expires. A new run issues another; give it --json to see that one's code itself.\n",
-    );
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+      expect(ran.stderr).toBe(expected);
+    }
   });
 
   it("takes the topology from POLITBURO_TOPOLOGY when --topology is not given", async () => {

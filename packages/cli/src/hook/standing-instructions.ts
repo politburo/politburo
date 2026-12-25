@@ -67,8 +67,9 @@ export function sessionCommand(cli: string, command: string, position?: string):
  */
 export function charterAgain(cli: string, position: string): string {
   const again = reportInAgain({
-    // Short, since it stands before the charter: the report-in steps give the heredoc in full.
-    join: `\`${cli} join -\` with the invite on its standard input`,
+    // Short, since it stands before the charter, and the sentence goes on "again with the
+    // invite": `-` is standard input, and the report-in steps give the heredoc in full.
+    join: `\`${cli} join -\``,
     // The heredoc in full, as the report-in steps give it: the code and the line that ends it.
     enrol:
       cli === INSTALLED_CLI
