@@ -93,26 +93,27 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
     topology: invite.value.topology,
     again: "join",
     take: parsed.take,
+    // Kept before the run can end at the paragraph, so a session that joined and is at work elsewhere still has its
+    // record, which its later commands read to tell which server it is with (second review).
+    keepBeside: async ({ state, home }) => {
+      try {
+        await writeJoined(home, {
+          format: JOINED_FORMAT,
+          server: state.server,
+          workspace: state.workspace,
+          topology: state.topology,
+        });
+        return true;
+      } catch (error) {
+        io.stderr(
+          `politburo: the session reported in, but where it joined could not be kept in ${home} (${errorCode(error)}). Make the folder writable and run join again with the same invite: it gives the same session back.\n`,
+        );
+        return false;
+      }
+    },
   });
   if (redeemed.kind === "ended") return redeemed.exit;
   const { state, home } = redeemed;
-  try {
-    await writeJoined(home, {
-      format: JOINED_FORMAT,
-      server: state.server,
-      workspace: state.workspace,
-      topology: state.topology,
-    });
-  } catch (error) {
-    io.stderr(
-      `politburo: the session reported in, but where it joined could not be kept in ${home} (${errorCode(error)}). Make the folder writable and run join again with the same invite: it gives the same session back.\n`,
-    );
-    // Its line is not printed, so nothing could bind with it; kept, it would start the CLI on every tool call until it lapsed.
-    // Already ending with a fault: a claim that cannot be taken away lapses on its own.
-    // A claim this run did not keep is not its own to take away, whoever kept it.
-    if (redeemed.claim !== undefined) await dropClaim(home, state, redeemed.claim);
-    return EXIT.fault;
-  }
   // Read once where it joined is kept, so a session cut off in the read can still tell which server it is with.
   const read = await readEveryReturn(io, { enrolled: redeemed, json: false });
   if (read.kind === "ended") return read.exit;

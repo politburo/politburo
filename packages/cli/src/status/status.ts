@@ -118,8 +118,11 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
   }
   // A position no session is bound to, whose listener runs on this machine, is a session's at work: join --again,
   // without the option, and the join or enrol the binding's line names would be refused with the paragraph, a claim
-  // still waiting included, so it is told in that line's place (25 Dec 2026, #380 reopened).
+  // still waiting included, so it is told first (25 Dec 2026, #380 reopened). A claim waiting or lapsed still has
+  // causes a person must put right, so its line follows, naming the option where it says to run join or enrol
+  // again (second review); a position bound to no session and with no claim has nothing more to say.
   const atWork = binding !== "bound" && (await listenerRuns(io, home, state));
+  const again = sessionCommand(io.cli, "join --again", state.position);
   io.stdout(
     json
       ? `${visibleJson({
@@ -137,19 +140,35 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
         })}\n`
       : `${enrolled}\n${
           atWork
-            ? atWorkParagraph(io.cli, { position: state.position, bound: undefined })
-            : bindingLine(binding, sessionCommand(io.cli, "join --again", state.position))
+            ? [
+                atWorkParagraph(io.cli, { position: state.position, bound: undefined }),
+                ...(binding === "unbound" ? [] : [bindingLine(binding, { again, rerun: "taking" })]),
+              ].join("\n")
+            : bindingLine(binding, { again, rerun: "plain" })
         }\n`,
   );
   return EXIT.ok;
 }
 
-/** What `status` says of where the binding stands; `again` prints what join printed, from the state kept. */
-function bindingLine(binding: BindingStanding, again: string): string {
+/**
+ * What `status` says of where the binding stands; `again` prints what join
+ * printed, from the state kept. `rerun` says how a join or enrol run again is
+ * named: `taking` adds `--take-from-session-at-work`, for a session at work,
+ * whose report-in run again without it binds nothing.
+ */
+function bindingLine(
+  binding: BindingStanding,
+  given: { readonly again: string; readonly rerun: "plain" | "taking" },
+): string {
+  const { again } = given;
+  const sameAgain =
+    given.rerun === "taking"
+      ? "run the same join or enrol again, adding `--take-from-session-at-work`, as a tool call of this session"
+      : "run the same join or enrol again as a tool call of this session";
   // A hook that ran and found no claim in its call's own output binds nothing, and so do the lines init 0.1.0 and
   // 0.2.0 wrote, which read no output at all: every cause is named. Plain init below a repository's top writes at
   // the top, whose hooks a session in that folder does not run, so --here is named for every folder but the top.
-  const causes = `Either the folder the session runs in has none of the kit's hooks, since a harness runs the hooks of that folder, not of the repository it works on: give it them with init --write, adding --here unless that folder is a repository's top. Without them nothing tells the session its charter or to arm its listener after a restart or a compaction: run \`${again}\` then, which prints them again. A binding claim, whether a join, an enrol or that command keeps it, binds only once a tool-use hook runs, so in such a folder none binds, and each lapses after ${BINDING_CLAIM_LIFETIME_MS / 60_000} minutes. Or its hooks are the ones init 0.1.0 or 0.2.0 wrote, which read no tool call's output and so bind no session: put today's in their place with init --replace --write, adding --here unless that folder is a repository's top. Or the claim was not in the tool call's own output, as when that output was redirected or cut, and the hook reads only that output. Whichever it was, once it is put right, run the same join or enrol again as a tool call of this session, its output neither redirected nor cut: it gives the same session back and keeps a new claim.`;
+  const causes = `Either the folder the session runs in has none of the kit's hooks, since a harness runs the hooks of that folder, not of the repository it works on: give it them with init --write, adding --here unless that folder is a repository's top. Without them nothing tells the session its charter or to arm its listener after a restart or a compaction: run \`${again}\` then, which prints them again. A binding claim, whether a join, an enrol or that command keeps it, binds only once a tool-use hook runs, so in such a folder none binds, and each lapses after ${BINDING_CLAIM_LIFETIME_MS / 60_000} minutes. Or its hooks are the ones init 0.1.0 or 0.2.0 wrote, which read no tool call's output and so bind no session: put today's in their place with init --replace --write, adding --here unless that folder is a repository's top. Or the claim was not in the tool call's own output, as when that output was redirected or cut, and the hook reads only that output. Whichever it was, once it is put right, ${sameAgain}, its output neither redirected nor cut: it gives the same session back and keeps a new claim.`;
   switch (binding) {
     // A binding records no time, so a claim beside it may be one the binding took and could not take away, or a
     // later one; and a hook takes a lapsed claim away. So the line never says which session asks.

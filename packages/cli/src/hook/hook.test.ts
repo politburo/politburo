@@ -3846,6 +3846,52 @@ describe("telling a session its listener is gone (#255)", () => {
       expect(own.stdout).not.toContain("belongs to another session");
     });
 
+    it("tells a resumed session, in a home whose position is bound to no session while a listener runs here, that its own monitors ended with its process, and a new session the paragraph (#380 reopened)", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "lead");
+      // Session A enrolled, its claim lapsed before a tool-use hook took it, and its listener is still listed.
+      const { position } = await enrol("payments/lead", home);
+      now += BINDING_CLAIM_LIFETIME_MS + 1;
+      keepListener(home, position, now + 60_000);
+      const command = `${CLI} join --again --take-from-session-at-work --position ${position}`;
+
+      const resumed = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
+      const started = await sessionStartAs(home, { session_id: "session-b", source: "startup" });
+
+      expect(resumed.exit).toBe(EXIT.ok);
+      atWorkOnly(resumed.stdout, position, undefined);
+      // A resume finds none of its monitors running, so the test the paragraph gives a compaction would send it away.
+      expect(resumed.stdout).not.toContain("If no monitor of this session's runs for it");
+      expect(resumed.stdout).toContain(
+        `This session was resumed, and the monitors it armed before ended with the process it ran in, so none of its own runs now to tell by. If this session held position ${position} before it was resumed, the process that takes the mail is its own, which nothing reads now: run \`${command}\`, which binds the position to this session and prints its texts again`,
+      );
+      expect(started.exit).toBe(EXIT.ok);
+      atWorkOnly(started.stdout, position, undefined);
+      expect(started.stdout).toContain("If no monitor of this session's runs for it, the session at work is another");
+      expect(started.stdout).not.toContain("resumed");
+    });
+
+    it("keeps a session that a start told the paragraph as told the position, so it is told to stop once another session takes the position (#380 reopened)", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "lead");
+      // Session A enrolled, its claim lapsed before a tool-use hook took it, and its own listener runs.
+      const { position } = await enrol("payments/lead", home);
+      now += BINDING_CLAIM_LIFETIME_MS + 1;
+      keepListener(home, position, now + 60_000);
+
+      const compacted = await sessionStartAs(home, { session_id: "session-a", source: "compact" });
+      const taken = await cli(home, ["join", "--again", "--take-from-session-at-work", "--position", position]);
+      const bound = await toolUseAs(home, bashCall("session-c", taken.stdout));
+      const earlier = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      atWorkOnly(compacted.stdout, position, undefined);
+      expect(taken.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
+      expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
+      // Told where its agent sees it: on standard error, with the exit that hands it to the agent.
+      expect(earlier.exit).toBe(HOOK_TELLS_AGENT);
+      expect(earlier.stderr).toContain(`Stop working as position ${position}`);
+    });
+
     it("offers a cleared session nothing while a claim for the position waits for its hook, and offers it once the claim has lapsed", async () => {
       const { enrol } = await workspace();
       const home = join(root, "lead");

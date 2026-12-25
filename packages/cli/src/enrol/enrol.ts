@@ -442,6 +442,12 @@ export async function redeem(
     readonly topology?: TopologyName;
     readonly again?: "enrol" | "join";
     readonly take?: boolean;
+    /**
+     * What the caller keeps beside the state, run once the state is kept and
+     * before the run can end at the paragraph or keep a claim, so a run that
+     * ends at either has kept it; false ends the run with a fault it told.
+     */
+    readonly keepBeside?: (kept: { readonly state: SessionState; readonly home: string }) => Promise<boolean>;
   },
 ): Promise<Redeemed> {
   const { server, code, json, topology: expected, again = "enrol", take = false } = given;
@@ -695,6 +701,7 @@ export async function redeem(
       if (!(await dropRetired(io, { home, server, position, json }))) break;
     }
   }
+  if (given.keepBeside !== undefined && !(await given.keepBeside({ state: keeping, home }))) return ended(EXIT.fault);
   // A report-in run again gives back the session kept, which may be at work: its listener runs on this machine.
   // Keeping a claim would bind it to the session that ran this, and printing its texts would have that session arm a
   // listener in the place of the one at work, so the paragraph alone is printed, and the run ends as a refusal, with

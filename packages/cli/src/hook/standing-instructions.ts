@@ -120,11 +120,22 @@ export function sharedHomeLine(position: string): string {
  * for a position no session is at work as. `via` names a report-in that gave
  * back the session kept, an enrol or a join run again, which the paragraph
  * says to run again with `--take-from-session-at-work`, since only a
- * report-in reads the returns and mail the session may have run it for.
+ * report-in reads the returns and mail the session may have run it for; a
+ * join is also told that a session after a position of its own needs a home
+ * of its own, since a role invite run again from one home gives back the
+ * session it took before. `resumed` names a start that resumed a session,
+ * whose monitors ended with the process it ran in, so it can tell its own
+ * listener only by whether it held the position before (25 Dec 2026, #380
+ * reopened, second review).
  */
 export function atWorkParagraph(
   cli: string,
-  given: { readonly position: string; readonly bound: string | undefined; readonly via?: "enrol" | "join" },
+  given: {
+    readonly position: string;
+    readonly bound: string | undefined;
+    readonly via?: "enrol" | "join";
+    readonly resumed?: boolean;
+  },
 ): string {
   const { position, bound, via } = given;
   // A report-in run again is run again with the option, since `join --again` reads no returns and lists no mail.
@@ -138,11 +149,24 @@ export function atWorkParagraph(
     via === undefined
       ? ""
       : `This ${via} gave back the session this home keeps for position ${position}, which a session is at work as. `;
+  const holds = `this session holds no position by it, and must not act as ${position} or arm anything for it`;
+  // A resume finds none of its own monitors running, so the test a compaction is given would send it away from its
+  // own position: it is asked what only its conversation knows, whether it held the position before.
+  const unbound =
+    given.resumed === true && via === undefined
+      ? `This session was resumed, and the monitors it armed before ended with the process it ran in, so none of its own runs now to tell by. If this session held position ${position} before it was resumed, the process that takes the mail is its own, which nothing reads now: run ${take}, which binds the position to this session and prints its texts again, and ${replaces}. If it did not, the session at work is another: leave the position to it; only if your person says to take it from that session, run the same command.`
+      : `If that session is this one, after a compaction or because its binding claim lapsed before a hook took it, ${tell}: then run ${take}, which binds the position to this session and prints its texts again, and ${replaces}. If no monitor of this session's runs for it, the session at work is another: leave the position to it; only if your person says to take it from that session, run the same command.`;
   const body =
     bound === undefined
-      ? `Position ${position} is bound to no session, but a session takes its mail on this machine, so this bound nothing: this session holds no position by it, and must not act as ${position} or arm anything for it. If that session is this one, after a compaction or because its binding claim lapsed before a hook took it, ${tell}: then run ${take}, which binds the position to this session and prints its texts again, and ${replaces}. If no monitor of this session's runs for it, the session at work is another: leave the position to it; only if your person says to take it from that session, run the same command.`
-      : `Position ${position} is bound to session ${visibleLine(bound)}, which takes its mail on this machine, so this bound nothing: this session holds no position by it, and must not act as ${position} or arm anything for it. If that session is another at work, leave the position to it; only if your person says to take it from that session, run ${take}. If it is this session after a compaction, ${tell}: then this session holds the position already, and ${take} prints its texts again and binds the position to it as before, and ${replaces}.`;
-  return `Politburo: ${opening}${body}`;
+      ? `Position ${position} is bound to no session, but a session takes its mail on this machine, so this bound nothing: ${holds}. ${unbound}`
+      : `Position ${position} is bound to session ${visibleLine(bound)}, which takes its mail on this machine, so this bound nothing: ${holds}. If that session is another at work, leave the position to it; only if your person says to take it from that session, run ${take}. If it is this session after a compaction, ${tell}: then this session holds the position already, and ${take} prints its texts again and binds the position to it as before, and ${replaces}.`;
+  // A role invite run again from one home gives back the session it took there, so a session that wants a position
+  // of its own is told what takes one, which join's own line about an earlier join would have said.
+  const ownHome =
+    via === "join"
+      ? ` A session that joined by a role invite to take a position of its own needs a home of its own: join with the invite again with POLITBURO_HOME set to a folder no other session uses.`
+      : "";
+  return `Politburo: ${opening}${body}${ownHome}`;
 }
 
 /**
