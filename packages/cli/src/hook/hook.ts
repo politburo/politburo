@@ -450,7 +450,10 @@ async function chooseAmong(given: {
 /**
  * `politburo hook session-start`: run at every start, resume, clear and
  * compaction, and printing the same each time, since a restart ends every
- * process and a compaction drops the conversation's copy of the charter.
+ * process and a compaction drops the conversation's copy of the charter, but
+ * for the line about the listener: a compaction whose listener still runs, in
+ * the session bound to the position, is told it is armed already instead of
+ * to arm it (25 Dec 2026, #348).
  * Claude Code gives a `SessionStart` hook's standard output to the agent.
  */
 async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> {
@@ -490,7 +493,13 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
           ...found,
           homeLine,
           position: found.state.position,
-          armed: found.input.source === "compact" && (await listenerRuns(io, found.home, found.state)),
+          // Only the session bound to the position is told so: in a home no session is bound to, the listener kept may
+          // be another sharing session's.
+          armed:
+            found.input.source === "compact" &&
+            bound !== undefined &&
+            bound === found.input.session &&
+            (await listenerRuns(io, found.home, found.state)),
         }),
       );
       const { session } = found.input;
@@ -855,7 +864,8 @@ async function promptSubmit(io: Io, args: readonly string[]): Promise<ExitCode> 
  * holding, which a session start after a compaction tells instead of saying to
  * arm one (25 Dec 2026, #348): two listeners of one home, each under its own
  * monitor, both print every notice, and a compaction is the one start a
- * monitor was seen to live through. After a resume or any other start the
+ * monitor was seen to live through. Its caller asks only for the session
+ * bound to the position. After a resume or any other start the
  * process may still be listed with nobody reading what it prints, so those
  * are told to arm it as before, and so is a listener that ended, lapsed, ran
  * elsewhere or whose process is gone.

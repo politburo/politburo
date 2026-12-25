@@ -30,9 +30,16 @@ import {
 } from "../notice/notice.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
+import { readBinding } from "../state/kept-binding.ts";
 import { charterDue, clearCharterDue } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold } from "../state/kept-heartbeat.ts";
-import { keepListener, LISTENER_GRACE_MS, LISTENER_REARM_MS, removeListener } from "../state/kept-listener.ts";
+import {
+  keepListener,
+  LISTENER_GRACE_MS,
+  LISTENER_REARM_MS,
+  readListener,
+  removeListener,
+} from "../state/kept-listener.ts";
 import { errorCode, keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
 import { visibleJson } from "../visible/visible.ts";
 import { openSession, SESSION_OPTIONS, type Session } from "./session.ts";
@@ -213,6 +220,10 @@ class Listener {
   // would otherwise leave the last promise kept to run out under a listener
   // that is running, and the hooks would tell the agent it had ended.
   #promiseFailed = false;
+  // Whether this run has kept a promise that it is listening, which a later run of the session may replace.
+  #keptListening = false;
+  // Whether another run of the session took this run's place, which ends it keeping nothing (#348).
+  #replaced = false;
 
   /**
    * Listens, keeping beside the state the time by which it promises to have
@@ -263,7 +274,11 @@ class Listener {
     } = { state: "listening", others: "replaced" },
   ): Promise<void> {
     const { state, others } = how;
+    // A run another took the place of keeps nothing more, its end included, since the promise kept is the later
+    // run's, and an end kept over it would tell the session of an end that is not its listener's (#348).
+    if (this.#replaced) return;
     try {
+      if (state === "listening" && others === "replaced" && (await this.#takenOver())) return;
       await keepListener({
         home: this.#session.home,
         session: this.#state,
@@ -275,10 +290,43 @@ class Listener {
         state,
         within: milliseconds,
       });
+      if (state === "listening" && others === "replaced") this.#keptListening = true;
     } catch (error) {
       if (!isFileSystemError(error)) throw error;
       this.#promiseNotKept(error);
     }
+  }
+
+  /**
+   * Whether another run of this session, running on this machine, has kept its
+   * promise in place of this run's, in a home whose position is bound to a
+   * session (25 Dec 2026, #348). The kit arms plain `listen`, which runs until
+   * a signal, so a run left behind by a resume, with nobody reading what it
+   * prints, would go on renewing as listening once the run armed after it had
+   * ended, and the hooks would never tell the session its listener stopped.
+   * The run armed later wins: its first promise replaces the earlier run's,
+   * which this run, having kept one, meets at its next renewal, keeping
+   * nothing then or after, and ends before its next turn. A run that has kept none yet passes over what it finds,
+   * so a run armed after another always takes its place. A home no session is
+   * bound to is left as it was, since two sessions sharing it may each arm a
+   * listener of their own, which would end each other in turn.
+   */
+  async #takenOver(): Promise<boolean> {
+    if (!this.#keptListening) return false;
+    const { home } = this.#session;
+    if ((await readBinding(home, this.#state)) === undefined) return false;
+    const kept = await readListener(home, this.#state);
+    const { machine } = this.#io;
+    const taken =
+      kept !== undefined &&
+      kept.id !== this.#id &&
+      kept.state === "listening" &&
+      kept.machine !== "" &&
+      kept.machine === machine.name &&
+      kept.process !== machine.process &&
+      machine.running(kept.process) === "running";
+    if (taken) this.#replaced = true;
+    return taken;
   }
 
   #promiseNotKept(error: unknown): void {
@@ -298,6 +346,8 @@ class Listener {
     this.#charterDue = await charterDue(this.#session.home, this.#state);
     for (;;) {
       if (this.#io.interrupt.aborted) return EXIT.ok;
+      // Read before each turn as well as at each renewal, so a run another took the place of makes no call more.
+      if (this.#replaced || (await this.#takenOver())) return EXIT.ok;
       if (this.#charterDue && !this.#receiveOwed) {
         await this.#promise(CALL_TIMEOUT_DEFAULT);
         const told = await this.#charterChanged();

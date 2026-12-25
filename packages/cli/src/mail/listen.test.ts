@@ -2475,6 +2475,125 @@ describe("listen", () => {
       expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
     });
 
+    /** Binds the worker's state to a harness session, as the tool-use hook does after enrol (#192). */
+    const bindWorker = (worker: Session): void => {
+      const state: unknown = JSON.parse(readFileSync(worker.file, "utf8"));
+      if (typeof state !== "object" || state === null || !("server" in state)) throw new Error("Not state");
+      writeFileSync(
+        join(worker.home, "sessions", "acme", `${worker.position}.binding-1.json`),
+        `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position: worker.position, generation: 1, session: "session-a" }, null, 2)}\n`,
+      );
+    };
+    /** Another run's promise to be listening, from a process that runs on this machine: the test's parent. */
+    const anotherRun = (worker: Session): string =>
+      readFileSync(listenerFileOf(worker), "utf8")
+        .replace(/"id": "[^"]*"/, '"id": "another-run"')
+        .replace(/"process": \d+/, `"process": ${process.ppid}`);
+    /** Listens, interrupted at its third receive, so a run that does not end on its own ends there. */
+    const listenThreeTimes = async (worker: Session, atFirst: () => void): Promise<Ran> => {
+      const interrupt = new AbortController();
+      let receives = 0;
+      interceptions.push((seen) => {
+        if (!seen.path.endsWith("/receive")) return undefined;
+        receives += 1;
+        if (receives === 1) atFirst();
+        if (receives === 3) interrupt.abort();
+        return undefined;
+      });
+      return worker.as(["listen"], { interrupt });
+    };
+
+    it("ends before its next turn, keeping nothing, once a later run running on this machine replaced its promise, in a home bound to a session (#348)", async () => {
+      const { lead, worker } = await team();
+      bindWorker(worker);
+      // Mail waiting, so the first receive ends with a notice and no wait, and only the check before the next turn
+      // can end the run before a second call.
+      const message = await send(lead, worker);
+      let other = "";
+
+      const heard = await listenThreeTimes(worker, () => {
+        other = anotherRun(worker);
+        writeFileSync(listenerFileOf(worker), other);
+      });
+
+      expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+      expect(lines(heard.stdout).map((line) => line.message)).toEqual([message]);
+      expect(callsTo("receive")).toHaveLength(1);
+      expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
+    });
+
+    it("keeps no promise over the later run's when it renews within a turn, as in the wait after a receive answered at once, and ends after that wait (#348)", async () => {
+      const { worker } = await team();
+      bindWorker(worker);
+      let other = "";
+
+      const heard = await listenThreeTimes(worker, () => {
+        other = anotherRun(worker);
+        writeFileSync(listenerFileOf(worker), other);
+      });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(heard.waits).toHaveLength(1);
+      expect(callsTo("receive")).toHaveLength(1);
+      expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
+    });
+
+    it("runs on in its place when another run's promise was kept before its own first, since the run armed later wins (#348)", async () => {
+      const { worker } = await team();
+      bindWorker(worker);
+      const state: unknown = JSON.parse(readFileSync(worker.file, "utf8"));
+      if (typeof state !== "object" || state === null || !("server" in state)) throw new Error("Not state");
+      const earlier = {
+        format: 1,
+        server: state.server,
+        workspace: "acme",
+        position: worker.position,
+        generation: 1,
+        id: "another-run",
+        until: START + 600_000,
+        machine: thisMachine().name,
+        process: process.ppid,
+        state: "listening",
+      };
+      writeFileSync(listenerFileOf(worker), `${JSON.stringify(earlier, null, 2)}\n`);
+
+      const heard = await listenThreeTimes(worker, () => {});
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(callsTo("receive").length).toBeGreaterThanOrEqual(3);
+      expect(listenerIn(worker)).toMatchObject({ process: process.pid, state: "ended" });
+    });
+
+    it("runs on when the run that replaced its promise is not running, or is not listening (#348)", async () => {
+      const { worker } = await team();
+      bindWorker(worker);
+      for (const replace of [
+        (text: string) => text.replace(/"process": \d+/, '"process": 4194305'),
+        (text: string) => text.replace(/"state": "listening"/, '"state": "ended"'),
+      ]) {
+        const heard = await listenThreeTimes(worker, () => {
+          writeFileSync(listenerFileOf(worker), replace(anotherRun(worker)));
+        });
+
+        expect(heard.exit).toBe(EXIT.ok);
+        expect(listenerIn(worker)).toMatchObject({ process: process.pid, state: "ended" });
+        interceptions.length = 0;
+      }
+      expect(callsTo("receive").length).toBeGreaterThanOrEqual(6);
+    });
+
+    it("runs on, as before #348, in a home no session is bound to, though a later running run replaced its promise", async () => {
+      const { worker } = await team();
+
+      const heard = await listenThreeTimes(worker, () => {
+        writeFileSync(listenerFileOf(worker), anotherRun(worker));
+      });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(callsTo("receive").length).toBeGreaterThanOrEqual(3);
+      expect(listenerIn(worker)).toMatchObject({ process: process.pid, state: "ended" });
+    });
+
     it("never writes over the file of a later generation of its position", async () => {
       const { lead, worker } = await team();
       await send(lead, worker);

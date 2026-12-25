@@ -665,6 +665,13 @@ describe("hook session-start", () => {
     expect(before).toContain(`\`${cliRun} listen --position ${DEPLOYED_ID}\``);
     expect(BEFORE_CHARTER_MAX + CHARTER_LENGTH).toBeLessThan(HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE);
     expect(before.length).toBeLessThanOrEqual(BEFORE_CHARTER_MAX);
+    // A compaction whose listener still runs is told it is armed in place of the line that says to arm it (#348),
+    // a longer line, which must stay under the bound too; the tests of that case pin its words.
+    const command = listenerCommand(cliRun, DEPLOYED_ID);
+    const arm = `Now arm the listener: run \`${command}\` under the Monitor tool.`;
+    const armed = `Your listener is armed already: \`${command}\` still runs from before this compaction, so do not arm a second one; arm it again when its monitor ends, as the standing instructions say.`;
+    expect(before).toContain(arm);
+    expect(before.replace(arm, armed).length).toBeLessThanOrEqual(BEFORE_CHARTER_MAX);
     expect(deployed.endsWith(`Its role charter, as the control plane generated it:\n\n${charter}`)).toBe(true);
     expect(deployed.length).toBeLessThanOrEqual(HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE);
   });
@@ -2336,6 +2343,27 @@ describe("telling a session its listener is gone (#255)", () => {
       expect(stdout, name).toContain(armLine(position));
       expect(stdout, name).not.toContain(armedLine(position));
     }
+  });
+
+  it("tells a compaction in a home no session is bound to to arm the listener, since the listener kept may be another sharing session's (#348)", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "shared");
+    const { position } = await enrol("payments/lead", home);
+    keepListener(home, position, now + 60_000);
+
+    const { stdout } = await sessionStartAs(home, { session_id: "session-a", source: "compact" });
+
+    expect(stdout).toContain(armLine(position));
+    expect(stdout).not.toContain(armedLine(position));
+  });
+
+  it("tells a compaction of a session the position is not bound to nothing of the bound session's listener (#348)", async () => {
+    const { home, position } = await bound();
+    keepListener(home, position, now + 60_000);
+
+    const { stdout } = await sessionStartAs(home, { session_id: "session-b", source: "compact" });
+
+    expect(stdout).not.toContain(armedLine(position));
   });
 
   it("tells a compaction to arm the listener when the file and the machine both name no machine, since the process it names may be another machine's (#348)", async () => {
