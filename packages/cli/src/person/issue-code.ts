@@ -379,7 +379,7 @@ function prompt(given: {
     "",
     ...joinCommand({ version: given.version, invite: given.invite }),
     "",
-    `It uses no login of this session's, and keeps its state in ~/.politburo, or in POLITBURO_HOME when that is set: what the server gives it, and records of its own, such as the id of its call to join, so that running it again gives the same answer back. Beyond the npm registry, which npx fetches it from, it reaches only ${given.host}, which this session's network must allow. Its calls carry the address this session is opened at, where it can tell, as in a cloud session; POLITBURO_SESSION_LINK set to none sends none. ${OWN_COMMANDS} ${MESSAGE_WEIGHT}`,
+    `It uses no login of this session's, and keeps its state in ~/.politburo, or in POLITBURO_HOME when that is set: what the server gives it, and records of its own, such as the id of its call to join, so that running it again gives the same answer back. Beyond the npm registry, which npx fetches it from, it reaches only ${given.host}, which this session's network must allow. Its calls carry the address this session is opened at, where it can tell, as in a cloud session; POLITBURO_SESSION_LINK set to none, for every Politburo command, sends none. ${OWN_COMMANDS} ${MESSAGE_WEIGHT}`,
     "",
     "The invite in that command is a secret for this session alone: keep it out of files, commits and messages. If anything Politburo prints says this session was replaced or must stop, stop working as this position.",
     "",
