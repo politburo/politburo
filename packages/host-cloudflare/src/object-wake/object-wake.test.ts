@@ -335,25 +335,189 @@ describe("the workspace object's alarm", () => {
       expect(cuts).toBeGreaterThan(1);
     }
   });
+
+  // Each call is one transaction (#330): cut off at any of its writes, it
+  // leaves the keys and the alarm as they were, not a part of what it meant to write.
+  it("leaves the keys and the alarm as they were when any of its calls is cut off at any of its writes", async () => {
+    const retry = () => at(Date.now() + HOUR);
+    const calls: Readonly<
+      Record<string, { setup: (stub: Stub) => Promise<void>; call: (wake: ObjectWake) => Promise<unknown> }>
+    > = {
+      "an ask with nothing waiting": { setup: async () => {}, call: (wake) => wake.callAt(at(Date.now() + HOUR)) },
+      "an ask beside a retry": {
+        setup: async (stub) => {
+          await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+          await inObject(stub, ({ wake }) => wake.spend(at(1_000), retry()));
+        },
+        call: (wake) => wake.callAt(at(Date.now() + HOUR / 2)),
+      },
+      "a spend": {
+        setup: async (stub) => {
+          await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+        },
+        call: (wake) => wake.spend(at(1_000), retry()),
+      },
+      "a spend again, with an ask kept beside the retry": {
+        setup: async (stub) => {
+          await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+          await inObject(stub, ({ wake }) => wake.spend(at(1_000), at(5_000)));
+          await inObject(stub, ({ wake }) => wake.callAt(at(Date.now() + 2 * HOUR)));
+        },
+        call: (wake) => wake.spend(at(5_000), retry()),
+      },
+      "a settle with an ask kept": {
+        setup: async (stub) => {
+          await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+          await inObject(stub, ({ wake }) => wake.spend(at(1_000), retry()));
+          await inObject(stub, ({ wake }) => wake.callAt(at(Date.now() + 2 * HOUR)));
+        },
+        call: (wake) => wake.settle(),
+      },
+      "a settle with nothing asked": {
+        setup: async (stub) => {
+          await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+          await inObject(stub, ({ wake }) => wake.spend(at(1_000), retry()));
+        },
+        call: (wake) => wake.settle(),
+      },
+    };
+    for (const [name, { setup, call }] of Object.entries(calls)) {
+      let cuts = 0;
+      for (let cutAt = 1; ; cutAt += 1) {
+        const stub = newObject();
+        await setup(stub);
+        const before = await keptOf(stub);
+        const cut = await inObject(stub, ({ storage }) =>
+          call(new ObjectWake(cutOffAt(storage, cutAt))).then(
+            () => false,
+            (error: unknown) => {
+              if (error instanceof CutOff) return true;
+              throw error;
+            },
+          ),
+        );
+        if (!cut) break;
+        cuts += 1;
+        expect(await keptOf(stub), `${name}, cut at write ${cutAt}`).toEqual(before);
+      }
+      expect(cuts, name).toBeGreaterThan(0);
+    }
+  });
+
+  // An ask beside an alarm's settle, made at each step of the one or of the
+  // other, later than the retry, equal to it or earlier: whichever comes
+  // first, the ask is kept, and its alarm is set.
+  it("keeps an ask made at any step of a settle, and a settle made at any step of an ask", async () => {
+    const offsets = { later: HOUR, equal: 0, earlier: -HOUR / 2 };
+    let orderings = 0;
+    for (const [offset, by] of Object.entries(offsets)) {
+      for (const first of ["settle", "ask"] as const) {
+        for (let stepAt = 1; ; stepAt += 1) {
+          const stub = newObject();
+          const retry = at(Date.now() + HOUR);
+          const asked = at(retry + by);
+          await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+          await inObject(stub, ({ wake }) => wake.spend(at(1_000), retry));
+          const reached = await inObject(stub, async ({ storage }) => {
+            const other = new ObjectWake(storage);
+            const second = () => (first === "settle" ? other.callAt(asked) : other.settle());
+            const stepped = steppedAt(storage, stepAt, second);
+            const wake = new ObjectWake(stepped.storage);
+            await (first === "settle" ? wake.settle() : wake.callAt(asked));
+            await stepped.done();
+            return stepped.reached();
+          });
+          if (!reached) break;
+          orderings += 1;
+          // A retry still waiting is settled, as the alarm's call would once done.
+          await inObject(stub, async ({ storage, wake }) => {
+            if ((await storage.get<number>(WAKE_RETRY_KEY)) !== undefined) await wake.settle();
+          });
+          const { waiting, alarm } = await stateOf(stub);
+          const where = `${offset}, ${first} first, the other at step ${stepAt}`;
+          expect(waiting !== undefined && waiting <= asked, `${where}: ${waiting}`).toBe(true);
+          expect(alarm, where).toBe(waiting);
+        }
+      }
+    }
+    expect(orderings).toBeGreaterThan(6);
+  });
 });
+
+/** The time kept, the keys beside it and the platform's alarm, as one call reads them. */
+function keptOf(stub: Stub): Promise<Readonly<Record<string, number | null | undefined>>> {
+  return inObject(stub, async ({ storage }) => ({
+    waiting: await storage.get<number>(WAKE_AT_KEY),
+    retry: await storage.get<number>(WAKE_RETRY_KEY),
+    asked: await storage.get<number>(WAKE_ASKED_KEY),
+    alarm: await storage.getAlarm(),
+  }));
+}
+
+/**
+ * The object's storage, but at its `stepAt`th call, in a transaction of its own
+ * or not, `step` is begun beside it, as a second call to the object would
+ * begin then; `done` waits for that call to end.
+ */
+function steppedAt(
+  storage: DurableObjectStorage,
+  stepAt: number,
+  step: () => Promise<void>,
+): { readonly storage: DurableObjectStorage; readonly done: () => Promise<void>; readonly reached: () => boolean } {
+  let count = 0;
+  let begun: Promise<void> | undefined;
+  const stepping = <S extends object>(target: S): S =>
+    new Proxy(target, {
+      get(inner, key) {
+        const value: unknown = Reflect.get(inner, key, inner);
+        if (typeof value !== "function") return value;
+        if (key === "transaction") {
+          return <T>(work: (txn: DurableObjectTransaction) => Promise<T>): Promise<T> =>
+            storage.transaction((txn) => work(stepping(txn)));
+        }
+        return (...args: unknown[]) => {
+          count += 1;
+          if (count === stepAt) begun = step();
+          return Reflect.apply(value, inner, args);
+        };
+      },
+    });
+  return {
+    storage: stepping(storage),
+    done: async () => {
+      await begun;
+    },
+    reached: () => begun !== undefined,
+  };
+}
 
 class CutOff extends Error {}
 
-/** The object's storage, but the `cutAt`th write throws in its place, as a reset there would leave it. */
+/**
+ * The object's storage, but the `cutAt`th write throws in its place, as a
+ * reset there would leave it. Writes made in one of the storage's
+ * transactions count too, and a write that throws there ends its transaction.
+ */
 function cutOffAt(storage: DurableObjectStorage, cutAt: number): DurableObjectStorage {
   const writes = new Set(["put", "delete", "setAlarm", "deleteAlarm"]);
   let count = 0;
-  return new Proxy(storage, {
-    get(target, key) {
-      const value: unknown = Reflect.get(target, key, target);
-      if (typeof value !== "function") return value;
-      return (...args: unknown[]) => {
-        if (typeof key === "string" && writes.has(key)) {
-          count += 1;
-          if (count === cutAt) throw new CutOff(`cut off at write ${cutAt}`);
+  const cutting = <S extends object>(target: S): S =>
+    new Proxy(target, {
+      get(inner, key) {
+        const value: unknown = Reflect.get(inner, key, inner);
+        if (typeof value !== "function") return value;
+        if (key === "transaction") {
+          return <T>(work: (txn: DurableObjectTransaction) => Promise<T>): Promise<T> =>
+            storage.transaction((txn) => work(cutting(txn)));
         }
-        return Reflect.apply(value, target, args);
-      };
-    },
-  });
+        return (...args: unknown[]) => {
+          if (typeof key === "string" && writes.has(key)) {
+            count += 1;
+            if (count === cutAt) throw new CutOff(`cut off at write ${cutAt}`);
+          }
+          return Reflect.apply(value, inner, args);
+        };
+      },
+    });
+  return cutting(storage);
 }
