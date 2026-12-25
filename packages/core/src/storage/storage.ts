@@ -24,9 +24,12 @@ export interface StorageTransaction {
 
 /**
  * Storage as the design describes it: async, one transaction per operation,
- * SQLite dialect. If `work` throws, nothing it wrote is kept. The transaction
- * ends when `work` settles, and the handle given to `work` is closed with it,
- * so a statement that outlives its transaction cannot be committed by itself.
+ * SQLite dialect. If `work` throws, nothing it wrote is kept, and the
+ * transaction rejects with the very value `work` threw, neither wrapped nor
+ * copied: `runDue` tells the work's failure from the store's own by that
+ * identity. The transaction ends when `work` settles, and the handle given to
+ * `work` is closed with it, so a statement that outlives its transaction
+ * cannot be committed by itself.
  */
 export interface Storage {
   transaction<T>(work: (tx: StorageTransaction) => Promise<T>): Promise<T>;
