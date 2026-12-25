@@ -6,7 +6,8 @@ import { ENV } from "../configuration/configuration.ts";
  * under the home's `sessions` folder, so a home whose listener keeps none, as
  * one from a CLI before #255, starts nothing at a prompt; and while the clock
  * is inside the minute after the line last went on to the CLI, so a prompt
- * starts Node at most once a minute, whatever the sessions sharing the home.
+ * starts Node at most once a minute per window: per home, or per position
+ * where `POLITBURO_POSITION` names one.
  * It keeps that minute itself, as two whole seconds since the epoch in
  * `sessions/<position>.prompt-submit.window` where `POLITBURO_POSITION` names a
  * position id, so one session's prompt never hides another's check (#330, from
