@@ -12,6 +12,10 @@ const config: ViteUserConfig = defineConfig({
     // Runs in the Workers runtime, by vitest.config.ts.
     exclude: ["tools/smoke/smoke-run.test.ts"],
     allowOnly: false,
+    // Some tests start processes, a git repository and its commits among
+    // them, which Vitest's five-second default leaves little room for on a
+    // slow runner, as the CLI's tests found (#305): the same bound as the CLI's.
+    testTimeout: 30_000,
   },
 });
 
