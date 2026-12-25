@@ -49,8 +49,12 @@ Experimental. The numbers below are the work packages of [docs/plan.md](docs/pla
 A session in any repository, with nothing of Politburo committed there, joins with the published CLI. An owner runs `politburo issue-code <position id>` (or `--team <team> --role <role>` for a role invite) and pastes what it prints into the session, whose one command is:
 
 ```sh
-npx -y @politburo/cli@<version> join <invite>
+npx -y @politburo/cli@<version> join - <<'INVITE'
+<invite>
+INVITE
 ```
+
+The invite goes on standard input, never as an argument, since npm writes the command line it runs into its debug log, under the npm cache's `_logs`, and an invite given there would stay in that file.
 
 The invite carries the server, workspace, topology and enrolment code, so the session needs no settings first; its network must allow the server and the npm registry. `join` reports in, keeps the session's state in its home and prints its position, the listener to arm, the standing instructions and the charter; `join --again --position <position id>` prints them again without a call. For the session kit's hooks in that repository, a person runs `npx -y @politburo/cli@<version> init --write` there and commits the `.claude/settings.json` it writes, in the folder the session runs in, since a harness runs that folder's hooks (`init --here --write` where that folder is no repository's top); `status` then says whether the position is bound to a session; to move to a later version, `init --replace --write` with that version puts its hooks in place of the ones `init` wrote. The published package's own readme is [packages/cli/README.md](packages/cli/README.md).
 

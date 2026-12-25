@@ -90,7 +90,7 @@ async function as(who: string, argv: readonly string[], env: Readonly<Record<str
 /** The invite in the prompt issue-code printed, and the code it holds. */
 function inviteIn(ran: Ran): { readonly invite: string; readonly code: string } {
   expect(ran.exit).toBe(EXIT.ok);
-  const invite = /^npx -y @politburo\/cli@0\.0\.0-test join (\S+)$/m.exec(ran.stdout)?.[1] ?? "";
+  const invite = /^npx -y @politburo\/cli@0\.0\.0-test join - <<'INVITE'\n(\S+)\nINVITE$/m.exec(ran.stdout)?.[1] ?? "";
   const code = /^pb1\.[A-Za-z0-9_-]+\.(.+)$/.exec(invite)?.[1] ?? "";
   expect(code).not.toBe("");
   return { invite, code };

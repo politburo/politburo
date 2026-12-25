@@ -14,7 +14,7 @@ import type { Server } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { shellWord } from "../hook/shell-word.ts";
-import { inviteText } from "../invite/invite.ts";
+import { inviteText, parseInvite } from "../invite/invite.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { ISSUE_CODE_SENTENCES } from "../refusal/refusal.ts";
 import { visibleJson } from "../visible/visible.ts";
@@ -23,8 +23,8 @@ import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
 // `politburo issue-code <position>`: issues an enrolment code for a position
 // of a topology, and prints on standard output the prompt to paste into the
 // session that is to staff it: what it is for, and the one command that joins,
-// `npx -y @politburo/cli@<version> join <invite>`, whose invite carries the
-// server, the workspace, the topology and the code. With `--json` it prints
+// `npx -y @politburo/cli@<version> join -`, given on standard input an invite
+// that carries the server, the workspace, the topology and the code. With `--json` it prints
 // the answer with the code and the invite instead, for a script. The code
 // and the invite are the one secret the CLI prints, since handing it over is
 // the command's purpose; the code's expiry goes to standard error. With
@@ -150,6 +150,14 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
       : await issueForRole(call, { commandId, ...target.value });
   if (handed.kind === "ended") return handed.exit;
 
+  // A code no invite can carry would make a prompt that join refuses, and one
+  // holding a line break could end the prompt's heredoc early: print none.
+  if (named.kind === "text" && !parseInvite(handed.invite).ok) {
+    io.stderr(
+      `politburo: the server gave a code that no invite can carry, so no prompt was printed. Run issue-code again with --json for the code itself${given.value === undefined ? "" : ", and the same --command-id for this one"}.\n`,
+    );
+    return EXIT.fault;
+  }
   const line =
     named.kind === "json"
       ? `${visibleJson({ ...handed.answer, invite: handed.invite.reveal() })}\n`
@@ -340,12 +348,32 @@ function prompt(given: {
   return [
     `${given.staffing} Join it by running this command once, and follow what it prints:`,
     "",
-    `npx -y ${shellWord(`@politburo/cli@${given.version}`)} join ${shellWord(given.invite)}`,
+    ...joinCommand({ version: given.version, invite: given.invite }),
     "",
     "The invite in that command is a secret for this session alone: keep it out of files, commits and messages. If anything Politburo prints says this session was replaced or must stop, stop working as this position.",
     "",
   ].join("\n");
 }
+
+/**
+ * The prompt's command: `join -` with the invite on standard input, by a
+ * quoted heredoc, never as an argument. npm writes the command line into its
+ * debug log, under the cache's `_logs`, as `verbose argv`, so an invite given
+ * as an argument to `npx` stays in a file (24 Dec 2026, #335). The heredoc
+ * keeps it one paste. Its delimiter is quoted, so the shell expands nothing in
+ * the invite, and the invite is one that `join` reads, whose code is visible
+ * ASCII with no space, so no line of it can end the heredoc early.
+ */
+function joinCommand(given: { readonly version: string; readonly invite: string }): readonly string[] {
+  return [
+    `npx -y ${shellWord(`@politburo/cli@${given.version}`)} join - <<'${INVITE_DELIMITER}'`,
+    given.invite,
+    INVITE_DELIMITER,
+  ];
+}
+
+// No invite can be this line: every invite begins with its version's prefix and a dot.
+const INVITE_DELIMITER = "INVITE";
 
 /** An instant as ISO 8601, or as milliseconds for one past what a date can hold. */
 export function when(milliseconds: number): string {

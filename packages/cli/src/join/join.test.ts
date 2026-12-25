@@ -372,6 +372,42 @@ describe("join", () => {
     expect(stateOf(lead).generation).toBe(1);
   });
 
+  it("says, when npm started it, that npm may have kept an invite given as an argument, and where, and still joins (#335)", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const text = await invite("payments/lead");
+    const tail =
+      "a shell may have kept it in its history too. Once this session has joined, remove the log that holds it. Next time give the invite on standard input, as the prompt now does: join - <<'INVITE', then the invite on a line of its own, then INVITE.\n";
+    const said = (where: string): string =>
+      `politburo: the invite was given as an argument, and npm may have kept the command line, invite and all, in its debug log under ${where}; ${tail}`;
+    const cases: readonly (readonly [Readonly<Record<string, string>>, string])[] = [
+      [{ npm_command: "exec", npm_config_cache: "/cache/npm" }, said("/cache/npm/_logs")],
+      [{ npm_command: "exec", npm_config_cache: "/cache/npm", npm_config_logs_dir: "/logs/npm" }, said("/logs/npm")],
+      [{ npm_command: "exec", npm_config_cache: "" }, said("the npm cache's _logs folder (~/.npm/_logs by default)")],
+      [{ npm_command: "exec", npm_config_cache: "/cache/\u001b[2Jnpm" }, said("/cache/\\x1b[2Jnpm/_logs")],
+    ];
+
+    for (const [env, stderr] of cases) {
+      const ran = await cli(["join", text], { env });
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, stderr]);
+      expect(stateOf(lead).generation).toBe(1);
+    }
+  });
+
+  it("says nothing of npm's log for an invite on standard input, or when npm did not start it (#335)", async () => {
+    const { invite } = await workspaceWithTopology();
+    const text = await invite("payments/lead");
+
+    const fromInput = await cli(["join", "-"], {
+      stdin: `${text}\n`,
+      env: { npm_command: "exec", npm_config_cache: "/cache/npm" },
+    });
+    const notNpm = await cli(["join", text], { env: { npm_command: "", npm_config_cache: "/cache/npm" } });
+
+    expect([fromInput.exit, fromInput.stderr]).toEqual([EXIT.ok, ""]);
+    expect([notNpm.exit, notNpm.stderr]).toEqual([EXIT.ok, ""]);
+  });
+
   it("is a usage error, calling nothing and printing no part of it, for an invite that does not read", async () => {
     const { invite } = await workspaceWithTopology();
     const text = await invite("payments/lead");
