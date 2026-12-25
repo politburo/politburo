@@ -157,8 +157,11 @@ export type DeliveryReturnedPayload = {
  * Version 2 (25 Dec 2026, #297) widens the reason with `drain_expired` and
  * changes nothing else; version 1 reads as version 2 through
  * `upcastDeliveryReturnedV1`. Until the owners deploy a `main` that holds
- * version 2, no stored event is of it, so what #332 needs of this event may
- * still go into version 2 rather than a version 3.
+ * version 2, no workspace whose log is kept holds one of it, so what #332
+ * needs of this event may still go into version 2 rather than a version 3.
+ * Its fixture is then deleted and written again by the code: the one
+ * exception to a fixture never being rewritten, which follows from the
+ * owners' allowance on #297 and ends at that deploy.
  */
 export type DeliveryReturned = NewEvent<"DeliveryReturned", 2, DeliveryReturnedPayload>;
 export type DeliveryEvent = DeliveryCreated | DeliveryHandedOver | ReceiptAcked | ProcessingAcked | DeliveryReturned;
