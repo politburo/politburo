@@ -23,9 +23,10 @@ import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
 // `politburo issue-code <position>`: issues an enrolment code for a position
 // of a topology, and prints on standard output the prompt to paste into the
 // session that is to staff it: what it is for, and the one command that joins,
-// `npx -y @politburo/cli@<version> join -`, given on standard input an invite
-// that carries the server, the workspace, the topology and the code. With `--json` it prints
-// the answer with the code and the invite instead, for a script. The code
+// `npx -y @politburo/cli@<version> join -`, given on standard input an
+// invite that carries the server, the workspace, the topology and the code.
+// With `--json` it prints the answer with the code and the invite instead,
+// for a script. The code
 // and the invite are the one secret the CLI prints, since handing it over is
 // the command's purpose; the code's expiry goes to standard error. With
 // `--team` and `--role` in place of the position it issues a role invite
