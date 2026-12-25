@@ -73,9 +73,10 @@ export type LoopbackServerOptions = {
     /**
      * Told each time a held receive has taken its hold: its notice is awaited
      * and the ask after it found nothing, so mail sent from now on ends the
-     * hold. A test waits for it rather than for a pause.
+     * hold. A test waits for it rather than for a pause. It is given the
+     * request held, whose token says whose receive it is.
      */
-    readonly held?: () => void;
+    readonly held?: (request: SeenRequest) => void;
   };
   /** The time each call is served at, read as it is served; 10 000 when absent. */
   readonly now?: () => number;
@@ -177,7 +178,7 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
                 if (asked.wait === undefined) return { answer: asked };
                 // `holdReceive` awaits the notice before every ask after the
                 // first, and the last ask holds nothing.
-                if (which === "again") options.hold?.held?.();
+                if (which === "again") options.hold?.held?.(read);
                 return { answer: asked, wait: asked.wait };
               },
               limit: options.hold.limit,

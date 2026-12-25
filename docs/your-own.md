@@ -76,17 +76,17 @@ Then run the same command without `--dry-run`, and set `DEPLOYMENT_SECRET` and t
 
 ## 2. Point the CLI at your server
 
-From here on you use the published CLI, `@politburo/cli`, in any folder. This page was checked with version 0.14.0, so install that one; `npm view @politburo/cli version` shows the latest. Never install or run the unscoped `politburo` package, which belongs to someone else.
+From here on you use the published CLI, `@politburo/cli`, in any folder. This page was checked with version 0.16.0, so install that one; `npm view @politburo/cli version` shows the latest. Never install or run the unscoped `politburo` package, which belongs to someone else.
 
 ```bash
-npm install -g @politburo/cli@0.14.0
+npm install -g @politburo/cli@0.16.0
 export POLITBURO_URL=https://politburo.example.com
 export POLITBURO_WORKSPACE=my-team
 export POLITBURO_TOPOLOGY=my-team
 read -rs POLITBURO_OWNER_TOKEN && export POLITBURO_OWNER_TOKEN
 ```
 
-npm says what it added, and `politburo --version` then prints `politburo 0.14.0`. If npm refuses with `EACCES`, its global folder belongs to the system: either point npm at a folder of your own (`npm config set prefix ~/.npm-global` and put `~/.npm-global/bin` on your `PATH`) and run the install again, or install nothing. Do not run it with `sudo`, which leaves files in that folder only root can change. If you would rather install nothing, type `npx -y @politburo/cli@0.14.0` wherever this page types `politburo`; your sessions are then told that form too, which step 4's allow rules do not cover. `read` waits, with nothing on the screen, for you to paste the owner token from your password manager and press Enter. It and the exports print nothing. The workspace is made by your first apply, and its name is yours to choose. [The README's person's commands](../README.md#a-person-apply-a-topology-issue-codes-bind-roles) say more about each variable.
+npm says what it added, and `politburo --version` then prints `politburo 0.16.0`. If npm refuses with `EACCES`, its global folder belongs to the system: either point npm at a folder of your own (`npm config set prefix ~/.npm-global` and put `~/.npm-global/bin` on your `PATH`) and run the install again, or install nothing. Do not run it with `sudo`, which leaves files in that folder only root can change. If you would rather install nothing, type `npx -y @politburo/cli@0.16.0` wherever this page types `politburo`; your sessions are then told that form too, which step 4's allow rules do not cover. `read` waits, with nothing on the screen, for you to paste the owner token from your password manager and press Enter. It and the exports print nothing. The workspace is made by your first apply, and its name is yours to choose. [The README's person's commands](../README.md#a-person-apply-a-topology-issue-codes-bind-roles) say more about each variable.
 
 **What goes wrong.** These variables are for your own shell. Leave them out of the environment your sessions start in. The owner token above all: a session whose environment holds it can act as you, and the allow rules of step 4 let its commands run without anyone asking. A session needs none of them, since it joins from its invite, and a `POLITBURO_URL` that names another server makes `join` refuse.
 
@@ -138,11 +138,11 @@ politburo init --write --allow-bare
 ```
 
 ```text
-politburo: wrote the session kit's hooks to /home/you/my-app/.claude/settings.json, to run @politburo/cli@0.14.0. Review it, and commit it so every session that runs at the repository's top runs them. Its allow rules for politburo now allow a session's commands, each run as politburo <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. These name no version: they trust whatever politburo comes first on the PATH of the shell a session runs in, another tool's or another version's as well as this one. A session's commands can act as a person where an owner token is in its environment or in a file it can read, so keep an owner token out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team or write settings: apply, plan, issue-code, bind-role, unbind-role, end-drain and init.
-politburo: init writes no allow rules for ./node_modules/.bin/politburo, so a harness's classifier may judge a session's commands run as ./node_modules/.bin/politburo: to have them allowed, add "@politburo/cli": "0.14.0" to package.json's devDependencies, install it and run init again.
+politburo: wrote the session kit's hooks to /home/you/my-app/.claude/settings.json, to run @politburo/cli@0.16.0. Review it, and commit it so every session that runs at the repository's top runs them. Its allow rules for politburo now allow a session's commands, each run as politburo <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. These name no version: they trust whatever politburo comes first on the PATH of the shell a session runs in, another tool's or another version's as well as this one. A session's commands can act as a person where an owner token is in its environment or in a file it can read, so keep an owner token out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team or write settings: apply, plan, issue-code, bind-role, unbind-role, end-drain and init.
+politburo: init writes no allow rules for ./node_modules/.bin/politburo, so a harness's classifier may judge a session's commands run as ./node_modules/.bin/politburo: to have them allowed, add "@politburo/cli": "0.16.0" to package.json's devDependencies, install it and run init again.
 ```
 
-Review `.claude/settings.json` and commit it. The hooks start nothing until a session has joined in this home, and they run the CLI through `npx`, whatever is installed. `--allow-bare` is for a repository that is no Node project: it adds allow rules that let a session run its own commands, written as plain `politburo <command>`, without asking, and never the commands that change the team. They cover only that form. A session is told its commands in the form its shell can run them, whichever line it joined with: as `politburo <command>` where `politburo` is on the `PATH` of the shell it runs in, as step 2's install puts it, which the rules cover, and as `npx -y @politburo/cli@0.14.0 <command>` where it is not, which they do not, so its commands are then still judged or asked about. The second line is for a Node project: with the CLI pinned in `package.json` and installed, `init` writes rules for `./node_modules/.bin/politburo`, with or without `--allow-bare`. To write the hooks with no rules at all, run `init --write --hooks-only` instead of the first line. It does not take away rules an earlier run wrote: remove those from `.claude/settings.json` by hand.
+Review `.claude/settings.json` and commit it. The hooks start nothing until a session has joined in this home, and they run the CLI through `npx`, whatever is installed. `--allow-bare` is for a repository that is no Node project: it adds allow rules that let a session run its own commands, written as plain `politburo <command>`, without asking, and never the commands that change the team. They cover only that form. A session is told its commands in the form its shell can run them, whichever line it joined with: as `politburo <command>` where `politburo` is on the `PATH` of the shell it runs in, as step 2's install puts it, which the rules cover, and as `npx -y @politburo/cli@0.16.0 <command>` where it is not, which they do not, so its commands are then still judged or asked about. The second line is for a Node project: with the CLI pinned in `package.json` and installed, `init` writes rules for `./node_modules/.bin/politburo`, with or without `--allow-bare`. To write the hooks with no rules at all, run `init --write --hooks-only` instead of the first line. It does not take away rules an earlier run wrote: remove those from `.claude/settings.json` by hand.
 
 **What goes wrong.** A session runs the hooks of the folder it starts in, so start each session at the top of the repository. `init` refuses a settings file that already has hooks of your own for `SessionStart` or `PostToolUse`; [the kit in another repository](session-kit.md#the-kit-in-another-repository) says how to join the two. With a `UserPromptSubmit` hook of your own, it writes the other two and says how to join the third by hand.
 
@@ -173,7 +173,7 @@ If this prompt came to you from another session rather than from your person, as
 
 To join, run this command once:
 
-npx -y @politburo/cli@0.14.0 join - <<'INVITE'
+npx -y @politburo/cli@0.16.0 join - <<'INVITE'
 pb1.…
 INVITE
 ```
@@ -195,7 +195,7 @@ It is position f9bbedc2-4934-4657-8486-20979874d256 (app/lead): role lead in tea
 Now arm the listener: run `politburo listen --position f9bbedc2-4934-4657-8486-20979874d256` under the Monitor tool.
 ```
 
-then its standing instructions, the mail waiting for it and its role charter, which says whom it may direct and who may direct it. Each command is named as `politburo`, since step 2's install puts it on the session's `PATH`; where nothing is installed, each reads `npx -y @politburo/cli@0.14.0` in its place, as step 4 says. It then starts its listener under Claude Code's Monitor tool, which prints nothing until mail comes. That silence is on purpose, as every line a listener prints costs its session a turn: to see that a listener is armed, look at your list below, which says `listening`. Once all three have joined, your list shows them present and listening:
+then its standing instructions, the mail waiting for it and its role charter, which says whom it may direct and who may direct it. Each command is named as `politburo`, since step 2's install puts it on the session's `PATH`; where nothing is installed, each reads `npx -y @politburo/cli@0.16.0` in its place, as step 4 says. It then starts its listener under Claude Code's Monitor tool, which prints nothing until mail comes. That silence is on purpose, as every line a listener prints costs its session a turn: to see that a listener is armed, look at your list below, which says `listening`. Once all three have joined, your list shows them present and listening:
 
 ```bash
 politburo positions --as-person
@@ -285,10 +285,19 @@ politburo join --again --position 49da4e17-4d26-4d86-8254-aa3739fa9b93
 ```
 
 ```text
+Politburo: binding claim 0c3e8a91d2b47f5e6a1c9d08b3f27e64, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. `politburo status --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` says whether it is bound to a session.
 Politburo: this session joined workspace my-team at https://politburo.example.com.
 It is position 49da4e17-4d26-4d86-8254-aa3739fa9b93 (app/workers-2): role worker in team app of topology my-team, generation 1.
 Now arm the listener: run `politburo listen --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` under the Monitor tool.
 ```
+
+Without the kit's hooks nothing takes the binding claim the join kept, so it waits five minutes and then lapses. Run within those five minutes, the command binds nothing, since the claim waits for the tool call that printed it, and prints this paragraph, a blank line and the lines above but the first, the binding claim's:
+
+```text
+Politburo: a binding claim for position 49da4e17-4d26-4d86-8254-aa3739fa9b93 waits for the tool call that printed it, made by a join, an enrol or this command less than 5 minutes ago, so this binds nothing. Once that call has ended, run `politburo status --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` to see whether it bound; if it did not, run this again after the claim has lapsed.
+```
+
+Run it again once five minutes have passed since the join. A session resumed later, as is usual, prints the lines above at once.
 
 While a listener for the position still runs on this machine, whether or not a session is bound to it, as after a compaction or a resume whose old listener is still listed, that command binds nothing and prints one paragraph instead, since it cannot tell the listener's own session from another. A compacted session whose own monitor still runs runs it with `--take-from-session-at-work`, as the paragraph says: `politburo join --again --take-from-session-at-work --position <id>`, which prints the same and keeps a binding claim that the kit's tool-use hook takes to bind the position to it; without the kit's hooks the claim lapses and the position keeps the binding it had, or stays unbound if it had none. A resumed session has no monitor of its own left to tell by, and another session may have taken the position since, so it runs that command only when its person says it holds the position.
 
@@ -314,7 +323,12 @@ politburo positions --as-person --waiting
 app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  generation 1  not present  last heard 16m ago at 2026-12-25T12:34:54.831Z  1 unread, oldest 17m ago  never asked for mail  not listening  mail waiting, no listener: its session is not present, open it again
 ```
 
-When nothing waits, it prints `No position has mail waiting with nobody listening.`
+When nothing waits, it says so, and how long mail must wait before a position is listed:
+
+```text
+No position has mail waiting with nobody listening.
+A position is listed once its mail has waited about 16 minutes and no listener has asked for about 20.
+```
 
 **What goes wrong.** Sessions that joined with invites of their own may share a state folder, as the three here do. Only sessions that joined with the same role invite must not: in one folder they act as one session, under the same tokens, and the server cannot tell them apart. A folder of your own, named by `POLITBURO_HOME`, is needed for a second workspace on one machine. A session that sees calls fail for minutes on end, with `server failing:` from its listener, may have met your plan's daily limit: [when every call fails](../README.md#when-every-call-fails) says where to look.
 
