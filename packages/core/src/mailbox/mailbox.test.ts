@@ -336,7 +336,7 @@ describe("who may receive", () => {
       [
         {
           type: "TopologyApplied",
-          v: 4,
+          v: 5,
           stream: { kind: "topology", id: "build" },
           assertedBy: control,
           occurredAt: at,

@@ -1,4 +1,5 @@
 import type { StoredEvent } from "../event/event.ts";
+import type { CallContext } from "../handler/call-context.ts";
 import type { DeclaredStreams, Policy } from "../handler/handler.ts";
 import type { EventBody } from "../model/model.ts";
 import {
@@ -10,6 +11,7 @@ import {
 } from "../position/position.ts";
 import { ok } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { type Duration, duration, type Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import { Topology, type TopologyApplied, type TopologyEvent } from "./topology.ts";
 
@@ -141,7 +143,8 @@ export const retirePositions: Policy<EventBody<TopologyEvent>> = {
   streams(event) {
     switch (event.type) {
       case "TopologyApplied": {
-        const streams = retirements(event).map(({ position }) => Position.stream(position));
+        // Every key retired, whatever its ending: the streams need no limit.
+        const streams = event.payload.retired.map(({ id }) => Position.stream(id));
         return { reads: streams, writes: streams } satisfies DeclaredStreams;
       }
       default:
@@ -153,7 +156,7 @@ export const retirePositions: Policy<EventBody<TopologyEvent>> = {
       case "TopologyApplied": {
         const retired: PositionEvent[] = [];
         // One after another: calls on one storage transaction are never made together.
-        for (const command of retirements(event)) {
+        for (const command of retirements(event, context)) {
           const { model: position } = await models.load(Position, command.position);
           const decided = position.remove(command, context);
           if (!decided.ok) return decided;
@@ -170,17 +173,38 @@ export const retirePositions: Policy<EventBody<TopologyEvent>> = {
 /**
  * One RemovePosition per key the apply took away, in its order, under the
  * apply's command id: a key in `terminated` ends at once, any other drains,
- * or retires when no session holds it.
+ * or retires when no session holds it. Each is given what is left of the
+ * apply's limit at the call's time, so a drain records the apply's
+ * `drainEndsBy` itself; the position puts it on a drain alone, never on a
+ * termination or a retirement.
  */
-function retirements(event: StoredEvent<TopologyApplied>): readonly RemovePosition[] {
+function retirements(event: StoredEvent<TopologyApplied>, context: CallContext): readonly RemovePosition[] {
   const { payload } = event;
-  return payload.retired.map(({ key, id }) => ({
-    commandId: event.commandId,
-    position: id,
-    topologyVersion: payload.version,
-    ending: payload.terminated.includes(key) ? "terminate" : "drain",
-    appliedBy: payload.appliedBy,
-  }));
+  const limit = remainingLimit(payload.drainEndsBy, context);
+  return payload.retired.map(({ key, id }) => {
+    const ending = payload.terminated.includes(key) ? "terminate" : "drain";
+    const removal: RemovePosition = {
+      commandId: event.commandId,
+      position: id,
+      topologyVersion: payload.version,
+      ending,
+      appliedBy: payload.appliedBy,
+    };
+    return limit === undefined ? removal : { ...removal, limit };
+  });
+}
+
+/**
+ * The time from the call to `drainEndsBy`, or undefined for an apply with no
+ * limit. The policy runs in the apply's call, at the time the apply recorded
+ * its end from, so an end before the call is a bug.
+ */
+function remainingLimit(drainEndsBy: Instant | undefined, context: CallContext): Duration | undefined {
+  if (drainEndsBy === undefined) return undefined;
+  const made = duration(drainEndsBy - context.now);
+  if (!made.ok)
+    throw new Error(`TopologyApplied records a drain's end, ${drainEndsBy}, before its call, ${context.now}`);
+  return made.value;
 }
 
 /** One ApplyPositionVersion per key the apply keeps, in its order of keys, under the apply's command id. */

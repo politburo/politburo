@@ -219,7 +219,7 @@ export function topologyApplied(): TopologyApplied {
   if (!document.ok) throw new Error("The given topology does not normalise");
   return {
     type: "TopologyApplied",
-    v: 4,
+    v: 5,
     stream: { kind: "topology", id: "build" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(500)),

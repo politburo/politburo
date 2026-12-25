@@ -12,8 +12,9 @@ import type { Applier, PositionIdEntry, TopologyAppliedPayload } from "./topolog
 // record. A value that follows from what the older version alone could record
 // is that fact read in the new terms: version 1 was written only by a first
 // apply, so its keys were all added, version 2 only by an apply that refused
-// a key removed, so it retired none, and version 3 only by an apply that
-// could not terminate a position, so it terminated none.
+// a key removed, so it retired none, version 3 only by an apply that could
+// not terminate a position, so it terminated none, and version 4 only by an
+// apply that could not limit a drain, so it records no drain's end.
 
 /** `TopologyApplied` as version 1 recorded it: no keys added or kept, since only a first apply wrote it. */
 export type TopologyAppliedV1Payload = {
@@ -55,6 +56,24 @@ export type TopologyAppliedV3Payload = {
 };
 
 export type TopologyAppliedV3 = NewEvent<"TopologyApplied", 3, TopologyAppliedV3Payload>;
+
+/**
+ * `TopologyApplied` as version 4 recorded it: the keys terminated, and no
+ * drain's end, since no apply could limit a drain before version 5.
+ */
+export type TopologyAppliedV4Payload = {
+  readonly version: number;
+  readonly document: NormalisedTopology;
+  readonly grants: GrantSet;
+  readonly positions: readonly PositionIdEntry[];
+  readonly added: readonly PositionKey[];
+  readonly kept: readonly PositionKey[];
+  readonly retired: readonly PositionIdEntry[];
+  readonly terminated: readonly PositionKey[];
+  readonly appliedBy: Applier;
+};
+
+export type TopologyAppliedV4 = NewEvent<"TopologyApplied", 4, TopologyAppliedV4Payload>;
 
 /**
  * A version 1 apply as version 2. Version 1 was written only by a first
@@ -101,7 +120,7 @@ export function upcastTopologyAppliedV2(payload: TopologyAppliedV2Payload): Topo
  * empty `terminated` is what the event recorded, read in the new terms, not a
  * fact made up for it.
  */
-export function upcastTopologyAppliedV3(payload: TopologyAppliedV3Payload): TopologyAppliedPayload {
+export function upcastTopologyAppliedV3(payload: TopologyAppliedV3Payload): TopologyAppliedV4Payload {
   return {
     version: payload.version,
     document: payload.document,
@@ -111,6 +130,26 @@ export function upcastTopologyAppliedV3(payload: TopologyAppliedV3Payload): Topo
     kept: payload.kept,
     retired: payload.retired,
     terminated: [],
+    appliedBy: payload.appliedBy,
+  };
+}
+
+/**
+ * A version 4 apply as version 5. No apply that wrote version 4 could limit
+ * its drains: the apply took no limit, so each drain it began runs until it
+ * is handed over or ended. The result has no `drainEndsBy`: the key is
+ * absent, as for an apply given no limit, never a time made up for it.
+ */
+export function upcastTopologyAppliedV4(payload: TopologyAppliedV4Payload): TopologyAppliedPayload {
+  return {
+    version: payload.version,
+    document: payload.document,
+    grants: payload.grants,
+    positions: payload.positions,
+    added: payload.added,
+    kept: payload.kept,
+    retired: payload.retired,
+    terminated: payload.terminated,
     appliedBy: payload.appliedBy,
   };
 }

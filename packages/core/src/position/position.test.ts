@@ -2128,17 +2128,26 @@ describe("deciding a removal by an apply (#259)", () => {
     expect(Object.keys(decided.value[1]?.assertedBy ?? {})).toEqual(["kind", "id"]);
   });
 
-  it("drains field by field, so a limit the command happened to carry never reaches the drain's event", () => {
+  it("gives a drain the limit the command carries, and a termination none, field by field (#297)", () => {
     const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
     for (const ending of ENDINGS) {
-      const carrying = { ...remove(2, ending), limit: made(duration(3_600_000)) };
+      const carrying = { ...remove(2, ending), limit: made(duration(3_600_000)), carried: "never" };
 
       const decided = position.remove(carrying, at(9_000));
 
       if (!decided.ok) throw new Error(decided.error.code);
       expect(decided.value[0]?.type).toBe("PositionDrainApplied");
-      expect(decided.value[0]?.payload).toEqual({ topologyVersion: 2, generation: 1 });
-      expect(Object.hasOwn(decided.value[0]?.payload ?? {}, "drainEndsBy")).toBe(false);
+      if (ending === "drain") {
+        expect(decided.value[0]?.payload).toEqual({
+          topologyVersion: 2,
+          generation: 1,
+          drainEndsBy: 9_000 + 3_600_000,
+        });
+      } else {
+        // A termination ends the drain in the same command, so no limit is put on it.
+        expect(decided.value[0]?.payload).toEqual({ topologyVersion: 2, generation: 1 });
+        expect(Object.hasOwn(decided.value[0]?.payload ?? {}, "drainEndsBy")).toBe(false);
+      }
     }
   });
 
