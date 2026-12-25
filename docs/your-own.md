@@ -43,7 +43,7 @@ If the dashboard shows you near either allowance, move to the paid plan and set 
 | Each invite | `issue-code` | In the prompt you paste. It works once, for an hour |
 | Each session's tokens | `join` | In that session's state folder, `~/.politburo` by default, readable only by its user |
 
-Keep the owner token out of every session's environment and out of any file a session can read. Your sessions run as you, so a file only you can read is one they can read too. If you follow the host's README and write the token to a file to set the secret, delete the file once the secret is set.
+Keep the owner token out of every session's environment and out of any file a session can read. Your sessions run as you, so a file only you can read is one they can read too. The host's README writes the token to a file, `~/politburo-deploy/owner-token`, to set the secret, and its smoke run reads it there, so keep that order: copy the token into your password manager, set the secret, do the smoke run if you want it, and only then delete the file. Cloudflare will not show a secret again, so a token deleted before it was copied has to be made and set anew.
 
 ## 1. Deploy the server
 
@@ -142,7 +142,7 @@ politburo: wrote the session kit's hooks to /home/you/my-app/.claude/settings.js
 politburo: init writes no allow rules for ./node_modules/.bin/politburo, so a harness's classifier may judge a session's commands run as ./node_modules/.bin/politburo: to have them allowed, add "@politburo/cli": "0.14.0" to package.json's devDependencies, install it and run init again.
 ```
 
-Review `.claude/settings.json` and commit it. The hooks start nothing until a session has joined in this home, and they run the CLI through `npx`, whatever is installed. `--allow-bare` is for a repository that is no Node project: it adds allow rules that let a session run its own commands, written as plain `politburo <command>`, without asking, and never the commands that change the team. They cover only that form. A session is told its commands in the form its shell can run them, whichever line it joined with: as `politburo <command>` where `politburo` is on the `PATH` of the shell it runs in, as step 2's install puts it, which the rules cover, and as `npx -y @politburo/cli@0.14.0 <command>` where it is not, which they do not, so its commands are then still judged or asked about. The second line is for a Node project: with the CLI pinned in `package.json` and installed, `init` writes rules for `./node_modules/.bin/politburo`, with or without `--allow-bare`. To write the hooks with no rules at all, run `init --write --hooks-only`.
+Review `.claude/settings.json` and commit it. The hooks start nothing until a session has joined in this home, and they run the CLI through `npx`, whatever is installed. `--allow-bare` is for a repository that is no Node project: it adds allow rules that let a session run its own commands, written as plain `politburo <command>`, without asking, and never the commands that change the team. They cover only that form. A session is told its commands in the form its shell can run them, whichever line it joined with: as `politburo <command>` where `politburo` is on the `PATH` of the shell it runs in, as step 2's install puts it, which the rules cover, and as `npx -y @politburo/cli@0.14.0 <command>` where it is not, which they do not, so its commands are then still judged or asked about. The second line is for a Node project: with the CLI pinned in `package.json` and installed, `init` writes rules for `./node_modules/.bin/politburo`, with or without `--allow-bare`. To write the hooks with no rules at all, run `init --write --hooks-only` instead of the first line. It does not take away rules an earlier run wrote: remove those from `.claude/settings.json` by hand.
 
 **What goes wrong.** A session runs the hooks of the folder it starts in, so start each session at the top of the repository. `init` refuses a settings file that already has hooks of your own for `SessionStart` or `PostToolUse`; [the kit in another repository](session-kit.md#the-kit-in-another-repository) says how to join the two. With a `UserPromptSubmit` hook of your own, it writes the other two and says how to join the third by hand.
 
@@ -178,7 +178,7 @@ pb1.…
 INVITE
 ```
 
-The invite, the line that begins `pb1.`, is a secret: it lets one session take the position. That is why they go in `~/politburo-deploy` and not in your repository, where they could be committed. That folder keeps them out of git, but not away from your sessions, which run as you and can read it: the lead could read a worker's invite while it is unused. So paste all three before the first session starts work, and delete each file once its prompt is pasted.
+The invite, the line that begins `pb1.`, is a secret: it lets one session take the position. That is why they go in `~/politburo-deploy` and not in your repository, where they could be committed. That folder keeps them out of git, but not away from your sessions, which run as you and can read it: the lead could read a worker's invite while it is unused. So open all three sessions first, then paste the prompts one after another, deleting each file as you go, which keeps the time an unused invite can be read to a few seconds.
 
 **What goes wrong.** An invite lasts an hour and works once. If it runs out before a session joins, run `issue-code` again for a new one.
 
@@ -278,7 +278,7 @@ Acked 89b8c2f6-f34e-4aad-b182-de454466ed01 as done.
 
 A session that stops cannot be woken by Politburo yet, so its mail waits until a session holds the position and listens again.
 
-**A session resumed or compacted.** Resume the same conversation, with `claude --resume` or `claude --continue` at the top of the repository. Its listener has ended, but the kit's start hook knows the session: it tells it again which listener to arm, with its standing instructions and charter, and the session arms it. A compacted session's listener has not ended, and the hook says so: it is armed already, and the session must not arm a second. The hooks also tell a running session when its listener has stopped, as [when the listener is gone](session-kit.md#when-the-listener-is-gone) says. If a session has no hooks, it prints the same itself:
+**A session resumed or compacted.** Resume the same conversation with `claude --resume` at the top of the repository, choosing that position's conversation from the list. `claude --continue` opens the latest conversation in the folder, and all three start in the same one, so it would give every terminal the same session. Its listener has ended, but the kit's start hook knows the session: it tells it again which listener to arm, with its standing instructions and charter, and the session arms it. A compacted session's listener has not ended, and the hook says so: it is armed already, and the session must not arm a second. The hooks also tell a running session when its listener has stopped, as [when the listener is gone](session-kit.md#when-the-listener-is-gone) says. If a session has no hooks, it prints the same itself:
 
 ```bash
 politburo join --again --position 49da4e17-4d26-4d86-8254-aa3739fa9b93
@@ -290,7 +290,7 @@ It is position 49da4e17-4d26-4d86-8254-aa3739fa9b93 (app/workers-2): role worker
 Now arm the listener: run `politburo listen --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` under the Monitor tool.
 ```
 
-**A new or cleared session.** A session you start afresh with `claude`, or clear with `/clear`, is one the hooks do not know. With the three positions kept in one state folder, as here, its start hook says that several positions are kept and none is named, so it acts as no position and carries on with its work. Nothing arms a listener, and the position's mail waits. Resume the old conversation instead, or, if it is gone, treat it as a session gone for good, below.
+**A new or cleared session.** A session you start afresh with `claude`, or clear with `/clear`, is one the hooks do not know. With the three positions kept in one state folder and each bound to its session, as here, its start hook says that every position in this home belongs to another session, which joined as it, and that this session joined as none and must not act as any of them, and tells it to carry on with its work and to ask an owner for a fresh invite if it should hold one. So it acts as no position. Nothing arms a listener, and the position's mail waits. Resume the old conversation instead, or, if it is gone, treat it as a session gone for good, below.
 
 **A session gone for good.** Issue a new invite for the same position and paste it into a new session, as in steps 5 and 6. The new session joins at the next generation:
 

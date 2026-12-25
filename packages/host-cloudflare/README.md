@@ -46,7 +46,7 @@ Each secret is set with `wrangler secret put`, which reads the value from its in
 
   Changing it ends every enrolment code and session token the deployment has issued, in every workspace, which is how they are all revoked at once. **Never set it back to an earlier value:** the codes and tokens issued under that value would check again.
 
-- **`OWNER_TOKEN`**: the owner's credential, sent as `Authorization: Owner <token>`. At least 32 bytes, with no whitespace in it. The owner needs to keep it, so generate it into your password manager, or into a file only you can read outside the repository, and pipe it from there:
+- **`OWNER_TOKEN`**: the owner's credential, sent as `Authorization: Owner <token>`. At least 32 bytes, with no whitespace in it. The owner needs to keep it, so generate it into your password manager, or into a file only you can read outside the repository, and pipe it from there. A secret cannot be read back from Cloudflare, so copy a token made into a file to your password manager before setting it, and delete the file only once the smoke run below no longer needs it:
 
   ```sh
   (umask 077; openssl rand -hex 32 > ~/politburo-deploy/owner-token)
