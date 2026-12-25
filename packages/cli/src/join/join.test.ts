@@ -350,8 +350,8 @@ describe("join", () => {
       const said = `${ran.stdout}${ran.stderr}`;
       expect(said).not.toMatch(/npx|@politburo\/cli@|\bnode /u);
     }
-    expect(joined.stdout).toContain(`politburo listen --once --position ${lead}`);
-    expect(started.stdout).toContain(`politburo listen --once --position ${lead}`);
+    expect(joined.stdout).toContain(`politburo listen --position ${lead}`);
+    expect(started.stdout).toContain(`politburo listen --position ${lead}`);
     expect(started.stdout).toContain(`politburo ack <delivery> --done --position ${lead}`);
     expect(status.stdout).toContain("politburo ");
   });
