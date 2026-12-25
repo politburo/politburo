@@ -27,7 +27,7 @@ import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
-import { upcastProcessingAckedV1 } from "./delivery-upcasters.ts";
+import { RETURN_REASONS_V1, upcastDeliveryReturnedV1, upcastProcessingAckedV1 } from "./delivery-upcasters.ts";
 
 // One message to one recipient, in a stream of its own whose id is the
 // delivery's id. The send that stores the message opens it, through a policy,
@@ -126,12 +126,14 @@ export type ProcessingAcked = NewEvent<"ProcessingAcked", 2, ProcessingAckedPayl
 
 /**
  * How the drain of the delivery's position ended: the draining session
- * declared its hand-over, an owner ended the drain by their command, or the
- * apply that removed the position's key found no session to wait for. It is
- * read from the position, whoever finished the returns, and names nothing of
- * the recipient's work.
+ * declared its hand-over, an owner ended the drain by their command, the
+ * apply that removed the position's key found no session to wait for, or the
+ * drain ran past the limit its apply gave it (#297). It is read from the
+ * position, whoever finished the returns, and names nothing of the
+ * recipient's work. Version 1 of `DeliveryReturned` gives only the first
+ * three; `drain_expired` came with version 2.
  */
-export type ReturnReason = "hand_over" | "owner_ended" | "no_session";
+export type ReturnReason = "hand_over" | "owner_ended" | "no_session" | "drain_expired";
 
 export type DeliveryReturnedPayload = {
   /** Whose mailbox the return goes to, as the delivery's creation recorded the sender, generation included. */
@@ -151,8 +153,14 @@ export type DeliveryReturnedPayload = {
  * receipt of. It claims only that nobody said they had the message: not that
  * the sender saw the return, and not that no session fetched the message
  * without saying so. A return ends the delivery: no event follows it.
+ *
+ * Version 2 (25 Dec 2026, #297) widens the reason with `drain_expired` and
+ * changes nothing else; version 1 reads as version 2 through
+ * `upcastDeliveryReturnedV1`. Until the owners deploy a `main` that holds
+ * version 2, no stored event is of it, so what #332 needs of this event may
+ * still go into version 2 rather than a version 3.
  */
-export type DeliveryReturned = NewEvent<"DeliveryReturned", 1, DeliveryReturnedPayload>;
+export type DeliveryReturned = NewEvent<"DeliveryReturned", 2, DeliveryReturnedPayload>;
 export type DeliveryEvent = DeliveryCreated | DeliveryHandedOver | ReceiptAcked | ProcessingAcked | DeliveryReturned;
 
 // Each reason keyed by itself, so the compiler refuses a reason missing or misspelled.
@@ -161,6 +169,7 @@ export const RETURN_REASONS: { readonly [Reason in ReturnReason]: Reason } = {
   hand_over: "hand_over",
   owner_ended: "owner_ended",
   no_session: "no_session",
+  drain_expired: "drain_expired",
 };
 
 // Each route keyed by itself, so the compiler refuses a route missing or misspelled.
@@ -221,17 +230,32 @@ const deliveryEvents = z.discriminatedUnion("type", [
       payload: z.strictObject({ generation: z.int().min(1).exactOptional() }),
     }),
   ]),
-  z.strictObject({
-    type: z.literal("DeliveryReturned"),
-    v: z.literal(1),
-    payload: z.strictObject({
-      sender: storedMessageSender,
-      recipient: z.strictObject({ kind: z.literal("position"), position: storedPositionId }),
-      message: storedMessageId,
-      kind: storedMessageKind,
-      reason: z.enum(RETURN_REASONS),
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({
+        type: z.literal("DeliveryReturned"),
+        v: z.literal(1),
+        payload: z.strictObject({
+          sender: storedMessageSender,
+          recipient: z.strictObject({ kind: z.literal("position"), position: storedPositionId }),
+          message: storedMessageId,
+          kind: storedMessageKind,
+          reason: z.enum(RETURN_REASONS_V1),
+        }),
+      })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastDeliveryReturnedV1(body.payload) })),
+    z.strictObject({
+      type: z.literal("DeliveryReturned"),
+      v: z.literal(2),
+      payload: z.strictObject({
+        sender: storedMessageSender,
+        recipient: z.strictObject({ kind: z.literal("position"), position: storedPositionId }),
+        message: storedMessageId,
+        kind: storedMessageKind,
+        reason: z.enum(RETURN_REASONS),
+      }),
     }),
-  }),
+  ]),
 ]);
 
 /**
@@ -530,7 +554,7 @@ export class Delivery {
     };
     return ok([
       this.#decided({
-        body: { type: "DeliveryReturned", v: 1, payload },
+        body: { type: "DeliveryReturned", v: 2, payload },
         command,
         context,
         by: { kind: "control_plane" },

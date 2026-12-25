@@ -1,5 +1,5 @@
 import type { NewEvent } from "../event/event.ts";
-import type { ProcessingAckedPayload, ProcessingOutcome } from "./delivery.ts";
+import type { DeliveryReturnedPayload, ProcessingAckedPayload, ProcessingOutcome } from "./delivery.ts";
 
 // The released versions of the Delivery model's events that the code no
 // longer writes, and a pure function from each to the next. The model's
@@ -25,4 +25,36 @@ export type ProcessingAckedV1 = NewEvent<"ProcessingAcked", 1, ProcessingAckedV1
  */
 export function upcastProcessingAckedV1(payload: ProcessingAckedV1Payload): ProcessingAckedPayload {
   return payload.generation === undefined ? {} : { generation: payload.generation };
+}
+
+/** The reasons `DeliveryReturned` version 1 could give, before a drain could expire. */
+export type ReturnReasonV1 = "hand_over" | "owner_ended" | "no_session";
+
+// Each reason keyed by itself, so the compiler refuses a reason missing or misspelled.
+/** Every reason version 1 could give, which the compiler holds to `ReturnReasonV1`. */
+export const RETURN_REASONS_V1: { readonly [Reason in ReturnReasonV1]: Reason } = {
+  hand_over: "hand_over",
+  owner_ended: "owner_ended",
+  no_session: "no_session",
+};
+
+/** `DeliveryReturned` as version 1 recorded it: the same fields as version 2, with one of three reasons. */
+export type DeliveryReturnedV1Payload = Omit<DeliveryReturnedPayload, "reason"> & { readonly reason: ReturnReasonV1 };
+
+export type DeliveryReturnedV1 = NewEvent<"DeliveryReturned", 1, DeliveryReturnedV1Payload>;
+
+/**
+ * A version 1 return as version 2. Version 2 only widens the reason, and
+ * every reason version 1 gives is one of version 2's, so each field is kept as
+ * it was, copied by name, and nothing is invented: a version 1 return never
+ * reads as `drain_expired`.
+ */
+export function upcastDeliveryReturnedV1(payload: DeliveryReturnedV1Payload): DeliveryReturnedPayload {
+  return {
+    sender: payload.sender,
+    recipient: payload.recipient,
+    message: payload.message,
+    kind: payload.kind,
+    reason: payload.reason,
+  };
 }

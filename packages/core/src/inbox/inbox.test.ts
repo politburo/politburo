@@ -441,7 +441,7 @@ describe("a returned delivery", () => {
     const recipient = { kind: "position", position: state.recipient.position } as const;
     return {
       type: "DeliveryReturned",
-      v: 1,
+      v: 2,
       stream: { kind: "delivery", id },
       assertedBy: { kind: "control_plane" },
       occurredAt: made(instant(9_000)),
@@ -721,7 +721,7 @@ function returnEvent(returned: {
   return {
     ...returned.envelope,
     type: "DeliveryReturned",
-    v: 1,
+    v: 2,
     assertedBy: { kind: "control_plane" },
     payload: { sender, recipient, message, kind, reason: "owner_ended" },
   };
