@@ -304,10 +304,42 @@ describe("marking a position's unread mail to be judged", () => {
 
   it("keeps a mark due before a new binding's wait would end at its report-in", async () => {
     await send("mail", worker.position);
+    // Bound after the mail passed the gap, so the moment worked out afresh is later than the mark kept.
+    const boundAt = NOW + UNREAD_GAP + 60_000;
+    expect(boundAt + TELL_AFTER).toBeGreaterThan(MAIL_DUE);
+    const asked = world.host.wake.asked.length;
 
-    await reportIn(worker.position, NOW + 60_000, "again");
+    await reportIn(worker.position, boundAt, "again");
 
     expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE }]);
+    expect(world.host.wake.asked.slice(asked)).toEqual([MAIL_DUE]);
+  });
+
+  it("asks wake for a mark it finds at a report-in whose binding holds nothing unread", async () => {
+    const delivery = await send("mail", worker.position);
+    await ask(worker, ASKED);
+    // Done, not only receipt acked: a receipt the earlier session acked still counts as unread for the new one.
+    resultOf(
+      await world.post(
+        "ack_receipt",
+        { commandId: "ack", topology: "build", delivery },
+        { authorization: `Bearer ${worker.token}`, now: ASKED },
+      ),
+    );
+    resultOf(
+      await world.post(
+        "ack_processing",
+        { commandId: "done", topology: "build", delivery, outcome: "finished" },
+        { authorization: `Bearer ${worker.token}`, now: ASKED },
+      ),
+    );
+    const asked = world.host.wake.asked.length;
+
+    await reportIn(worker.position, ASKED + 60_000, "again");
+
+    // The mark stays for the alarm to take away, and wake is asked for it again, in case the first ask was lost.
+    expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE }]);
+    expect(world.host.wake.asked.slice(asked)).toEqual([MAIL_DUE]);
   });
 
   it("gives a send the earliest of its recipients' marks, whatever their order", async () => {
