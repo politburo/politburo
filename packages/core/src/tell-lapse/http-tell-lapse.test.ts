@@ -457,6 +457,27 @@ describe("telling a person of a lapse", () => {
     expect(await tellRows()).toEqual([{ stream_id: second.position, due_at: MAIL_DUE + 60_000 + TELL_GATHER }]);
   });
 
+  it("tells of the rest when another gathered position's kept contact does not parse, passing it over", async () => {
+    await send(first);
+    await send(second, NOW + 60_000);
+    await alarm(MAIL_DUE);
+    await alarm(MAIL_DUE + 60_000);
+    // A kept link that no longer checks: its row fails to parse, which is the position's fault, not storage's.
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec("UPDATE last_heard SET link = 'not a link' WHERE position_id = ?", [second.position]),
+      ),
+    );
+
+    const passed = await alarmPassing(TELL_DUE);
+
+    expect(told()).toEqual([["payments/worker-1"]]);
+    expect(passed.map(({ kind, position }) => ({ kind, position }))).toEqual([
+      { kind: "tell", position: second.position },
+    ]);
+    expect(await tellRows()).toEqual([{ stream_id: second.position, due_at: MAIL_DUE + 60_000 + TELL_GATHER }]);
+  });
+
   it("gives an unreadable position once a run, though another position's telling meets it before its own mark", async () => {
     await send(first);
     await send(second, NOW + 60_000);
@@ -557,6 +578,48 @@ describe("telling a person of a lapse", () => {
     await alarm(TELL_DUE + DUE_RETRY);
     expect(told()).toEqual([["payments/worker-1", "payments/worker-2"]]);
     expect(await tellRows()).toEqual([]);
+  });
+
+  it("throws a refusal from storage while reading another gathered position, passing nothing over", async () => {
+    await send(first);
+    await send(second, NOW + 60_000);
+    await alarm(MAIL_DUE);
+    await alarm(MAIL_DUE + 60_000);
+    const passed: unknown[] = [];
+
+    const thrown = await world.core(async (_core, host, context) => {
+      // The second read of `last_heard` is the other position's: the first is the run's own.
+      let reads = 0;
+      const refusing = {
+        ...host,
+        storage: {
+          transaction: <T>(work: (tx: StorageTransaction) => Promise<T>) =>
+            host.storage.transaction((tx) =>
+              work({
+                exec: (sql, params) => tx.exec(sql, params),
+                query: (sql, params) => {
+                  if (sql.includes("FROM last_heard")) reads += 1;
+                  return reads === 2 && sql.includes("FROM last_heard")
+                    ? Promise.reject(new Error("storage refused"))
+                    : tx.query(sql, params);
+                },
+              }),
+            ),
+        },
+      };
+      return tellLapsed(refusing, {
+        position: made(positionId(first.position)),
+        context,
+        passedOver: (mark) => passed.push(mark),
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    }, TELL_DUE);
+
+    expect(String(thrown)).toBe("Error: storage refused");
+    expect(passed).toEqual([]);
+    expect(told()).toEqual([]);
   });
 
   it("throws the host's refusal with the storage's fault when moving the marks fails too", async () => {

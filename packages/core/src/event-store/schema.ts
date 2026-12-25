@@ -109,6 +109,12 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * so the open that runs it rebuilds the inbox and fills both for every
  * delivery already made; a person's send has no generation and is left out
  * of the index (#348). See `inbox`.
+ *
+ * Step 20 adds to each `position_list` row the lapse recorded for its current
+ * binding, the generation and the ask kept, which stands until the position
+ * asks, a new session binds it or it retires; the position list's version 5
+ * rebuilds it, so the owner's list keeps the mark after the lapse's mail is
+ * read (#14, step 2, change 4). See `position-list`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {

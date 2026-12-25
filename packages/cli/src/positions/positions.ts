@@ -167,7 +167,8 @@ function drainEndText(drainEndsBy: number | undefined, now: number): readonly st
 /**
  * What an owner's line says of a position's mail: how much waits unread and
  * since when, when its binding last asked for mail, whether it listens, and,
- * last, the mark an owner should look for, which says what to do: a session
+ * last, the mark an owner should look for, which names mail waiting or, with
+ * none unread, a lapse that stands until an ask, and says what to do: a session
  * still present whose listener is gone is told to listen, and one gone is
  * opened again (#309).
  */
@@ -185,8 +186,14 @@ function mailText(position: Position, mail: MailWatchAnswer, now: number): reado
     unread,
     asked,
     listening,
-    ...(mail.unattended ? [`mail waiting, no listener: ${unattendedText(position)}`] : []),
+    ...(mail.unattended ? [`${unattendedMark(mail)}: ${unattendedText(position)}`] : []),
   ];
+}
+
+// The mark stands for a lapse until the position asks, though its mail was read since (the owners' ruling on #14),
+// so with nothing unread it says the lapse, not mail that waits.
+function unattendedMark(mail: MailWatchAnswer): string {
+  return mail.oldestUnreadAt === undefined ? "no listener asked since its mail lapsed" : "mail waiting, no listener";
 }
 
 /**

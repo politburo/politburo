@@ -1299,6 +1299,8 @@ describe("positions --as-person", () => {
       position("empty", { present: false }, waiting),
       { ...position("over", { present: false }, waiting), retiredIn: 3 },
       { ...position("drain", { generation: 1, present: false }, waiting), drainingSince: now - 40 * MINUTE },
+      // A lapse that stands with its mail read since: marked until an ask, and named as a lapse, not as mail waiting.
+      position("lapsed", { generation: 1, present: true }, { unread: 0, listening: false, unattended: true }),
       // Mail too new to mark, with no listener: the server's mark, not one worked out here, decides.
       position(
         "fresh",
@@ -1317,7 +1319,9 @@ describe("positions --as-person", () => {
     const json = await asAda(["positions", "--as-person", "--waiting", "--json"]);
 
     expect([whole.exit, filtered.exit, json.exit, filtered.stderr]).toEqual([EXIT.ok, EXIT.ok, EXIT.ok, ""]);
-    const marked = whole.stdout.split("\n").filter((line) => line.includes("mail waiting, no listener"));
+    const marked = whole.stdout
+      .split("\n")
+      .filter((line) => line.includes("mail waiting, no listener") || line.includes("no listener asked since"));
     expect(filtered.stdout).toBe(marked.map((line) => `${line}\n`).join(""));
     expect(filtered.stdout.split("\n").map((line) => line.split("  ")[0])).toEqual([
       "a/deaf",
@@ -1325,6 +1329,7 @@ describe("positions --as-person", () => {
       "a/empty",
       "a/over",
       "a/drain",
+      "a/lapsed",
       "",
     ]);
     expect(filtered.stdout).toContain("a/deaf  team a  role b  id deaf  generation 1  present");
@@ -1339,6 +1344,10 @@ describe("positions --as-person", () => {
     expect(filtered.stdout).toMatch(
       /a\/drain .*mail waiting, no listener: its session is not present, open it again to hand over {2}no session present to hand over: an owner may end its drain with `end-drain`\n/,
     );
+    expect(filtered.stdout).toMatch(
+      /a\/lapsed .* no unread mail {2}never asked for mail {2}not listening {2}no listener asked since its mail lapsed: its session is present, tell it to listen\n/,
+    );
+    expect(filtered.stdout).not.toMatch(/a\/lapsed .*mail waiting/);
     expect(JSON.parse(json.stdout)).toEqual({
       positions: listed.filter((each) => each.mail.unattended),
       next: 7,

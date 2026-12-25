@@ -1,4 +1,3 @@
-import { markUnasked } from "../ask-lapse/ask-lapse.ts";
 import { clearDue, DUE_RETRY, dueAt, postponeDue, readDueOf } from "../due/due.ts";
 import { readStream } from "../event-store/event-store.ts";
 import type { CallContext } from "../handler/call-context.ts";
@@ -128,8 +127,7 @@ export async function tellLapsed(
 
 // The read before a telling: the topology of the mark run, and what each
 // position of it with a `tell` mark is to be told as. A position no longer to
-// be told has its mark taken away here, and its unread mail marked to be
-// judged again.
+// be told has its mark taken away here.
 async function gather(
   tx: StorageTransaction,
   run: { readonly position: PositionId; readonly now: Instant; readonly passedOver: (mark: TellPassedOver) => void },
@@ -152,9 +150,9 @@ async function gather(
       told.push(read.told);
       continue;
     }
+    // Its lapse no longer stands: an ask, a new binding or a retirement ended it, and the ask's caller rule, the
+    // report-in or a later send has marked whatever mail waits, so taking the mark is all that is left.
     await clearDue(tx, { kind: "tell", stream: mark.position });
-    // Its lapse no longer stands, so mail it still has waiting, which came after the lapse's, is judged afresh.
-    await markUnasked(tx, { position: mark.position, now });
   }
   told.sort((a, b) => KEY_ORDER.compare(a.key, b.key));
   return { topology, told };
@@ -165,9 +163,10 @@ type MarkRead =
   | { readonly kind: "passed_over" };
 
 // One mark's position, loaded and read as it is to be told. Another position
-// than the run's own whose events do not parse, or whose reading throws, is
-// passed over and given to `passedOver`; the run's own throws, as its mark is
-// the alarm's to pass over. A refusal from storage is thrown either way.
+// than the run's own whose events or kept rows do not parse, or whose reading
+// throws, is passed over and given to `passedOver`; the run's own throws, as
+// its mark is the alarm's to pass over. A refusal from storage is thrown
+// either way.
 async function readMark(
   tx: StorageTransaction,
   mark: {
@@ -183,25 +182,39 @@ async function readMark(
     passedOver({ position, error });
     return { kind: "passed_over" };
   };
-  // Storage is read outside the `try`s: a store that refuses a statement is a host part's fault, which ends the
-  // run, not a position to pass over.
-  const stored = await readStream(tx, { kind: Position.streamKind, id: position });
-  let model: Position;
+  // A refusal from storage is a host part's fault, which ends the run, not a position to pass over; a row storage
+  // gave that does not parse is the position's. So the reads go through a transaction that notes a refusal.
+  const refused: { met: boolean } = { met: false };
+  const noting = notingRefusals(tx, refused);
   try {
-    model = Position.fromEvents(stored.map((event) => parseEvent(Position, event)));
-  } catch (error) {
-    return passOver(error);
-  }
-  const generation = model.heldBy();
-  if (generation === undefined) return { kind: "read", model };
-  const heard = await lastHeardFrom(tx, position);
-  const unread = await readUnread(tx, { position, generation });
-  try {
+    const stored = await readStream(noting, { kind: Position.streamKind, id: position });
+    const model = Position.fromEvents(stored.map((event) => parseEvent(Position, event)));
+    const generation = model.heldBy();
+    if (generation === undefined) return { kind: "read", model };
+    const heard = await lastHeardFrom(noting, position);
+    const unread = await readUnread(noting, { position, generation });
     const told = toldAs({ position, model, generation, heard, unread, now });
     return told === undefined ? { kind: "read", model } : { kind: "read", model, told };
   } catch (error) {
+    if (refused.met) throw error;
     return passOver(error);
   }
+}
+
+// `tx` as a mark's reads are given it, which notes in `refused` each statement storage refused.
+function notingRefusals(tx: StorageTransaction, refused: { met: boolean }): StorageTransaction {
+  const noted = async <T>(call: () => Promise<T>): Promise<T> => {
+    try {
+      return await call();
+    } catch (error) {
+      refused.met = true;
+      throw error;
+    }
+  };
+  return {
+    exec: (sql, params) => noted(() => tx.exec(sql, params)),
+    query: (sql, params) => noted(() => tx.query(sql, params)),
+  };
 }
 
 function toldAs(seen: {
