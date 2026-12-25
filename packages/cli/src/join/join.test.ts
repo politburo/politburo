@@ -19,6 +19,7 @@ import {
   Secret,
   topologyName,
 } from "@politburo/core";
+import { giveDrain } from "@politburo/core/test-support/draining-session";
 import {
   type Interception,
   type LoopbackServer,
@@ -1377,7 +1378,33 @@ describe("join", () => {
       expect([second.exit, second.stderr]).toEqual([EXIT.ok, ""]);
       expect(stateOf(lead).generation).toBe(1);
       expect(mailPrinted(second.stdout)).toHaveLength(3);
-      expect(mailPrinted(second.stdout)).toEqual(mailPrinted(first.stdout));
+      expect(mailPrinted(second.stdout).slice(0, -1)).toEqual(mailPrinted(first.stdout).slice(0, -1));
+      // A session given back may be draining, so it is told to read and then ack, never to ack all on reading.
+      expect(mailPrinted(second.stdout).at(-1)).toBe(
+        `Read and ack receipt of each of those deliveries with \`${CLI} read <delivery> --position ${lead}\`, then \`${CLI} ack <delivery> --position ${lead}\`, as the standing instructions say: this session reported in before, its position may have begun to drain since, and a draining session acks receipt only of mail it will deal with. \`${CLI} inbox --all --position ${lead}\` lists them again, among every delivery from the start.`,
+      );
+    });
+
+    it("never tells a session given back to a drained position to ack receipt of every delivery as it reads it (#348)", async () => {
+      const { world, positionOf, invite } = await workspaceWithTopology();
+      const worker = positionOf("payments/worker");
+      await sendTo(world, worker, "Waiting.");
+      const text = await invite("payments/worker");
+      const first = await cli(["join", text]);
+      expect(first.exit).toBe(EXIT.ok);
+      // The drain begins after the first join, before its mail is dealt with: report-in refuses a new session for
+      // a draining position, so only a join that gives the same session back can meet it.
+      await giveDrain(world, { lead: positionOf("payments/lead"), worker, generation: 1 });
+
+      const again = await cli(["join", text]);
+
+      expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+      expect(mailPrinted(again.stdout)).toHaveLength(3);
+      // A read with --ack would ack mail the draining session will not deal with, which then goes back to no one.
+      expect(mailPrinted(again.stdout).at(-1)).not.toContain("--ack");
+      expect(mailPrinted(again.stdout).at(-1)).toContain(
+        `\`${CLI} read <delivery> --position ${worker}\`, then \`${CLI} ack <delivery> --position ${worker}\``,
+      );
     });
 
     it("says the listener may print it too when join gives back a session whose listener had not reached it", async () => {
