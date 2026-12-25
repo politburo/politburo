@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import { type Duration, duration, type Instant, instant } from "../time/time.ts";
+import { addDuration, type Duration, duration, type Instant, instant } from "../time/time.ts";
 
 // Work that falls due at a time (#297): a write-side table of the core, `due`,
 // with one row for each piece of work, keyed by its kind and the stream it is
@@ -38,11 +38,22 @@ export type Due = { readonly kind: DueKind; readonly position: PositionId; reado
  */
 export const DUE_RETRY: Duration = oneMinute();
 
+/** When a drain whose last instant is `drainEndsBy` falls due to expire: the millisecond after it. */
+export function drainDueAt(drainEndsBy: Instant): Instant {
+  return addDuration(drainEndsBy, ONE_MILLISECOND);
+}
+
+const ONE_MILLISECOND: Duration = constantDuration(1);
+
 /** The most rows one call of the alarm reads and runs. A full page asks to be called again at once. */
 export const DUE_PAGE = 100;
 
 function oneMinute(): Duration {
-  const made = duration(60 * 1_000);
+  return constantDuration(60 * 1_000);
+}
+
+function constantDuration(milliseconds: number): Duration {
+  const made = duration(milliseconds);
   if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
   return made.value;
 }

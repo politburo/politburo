@@ -429,7 +429,8 @@ export type PositionError =
    * The drain's time has not run out: its apply gave no limit, or the call's
    * time is not past the `drainEndsBy` it gave. Only the alarm and the caller
    * rule ask a drain to expire, and each asks only once it judges the time
-   * past, so the alarm passes it over for a mark that came early.
+   * past, so only a mark that came early meets it, and the alarm moves that
+   * mark to the drain's time.
    */
   | { readonly code: "drain_not_expired" };
 

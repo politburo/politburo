@@ -1,12 +1,12 @@
 import { z } from "zod";
 import { returnUncollected } from "../delivery-return/delivery-return.ts";
-import { clearDue, DUE_RETRY, markDue } from "../due/due.ts";
+import { clearDue, DUE_RETRY, drainDueAt, markDue } from "../due/due.ts";
 import { commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { storedPositionId } from "../message-party/message-party.ts";
-import { parseEvent } from "../model/model.ts";
+import { load, parseEvent } from "../model/model.ts";
 import { type ExpireDrain, Position, type PositionEvent } from "../position/position.ts";
 import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
@@ -277,9 +277,11 @@ const expireDrainHandler: Handler<ExpireDrain, StoredExpireDrainRefusal> = {
  * receive told, so its next ask meets the stop, then the uncollected mail
  * returned, giving `drain_expired`. A drain that ended first, refused as
  * `position_retired`, finishes its returns, as an owner's end refused so does;
- * every other refusal leaves things as they are. Either way the position's
+ * every other refusal leaves the log as it is. Either way the position's
  * mark that its drain is due (`due`, kind `drain`) is taken away last, in a
- * transaction of its own, so a run cut off is run again by the alarm. Each
+ * transaction of its own, so a run cut off is run again by the alarm; a mark
+ * that came before the drain's time is put back at that time, so the alarm
+ * still expires it, and asked of wake. Each
  * call is a command of its own, under an id from the call context, since no
  * caller sends one: a second call for a drain expired is refused, and
  * changes nothing.
@@ -302,7 +304,18 @@ export async function expireDrain(
     const { position: judged, ...error } = handled.error;
     if (judged !== position) throw new Error(`A new command id ${made.value} was handled for another position`);
     if (error.code === "position_retired") await returnUncollected(host, { position, context });
-    await host.storage.transaction((tx) => clearDue(tx, { kind: "drain", stream: position }));
+    // A mark that came before its drain's time is moved to that time, so the drain still expires by the alarm;
+    // a mark for a drain with no limit, or for a position that does not drain, is taken away.
+    const moved = await host.storage.transaction(async (tx) => {
+      await clearDue(tx, { kind: "drain", stream: position });
+      if (error.code !== "drain_not_expired") return undefined;
+      const { state } = (await load(tx, Position, position)).model;
+      if (state.status !== "draining" || state.drainEndsBy === undefined) return undefined;
+      const at = drainDueAt(state.drainEndsBy);
+      await markDue(tx, { kind: "drain", position, at });
+      return at;
+    });
+    if (moved !== undefined) await host.wake.callAt(moved);
     return err(error);
   }
   const [expired, retired, ...rest] = handled.value.map((stored) => parsedPositionEvent(stored));

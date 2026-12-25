@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { drainingWorker, type ReportedSession } from "../../test-support/http/draining-session.ts";
-import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
+import { type HttpWorld, httpWorld, ORIGIN, resultOf } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
 import { DUE_RETRY } from "../due/due.ts";
@@ -236,6 +236,53 @@ describe("the alarm at a drain's mark", () => {
   });
 });
 
+describe("the alarm at a drain mark that is not due by its drain", () => {
+  async function runDueAt(at: number): Promise<void> {
+    await world.core((core, host, context) => core.runDue(host, { context }), at);
+  }
+
+  async function exec(sql: string, values: readonly (string | number)[]): Promise<void> {
+    await world.core((_core, host) => host.storage.transaction((tx) => tx.exec(sql, values)));
+  }
+
+  it("moves a mark that came before the drain's time to that time, and asks wake for it", async () => {
+    await given();
+    const mail = await send("mail");
+    await exec("UPDATE due SET due_at = ? WHERE kind = 'drain'", [NOW + 1]);
+    const asked = world.host.wake.asked.length;
+
+    await runDueAt(NOW + 1);
+
+    expect(await positionEvents()).not.toContain("PositionDrainExpired");
+    expect(await dueRows()).toEqual([{ kind: "drain", due_at: EXPIRES_AT }]);
+    expect(world.host.wake.asked.slice(asked)).toContain(EXPIRES_AT);
+
+    await alarm(EXPIRES_AT);
+
+    expect(await statusOf(mail)).toBe("returned: drain_expired");
+    expect(await dueRows()).toEqual([]);
+  });
+
+  it("takes away a mark for a drain its apply gave no limit", async () => {
+    await given({});
+    await exec("INSERT INTO due (kind, stream_id, due_at) VALUES ('drain', ?, ?)", [worker.position, NOW + 1]);
+
+    await runDueAt(NOW + 1);
+
+    expect(await positionEvents()).not.toContain("PositionDrainExpired");
+    expect(await dueRows()).toEqual([]);
+  });
+
+  it("takes away a mark for a position that holds its key", async () => {
+    await given();
+    await exec("INSERT INTO due (kind, stream_id, due_at) VALUES ('drain', ?, ?)", [lead.position, NOW + 1]);
+
+    await runDueAt(NOW + 1);
+
+    expect(await dueRows()).toEqual([{ kind: "drain", due_at: EXPIRES_AT }]);
+  });
+});
+
 describe("a draining session's call", () => {
   it("at the drain's limit is served as before, a hand-over's included", async () => {
     await given();
@@ -305,6 +352,65 @@ describe("a draining session's call", () => {
     ).toMatchObject({ status: 200 });
     expect(await positionEvents()).not.toContain("PositionDrainExpired");
   });
+
+  it("past the limit meets the stop when an owner ends the drain at any point of the call", async () => {
+    // An owner's end runs before each transaction of the call in turn, so in some run it falls between
+    // the token's check and the expiry, which then finds the drain ended and passes it over.
+    let between = false;
+    for (let index = 0; index < 8; index += 1) {
+      if (index > 0) world.dispose();
+      await given();
+      const mail = await send("mail");
+      const answer = await world.core(async (core, host, context) => {
+        let count = 0;
+        const storage: Storage = {
+          transaction: async (work) => {
+            if (count === index) {
+              const ended = await core.endDrain(host, {
+                command: {
+                  commandId: command(`end-${index}`),
+                  topology: made(core.topologyName("build")),
+                  position: made(positionId(worker.position)),
+                  endedBy: { kind: "person", id: "ada" },
+                },
+                context,
+              });
+              // Once the expiry has ended the drain, the owner's end finds it retired.
+              if (!ended.ok && ended.error.code !== "position_retired") {
+                throw new Error(`The owner's end was refused as ${ended.error.code}`);
+              }
+            }
+            count += 1;
+            return host.storage.transaction(work);
+          },
+        };
+        const served = await core.serveHttp({
+          request: new Request(`${ORIGIN}/v1/heartbeat`, {
+            method: "POST",
+            headers: { "content-type": "application/json", ...bearer(worker.token) },
+            body: "{}",
+          }),
+          host: { ...host, storage },
+          context,
+        });
+        return { status: served.response.status, body: await served.response.json() };
+      }, EXPIRES_AT);
+
+      expect(answer, `owner's end before transaction ${index}`).toEqual(RETIRED);
+      // The contact is recorded once the token checks, so an owner's end that left it recorded and no expiry came
+      // between the check and the expiry.
+      const heard = await world.core((_core, host) =>
+        host.storage.transaction((tx) =>
+          tx.query("SELECT 1 FROM last_heard WHERE position_id = ? AND heard_at = ?", [worker.position, EXPIRES_AT]),
+        ),
+      );
+      if (!(await positionEvents()).includes("PositionDrainExpired") && heard.length > 0) {
+        expect(await statusOf(mail)).toBe("returned: owner_ended");
+        between = true;
+      }
+    }
+    expect(between).toBe(true);
+  }, 30_000);
 
   it("long after, when its apply gave no limit, is served as before", async () => {
     await given({});

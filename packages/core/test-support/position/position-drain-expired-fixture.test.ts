@@ -8,8 +8,9 @@ import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "../topology/topology-world.ts";
 
 // The stored PositionDrainExpired v1, written by version 1 and reopened by
-// every later one. No operation writes it yet: the alarm's due work comes in
-// the next part of #297. This test writes it as the Position model decides it,
+// every later one. `expireDrain` writes it, run by the alarm at a drain's
+// mark and by the caller rule for a session past its limit (#297, change 3);
+// this test writes it as the Position model decides it,
 // for the session of a position its topology's first apply created, drained
 // by version 2 for at most an hour, past which the drain expires, and stores it
 // with the retirement that follows it through the event store.
