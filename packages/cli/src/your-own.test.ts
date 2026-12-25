@@ -38,7 +38,10 @@ const NOT_RUN: readonly { readonly starts: string; readonly why: string }[] = [
   { starts: "mkdir -m 700 ~/politburo-deploy", why: "the deploy folder is the test's own temporary folder" },
   { starts: "cp packages/host-cloudflare/", why: "deploying is the host's, which its own tests and smoke run cover" },
   { starts: "# edit ", why: "a comment, for the person who deploys" },
-  { starts: "pnpm --dir packages/host-cloudflare run deploy-worker", why: "deploying needs Cloudflare; the loopback server stands in for the Worker" },
+  {
+    starts: "pnpm --dir packages/host-cloudflare run deploy-worker",
+    why: "deploying needs Cloudflare; the loopback server stands in for the Worker",
+  },
   { starts: "npm install -g @politburo/cli@", why: "the test runs the CLI from source, at the version it reports" },
   { starts: "cd ~/politburo-deploy", why: "the test writes the prompts to its deploy folder by name" },
 ];
@@ -102,7 +105,9 @@ beforeEach(async () => {
   commands = 0;
   holds = 0;
   server = await loopbackServer({
-    hold: { limit: (longest) => setTimeout(Math.min(longest, HOLD_LIMIT)), held: () => {
+    hold: {
+      limit: (longest) => setTimeout(Math.min(longest, HOLD_LIMIT)),
+      held: () => {
         holds += 1;
       },
     },
@@ -195,13 +200,16 @@ describe("docs/your-own.md", () => {
     ];
     const swapsOfPage: readonly (readonly [string, string])[] = [];
 
+    /** The entries of NOT_RUN some line of the page matched. */
+    const skippedLines = new Set<string>();
     /** The run's ids, by the page's, paired as each block compares. */
     const runIds = new Map<string, string>();
     let next = 0;
     const take = (lang: string): Block => {
       const block = blocks[next];
       if (block === undefined) throw new Error(`The page has no more blocks; the test wanted ${lang}`);
-      if (block.lang !== lang) throw new Error(`Line ${block.line} of the page is a ${block.lang} block; the test wanted ${lang}`);
+      if (block.lang !== lang)
+        throw new Error(`Line ${block.line} of the page is a ${block.lang} block; the test wanted ${lang}`);
       next += 1;
       return block;
     };
@@ -233,7 +241,11 @@ describe("docs/your-own.md", () => {
       const block = take("bash");
       const ran: { line: string; ran: Ran }[] = [];
       for (const line of block.text.split("\n")) {
-        if (NOT_RUN.some((skipped) => line.startsWith(skipped.starts))) continue;
+        const skipped = NOT_RUN.find((each) => line.startsWith(each.starts));
+        if (skipped !== undefined) {
+          skippedLines.add(skipped.starts);
+          continue;
+        }
         const exported = /^export (\w+)=(\S+)$/.exec(line);
         if (exported !== null) {
           const [, name = "", value = ""] = exported;
@@ -248,7 +260,8 @@ describe("docs/your-own.md", () => {
         let ours = line;
         for (const [pageId, runId] of runIds) ours = ours.split(pageId).join(runId);
         const words = wordsOf(ours).map((word) => (existsSync(join(cwd, word)) ? join(cwd, word) : word));
-        if (words[0] !== "politburo") throw new Error(`Line ${block.line} of the page: the test cannot run \`${line}\``);
+        if (words[0] !== "politburo")
+          throw new Error(`Line ${block.line} of the page: the test cannot run \`${line}\``);
         const redirect = words.indexOf(">");
         const argv = redirect === -1 ? words.slice(1) : words.slice(1, redirect);
         const result = await cli(argv, { env: owner, cwd });
@@ -361,7 +374,14 @@ describe("docs/your-own.md", () => {
     const [delivery = ""] = notice.split(" ");
     shows((await asSession(lead, ["read", delivery, "--ack"])).stdout);
     // The lead tells the owners the work is under way, as the page says; its command is the lead's, which the page does not show.
-    await asSession(lead, ["send", "--to-owners", "--kind", "inform", "--body", "Issue 1 is under way: workers-1 has the first half."]);
+    await asSession(lead, [
+      "send",
+      "--to-owners",
+      "--kind",
+      "inform",
+      "--body",
+      "Issue 1 is under way: workers-1 has the first half.",
+    ]);
     // The inbox's note of the next cursor goes to standard error, which a terminal shows after the list.
     const inbox = only(await runs(team));
     shows(inbox.stdout + inbox.stderr);
@@ -373,7 +393,11 @@ describe("docs/your-own.md", () => {
     // A session gone for good: a new invite for workers-1, joined by a new session, which replaces the old one and ends its listener.
     const again = await cli(["issue-code", workers1], { env: owner, cwd: deploy });
     expect(again.exit, again.stderr).toBe(0);
-    const rejoined = await cli(["join", "-"], { env: session, cwd: repo, stdin: /^(pb1\.\S+)$/m.exec(again.stdout)?.[1] ?? "" });
+    const rejoined = await cli(["join", "-"], {
+      env: session,
+      cwd: repo,
+      stdin: /^(pb1\.\S+)$/m.exec(again.stdout)?.[1] ?? "",
+    });
     expect(rejoined.exit, rejoined.stderr).toBe(0);
     shows(rejoined.stdout, "line");
     const replaced = await workersListens.ran;
@@ -381,7 +405,10 @@ describe("docs/your-own.md", () => {
     // Mail nobody reads: none yet, then a message to workers-2, which has never listened, once it has waited seventeen minutes.
     const none = await cli(["positions", "--as-person", "--waiting"], { env: owner, cwd: team });
     expect(none.exit, none.stderr).toBe(0);
-    const waits = await cli(["send", "--as-person", "--to", workers2, "--body", "Please pick up the second half of issue 1."], { env: owner, cwd: team });
+    const waits = await cli(
+      ["send", "--as-person", "--to", workers2, "--body", "Please pick up the second half of issue 1."],
+      { env: owner, cwd: team },
+    );
     expect(waits.exit, waits.stderr).toBe(0);
     now += 17 * MINUTE;
     shows(only(await runs(team)).stdout);
@@ -391,5 +418,7 @@ describe("docs/your-own.md", () => {
     leadListens.stop.abort();
     expect((await leadListens.ran).exit).toBe(0);
     expect(blocks.slice(next)).toEqual([]);
+    // An entry no line matches any more gives a reason for nothing: take it out.
+    expect(NOT_RUN.map((each) => each.starts).filter((starts) => !skippedLines.has(starts))).toEqual([]);
   });
 });
