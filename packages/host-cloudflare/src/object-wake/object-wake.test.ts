@@ -337,6 +337,34 @@ describe("the workspace object's alarm", () => {
     }
   });
 
+  // The platform's own rule that the calls below rest on: a transaction that
+  // throws or rolls back keeps the keys and the alarm it found (#330).
+  it("keeps the key and the alarm a storage transaction found when it throws or rolls back", async () => {
+    for (const ending of ["throws", "rolls back", "commits"] as const) {
+      const stub = newObject();
+      const found = Date.now() + HOUR;
+      const meant = Date.now() + 2 * HOUR;
+      await inObject(stub, async ({ storage }) => {
+        await storage.put(WAKE_AT_KEY, found);
+        await storage.setAlarm(found);
+      });
+      await inObject(stub, ({ storage }) =>
+        storage
+          .transaction(async (txn) => {
+            await txn.put(WAKE_AT_KEY, meant);
+            await txn.setAlarm(meant);
+            if (ending === "throws") throw new CutOff("ended in the transaction");
+            if (ending === "rolls back") txn.rollback();
+          })
+          .catch((error: unknown) => {
+            if (!(error instanceof CutOff)) throw error;
+          }),
+      );
+      const kept = ending === "commits" ? meant : found;
+      expect(await keptOf(stub), ending).toEqual({ waiting: kept, retry: undefined, asked: undefined, alarm: kept });
+    }
+  });
+
   // Each call is one transaction (#330): cut off at any of its writes, it
   // leaves the keys and the alarm as they were, not a part of what it meant to write.
   it("leaves the keys and the alarm as they were when any of its calls is cut off at any of its writes", async () => {
@@ -412,7 +440,7 @@ describe("the workspace object's alarm", () => {
   // first, the ask is kept, and its alarm is set.
   it("keeps an ask made at any step of a settle, and a settle made at any step of an ask", async () => {
     const offsets = { later: HOUR, equal: 0, earlier: -HOUR / 2 };
-    let orderings = 0;
+    const reachedIn = new Set<string>();
     for (const [offset, by] of Object.entries(offsets)) {
       for (const first of ["settle", "ask"] as const) {
         for (let stepAt = 1; ; stepAt += 1) {
@@ -432,7 +460,7 @@ describe("the workspace object's alarm", () => {
             return stepped.reached();
           });
           if (!reached) break;
-          orderings += 1;
+          reachedIn.add(`${offset}, ${first} first`);
           // A retry still waiting is settled, as the alarm's call would once done.
           await inObject(stub, async ({ storage, wake }) => {
             if ((await storage.get<number>(WAKE_RETRY_KEY)) !== undefined) await wake.settle();
@@ -444,7 +472,8 @@ describe("the workspace object's alarm", () => {
         }
       }
     }
-    expect(orderings).toBeGreaterThan(6);
+    // Each offset and order put the other call at one step or more of the first.
+    expect(reachedIn.size).toBe(Object.keys(offsets).length * 2);
   });
 });
 
@@ -481,7 +510,12 @@ function steppedAt(
         }
         return (...args: unknown[]) => {
           count += 1;
-          if (count === stepAt) begun = step();
+          if (count === stepAt) {
+            begun = step();
+            // Seen as it starts, so a first call that throws before `done`
+            // leaves no rejection unhandled; `done` still meets it.
+            begun.catch(() => undefined);
+          }
           return Reflect.apply(value, inner, args);
         };
       },

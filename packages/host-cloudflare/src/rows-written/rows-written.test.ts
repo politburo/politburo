@@ -68,7 +68,9 @@ type WakeCount = { readonly due: () => number; readonly wake: () => number };
 /**
  * As {@link countRows}, but keeps only the cursors of statements on `due`, and
  * counts each put, delete, alarm set and alarm deleted on the object's
- * storage. Wake holds the same storage object, so it meets the wrappers.
+ * storage or on the handle of a transaction it opens. Wake writes only in
+ * transactions of the storage it holds, which is the same storage object, so
+ * its writes meet the wrappers on the handle.
  */
 async function countWake(workspace: string): Promise<WakeCount> {
   const cursors: Cursor[] = [];
