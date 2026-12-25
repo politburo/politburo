@@ -24,6 +24,7 @@ describe("the loopback server's held receive", () => {
   it("says a draining session's time left as of the answer, not of the hold's start", async () => {
     let clock = START;
     let endHold = (): void => {};
+    let holds = 0;
     let heldNow = (): void => {};
     const taken = new Promise<void>((resolve) => {
       heldNow = resolve;
@@ -35,7 +36,10 @@ describe("the loopback server's held receive", () => {
           new Promise<void>((resolve) => {
             endHold = resolve;
           }),
-        held: () => heldNow(),
+        held: () => {
+          holds += 1;
+          heldNow();
+        },
       },
     });
     server = started;
@@ -62,5 +66,8 @@ describe("the loopback server's held receive", () => {
       String(DRAIN_ENDS_BY),
       String(DRAIN_ENDS_BY - START - HELD_FOR),
     ]);
+    // The last ask, at the limit, holds nothing, so it is not told as a hold
+    // taken: a test waiting on `held` for a second receive would go on early.
+    expect(holds).toBe(1);
   });
 });

@@ -209,21 +209,23 @@ const SESSION_SECTIONS: readonly Section[] = [
             back, so finish or report what you can first. Run again
             after a lost answer, it says the position is already
             retired and ends with 0.
-            To hand over after a "draining:" line: finish or put down
-            what you are doing, tell whoever directs you, and inform
-            the positions that positions lists, or the owners when it
-            lists none, of what is unfinished and where it stands.
-            From then on read --ack acks no receipt, and says so: ack
-            receipt, with ack <delivery>, only of what you will deal
-            with. Mail no
-            session of the position acked receipt of goes back to its
-            sender at the hand-over; mail an earlier session acked
-            does not, even if this one never did: deal with it, or
-            tell whoever directs you it is unfinished. Keep the
-            listener armed until you run hand-over, and never again
-            after; a later "draining:" line asks nothing more. A
-            session that holds several positions gives each of these
-            commands the same position as here.
+            To hand over after a "draining:" line: when the line gives
+            a time, hand over before it, since the drain ends then by
+            itself and the session's calls are refused after; finish
+            or put down what you are doing, tell whoever directs you,
+            and inform the positions that positions lists, or the
+            owners when it lists none, of what is unfinished and where
+            it stands. From then on read --ack acks no receipt, and
+            says so: ack receipt, with ack <delivery>, only of what
+            you will deal with. Mail no session of the position acked
+            receipt of goes back to its sender at the hand-over, or
+            when that time passes; mail an earlier session acked does
+            not, even if this one never did: deal with it, or tell
+            whoever directs you it is unfinished. Keep the listener
+            armed until you run hand-over, and never again after; a
+            later "draining:" line asks nothing more. A session that
+            holds several positions gives each of these commands the
+            same position as here.
 `,
   },
   {
