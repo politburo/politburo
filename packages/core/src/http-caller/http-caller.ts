@@ -1,4 +1,5 @@
 import { claimedSubject } from "../credential/credential.ts";
+import { expireDrain } from "../drain-end/drain-end.ts";
 import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
@@ -9,11 +10,13 @@ import { checkListenerToken, type MailboxTokenInvalid, mailboxTokenSubject } fro
 import {
   type CheckedSession,
   checkSessionToken,
+  type HeldNow,
   type SessionCaller,
   type SessionPositionDraining,
   type SessionToken,
   type SessionTokenError,
 } from "../position/session-token.ts";
+import type { PositionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import { Secret } from "../secret/secret.ts";
 import { type SessionLink, sessionLinkOf } from "../session-link/session-link.ts";
@@ -162,6 +165,9 @@ export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller,
       kind: "receive",
       ...(link === undefined ? {} : { link }),
     });
+    if (await expiredBefore(host, { checked: listener.value, position: listener.value.caller.position, context })) {
+      return err({ code: "session_position_retired" });
+    }
     const narrowed = narrowedFor(listener.value, drainingSession);
     // The token checked, and its kind's reader accepts one text per value, so
     // the subject the text claims is the one its code covers.
@@ -231,7 +237,33 @@ async function sessionOf(checked: {
     kind,
     ...(link === undefined ? {} : { link }),
   });
+  if (await expiredBefore(host, { checked: session.value, position: session.value.caller.position, context })) {
+    return err({ code: "session_position_retired" });
+  }
   return narrowedFor(session.value, drainingSession);
+}
+
+/**
+ * Whether the drain of a session that checked ran out before the call: its
+ * apply gave a limit and the call's time is past it (#297). It is then
+ * expired here, as the alarm would have, so the call meets the stop that the
+ * drain's end gives its last session, `session_position_retired`, whatever
+ * the route, and whether or not the alarm came first; the hand-over a
+ * session sends just past its limit is refused by it too, since its drain
+ * has ended. A drain ended between the check and the expiry is passed over
+ * by the expiry, and the call is still past the limit, so it meets the stop
+ * all the same.
+ */
+async function expiredBefore(
+  host: Host,
+  call: { readonly checked: HeldNow; readonly position: PositionId; readonly context: CallContext },
+): Promise<boolean> {
+  const { checked, position, context } = call;
+  if (checked.hold !== "draining" || checked.drainEndsBy === undefined || context.now <= checked.drainEndsBy) {
+    return false;
+  }
+  await expireDrain(host, { command: { position }, context });
+  return true;
 }
 
 /**

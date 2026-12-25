@@ -1,4 +1,5 @@
 import { returnUncollected } from "../delivery-return/delivery-return.ts";
+import { expireDrain } from "../drain-end/drain-end.ts";
 import { DUE_PAGE, DUE_RETRY, earliestDue, readDue } from "../due/due.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
@@ -39,6 +40,9 @@ export async function runDue(
     switch (work.kind) {
       case "returns":
         await returnUncollected(host, { position: work.position, context });
+        break;
+      case "drain":
+        await expireDrain(host, { command: { position: work.position }, context });
         break;
       default:
         unreachable(work.kind);

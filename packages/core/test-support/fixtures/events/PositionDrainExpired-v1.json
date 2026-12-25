@@ -1,0 +1,19 @@
+{
+  "type": "PositionDrainExpired",
+  "v": 1,
+  "stream": {
+    "kind": "position",
+    "id": "position-1"
+  },
+  "streamVersion": 4,
+  "sequence": 6,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797382920001,
+  "recordedAt": 1797382920001,
+  "commandId": "expire",
+  "payload": {
+    "generation": 1
+  }
+}

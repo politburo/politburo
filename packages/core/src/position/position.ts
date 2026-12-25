@@ -151,6 +151,21 @@ export type PositionHandOverDeclaredPayload = {
  * mail. The retirement that ends the drain follows it in the same decision.
  */
 export type PositionHandOverDeclared = NewEvent<"PositionHandOverDeclared", 1, PositionHandOverDeclaredPayload>;
+export type PositionDrainExpiredPayload = {
+  /** The generation of the draining session whose time ran out: the one the drain was recorded for. */
+  readonly generation: number;
+};
+
+/**
+ * Asserted by the control plane: the drain's time, the `drainEndsBy` its apply
+ * gave, ran out with no hand-over declared and no owner's end (25 Dec 2026,
+ * #297). It claims only that the time passed and what the control plane did
+ * about it, not whether the session heard, handed over or stopped. The
+ * retirement that ends the drain follows it in the same decision, asserted by
+ * the control plane too, so without this event the log could not tell an
+ * expiry from an apply's retirement.
+ */
+export type PositionDrainExpired = NewEvent<"PositionDrainExpired", 1, PositionDrainExpiredPayload>;
 
 export type PositionEvent =
   | PositionCreated
@@ -159,7 +174,8 @@ export type PositionEvent =
   | CharterHandedOver
   | PositionRetired
   | PositionDrainApplied
-  | PositionHandOverDeclared;
+  | PositionHandOverDeclared
+  | PositionDrainExpired;
 
 const storedInstant = z.int().transform((input, context) => {
   const made = instant(input);
@@ -274,6 +290,11 @@ const positionEvents = z.discriminatedUnion("type", [
     v: z.literal(1),
     payload: z.strictObject({ generation: z.int().min(1) }),
   }),
+  z.strictObject({
+    type: z.literal("PositionDrainExpired"),
+    v: z.literal(1),
+    payload: z.strictObject({ generation: z.int().min(1) }),
+  }),
 ]);
 
 /**
@@ -294,9 +315,10 @@ export type BoundSession = SessionBoundPayload & { readonly charterHandedOver?: 
  * position is retired, and how the drain ended, `drainEndedBy`, which a
  * return of its uncollected mail gives as its reason. A draining position
  * keeps all a bound one holds, its session included, at the version it last held, with the version whose
- * apply began the drain beside it, and, once its session has declared its
- * hand-over, that it has: the retirement follows in the same command, so a
- * position is seen declared only while a stream is folded.
+ * apply began the drain beside it, its limit when its apply gave one, and,
+ * once its session has declared its hand-over or its limit has run out, that
+ * it has: the retirement follows in the same command, so a position is seen
+ * declared or expired only while a stream is folded.
  */
 export type PositionState =
   | { readonly status: "absent" }
@@ -308,6 +330,8 @@ export type PositionState =
         /** The last instant the drain may run, when its apply gave a limit. */
         readonly drainEndsBy?: Instant;
         readonly handOverDeclared?: true;
+        /** Its time ran out: the retirement follows in the same command, as it does a hand-over. */
+        readonly drainExpired?: true;
       })
   | ({ readonly status: "retired" } & PositionCreatedPayload & PositionRetirement);
 
@@ -318,12 +342,12 @@ export type PositionRetirement =
       readonly retiredBy: "drain_end";
       readonly retiredIn: number;
       readonly lastGeneration: number;
-      /** The draining session declared its hand-over, or an owner ended the drain by their command. */
+      /** The draining session declared its hand-over, an owner ended the drain by their command, or its time ran out. */
       readonly drainEndedBy: DrainEndedBy;
     };
 
 /** How a drain ended: see {@link PositionRetirement}. */
-export type DrainEndedBy = "hand_over" | "owner";
+export type DrainEndedBy = "hand_over" | "owner" | "expired";
 
 export type PositionError =
   /** The position's stream is already open. Only a policy creates positions, so this is a bug where it is seen. */
@@ -371,7 +395,9 @@ export type PositionError =
   /**
    * A session is bound to the position, which an apply retires only once it
    * has none: a bound position drains instead, and its drain ends by its
-   * session's hand-over or an owner's command, never by an apply. Only a
+   * session's hand-over, an owner's command or its limit running out. An apply
+   * that terminates the position drains it and ends that drain in the same
+   * apply; no apply ends a drain already under way. Only a
    * re-apply's policy retires a position in an apply, so this is a bug where
    * it is seen.
    */
@@ -386,7 +412,10 @@ export type PositionError =
    * The position is draining: an apply no longer holds its key while a session
    * is bound to it. A binding is refused, so no session takes its place, and so
    * are a later version, a second drain and an apply's retirement: a drain
-   * ends only by the session's hand-over or an owner's command. Only policies
+   * already under way ends only by the session's hand-over, an owner's
+   * command or its limit running out, never by an apply: an apply that
+   * terminates a bound position drains it and ends that drain in the same
+   * apply, and one that removes a draining position hands it here. Only policies
    * decide these, so it is a bug where it is seen.
    */
   | { readonly code: "position_draining" }
@@ -401,7 +430,15 @@ export type PositionError =
    * generation, or one never bound. A caller whose token checked can meet it,
    * as it can a charter's handover.
    */
-  | { readonly code: "hand_over_session_not_current" };
+  | { readonly code: "hand_over_session_not_current" }
+  /**
+   * The drain's time has not run out: its apply gave no limit, or the call's
+   * time is not past the `drainEndsBy` it gave. Only the alarm and the caller
+   * rule ask a drain to expire, and each asks only once it judges the time
+   * past, so only a mark that came early meets it, and the alarm moves that
+   * mark to the drain's time.
+   */
+  | { readonly code: "drain_not_expired" };
 
 /** Create the position `position` for the apply that names it. Issued by the topology's policy, never by a caller. */
 export type CreatePosition = Command & { readonly position: PositionId } & PositionCreatedPayload;
@@ -471,6 +508,13 @@ export type EndDrain = Command & {
   readonly position: PositionId;
   readonly endedBy: { readonly kind: "person"; readonly id: string };
 };
+
+/**
+ * End the drain of `position` because its time ran out. Issued by the alarm's
+ * run of a drain's mark and by the caller rule that meets a draining session
+ * past its time, never by a caller.
+ */
+export type ExpireDrain = Command & { readonly position: PositionId };
 
 type Decision = Result<readonly PositionEvent[], PositionError>;
 
@@ -693,7 +737,9 @@ export class Position {
         return err({ code: "position_retired" });
       case "bound":
         return err({ code: "position_session_bound" });
-      // A drain ends only by its session's hand-over or an owner's command, never by an apply.
+      // A drain already under way ends only by its session's hand-over, an owner's command or its limit running
+      // out: an apply that terminates a bound position ends the drain it begins in the same apply, and one that
+      // removes a draining position comes here.
       case "draining":
         return err({ code: "position_draining" });
       case "created":
@@ -869,6 +915,41 @@ export class Position {
     ]);
   }
 
+  /**
+   * End the drain because its time ran out (25 Dec 2026, #297): the expiry,
+   * then the retirement, both asserted by the control plane. Only a drain whose
+   * apply gave a limit expires, and only once the call's time is past it: a
+   * hand-over at `drainEndsBy` itself is still taken.
+   */
+  expireDrain(command: ExpireDrain, context: CallContext): Decision {
+    const draining = this.#draining();
+    if (!draining.ok) return draining;
+    const { drainEndsBy, session, drainAppliedIn } = draining.value;
+    if (drainEndsBy === undefined || context.now <= drainEndsBy) return err({ code: "drain_not_expired" });
+    const expired: PositionDrainExpiredPayload = { generation: session.generation };
+    return ok([
+      readBack(
+        {
+          type: "PositionDrainExpired",
+          v: 1,
+          stream: Position.stream(command.position),
+          assertedBy: { kind: "control_plane" },
+          occurredAt: context.now,
+          commandId: command.commandId,
+          payload: expired,
+        },
+        "ExpireDrain",
+      ),
+      endOfDrain({
+        command,
+        drainAppliedIn,
+        assertedBy: { kind: "control_plane" },
+        context,
+        decidedBy: "ExpireDrain",
+      }),
+    ]);
+  }
+
   #draining(): Result<Extract<PositionState, { readonly status: "draining" }>, PositionError> {
     switch (this.state.status) {
       case "draining":
@@ -1029,7 +1110,17 @@ export class Position {
               `PositionRetired gives version ${event.payload.topologyVersion} to a drain begun in version ${this.state.drainAppliedIn}, ${at}`,
             );
           }
-          const { topology, topologyVersion, key, team, role, session, drainAppliedIn, handOverDeclared } = this.state;
+          const {
+            topology,
+            topologyVersion,
+            key,
+            team,
+            role,
+            session,
+            drainAppliedIn,
+            handOverDeclared,
+            drainExpired,
+          } = this.state;
           return new Position({
             status: "retired",
             topology,
@@ -1040,7 +1131,7 @@ export class Position {
             retiredBy: "drain_end",
             retiredIn: drainAppliedIn,
             lastGeneration: session.generation,
-            drainEndedBy: handOverDeclared === true ? "hand_over" : "owner",
+            drainEndedBy: handOverDeclared === true ? "hand_over" : drainExpired === true ? "expired" : "owner",
           });
         }
         if (this.state.status !== "created") {
@@ -1089,8 +1180,8 @@ export class Position {
         if (this.state.status !== "draining") {
           throw new Error(`PositionHandOverDeclared cannot follow a position that is ${this.state.status}, ${at}`);
         }
-        if (this.state.handOverDeclared === true) {
-          throw new Error(`PositionHandOverDeclared cannot follow a hand-over already declared, ${at}`);
+        if (this.state.handOverDeclared === true || this.state.drainExpired === true) {
+          throw new Error(`PositionHandOverDeclared cannot follow a drain already ending, ${at}`);
         }
         if (event.payload.generation !== this.state.session.generation) {
           throw new Error(
@@ -1098,6 +1189,25 @@ export class Position {
           );
         }
         return new Position({ ...this.state, handOverDeclared: true });
+      }
+      case "PositionDrainExpired": {
+        // Only a drain its apply gave a limit expires, once, with no hand-over
+        // declared, and the retirement that ends it follows in the same command.
+        if (this.state.status !== "draining") {
+          throw new Error(`PositionDrainExpired cannot follow a position that is ${this.state.status}, ${at}`);
+        }
+        if (this.state.drainEndsBy === undefined) {
+          throw new Error(`PositionDrainExpired cannot follow a drain given no limit, ${at}`);
+        }
+        if (this.state.handOverDeclared === true || this.state.drainExpired === true) {
+          throw new Error(`PositionDrainExpired cannot follow a drain already ending, ${at}`);
+        }
+        if (event.payload.generation !== this.state.session.generation) {
+          throw new Error(
+            `PositionDrainExpired gives generation ${event.payload.generation} to a session of generation ${this.state.session.generation}, ${at}`,
+          );
+        }
+        return new Position({ ...this.state, drainExpired: true });
       }
       default:
         return unreachable(event);
@@ -1109,6 +1219,7 @@ export class Position {
 const RETURN_REASONS: { readonly [Ended in DrainEndedBy]: ReturnReason } = {
   hand_over: "hand_over",
   owner: "owner_ended",
+  expired: "drain_expired",
 };
 
 /** The generation the next binding takes: 1 for a position never bound, else one past the bound session's. */

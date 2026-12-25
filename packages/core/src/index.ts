@@ -364,6 +364,8 @@ export {
   type PositionCreatedPayload,
   type PositionDrainApplied,
   type PositionDrainAppliedPayload,
+  type PositionDrainExpired,
+  type PositionDrainExpiredPayload,
   type PositionError,
   type PositionEvent,
   type PositionHandOverDeclared,

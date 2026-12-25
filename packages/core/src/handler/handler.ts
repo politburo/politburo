@@ -56,9 +56,14 @@ export interface Handler<C extends Command, E extends DomainError & JsonObject> 
    * transaction, after its events are projected and before its content is
    * stored. Called only when the decision succeeded, and never on a retry,
    * which replays the stored outcome, so a row is written once or not at all;
-   * a throw rolls back the whole command. None when absent.
+   * a throw rolls back the whole command. It is given the events the command
+   * appended, the decision's and its policies', so a row can follow from a
+   * fact one of them records, as a drain's limit does. None when absent.
    */
-  writeIndexes?(tx: StorageTransaction, command: C, context: CallContext): Promise<void>;
+  writeIndexes?(
+    tx: StorageTransaction,
+    written: { readonly command: C; readonly context: CallContext; readonly events: readonly StoredEvent[] },
+  ): Promise<void>;
 }
 
 /**
@@ -140,7 +145,7 @@ export function handle<C extends Command, E extends DomainError & JsonObject>(
       : err(parseError(handler, decided.error, "returned"));
     if (result.ok) {
       await projectEvents(tx, { projectors: PROJECTORS, events: result.value });
-      await handler.writeIndexes?.(tx, command, context);
+      await handler.writeIndexes?.(tx, { command, context, events: result.value });
       await handler.storeContent?.(tx, command, context);
     }
     await recordOutcome(tx, {
