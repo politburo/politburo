@@ -12,7 +12,7 @@ npx -y @politburo/cli@<version> help
 
 `help` lists every command and its options, and `<command> --help` prints the part about one. Every command that calls a server reads where it is from `POLITBURO_URL` and `POLITBURO_WORKSPACE`, or from `--url` and `--workspace`.
 
-A session's calls carry its web address, which an owner's `positions --as-person` shows, from `POLITBURO_SESSION_LINK`: an `https://` address of visible ASCII with no user name, password or backslash. Unset, a Claude Code cloud session sends its own address to the server it reports in to; set it to a value that does not check, such as `none`, to send none, which `enrol` and `join` then say in one line.
+A session's calls carry its web address, which an owner's `positions --as-person` shows, from `POLITBURO_SESSION_LINK`: an `https://` address of visible ASCII with no user name, password or backslash. Unset, a Claude Code cloud session sends its own address to the server it reports in to; set it to a value that does not check, such as `none`, to send none, which `enrol` and `join` then say in one line. Set it in the environment the session's harness starts with: where a repository has the session kit's hooks, they and the heartbeat they start call too, and a setting on one command covers that command alone.
 
 ## What is published
 
