@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { afterAll, expect, it } from "vitest";
 import { parse } from "yaml";
 
 // The host's publish workflow is read as GitHub reads it, and as text, as the
@@ -12,6 +12,17 @@ import { parse } from "yaml";
 // workflow's file and environment, so both are pinned here too.
 
 const ROOT = join(import.meta.dirname, "..", "..", "..", "..");
+
+/** The temporary folders the tests make, removed once they have run. */
+const made: string[] = [];
+function temporaryFolder(prefix: string): string {
+  const folder = mkdtempSync(join(tmpdir(), prefix));
+  made.push(folder);
+  return folder;
+}
+afterAll(() => {
+  for (const folder of made) rmSync(folder, { recursive: true, force: true });
+});
 const TEXT = readFileSync(join(ROOT, ".github", "workflows", "publish-host.yml"), "utf8");
 const WORKFLOW: unknown = parse(TEXT);
 
@@ -198,7 +209,7 @@ it("packs and hands the tarball on before the check command runs, and publishes 
 /** What the publish step's script passes to npm for a tag, run with an npm that only prints its arguments. */
 function publishedAs(tag: string): string {
   const script = runs("publish").find((run) => run.includes(PUBLISH)) ?? "";
-  const bin = mkdtempSync(join(tmpdir(), "publish-host-step-"));
+  const bin = temporaryFolder("publish-host-step-");
   writeFileSync(join(bin, "npm"), '#!/bin/sh\necho "npm $*"\n');
   chmodSync(join(bin, "npm"), 0o755);
   return execFileSync("sh", ["-ec", script], { env: { PATH: `${bin}:/usr/bin:/bin`, TAG: tag }, encoding: "utf8" });
@@ -234,7 +245,7 @@ it("publishes only a commit main holds", () => {
   const script = runs("build")[index] ?? "";
 
   // A repository with a commit on main and one on a branch main does not hold, both pushed to its origin.
-  const folder = mkdtempSync(join(tmpdir(), "host-main-check-"));
+  const folder = temporaryFolder("host-main-check-");
   const env = {
     PATH: "/usr/bin:/bin",
     HOME: folder,
