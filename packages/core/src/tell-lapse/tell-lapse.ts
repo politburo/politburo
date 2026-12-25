@@ -151,9 +151,9 @@ async function gather(
       told.push(read.told);
       continue;
     }
-    // Its lapse no longer stands: an ask, a new binding or a retirement ended it. The ask's caller rule or the
-    // report-in marks whatever mail waits, but in a transaction after the one that bound or asked, so a call cut
-    // off between the two leaves the mail unmarked; marking it here is what judges it again.
+    // Its lapse no longer stands: an ask, a new binding or a retirement ended it. An ask marks whatever mail waits
+    // in the transaction that records it, but a report-in marks it in a transaction after the one that bound, so a
+    // report-in cut off between the two leaves the mail unmarked; marking it here is what judges it again.
     await clearDue(tx, { kind: "tell", stream: mark.position });
     await markUnasked(tx, { position: mark.position, now });
   }

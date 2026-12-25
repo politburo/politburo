@@ -6,6 +6,7 @@ import {
   listedPositionsAnswer,
   type MailWatchAnswer,
   PRESENCE_WINDOW,
+  TELL_AFTER,
   unreachable,
 } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
@@ -212,7 +213,8 @@ function noneWaitingYet(given: {
   const { listed, now, more } = given;
   const gap = Math.round((PRESENCE_WINDOW + CONTACT_GRANULARITY) / 60_000);
   const listening = Math.round(LISTENER_WINDOW / 60_000);
-  const rule = `A position is listed once its mail has waited about ${gap} minutes and no listener has asked for about ${listening}, and stays listed until a listener asks, its mail read or not.\n`;
+  const lapse = Math.round(TELL_AFTER / 60_000);
+  const rule = `A position is listed once its mail has waited about ${gap} minutes and no listener has asked for about ${listening}. Once it has been listed for about ${lapse} minutes, it stays listed until a listener asks or a new session takes the position, its mail read or not.\n`;
   const since = listed.flatMap((position) =>
     position.mail?.oldestUnreadAt === undefined ? [] : [position.mail.oldestUnreadAt],
   );

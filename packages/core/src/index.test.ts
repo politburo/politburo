@@ -56,6 +56,7 @@ const VALUES = [
   "SESSION_LINK_HEADER",
   "SESSION_LINK_MAX_LENGTH",
   "Secret",
+  "TELL_AFTER",
   "Topology",
   "ackProcessing",
   "ackProcessingRequest",

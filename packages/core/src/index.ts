@@ -538,6 +538,7 @@ export {
   type TopologyPlan,
   type TopologyPlanError,
 } from "./topology-plan/plan-topology.ts";
+export { TELL_AFTER } from "./unattended/unattended.ts";
 export { unreachable } from "./unreachable/unreachable.ts";
 export { noWake, type Wake } from "./wake/wake.ts";
 export { openWorkspace } from "./workspace/workspace.ts";
