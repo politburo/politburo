@@ -25,6 +25,7 @@ import {
   type ReturnDelivery,
   type ReturnReason,
 } from "./delivery.ts";
+import { RETURN_REASONS_V1 } from "./delivery-upcasters.ts";
 
 // Given a delivery's events, when CreateDelivery, HandOverDelivery or an ack,
 // then the event or an error. The policy that issues CreateDelivery is
@@ -846,7 +847,7 @@ function returned(
   const { sender, message, kind } = createdEvent(TO_WORKER).payload;
   return {
     type: "DeliveryReturned",
-    v: 1,
+    v: 2,
     stream: { kind: "delivery", id: DELIVERY },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(9_000)),
@@ -858,14 +859,41 @@ function returned(
 const REASONS: readonly ReturnReason[] = Object.values(RETURN_REASONS);
 
 describe("a stored DeliveryReturned", () => {
-  const stored = (payload: unknown) => Delivery.events.safeParse({ type: "DeliveryReturned", v: 1, payload });
+  const stored = (v: number, payload: unknown) => Delivery.events.safeParse({ type: "DeliveryReturned", v, payload });
   const event = returned("hand_over");
   if (event.type !== "DeliveryReturned") throw new Error("Expected a return");
   const { payload } = event;
   const { reason: _reason, ...withoutReason } = payload;
 
-  it("reads back as written", () => {
-    expect(stored(payload).success).toBe(true);
+  it.each(REASONS)("reads back as written at version 2, with the reason %s", (reason) => {
+    expect(stored(2, { ...payload, reason })).toEqual({
+      success: true,
+      data: { type: "DeliveryReturned", v: 2, payload: { ...payload, reason } },
+    });
+  });
+
+  it.each(Object.values(RETURN_REASONS_V1))(
+    "reads a version 1 return with the reason %s as version 2, every field kept as it was",
+    (reason) => {
+      const read = stored(1, { ...payload, reason });
+
+      expect(read).toEqual({
+        success: true,
+        data: { type: "DeliveryReturned", v: 2, payload: { ...payload, reason } },
+      });
+      expect(read.success && read.data.type === "DeliveryReturned" && Object.keys(read.data.payload)).toEqual(
+        Object.keys(payload),
+      );
+    },
+  );
+
+  it("refuses drain_expired at version 1, which gave no such reason, so the upcaster never makes one", () => {
+    expect(stored(1, { ...payload, reason: "drain_expired" }).success).toBe(false);
+    expect(stored(2, { ...payload, reason: "drain_expired" }).success).toBe(true);
+  });
+
+  it("refuses a version it does not know", () => {
+    expect(stored(3, payload).success).toBe(false);
   });
 
   it.each([
@@ -873,8 +901,9 @@ describe("a stored DeliveryReturned", () => {
     ["a reason it does not know", { ...payload, reason: "drain_ended" }],
     ["a key it does not know", { ...payload, receiptAcked: false }],
     ["no reason", withoutReason],
-  ])("is refused with %s", (_case, refused) => {
-    expect(stored(refused).success).toBe(false);
+  ])("is refused with %s, at either version", (_case, refused) => {
+    expect(stored(1, refused).success).toBe(false);
+    expect(stored(2, refused).success).toBe(false);
   });
 });
 
@@ -1013,7 +1042,7 @@ describe("returning a delivery", () => {
         value: [
           {
             type: "DeliveryReturned",
-            v: 1,
+            v: 2,
             stream: { kind: "delivery", id: DELIVERY },
             assertedBy: { kind: "control_plane" },
             occurredAt: CONTEXT.now,
