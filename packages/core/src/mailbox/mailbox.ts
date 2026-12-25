@@ -764,10 +764,18 @@ export type ListSent = {
  * whether one more delivery the selection gives follows the page.
  */
 export type SentList = {
-  readonly sent: readonly SentEntry[];
+  readonly sent: readonly SentListed[];
   readonly next?: number;
   readonly more: boolean;
 };
+
+/**
+ * One delivery in a session's list of its sent mail. A position recipient's
+ * key, such as `team/builders-3`, is in it for a call that asked for names,
+ * a retired position's too: the name its sender knows it by, where the id
+ * alone had the sender look it up (25 Dec 2026, #348).
+ */
+export type SentListed = SentEntry & { readonly recipientKey?: PositionKey };
 
 /** Why a session's list of its sent mail was refused. */
 export type ListSentError = CallerError | { readonly code: "delivery_unknown" };
@@ -785,9 +793,10 @@ export type ListSentError = CallerError | { readonly code: "delivery_unknown" };
  */
 export async function listSent(
   host: MailboxHost,
-  call: { readonly request: ListSent },
+  call: { readonly request: ListSent; readonly names?: Names },
 ): Promise<Result<SentList, ListSentError>> {
-  const { topology, caller, select } = call.request;
+  const { request, names = "passed_over" } = call;
+  const { topology, caller, select } = request;
   return host.storage.transaction(async (tx) => {
     const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
     const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
@@ -797,7 +806,7 @@ export async function listSent(
       case "delivery": {
         const entry = await readSentDelivery(tx, { by, delivery: select.delivery });
         if (entry === undefined) return err({ code: "delivery_unknown" });
-        return ok({ sent: [entry], more: false });
+        return ok({ sent: [await named(tx, entry, { names, keys: new Map() })], more: false });
       }
       case "page": {
         const page = await readSent(tx, {
@@ -807,12 +816,36 @@ export async function listSent(
           filter: select.filter,
         });
         const last = page.entries.at(-1);
-        return ok({ sent: page.entries, ...(last === undefined ? {} : { next: last.cursor }), more: page.more });
+        const sent: SentListed[] = [];
+        const keys = new Map<PositionId, PositionKey>();
+        for (const entry of page.entries) sent.push(await named(tx, entry, { names, keys }));
+        return ok({ sent, ...(last === undefined ? {} : { next: last.cursor }), more: page.more });
       }
       default:
         return unreachable(select);
     }
   });
+}
+
+/**
+ * A sent delivery with its position recipient's key, when the call asked for
+ * names. A page often goes to one position many times, so the keys a call has
+ * read are kept for that call alone, in `keys`; a position keeps its key once
+ * created, so a key read earlier in the same transaction is still its own.
+ */
+async function named(
+  tx: StorageTransaction,
+  entry: SentEntry,
+  naming: { readonly names: Names; readonly keys: Map<PositionId, PositionKey> },
+): Promise<SentListed> {
+  if (naming.names === "passed_over" || entry.recipient.kind !== "position") return entry;
+  const position = entry.recipient.position;
+  const known = naming.keys.get(position);
+  if (known !== undefined) return { ...entry, recipientKey: known };
+  const { state } = (await load(tx, Position, position)).model;
+  if (state.status === "absent") throw new Error(`Position ${position} was sent mail and is absent`);
+  naming.keys.set(position, state.key);
+  return { ...entry, recipientKey: state.key };
 }
 
 /** One handover, by a command of its own whose id the call context gives. */

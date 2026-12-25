@@ -1,4 +1,13 @@
-import { deliveryId, type ListedSentAnswer, listedSentAnswer, ok, type Result, unreachable } from "@politburo/core";
+import {
+  deliveryId,
+  type InboxState,
+  type ListedSentAnswer,
+  listedSentAnswer,
+  ok,
+  type Result,
+  type ReturnReason,
+  unreachable,
+} from "@politburo/core";
 import { type Options, parseOptionsAndMaybeOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
@@ -119,38 +128,70 @@ function selection(given: {
   if (before === undefined) return ok({ kind: "page", page: { filter } });
   const cursor = /^[1-9][0-9]*$/.test(before) ? Number(before) : Number.NaN;
   if (!Number.isSafeInteger(cursor)) {
-    return usage("--before takes a cursor: the number sent prints third on each line, or names when more follow.");
+    return usage(
+      "--before takes a cursor: the number sent names when more follow, or sent --json gives under each delivery.",
+    );
   }
   return ok({ kind: "page", page: { before: cursor, filter } });
 }
 
-// Delivery, message, cursor, then kind, recipient and state, with the reason a
-// return came back and the reference last, since it may be long: every value
-// the server's, so each made visible.
+// Delivery and message, then whom it went to and what became of it, in the
+// form approved on #348: `<delivery> <message> to politburo/builders-3 ·
+// receipt acked`. The cursor is for paging, so the hint and --json give it;
+// the kind is in --json too. The message's reference comes last, since it may
+// be long. Every value the server's, so the line is made visible.
 function line(delivery: Sent): string {
-  const parts = [
-    delivery.delivery,
-    delivery.message,
-    String(delivery.cursor),
-    delivery.kind,
-    "to",
-    recipient(delivery.recipient),
-    delivery.state,
-    ...(delivery.reason === undefined ? [] : [delivery.reason]),
-    ...(delivery.reference === undefined ? [] : [delivery.reference]),
-  ];
-  return visibleLine(parts.join(" "));
+  const reference = delivery.reference === undefined ? "" : ` ${delivery.reference}`;
+  return visibleLine(
+    `${delivery.delivery} ${delivery.message} to ${recipient(delivery.recipient)} · ${state(delivery)}${reference}`,
+  );
 }
 
+// A position by the key the server gave, which a person knows it by, and by
+// its id only where a server from before gave none; a person role as a
+// charter names people, in the plural.
 function recipient(to: Sent["recipient"]): string {
   switch (to.kind) {
     case "position":
-      return `position ${to.position}`;
+      return to.key ?? `position ${to.position}`;
     case "person":
-      return `${to.role}s`;
+      return `the ${to.role}s`;
     default:
       return unreachable(to);
   }
+}
+
+/**
+ * What became of a delivery, in the control plane's words: what it did or was
+ * told, never what became of the work. Keyed by the core's states, so the
+ * compiler asks for words for a state it gains; a state or reason a later
+ * server gives that this CLI does not know is printed as the server gave it.
+ */
+const SENT_STATES: { readonly [State in InboxState | "returned"]: string } = {
+  created: "not yet handed over",
+  handed_over: "handed over",
+  receipt_acked: "receipt acked",
+  done: "done with the message",
+  returned: "returned",
+};
+
+/** Why a delivery came back: how its position's drain ended, or that it had no session, its receipt not acked. */
+const SENT_RETURN_REASONS: { readonly [Reason in ReturnReason]: string } = {
+  hand_over: "its position handed over with its receipt not acked",
+  owner_ended: "an owner ended its position's drain with its receipt not acked",
+  no_session: "an apply removed its position, which no session held",
+  drain_expired: "its position's drain ran out of time with its receipt not acked",
+};
+
+function state(delivery: Sent): string {
+  const words = wordsFor(SENT_STATES, delivery.state);
+  return delivery.reason === undefined ? words : `${words}: ${wordsFor(SENT_RETURN_REASONS, delivery.reason)}`;
+}
+
+// Read through `Object.hasOwn`, since the code is the server's and a plain index reaches the prototype.
+function wordsFor(table: Readonly<Record<string, string>>, code: string): string {
+  const words: string | undefined = Object.hasOwn(table, code) ? table[code] : undefined;
+  return words ?? code;
 }
 
 // Said on standard error, as inbox says where it stopped: that more follow and

@@ -114,10 +114,13 @@ const SESSION_SECTIONS: readonly Section[] = [
     commands: ["sent"],
     text: `  sent [<delivery>]
             List the mail this session sent, newest first, at most 20,
-            one line each: delivery, message, cursor, kind, recipient,
-            state, and for a return why it came back, then the
-            reference. With a delivery id, that delivery alone. When
-            more follow, standard error says how to list them.
+            one line each: delivery, message, the recipient by its
+            key (by its id where the server gives none, or the people
+            by their role), and what became of it in words, for a
+            return why it came back, then the reference. With a
+            delivery id, that delivery alone. When more follow,
+            standard error says how to list them; --json gives each
+            delivery's cursor, kind and recipient's id.
               --not-acked         Only those whose receipt no session
                                   acked and which did not come back.
               --before <cursor>   List those before it.
