@@ -11,10 +11,9 @@ import {
 import { LISTENER_WINDOW } from "../last-heard/last-heard.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
-import { TELL_GATHER } from "../tell-lapse/tell-lapse.ts";
 import { instant } from "../time/time.ts";
 import { TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
-import { earliestUnasked, markUnasked } from "./ask-lapse.ts";
+import { earliestUnasked, markUnasked, TELL_GATHER } from "./ask-lapse.ts";
 
 // Given a lead, a worker whose session reported in and a second worker
 // position no session holds yet, when mail is sent or a listener asks, then

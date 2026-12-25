@@ -383,14 +383,17 @@ describe("whether the alarm watches a position's unread mail", () => {
   const now = instant_(LAPSED);
 
   it("watches a bound session's mail, naming its generation and when it was bound", () => {
-    expect(position(created(), bound(1), bound(2, 650)).unaskedWatch({ now })).toEqual({
+    expect(position(created(), bound(1), bound(2, 650)).unaskedWatch({ now, unread: WAITING })).toEqual({
       generation: 2,
       boundAt: 650,
     });
   });
 
   it("watches a draining session's mail as a bound one's", () => {
-    expect(position(created(), bound(1), drained).unaskedWatch({ now })).toEqual({ generation: 1, boundAt: 600 });
+    expect(position(created(), bound(1), drained).unaskedWatch({ now, unread: WAITING })).toEqual({
+      generation: 1,
+      boundAt: 600,
+    });
   });
 
   it.each([
@@ -398,7 +401,7 @@ describe("whether the alarm watches a position's unread mail", () => {
     ["created with no session bound", [created()]],
     ["retired", [created(), retired]],
   ] as const)("watches nothing for a position %s", (_name, events) => {
-    expect(position(...events).unaskedWatch({ now })).toBeUndefined();
+    expect(position(...events).unaskedWatch({ now, unread: WAITING })).toBeUndefined();
   });
 
   it("watches nothing for a session told of its lapse until it asks again, and watches it once it has", () => {
@@ -406,14 +409,35 @@ describe("whether the alarm watches a position's unread mail", () => {
     const later = instant_(LAPSED + 60_000);
 
     expect(
-      told.unaskedWatch({ heard: heard({ generation: 1, heardAt: LAPSED + 60_000 }), now: later }),
+      told.unaskedWatch({ heard: heard({ generation: 1, heardAt: LAPSED + 60_000 }), now: later, unread: WAITING }),
     ).toBeUndefined();
     expect(
       told.unaskedWatch({
         heard: heard({ generation: 1, heardAt: LAPSED + 60_000, askedAt: LAPSED + 60_000 }),
         now: later,
+        unread: WAITING,
       }),
     ).toEqual({ generation: 1, boundAt: 600 });
+  });
+
+  it("watches a told session again once the mail of its lapse is read, though it has not asked", () => {
+    const told = position(created(), bound(1), lapsedAt(position(created(), bound(1)), lapse(), LAPSED));
+    const later = instant_(LAPSED + 60_000);
+    const heardNow = heard({ generation: 1, heardAt: LAPSED + 60_000 });
+
+    expect(told.unaskedWatch({ heard: heardNow, now: later, unread: { kind: "none" } })).toEqual({
+      generation: 1,
+      boundAt: 600,
+    });
+    // Mail sent after the lapse's oldest, which the lapse never told of, once what it told of is read.
+    const newer: Unread = { kind: "waiting", count: 1, oldestAt: instant_(MAIL_AT + 1) };
+    expect(told.unaskedWatch({ heard: heardNow, now: later, unread: newer })).toEqual({
+      generation: 1,
+      boundAt: 600,
+    });
+    expect(
+      told.unaskedWatch({ heard: heardNow, now: later, unread: { ...newer, oldestAt: instant_(MAIL_AT) } }),
+    ).toBeUndefined();
   });
 });
 

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import { made } from "../../test-support/topology/topology-world.ts";
-import { DUE_RETRY } from "../due/due.ts";
+import { markTell, TELL_GATHER } from "../ask-lapse/ask-lapse.ts";
+import { DUE_RETRY, markDue } from "../due/due.ts";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
@@ -10,11 +11,13 @@ import {
 } from "../http-operations/http-operations.ts";
 import { ASK_GRANULARITY, CONTACT_GRANULARITY, LISTENER_WINDOW, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
 import { positionId } from "../position-id/position-id.ts";
+import type { PassedOver } from "../run-due/run-due.ts";
+import { sessionLink } from "../session-link/session-link.ts";
 import type { ToldPosition } from "../tell-people/tell-people.ts";
 import { instant } from "../time/time.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
 import { TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
-import { markTell, TELL_GATHER, tellingText, tellLapsed } from "./tell-lapse.ts";
+import { linkShown, TELL_LINE_NAMED, tellingText, tellLapsed } from "./tell-lapse.ts";
 
 // Given a topology whose sessions were sent mail they never asked for, when
 // the alarm records each position's lapse and then runs its `tell` mark, then
@@ -152,6 +155,32 @@ function unexpected(mark: { readonly error: unknown }): never {
 async function alarm(at: number): Promise<void> {
   world.host.wake.fire(made(instant(at)));
   await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), at);
+}
+
+/** The alarm's call as {@link alarm} makes it, giving what the run passed over instead of failing on it. */
+async function alarmPassing(at: number): Promise<readonly PassedOver[]> {
+  const passed: PassedOver[] = [];
+  world.host.wake.fire(made(instant(at)));
+  await world.core(
+    (core, host, context) => core.runDue(host, { context, passedOver: (mark) => passed.push(mark) }),
+    at,
+  );
+  return passed;
+}
+
+/** Reads `delivery` and acks its receipt as `session`, at `at`, without asking for mail. */
+async function readMail(session: Session, delivery: string, at: number): Promise<void> {
+  const as = { authorization: `Bearer ${session.token}`, now: at };
+  resultOf(await world.post("fetch", { topology: "build", delivery }, as));
+  resultOf(await world.post("ack_receipt", { commandId: `ack-${delivery}`, topology: "build", delivery }, as));
+}
+
+async function unaskedRows(): Promise<readonly unknown[]> {
+  return world.core((_core, host) =>
+    host.storage.transaction((tx) =>
+      tx.query("SELECT stream_id, due_at FROM due WHERE kind = 'unasked' ORDER BY due_at, stream_id", []),
+    ),
+  );
 }
 
 /** Who each telling the host took was about, by key, in the order told. */
@@ -330,14 +359,91 @@ describe("telling a person of a lapse", () => {
     await send(first);
     const delivery = await send(second);
     await alarm(MAIL_DUE);
-    const as = { authorization: `Bearer ${second.token}`, now: MAIL_DUE + 60_000 };
-    resultOf(await world.post("fetch", { topology: "build", delivery }, as));
-    resultOf(await world.post("ack_receipt", { commandId: "ack", topology: "build", delivery }, as));
+    await readMail(second, delivery, MAIL_DUE + 60_000);
 
     await alarm(TELL_DUE);
 
     expect(told()).toEqual([["payments/worker-1"]]);
     expect(await tellRows()).toEqual([]);
+  });
+
+  it("judges afresh mail that came before the lapse's mail was read, which the gathering leaves out, and tells of it once it lapses", async () => {
+    const before = await send(first);
+    // Sent while the lapse stands, so the send marks nothing; the lapse's mail is read after it.
+    const laterAt = MAIL_DUE + 30_000;
+    await alarm(MAIL_DUE);
+    await send(first, laterAt);
+    await readMail(first, before, MAIL_DUE + 60_000);
+    const laterLapse = laterAt + UNREAD_GAP + 1 + TELL_AFTER;
+
+    await alarm(TELL_DUE);
+
+    expect(told()).toEqual([]);
+    expect(await unaskedRows()).toEqual([{ stream_id: first.position, due_at: laterLapse }]);
+    await alarm(laterLapse);
+    await alarm(laterLapse + TELL_GATHER);
+    expect(await lapses()).toEqual([first.position, first.position]);
+    expect(told()).toEqual([["payments/worker-1"]]);
+    expect(world.host.tellPeople.told[0]?.positions[0]?.unreadSince).toBe(laterAt);
+  });
+
+  it("watches mail sent after the lapse's mail was read, and tells of it once it lapses", async () => {
+    const before = await send(first);
+    await alarm(MAIL_DUE);
+    await readMail(first, before, MAIL_DUE + 60_000);
+    await alarm(TELL_DUE);
+    const laterAt = TELL_DUE + 60_000;
+    const laterLapse = laterAt + UNREAD_GAP + 1 + TELL_AFTER;
+
+    await send(first, laterAt);
+
+    expect(await unaskedRows()).toEqual([{ stream_id: first.position, due_at: laterLapse }]);
+    await alarm(laterLapse);
+    await alarm(laterLapse + TELL_GATHER);
+    expect(told()).toEqual([["payments/worker-1"]]);
+  });
+
+  it("tells nothing of mail the owner's list calls attended, which came after the lapse's mail and before its reading", async () => {
+    const before = await send(first);
+    await alarm(MAIL_DUE);
+    await send(first, TELL_DUE - 30_000);
+    await readMail(first, before, TELL_DUE - 20_000);
+
+    await alarm(TELL_DUE);
+
+    expect(told()).toEqual([]);
+    expect(await tellRows()).toEqual([]);
+    expect(await unaskedRows()).toEqual([
+      { stream_id: first.position, due_at: TELL_DUE - 30_000 + UNREAD_GAP + 1 + TELL_AFTER },
+    ]);
+  });
+
+  it("tells of the rest when another gathered position's stream does not read, leaving its mark and passing it over", async () => {
+    await send(first);
+    await send(second, NOW + 60_000);
+    await alarm(MAIL_DUE);
+    await alarm(MAIL_DUE + 60_000);
+    // An event no server knows, at the end of the second position's stream, which then fails to load.
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec(
+          `INSERT INTO events (sequence, stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at,
+             recorded_at, command_id, payload)
+           SELECT (SELECT MAX(sequence) + 1 FROM events), 'position', ?, MAX(stream_version) + 1, 'NotAnEvent', 1,
+             '{"kind":"control_plane"}', 0, 0, 'unknown', '{}'
+           FROM events WHERE stream_kind = 'position' AND stream_id = ?`,
+          [second.position, second.position],
+        ),
+      ),
+    );
+
+    const passed = await alarmPassing(TELL_DUE);
+
+    expect(told()).toEqual([["payments/worker-1"]]);
+    expect(passed.map(({ kind, position }) => ({ kind, position }))).toEqual([
+      { kind: "tell", position: second.position },
+    ]);
+    expect(await tellRows()).toEqual([{ stream_id: second.position, due_at: MAIL_DUE + 60_000 + TELL_GATHER }]);
   });
 
   it("leaves out a position a later session took since its lapse, and takes its mark away", async () => {
@@ -372,8 +478,11 @@ describe("telling a person of a lapse", () => {
     await alarm(MAIL_DUE + 120_000);
     world.host.tellPeople.failNext();
 
-    await expect(alarm(TELL_DUE)).rejects.toThrow("A host part failed the work due of kind tell");
+    const passed = await alarmPassing(TELL_DUE);
 
+    expect(passed.map(({ kind, position }) => ({ kind, position }))).toEqual([
+      { kind: "tell", position: first.position },
+    ]);
     expect(told()).toEqual([]);
     expect(await tellRows()).toEqual([
       { stream_id: first.position, due_at: TELL_DUE + DUE_RETRY },
@@ -384,12 +493,32 @@ describe("telling a person of a lapse", () => {
     expect(await tellRows()).toEqual([]);
   });
 
+  it("holds back no other work due in the same run when the host cannot take a telling", async () => {
+    await send(first);
+    await alarm(MAIL_DUE);
+    // A mark of returns due just after the telling's, for a position with nothing to return, which its run takes away.
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        markDue(tx, { kind: "returns", position: made(positionId(third.position)), at: made(instant(TELL_DUE + 1)) }),
+      ),
+    );
+    world.host.tellPeople.failNext();
+
+    await alarmPassing(TELL_DUE + 1);
+
+    const left = await world.core((_core, host) =>
+      host.storage.transaction((tx) => tx.query("SELECT kind, stream_id FROM due ORDER BY kind", [])),
+    );
+    expect(left).toEqual([{ kind: "tell", stream_id: first.position }]);
+  });
+
   it("does nothing for a position whose mark another run's telling took, though another of its topology is marked", async () => {
     await send(first);
     await alarm(MAIL_DUE);
 
     const run = await world.core(
-      (_core, host, context) => tellLapsed(host, { position: made(positionId(second.position)), context }),
+      (_core, host, context) =>
+        tellLapsed(host, { position: made(positionId(second.position)), context, passedOver: unexpected }),
       TELL_DUE,
     );
 
@@ -460,9 +589,9 @@ describe("what a telling says of each position", () => {
       },
     ]);
     expect(telling?.text).toBe(
-      "In topology build, 2 positions have mail that no session asked for. " +
+      "In topology build, 2 positions have unread mail and no session asking for it. " +
         "payments/worker-1: 1 message waiting for 37m; its session is at work, but not asking for its mail " +
-        "(https://sessions.example/first). " +
+        "at https://sessions.example/first. " +
         "payments/worker-2: 1 message waiting for 37m; its session was last heard from 37m ago: " +
         "open it, it may be waiting for you.",
     );
@@ -529,7 +658,7 @@ describe("the telling's line", () => {
 
   it("names one position and one message in the singular, and a session never heard from", () => {
     expect(line([one({})])).toBe(
-      "In topology build, 1 position has mail that no session asked for. " +
+      "In topology build, 1 position has unread mail and no session asking for it. " +
         "payments/worker-1: 1 message waiting for less than a minute; " +
         "its session has not been heard from: open it, it may be waiting for you.",
     );
@@ -538,10 +667,39 @@ describe("the telling's line", () => {
   it("names several messages, and times past an hour in hours and minutes", () => {
     const since = made(instant(AT - (2 * 3_600_000 + 5 * 60_000)));
     expect(line([one({ unread: 3, unreadSince: since, lastHeardAt: since })])).toBe(
-      "In topology build, 1 position has mail that no session asked for. " +
+      "In topology build, 1 position has unread mail and no session asking for it. " +
         "payments/worker-1: 3 messages waiting for 2h 5m; " +
         "its session was last heard from 2h 5m ago: open it, it may be waiting for you.",
     );
+  });
+
+  it("shows a session's link with every character chat markup reads percent-encoded", () => {
+    const link = sessionLink('https://sessions.example/a>|<b>[x](y)`"{z}^?q=1&r=%41#f');
+    if (!link.ok) throw new Error(`The link does not check: ${link.error.code}`);
+
+    expect(line([one({ present: true, link: link.value })])).toBe(
+      "In topology build, 1 position has unread mail and no session asking for it. " +
+        "payments/worker-1: 1 message waiting for less than a minute; its session is at work, but not asking for " +
+        "its mail at https://sessions.example/a%3E%7C%3Cb%3E%5Bx%5D%28y%29%60%22%7Bz%7D%5E?q=1&r=%41#f.",
+    );
+    expect(decodeURI(linkShown(link.value))).toBe(decodeURI(link.value));
+  });
+
+  it(`names ${TELL_LINE_NAMED} positions in full, and counts those past them`, () => {
+    const many = (count: number) =>
+      Array.from({ length: count }, (_each, index) =>
+        one({ key: made(parsePositionKey(`payments/worker-${index + 1}`)) }),
+      );
+    const named = (text: string) => text.split(". ").filter((part) => part.startsWith("payments/")).length;
+
+    const atBound = line(many(TELL_LINE_NAMED));
+    expect(named(atBound)).toBe(TELL_LINE_NAMED);
+    expect(atBound).not.toContain("more position");
+    const pastBound = line(many(TELL_LINE_NAMED + 1));
+    expect(named(pastBound)).toBe(TELL_LINE_NAMED);
+    expect(pastBound).toMatch(/^In topology build, 21 positions have /);
+    expect(pastBound).toMatch(/\. and 1 more position\.$/);
+    expect(line(many(TELL_LINE_NAMED + 2))).toMatch(/\. and 2 more positions\.$/);
   });
 
   it("reads a contact after the telling's moment as no time since", () => {

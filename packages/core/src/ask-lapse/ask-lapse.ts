@@ -5,15 +5,14 @@ import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { readUnread } from "../inbox/inbox.ts";
-import { lastHeardFrom, listeningOf } from "../last-heard/last-heard.ts";
+import { ASK_GRANULARITY, lastHeardFrom, listeningOf } from "../last-heard/last-heard.ts";
 import { storedPositionId } from "../message-party/message-party.ts";
 import { load } from "../model/model.ts";
 import { type LapseAsk, Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err } from "../result/result.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import { markTell } from "../tell-lapse/tell-lapse.ts";
-import { addDuration, type Instant } from "../time/time.ts";
+import { addDuration, type Duration, duration, type Instant } from "../time/time.ts";
 import { type Attendance, attendanceOf, TELL_AFTER } from "../unattended/unattended.ts";
 
 // Judging whether a position's asks lapsed with mail waiting (#14, step 2,
@@ -23,6 +22,41 @@ import { type Attendance, attendanceOf, TELL_AFTER } from "../unattended/unatten
 // once the mail has been unattended for `TELL_AFTER`, and marks the position
 // `tell` in the same transaction, for the telling of a person that
 // `tellLapsed` makes (change 4).
+
+/**
+ * How long a lapse's telling waits to gather the other lapses of its
+ * topology: {@link ASK_GRANULARITY}, five minutes, and a {@link DUE_RETRY}
+ * more. Sessions that stop asking together have asks kept up to the
+ * granularity apart, so their lapses are recorded over as long, and one
+ * telling takes them all.
+ */
+export const TELL_GATHER: Duration = gatherFor(ASK_GRANULARITY + DUE_RETRY);
+
+function gatherFor(milliseconds: number): Duration {
+  const made = duration(milliseconds);
+  if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
+  return made.value;
+}
+
+/**
+ * Marks `position` to be told of its lapse, recorded at `lapsedAt`, in the
+ * lapse's transaction: due {@link TELL_GATHER} after it, unless a mark is
+ * there, which a lapse whose telling has not yet run left, and which stands
+ * for both. Says when the mark is due. The lapse's own run asks wake for the
+ * earliest mark at its end, so the caller need ask nothing of it. It sits
+ * with the lapse, not with the telling, since the telling marks unread mail
+ * to be judged again, and the two folders would otherwise import each other.
+ */
+export async function markTell(
+  tx: StorageTransaction,
+  lapsed: { readonly position: PositionId; readonly lapsedAt: Instant },
+): Promise<Instant> {
+  const marked = await dueAt(tx, { kind: "tell", stream: lapsed.position });
+  if (marked !== undefined) return marked;
+  const at = addDuration(lapsed.lapsedAt, TELL_GATHER);
+  await markDue(tx, { kind: "tell", position: lapsed.position, at });
+  return at;
+}
 
 /** Why a lapse is refused, as the position's decision gives it. */
 type LapseRefusal =
@@ -125,10 +159,12 @@ export async function markUnasked(
   if (marked !== undefined && judged !== "afresh") return marked;
   if (generation !== undefined && (await readUnread(tx, { position, generation })).kind === "none") return marked;
   const { model } = await load(tx, Position, position);
+  const held = model.heldBy();
+  if (held === undefined || (generation !== undefined && held !== generation)) return marked;
   const heard = await lastHeardFrom(tx, position);
-  const watch = model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now });
-  if (watch === undefined || (generation !== undefined && watch.generation !== generation)) return marked;
-  const unread = await readUnread(tx, { position, generation: watch.generation });
+  const unread = await readUnread(tx, { position, generation: held });
+  const watch = model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now, unread });
+  if (watch === undefined) return marked;
   const attendance = attendanceOf({
     unread,
     listening: listeningOf({ generation: watch.generation, heard, now }),
@@ -198,14 +234,16 @@ export async function lapseUnasked(
   const now = context.now;
   const read = await host.storage.transaction(async (tx): Promise<Read> => {
     const { model } = await load(tx, Position, position);
+    const generation = model.heldBy();
     const heard = await lastHeardFrom(tx, position);
-    const watch = model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now });
-    if (watch === undefined) {
+    const unread = generation === undefined ? undefined : await readUnread(tx, { position, generation });
+    const watch =
+      unread === undefined ? undefined : model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now, unread });
+    if (generation === undefined || unread === undefined || watch === undefined) {
       await clearDue(tx, { kind: "unasked", stream: position });
       return { kind: "done", judged: { kind: "cleared" } };
     }
-    const { generation, boundAt } = watch;
-    const unread = await readUnread(tx, { position, generation });
+    const { boundAt } = watch;
     const attendance = attendanceOf({ unread, listening: listeningOf({ generation, heard, now }), now });
     if (attendance.kind === "nothing_unread") {
       await clearDue(tx, { kind: "unasked", stream: position });
