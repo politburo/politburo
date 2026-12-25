@@ -243,7 +243,7 @@ describe("the alarm at a drain's mark", () => {
     expect(await statusOf(mail)).toBe("returned: drain_expired");
     expect(await dueRows()).toEqual([]);
   });
-  it("cut off just after the expiry's commit, tells the session at the next alarm, so its held receive ends", async () => {
+  it("cut off just after the expiry's commit, tells the session at the next alarm, which ends a hold only where it outlasts the retry", async () => {
     await send("mail");
     world.host.wake.fire(made(instant(EXPIRES_AT)));
     const told = world.host.notify.sent.length;

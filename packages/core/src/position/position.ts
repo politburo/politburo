@@ -395,7 +395,8 @@ export type PositionError =
   /**
    * A session is bound to the position, which an apply retires only once it
    * has none: a bound position drains instead, and its drain ends by its
-   * session's hand-over or an owner's command, never by an apply. Only a
+   * session's hand-over, an owner's command or its limit running out, or by
+   * an apply that terminates it, never by an apply's plain retirement. Only a
    * re-apply's policy retires a position in an apply, so this is a bug where
    * it is seen.
    */
@@ -411,7 +412,8 @@ export type PositionError =
    * is bound to it. A binding is refused, so no session takes its place, and so
    * are a later version, a second drain and an apply's retirement: a drain
    * ends only by the session's hand-over, an owner's command or its limit
-   * running out, never by an apply. Only policies
+   * running out, or by an apply that terminates it, never by an apply's plain
+   * retirement. Only policies
    * decide these, so it is a bug where it is seen.
    */
   | { readonly code: "position_draining" }
@@ -733,7 +735,8 @@ export class Position {
         return err({ code: "position_retired" });
       case "bound":
         return err({ code: "position_session_bound" });
-      // A drain ends only by its session's hand-over, an owner's command or its limit running out, never by an apply.
+      // A drain ends by its session's hand-over, an owner's command, its limit running out or an apply that
+      // terminates it, never by an apply's plain retirement.
       case "draining":
         return err({ code: "position_draining" });
       case "created":

@@ -278,9 +278,11 @@ const expireDrainHandler: Handler<ExpireDrain, StoredExpireDrainRefusal> = {
  * `drainEndsBy`: the expiry and the retirement, then the session's held
  * receive told, so its next ask meets the stop, then the uncollected mail
  * returned, giving `drain_expired`. A drain that ended first, refused as
- * `position_retired`, tells its session again and finishes its returns, as an
- * owner's end refused does the returns, so an expiry cut off after its commit
- * still ends a held receive;
+ * `position_retired`, tells its session through notify and finishes its
+ * returns, as an owner's end refused does the returns: an expiry cut off after
+ * its commit told no session, and the notice ends a receive still held only
+ * where the host holds one longer than the alarm's retry, `DUE_RETRY`, after
+ * it; otherwise the session's next receive meets the stop;
  * every other refusal leaves the log as it is. Either way the position's
  * mark that its drain is due (`due`, kind `drain`) is taken away last, in a
  * transaction of its own, so a run cut off is run again by the alarm; a mark
@@ -308,8 +310,9 @@ export async function expireDrain(
     const { position: judged, ...error } = handled.error;
     if (judged !== position) throw new Error(`A new command id ${made.value} was handled for another position`);
     if (error.code === "position_retired") {
-      // An expiry cut off after its commit told no session, so the run that finds it retired tells it, as a
-      // notice is a hint that may come twice; a drain another end retired is told again, which changes nothing.
+      // An expiry cut off after its commit told no session, so the run that finds it retired tells it, which ends a
+      // receive held since before the commit only where the host's hold outlasts the alarm's retry; a notice is a
+      // hint that may come twice, and a drain a hand-over or an owner ended, which tell no session, is told here first.
       await host.notify.mailWaiting(position);
       await returnUncollected(host, { position, context });
     }

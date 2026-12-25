@@ -64,7 +64,7 @@ export async function handOver(io: PrintingIo, args: readonly string[]): Promise
     return printAnswer(io, {
       text: json
         ? `${JSON.stringify(answer)}\n`
-        : `Position ${state.position} is already retired: an earlier hand-over, whose answer was lost, an owner's end of its drain, or its drain's limit running out. Nothing more is handed over. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
+        : `Position ${state.position} is already retired, by an earlier hand-over whose answer was lost, by an owner's end of its drain, or by its drain's limit running out. Nothing more is handed over. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
       json,
       taken: {
         said: `position ${state.position} is retired. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.`,

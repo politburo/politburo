@@ -42,8 +42,8 @@ export type PositionListEntry = {
   /** When the position began to drain, the `recordedAt` of its `PositionDrainApplied`; absent while it does not. */
   readonly drainingSince?: Instant;
   /**
-   * For a position whose drain ended, by its session's hand-over or an
-   * owner's end, the version whose apply began the drain, which it retired
+   * For a position whose drain ended, by its session's hand-over, an owner's
+   * end or its limit running out, the version whose apply began the drain, which it retired
    * in; absent for one not retired. Such a position has no session, so no
    * generation and no drain either.
    */
