@@ -228,7 +228,10 @@ export function olderServerSentence(given: {
   if (terminate !== undefined && path[0] === "terminate") {
     return {
       sentences: {
-        request_invalid: `The server is older than this CLI and takes no --terminate or --terminate-removed, so ${what}: on that server, leave both out, and every key the file removes that a session holds is left to drain.`,
+        request_invalid:
+          drainLimit === undefined
+            ? `The server is older than this CLI and takes no --terminate or --terminate-removed, so ${what}: on that server, leave both out, and every key the file removes that a session holds is left to drain.`
+            : `The server is older than this CLI and takes no --terminate, --terminate-removed or --drain-within, so ${what}: on that server, leave them all out, and every key the file removes that a session holds is left to drain until its session hands over or an owner runs politburo end-drain.`,
       },
     };
   }

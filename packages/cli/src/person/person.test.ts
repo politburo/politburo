@@ -752,6 +752,43 @@ describe("apply", () => {
     expect(drained?.payload).toHaveProperty("drainEndsBy");
   });
 
+  it("says nothing of a limit for a plan that leaves no session to drain, as one whose only change is refused (#297)", async () => {
+    await applied();
+    const changed = file(
+      "changed.yaml",
+      "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n    worker: { role: lead }\n",
+    );
+
+    const planned = await cli(["plan", changed, "--drain-within", "1h"]);
+
+    expect([planned.exit, planned.stderr]).toEqual([EXIT.ok, ""]);
+    expect(planned.stdout).toContain(": refused");
+    expect(planned.stdout).not.toContain("left to drain");
+  });
+
+  it.each([
+    ["apply", ["--base-version", "1", "--plan-hash", "a".repeat(64)], "nothing was applied"],
+    ["plan", [], "nothing was planned"],
+  ])(
+    "tells a %s with --terminate and --drain-within that a server from before #259 takes neither (#297)",
+    async (command, options, what) => {
+      interceptions.push(() => ({
+        kind: "answer",
+        status: 400,
+        body: JSON.stringify({ error: { code: "request_invalid", path: ["terminate"] } }),
+      }));
+      const path = file("team.yaml", YAML_TEAM);
+
+      const ran = await cli([command, path, ...options, "--terminate-removed", "--drain-within", "1h"]);
+
+      expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+        EXIT.refused,
+        "",
+        `politburo: refused: request_invalid {"path":["terminate"]}\nThe server is older than this CLI and takes no --terminate, --terminate-removed or --drain-within, so ${what}: on that server, leave them all out, and every key the file removes that a session holds is left to drain until its session hands over or an owner runs politburo end-drain.\n`,
+      ]);
+    },
+  );
+
   it("makes an apply with --drain-within a command of its own, and one without keeps the id it had (#297)", () => {
     const request = { topology: "build", baseVersion: 1, document: TEAM, planHash: "a".repeat(64) };
 

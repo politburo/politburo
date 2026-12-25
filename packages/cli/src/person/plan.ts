@@ -268,8 +268,10 @@ function describe(
         `  ${visibleLine(position.key)} ${position.fate}, ${position.bound ? "a session bound" : "no session bound"}, ${mail(position.outstanding)}${endingOf(position, now)}`,
     ),
     ...terminationLines(positions, terminate),
-    // The server refuses a plan with a limit and nothing to drain, so a plan given one drains at least one key.
-    ...(drainLimit === undefined
+    // The server refuses a limit with nothing to drain only when every change is taken, so a plan with a refused
+    // change can carry a limit and drain nothing: the line is for a plan that leaves a session to drain.
+    ...(drainLimit === undefined ||
+    !positions.some((position) => position.fate === "removed" && position.ending === "drain" && position.bound)
       ? []
       : [
           `Each session left to drain has ${drainWithinText(drainLimit)} from the apply to hand over, then its drain expires and it is cut off. The hash covers the limit: apply with the same --drain-within.`,
