@@ -367,7 +367,7 @@ const reportIn = (server: string): string =>
   [
     `Politburo: no session is kept here for workspace acme at ${server}. To report in:`,
     "1. Take the invite or the enrolment code from this session's first prompt. If it carries neither, ask the person who started this session for an invite.",
-    `2. With an invite, run \`${CLI} join <the invite>\`: it reports in and prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
+    `2. With an invite, run \`${CLI} join - <<'INVITE'\`, then the invite on a line of its own and \`INVITE\` on the next, so the invite is on that one command's standard input and in no command line: it reports in and prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
     `3. With an enrolment code, run \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\`, with the code in that one command's environment and nowhere else, then \`POLITBURO_POSITION=<the position id enrol printed> ${CLI} hook session-start\`: it prints the role charter, the standing instructions and the listener to arm. Follow the charter.`,
     "If this session was not started to take part in the control plane, its first prompt carries neither: carry on with its work and leave this be.",
     "",

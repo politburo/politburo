@@ -14,7 +14,7 @@ import type { Server } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { shellWord } from "../hook/shell-word.ts";
-import { inviteText, parseInvite } from "../invite/invite.ts";
+import { INVITE_DELIMITER, inviteText, parseInvite } from "../invite/invite.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { ISSUE_CODE_SENTENCES } from "../refusal/refusal.ts";
 import { visibleJson } from "../visible/visible.ts";
@@ -155,7 +155,7 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
   // holding a line break could end the prompt's heredoc early: print none.
   if (named.kind === "text" && !parseInvite(handed.invite).ok) {
     io.stderr(
-      `politburo: the server gave a code that no invite can carry, so no prompt was printed. Run issue-code again with --json for the code itself${given.value === undefined ? "" : ", and the same --command-id for this one"}.\n`,
+      `politburo: the server gave a code that no invite can carry, so no prompt was printed, and the code stays valid until it expires. ${given.value === undefined ? "A new run issues another; give it --json to see that one's code itself." : "Run issue-code again with --json and the same --command-id to see this one's code itself."}\n`,
     );
     return EXIT.fault;
   }
@@ -372,9 +372,6 @@ function joinCommand(given: { readonly version: string; readonly invite: string 
     INVITE_DELIMITER,
   ];
 }
-
-// No invite can be this line: every invite begins with its version's prefix and a dot.
-const INVITE_DELIMITER = "INVITE";
 
 /** An instant as ISO 8601, or as milliseconds for one past what a date can hold. */
 export function when(milliseconds: number): string {

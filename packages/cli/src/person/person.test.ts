@@ -1543,7 +1543,7 @@ describe("issue-code", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
     expect(ran.stderr).toBe(
-      "politburo: the server gave a code that no invite can carry, so no prompt was printed. Run issue-code again with --json for the code itself.\n",
+      "politburo: the server gave a code that no invite can carry, so no prompt was printed, and the code stays valid until it expires. A new run issues another; give it --json to see that one's code itself.\n",
     );
   });
 

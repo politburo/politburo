@@ -385,6 +385,11 @@ describe("join", () => {
       [{ npm_command: "exec", npm_config_cache: "/cache/npm", npm_config_logs_dir: "/logs/npm" }, said("/logs/npm")],
       [{ npm_command: "exec", npm_config_cache: "" }, said("the npm cache's _logs folder (~/.npm/_logs by default)")],
       [{ npm_command: "exec", npm_config_cache: "/cache/\u001b[2Jnpm" }, said("/cache/\\x1b[2Jnpm/_logs")],
+      // npm passes a logs folder set in upper case on in upper case, beside a lower-case cache.
+      [
+        { npm_command: "exec", npm_config_cache: "/cache/npm", NPM_CONFIG_LOGS_DIR: "/logs/upper" },
+        said("/logs/upper"),
+      ],
     ];
 
     for (const [env, stderr] of cases) {
@@ -392,6 +397,26 @@ describe("join", () => {
       expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, stderr]);
       expect(stateOf(lead).generation).toBe(1);
     }
+  });
+
+  it("says where npm may have kept an invite given as an argument before a usage error, which leaves it unredeemed (#335)", async () => {
+    const { invite } = await workspaceWithTopology();
+    const text = await invite("payments/lead");
+    const env = { npm_command: "exec", npm_config_cache: "/cache/npm" };
+    const callsBefore = server.seen.length;
+
+    for (const args of [
+      ["join", text, "extra"],
+      ["join", text, "--position", "p1"],
+      ["join", `--position=${text}`],
+    ]) {
+      const ran = await cli(args, { env });
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).toMatch(
+        /^politburo: the invite was given as an argument, and npm may have kept the command line, invite and all, in its debug log under \/cache\/npm\/_logs;.*\n(?!$)/s,
+      );
+    }
+    expect(server.seen.length).toBe(callsBefore);
   });
 
   it("says nothing of npm's log for an invite on standard input, or when npm did not start it (#335)", async () => {

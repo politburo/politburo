@@ -1,4 +1,5 @@
 import { ENV } from "../configuration/configuration.ts";
+import { INVITE_DELIMITER } from "../invite/invite.ts";
 import { reportInAgain } from "../refusal/refusal.ts";
 import { visibleLine } from "../visible/visible.ts";
 import { INSTALLED_CLI } from "./shell-word.ts";
@@ -6,6 +7,15 @@ import { INSTALLED_CLI } from "./shell-word.ts";
 // start, resume and compaction, beside its charter. They are the CLI's own
 // words, kept in this one file, so every project that uses the kit tells its
 // sessions the same thing. `cli` is how the agent runs the CLI.
+
+/**
+ * How a session is told to join with an invite: `join -` with the invite on
+ * its standard input from a heredoc, never as an argument, since npm keeps a
+ * command line in its debug log (24 Dec 2026, #335).
+ */
+export function joinStep(cli: string): string {
+  return `\`${cli} join - <<'${INVITE_DELIMITER}'\`, then the invite on a line of its own and \`${INVITE_DELIMITER}\` on the next, so the invite is on that one command's standard input and in no command line`;
+}
 
 /** The most lines the standing instructions may take, so they stay short enough to be read every time. */
 export const STANDING_INSTRUCTIONS_LINES_MAX = 25;

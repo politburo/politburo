@@ -65,13 +65,25 @@ async function registryReached(): Promise<boolean> {
       cwd: root,
       timeout: 60_000,
     });
-    return stdout.trim() === PUBLISHED;
+    if (stdout.trim() === PUBLISHED) return true;
   } catch {
-    return false;
+    // Not reached: said below.
   }
+  // No test runs, so nothing else removes the folder.
+  rmSync(root, { recursive: true, force: true });
+  return false;
 }
 
 const reached = await registryReached();
+
+// CI reaches the registry, so a run there that does not has broken the probe or
+// the network, and the one test of this promise must not turn itself off.
+it.runIf(!reached && process.env.CI !== undefined && process.env.CI !== "")(
+  "reaches the npm registry on CI, where the test of the prompt's command must run",
+  () => {
+    expect.fail(`npm view @politburo/cli@${PUBLISHED} did not answer the version on CI`);
+  },
+);
 
 /** Every 16-character run of `secret`, so a part of it kept is found as well as the whole. */
 function partsOf(secret: string): readonly string[] {
@@ -144,6 +156,7 @@ async function asOwner(server: LoopbackServer, argv: readonly string[]): Promise
 }
 
 // Skipped where npm cannot reach the registry, since the test runs a published CLI: it has nothing to run there.
+// Skipped off CI where the registry is out of reach, as in a sandbox with no network.
 describe.skipIf(!reached)("the prompt's join command, through the real npx", () => {
   let server: LoopbackServer;
   let prompt: string;
