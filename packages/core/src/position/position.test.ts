@@ -470,6 +470,8 @@ describe("one bound session at a time", () => {
         let drainEnded: "hand_over" | "owner" | undefined;
         // Whether a lapse of the asks was recorded since the latest binding.
         let lapsed = false;
+        // When the latest binding was recorded: each step decides at its own time.
+        let boundAt = 0;
         // Mail unread since the epoch, and no contact: unattended, and long enough to record, at any step's time.
         const lapseAsk = (position: Position, index: number) =>
           position.lapseAsk(
@@ -637,6 +639,7 @@ describe("one bound session at a time", () => {
           else {
             codes.push(each.code);
             versionsBound.push(version);
+            boundAt = 6_000 + index;
             handedOver = undefined;
             lapsed = false;
           }
@@ -685,6 +688,7 @@ describe("one bound session at a time", () => {
         } else {
           const session = {
             generation: codes.length,
+            boundAt,
             boundBy: { kind: "enrolment_code", id: last },
             charterVersion: versionsBound.at(-1),
             ...(handedOver === undefined ? {} : { charterHandedOver: handedOver }),
@@ -786,6 +790,7 @@ describe("replaying a position's stream", () => {
 
     expect(state.status === "bound" && state.session).toEqual({
       generation: 1,
+      boundAt: 600,
       boundBy: { kind: "role_invite", id: "invite-1" },
       charterVersion: 1,
     });
@@ -800,6 +805,7 @@ describe("replaying a position's stream", () => {
 
     expect(state.status === "bound" && state.session).toEqual({
       generation: 1,
+      boundAt: 600,
       boundBy: { kind: "enrolment_code", id: "code-1" },
     });
     expect(state.status === "bound" && Object.hasOwn(state.session, "charterVersion")).toBe(false);
@@ -823,6 +829,7 @@ describe("replaying a position's stream", () => {
 
     expect(state.status === "bound" && state.session).toEqual({
       generation: 1,
+      boundAt: 600,
       boundBy: { kind: "enrolment_code", id: "code-1" },
       charterVersion: 4,
     });
@@ -985,7 +992,7 @@ describe("replaying an apply that carried a position to a new version", () => {
     expect(position.state).toEqual({
       status: "bound",
       ...created("position-1", { topologyVersion: 2 }).payload,
-      session: bound("position-1", 1).payload,
+      session: { ...bound("position-1", 1).payload, boundAt: 600 },
     });
     expect(position.admits(1)).toBe(true);
   });
@@ -1218,7 +1225,7 @@ describe("replaying a charter's handover", () => {
     expect(position.state).toEqual({
       status: "bound",
       ...created("position-1", { topologyVersion: 2 }).payload,
-      session: { ...bound("position-1", 1).payload, charterHandedOver: 2 },
+      session: { ...bound("position-1", 1).payload, boundAt: 600, charterHandedOver: 2 },
     });
     expect(position.admits(1)).toBe(true);
   });
@@ -1664,7 +1671,7 @@ describe("a draining position", () => {
     expect(position().state).toEqual({
       status: "draining",
       ...created("position-1", { topologyVersion: 2 }).payload,
-      session: bound("position-1", 2).payload,
+      session: { ...bound("position-1", 2).payload, boundAt: 600 },
       drainAppliedIn: 3,
     });
   });
@@ -1841,7 +1848,7 @@ describe("replaying a drain", () => {
     expect(position.state).toEqual({
       status: "draining",
       ...created("position-1", { topologyVersion: 2 }).payload,
-      session: { ...bound("position-1", 1).payload, charterHandedOver: 2 },
+      session: { ...bound("position-1", 1).payload, boundAt: 600, charterHandedOver: 2 },
       drainAppliedIn: 3,
     });
     expect(position.lastCharterVersion()).toBe(2);

@@ -356,12 +356,14 @@ const positionEvents = z.discriminatedUnion("type", [
 ]);
 
 /**
- * A bound session as the position holds it: what its binding recorded, the
+ * A bound session as the position holds it: what its binding recorded, when
+ * the binding was recorded (its event's `occurredAt`), the
  * version of the charter last handed over to it after that, once one is, and,
  * once its asks lapsed, the ask kept the last {@link PositionAskLapsed} of its
  * generation recorded, absent within it when it had never asked.
  */
 export type BoundSession = SessionBoundPayload & {
+  readonly boundAt: Instant;
   readonly charterHandedOver?: number;
   readonly askLapsed?: { readonly askedAt?: Instant };
 };
@@ -1055,6 +1057,9 @@ export class Position {
    * so it decides as a bound one does. The ask kept is read through
    * `listeningOf` for the binding's generation, so a replaced session's ask
    * holds nothing attended, and the event records none for the new session.
+   * The wait runs from the later of the mail's unattended time and the
+   * binding, so a session just bound, which has had no time to ask, is not
+   * recorded for mail an earlier session left unread.
    */
   lapseAsk(command: LapseAsk, context: CallContext): Decision {
     switch (this.state.status) {
@@ -1077,7 +1082,10 @@ export class Position {
     const listening = listeningOf(seen);
     const attendance = attendanceOf({ unread, listening, now });
     if (unread.kind === "none" || attendance.kind !== "unattended") return err({ code: "position_attended" });
-    if (now < addDuration(attendance.since, TELL_AFTER)) return err({ code: "position_ask_lapse_recent" });
+    // A session just bound has had no time to ask, whatever the mail's age: mail an earlier session took is
+    // unread for it too, so the wait runs from the later of the two, as a listener armed again waits.
+    const waitFrom = session.boundAt > attendance.since ? session.boundAt : attendance.since;
+    if (now < addDuration(waitFrom, TELL_AFTER)) return err({ code: "position_ask_lapse_recent" });
     const { lastAskedAt } = listening;
     if (session.askLapsed !== undefined && !askedSince(session.askLapsed.askedAt, lastAskedAt)) {
       return err({ code: "position_ask_lapse_told" });
@@ -1225,7 +1233,7 @@ export class Position {
           key,
           team,
           role,
-          session: event.payload,
+          session: { ...event.payload, boundAt: event.occurredAt },
         });
       }
       case "PositionVersionApplied": {

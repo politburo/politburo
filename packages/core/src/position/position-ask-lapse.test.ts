@@ -50,13 +50,14 @@ function created(): PositionEvent {
   };
 }
 
-function bound(generation: number): PositionEvent {
+/** A binding recorded at `boundAt`, long before the mail unless a test says otherwise. */
+function bound(generation: number, boundAt = 600): PositionEvent {
   return {
     type: "SessionBound",
     v: 3,
     stream: Position.stream(POSITION),
     assertedBy: { kind: "control_plane" },
-    occurredAt: instant_(600),
+    occurredAt: instant_(boundAt),
     commandId: command(`report-${generation}`),
     payload: {
       generation,
@@ -195,6 +196,34 @@ describe("deciding that a position's asks lapsed", () => {
     expect(Object.hasOwn(event.payload, "askedAt")).toBe(false);
   });
 
+  it("counts the wait from the binding when it came after the mail was unattended: refused as recent a millisecond before, recorded at it", () => {
+    // A session bound well after its mail was unattended: mail an earlier session took is unread for it too.
+    const boundAt = LAPSED + 60_000;
+    const model = position(created(), bound(1), bound(2, boundAt));
+
+    expect(model.lapseAsk(lapse(), at(boundAt + TELL_AFTER - 1))).toEqual({
+      ok: false,
+      error: { code: "position_ask_lapse_recent" },
+    });
+    const event = lapsedAt(model, lapse(), boundAt + TELL_AFTER);
+    expect(event.payload).toMatchObject({ generation: 2, unattendedSince: PAST_GAP });
+  });
+
+  it("refuses as recent a session bound a second ago whose predecessor's listener asked a minute ago", () => {
+    // The reviewer's case on PR #382: generation 1 attended the mail, then generation 2 was bound before its first ask.
+    const now = LAPSED + 3_600_000;
+    const predecessor = lapse({ heard: heard({ generation: 1, heardAt: now - 60_000, askedAt: now - 60_000 }) });
+
+    expect(position(created(), bound(1)).lapseAsk(predecessor, at(now))).toEqual({
+      ok: false,
+      error: { code: "position_attended" },
+    });
+    expect(position(created(), bound(1), bound(2, now - 1_000)).lapseAsk(predecessor, at(now))).toEqual({
+      ok: false,
+      error: { code: "position_ask_lapse_recent" },
+    });
+  });
+
   it("records a session present by any contact as present, though its listener asks no more", () => {
     const askedAt = OLD_ASK;
     const working = lapse({ heard: heard({ generation: 1, heardAt: LAPSED, askedAt }) });
@@ -319,5 +348,32 @@ describe("a position whose asks lapsed", () => {
 
     expect(() => position(created(), bound(1), bound(2), event)).toThrow(/generation 1 to a session of generation 2/);
     expect(() => position(created(), event)).toThrow(/cannot follow a position that is created/);
+  });
+});
+
+describe("the stored PositionAskLapsed's schema", () => {
+  const payload = {
+    generation: 1,
+    present: false,
+    unread: 1,
+    unreadSince: MAIL_AT,
+    unattendedSince: PAST_GAP,
+    gap: UNREAD_GAP,
+    tellAfter: TELL_AFTER,
+  };
+  const reads = (changed: Record<string, unknown>) =>
+    Position.events.safeParse({ type: "PositionAskLapsed", v: 1, payload: changed }).success;
+
+  it("reads one unread delivery and generation 1, and refuses none unread or generation 0", () => {
+    expect(reads(payload)).toBe(true);
+    expect(reads({ ...payload, unread: 0 })).toBe(false);
+    expect(reads({ ...payload, generation: 0 })).toBe(false);
+  });
+
+  it("refuses a key it does not know, and a payload without the time the mail was unattended from", () => {
+    const { unattendedSince: _left, ...without } = payload;
+
+    expect(reads({ ...payload, extra: true })).toBe(false);
+    expect(reads(without)).toBe(false);
   });
 });
