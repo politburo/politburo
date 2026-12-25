@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -96,6 +96,24 @@ describe("the host's package", () => {
     expect(Object.hasOwn(Object(manifest), "private")).toBe(false);
   });
 
+  it("refuses a folder that holds anything, which the manifest would publish", async () => {
+    await expect(buildHostPackage({ version: VERSION, out })).rejects.toThrow(`${out} is not empty`);
+  });
+
+  it("is built whole into a relative folder named from another working folder", async () => {
+    const elsewhere = join(scratch, "elsewhere");
+    mkdirSync(elsewhere);
+    await run(process.execPath, [join(import.meta.dirname, "build.ts"), "--version", VERSION, "--out", "relative"], {
+      cwd: elsewhere,
+      env: { PATH: process.env.PATH ?? "", HOME: home },
+    });
+
+    for (const file of ["package.json", BUILT_SETTINGS, BUILT_WORKER]) {
+      expect(existsSync(join(elsewhere, "relative", file)), file).toBe(true);
+    }
+    expect(existsSync(join(PACKAGE, "relative"))).toBe(false);
+  }, 60_000);
+
   it("refuses a version that is not one to publish", async () => {
     for (const version of [
       "0.0.0",
@@ -117,7 +135,9 @@ describe("the host's package", () => {
 describe("the built Worker", () => {
   it("is one module that imports only the platform's own, and no TypeScript", () => {
     const worker = readFileSync(join(out, BUILT_WORKER), "utf8");
-    const imported = [...worker.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*)["']([^"']+)["']/g)].map((match) => match[1]);
+    const imported = [...worker.matchAll(/(?:\bfrom\s*|\bimport\s*(?:\(\s*)?)["']([^"']+)["']/g)].map(
+      (match) => match[1],
+    );
 
     expect(new Set(imported)).toEqual(new Set(["cloudflare:workers"]));
     expect(worker).not.toMatch(/\brequire\s*\(/);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "esbuild";
 import { experimental_readRawConfig } from "wrangler";
@@ -21,25 +21,31 @@ export const BUILT_SETTINGS = "dist/worker-settings.json";
 
 type Manifest = Readonly<Record<string, unknown>>;
 
-/** Builds the package for `version` into `out`, an empty or absent folder, and returns the manifest it wrote. */
+/**
+ * Builds the package for `version` into `out`, an empty or absent folder, and returns the manifest it wrote.
+ * A folder that holds anything is refused, since the manifest publishes all of `dist`, and a relative `out`
+ * is read from the working folder, as esbuild, which runs from the package's folder, would not.
+ */
 export async function buildHostPackage(given: { readonly version: string; readonly out: string }): Promise<Manifest> {
   // The Worker tells the owner only a release's version, so a package is built for no other (#375, step 1).
   if (!isReleaseVersion(given.version) || given.version === "0.0.0") {
     throw new Error(`"${given.version}" is not a version to publish: give one such as 1.2.3 or 1.2.3-rc.1`);
   }
+  const out = resolve(given.out);
+  if (entriesOf(out).length > 0) throw new Error(`${out} is not empty: build into an empty or absent folder`);
   const source = readManifest(join(PACKAGE, "package.json"));
   const root = readManifest(join(ROOT, "package.json"));
   const wrangler = stringRecord(source, "devDependencies").wrangler;
   // The pin check holds every dependency to an exact version, so the package names the Wrangler its tests ran.
   if (wrangler === undefined) throw new Error("The host declares no wrangler to deploy with");
 
-  mkdirSync(join(given.out, "dist"), { recursive: true });
+  mkdirSync(join(out, "dist"), { recursive: true });
   // Everything but the platform's own modules is bundled, so the Worker a
   // deployment uploads is this file as it is, with nothing resolved at deploy.
   const result = await build({
     absWorkingDir: PACKAGE,
     entryPoints: ["src/index.ts"],
-    outfile: join(given.out, BUILT_WORKER),
+    outfile: join(out, BUILT_WORKER),
     bundle: true,
     platform: "neutral",
     format: "esm",
@@ -53,7 +59,7 @@ export async function buildHostPackage(given: { readonly version: string; readon
   if (result.errors.length > 0 || result.warnings.length > 0) {
     throw new Error(`The Worker did not build cleanly: ${JSON.stringify([...result.errors, ...result.warnings])}`);
   }
-  writeFileSync(join(given.out, BUILT_SETTINGS), `${JSON.stringify(workerSettings(given.version), null, 2)}\n`);
+  writeFileSync(join(out, BUILT_SETTINGS), `${JSON.stringify(workerSettings(given.version), null, 2)}\n`);
 
   const manifest: Manifest = {
     name: field(source, "name"),
@@ -66,9 +72,9 @@ export async function buildHostPackage(given: { readonly version: string; readon
     repository: field(source, "repository"),
     dependencies: { wrangler },
   };
-  writeFileSync(join(given.out, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  copyFileSync(join(ROOT, "LICENSE"), join(given.out, "LICENSE"));
-  copyFileSync(join(PACKAGE, "README.md"), join(given.out, "README.md"));
+  writeFileSync(join(out, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  copyFileSync(join(ROOT, "LICENSE"), join(out, "LICENSE"));
+  copyFileSync(join(PACKAGE, "README.md"), join(out, "README.md"));
   return manifest;
 }
 
@@ -82,6 +88,15 @@ export function workerSettings(version: string): Readonly<Record<string, unknown
   const { rawConfig } = experimental_readRawConfig({ config: join(PACKAGE, "wrangler.jsonc") });
   const tested = Object.entries(rawConfig).filter(([key]) => key !== "name" && key !== "main");
   return { ...Object.fromEntries(tested), vars: { ...rawConfig.vars, HOST_VERSION: version } };
+}
+
+function entriesOf(folder: string): readonly string[] {
+  try {
+    return readdirSync(folder);
+  } catch (error) {
+    if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") return [];
+    throw error;
+  }
 }
 
 function readManifest(path: string): Manifest {

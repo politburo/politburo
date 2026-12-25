@@ -71,6 +71,24 @@ describe("the host's version", () => {
     expect(withHostVersion(answer, version)).toBe(answer);
   });
 
+  it("is told to nobody by the Worker where the deployment names none, which answers the owner as it did before", async () => {
+    const { HOST_VERSION: _named, ...unset } = env;
+    const answers = async (named: Cloudflare.Env) =>
+      Promise.all(
+        ["/w/version-unset/v1/no_such_operation", "/elsewhere"].map(async (path) => {
+          const response = await worker.fetch(request(path, `Owner ${ownerToken()}`), named);
+          return [response.status, response.headers.get(HOST_VERSION_HEADER), await response.text()];
+        }),
+      );
+
+    const told = await answers(env);
+    const untold = await answers(unset);
+
+    expect(untold.map(([, version]) => version)).toEqual([null, null]);
+    expect(untold.map(([status, , body]) => [status, body])).toEqual(told.map(([status, , body]) => [status, body]));
+    expect(told.map(([, version]) => version)).toEqual(["0.9.1-test.1", "0.9.1-test.1"]);
+  });
+
   it("is a fault when the setting is not a release's version, and only for the owner", async () => {
     const given = (authorization?: string) => ({
       request: request("/w/a/v1/receive", authorization),
