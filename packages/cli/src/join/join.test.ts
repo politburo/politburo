@@ -377,7 +377,7 @@ describe("join", () => {
     const lead = positionOf("payments/lead");
     const text = await invite("payments/lead");
     const tail =
-      "a shell may have kept it in its history too. Once this session has joined, remove the log that holds it. Next time give the invite on standard input, as the prompt now does: join - <<'INVITE', then the invite on a line of its own, then INVITE.\n";
+      "a shell may have kept it in its history too. Remove the log that holds it, whether or not this session joins. Next time give the invite on standard input, as the prompt now does: join - <<'INVITE', then the invite on a line of its own, then INVITE.\n";
     const said = (where: string): string =>
       `politburo: the invite was given as an argument, and npm may have kept the command line, invite and all, in its debug log under ${where}; ${tail}`;
     const cases: readonly (readonly [Readonly<Record<string, string>>, string])[] = [
@@ -389,6 +389,12 @@ describe("join", () => {
       [
         { npm_command: "exec", npm_config_cache: "/cache/npm", NPM_CONFIG_LOGS_DIR: "/logs/upper" },
         said("/logs/upper"),
+      ],
+      // Where both are set, the lower-case name is the one npm set for this run, as
+      // `npx --logs-dir` does over an exported upper-case one, whichever comes first.
+      [
+        { npm_command: "exec", NPM_CONFIG_LOGS_DIR: "/logs/exported", npm_config_logs_dir: "/logs/run" },
+        said("/logs/run"),
       ],
     ];
 

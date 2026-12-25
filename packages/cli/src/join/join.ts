@@ -161,15 +161,16 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
  * and nothing more. A process with no npm above it is told nothing. npm passes
  * on its cache and any logs folder set apart from it, the logs folder in the
  * case it was set in (`NPM_CONFIG_LOGS_DIR` stays upper case), so the
- * settings are read in any case, and npm's default named otherwise.
+ * settings are read in lower case first, which is how npm sets them for the
+ * run, then in any case, and npm's default named otherwise.
  */
 function argumentKept(env: Readonly<Record<string, string | undefined>>): string | undefined {
-  const set = (name: string): string | undefined => {
-    for (const [key, value] of Object.entries(env)) {
-      if (key.toLowerCase() === name && value !== undefined && value !== "") return value;
-    }
-    return undefined;
-  };
+  const given = (value: string | undefined): string | undefined => (value === "" ? undefined : value);
+  // The lower-case name first: it is the one npm sets for this run, as
+  // `--logs-dir` does over an exported upper-case one. Any case only after.
+  const set = (name: string): string | undefined =>
+    given(env[name]) ??
+    Object.entries(env).find(([key, value]) => key.toLowerCase() === name && given(value) !== undefined)?.[1];
   if (set("npm_command") === undefined) return undefined;
   const logs = set("npm_config_logs_dir");
   const cache = set("npm_config_cache");
@@ -181,7 +182,7 @@ function argumentKept(env: Readonly<Record<string, string | undefined>>): string
         : "the npm cache's _logs folder (~/.npm/_logs by default)";
   return [
     `politburo: the invite was given as an argument, and npm may have kept the command line, invite and all, in its debug log under ${where}; a shell may have kept it in its history too.`,
-    "Once this session has joined, remove the log that holds it.",
+    "Remove the log that holds it, whether or not this session joins.",
     "Next time give the invite on standard input, as the prompt now does: join - <<'INVITE', then the invite on a line of its own, then INVITE.",
   ].join(" ");
 }
