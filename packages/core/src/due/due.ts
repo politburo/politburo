@@ -5,10 +5,10 @@ import { type Duration, duration, type Instant, instant } from "../time/time.ts"
 
 // Work that falls due at a time (#297): a write-side table of the core, `due`,
 // with one row for each piece of work, keyed by its kind and the stream it is
-// about. A row is written in the transaction of the command that makes the work
-// due, so no drain's end stored since schema step 17 leaves its returns
-// unmarked, and taken away once the work is done. It only says where to look: whatever runs the work loads its
-// own streams and judges by them, so a row that outlives its work decides
+// about. A hand-over and an owner's `end-drain` write the row in the
+// transaction that ends the drain, so neither leaves its returns unmarked; an
+// apply's returns write none. The row is taken away once the work is done. It
+// only says where to look: whatever runs the work loads its own streams and judges by them, so a row that outlives its work decides
 // nothing, and running it again changes nothing. It holds no fact of the log
 // and is not rebuilt from it: a drain's end whose returns were finished is not
 // an event, only the absence of a row.
