@@ -10,7 +10,7 @@ import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { Secret } from "../secret/secret.ts";
-import { addDuration, type Duration, duration, type Instant, instant } from "../time/time.ts";
+import { addDuration, type Duration, duration, type Instant, storedInstant } from "../time/time.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
@@ -57,12 +57,7 @@ const enrolmentCodeEvents = z.discriminatedUnion("type", [
     v: z.literal(1),
     payload: z.strictObject({
       position: storedPositionId,
-      expiresAt: z.number().transform((input, context) => {
-        const made = instant(input);
-        if (made.ok) return made.value;
-        context.issues.push({ code: "custom", input, message: made.error.code });
-        return z.NEVER;
-      }),
+      expiresAt: storedInstant,
       issuedBy: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("person"), id: z.string().min(1) })]),
     }),
   }),

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { Brand } from "../brand/brand.ts";
 import { err, ok, type Result } from "../result/result.ts";
 
@@ -22,6 +23,19 @@ export function instant(milliseconds: number): Result<Instant, InstantError> {
   if (!Number.isSafeInteger(milliseconds)) return err({ code: "instant_not_integer" });
   return ok(positiveZero(milliseconds) as Instant);
 }
+
+/**
+ * An instant as storage keeps it, in an event's payload or a table's column:
+ * an integer of milliseconds, read through {@link instant}. Every model reads
+ * a stored instant with this one schema, so a change to how one reads is made
+ * once (#339).
+ */
+export const storedInstant: z.ZodType<Instant, number> = z.int().transform((input, context) => {
+  const made = instant(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
 
 /** Refuses what {@link instant} refuses, and a negative number. */
 export function duration(milliseconds: number): Result<Duration, DurationError> {

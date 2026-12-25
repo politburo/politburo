@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import { addDuration, type Duration, duration, type Instant, instant } from "../time/time.ts";
+import { addDuration, type Duration, duration, type Instant, storedInstant } from "../time/time.ts";
 
 // Work that falls due at a time (#297): a write-side table of the core, `due`,
 // with one row for each piece of work, keyed by its kind and the stream it is
@@ -78,12 +78,7 @@ const dueRow = z
       context.issues.push({ code: "custom", input, message: made.error.code });
       return z.NEVER;
     }),
-    due_at: z.int().transform((input, context) => {
-      const made = instant(input);
-      if (made.ok) return made.value;
-      context.issues.push({ code: "custom", input, message: made.error.code });
-      return z.NEVER;
-    }),
+    due_at: storedInstant,
   })
   .transform((row): Due => ({ kind: row.kind, position: row.stream_id, at: row.due_at }));
 

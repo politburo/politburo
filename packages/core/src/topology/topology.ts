@@ -9,7 +9,7 @@ import type { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
-import { addDuration, type Duration, type Instant, instant } from "../time/time.ts";
+import { addDuration, type Duration, type Instant, storedInstant } from "../time/time.ts";
 import {
   compareText,
   type NormalisedTopology,
@@ -111,13 +111,6 @@ const storedPositionIdEntries = z.array(
 
 const SPLIT_REFUSED =
   "added and kept are not exactly the map's keys, each once, in its order, or retired repeats a key or holds one of the map's, or terminated is not keys of retired, each once, in its order";
-
-const storedInstant = z.int().transform((input, context) => {
-  const made = instant(input);
-  if (made.ok) return made.value;
-  context.issues.push({ code: "custom", input, message: made.error.code });
-  return z.NEVER;
-});
 
 const LIMIT_REFUSED = "drainEndsBy is given, and retired holds no key that terminated does not";
 

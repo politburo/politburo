@@ -15,7 +15,7 @@ import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
-import { addDuration, type Duration, type Instant, instant } from "../time/time.ts";
+import { addDuration, type Duration, type Instant, storedInstant } from "../time/time.ts";
 import type { Topology } from "../topology/topology.ts";
 import { storedRoleName, storedTeamPath, storedTopologyName } from "../topology-document/topology-document.ts";
 import type { RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
@@ -71,12 +71,7 @@ const roleInviteEvents = z.discriminatedUnion("type", [
         team: storedTeamPath,
         role: storedRoleName,
         uses: z.int().min(1),
-        expiresAt: z.number().transform((input, context) => {
-          const made = instant(input);
-          if (made.ok) return made.value;
-          context.issues.push({ code: "custom", input, message: made.error.code });
-          return z.NEVER;
-        }),
+        expiresAt: storedInstant,
         issuedBy: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("person"), id: z.string().min(1) })]),
         positions: z.array(storedPositionId).min(1),
       })

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import { type Instant, instant } from "../time/time.ts";
+import { type Instant, storedInstant } from "../time/time.ts";
 
 // A message's body, kept outside the log in a table of its own, keyed by the
 // message's id, so that it can be kept for less time than the log and
@@ -53,7 +53,7 @@ const bodyRow = z.object({
     context.issues.push({ code: "custom", input: bytes, message: "not a message's body" });
     return z.NEVER;
   }),
-  recorded_at: z.int().refine((at) => instant(at).ok, "not an instant"),
+  recorded_at: storedInstant,
 });
 
 /**
