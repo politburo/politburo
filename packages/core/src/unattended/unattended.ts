@@ -59,8 +59,26 @@ function later(a: Instant, b: Instant): Instant {
   return a < b ? b : a;
 }
 
+/**
+ * The gap unread mail waits before it can be unattended: {@link PRESENCE_WINDOW}
+ * and a {@link CONTACT_GRANULARITY} more. The listener's own wait is
+ * {@link LISTENER_WINDOW}, which `listeningOf` reads.
+ */
+export const UNREAD_GAP: Duration = constant(PRESENCE_WINDOW + CONTACT_GRANULARITY);
+
+/**
+ * How long a position's mail must stay unattended before the control plane
+ * records that its asks lapsed, and so before a person is told (#14, step 2).
+ * A listener that ends and is armed again passes through `unattended` for a
+ * while: one held under an agent's monitor is armed again at the agent's next
+ * turn, which waits behind a tool call of up to ten minutes, so fifteen leaves
+ * such a listener untold, and a person hears at most about 35 minutes after the
+ * last ask kept: the listener's window, then this.
+ */
+export const TELL_AFTER: Duration = constant(15 * 60_000);
+
 /** The gap unread mail waits and a millisecond: the first instant it has waited past the gap. */
-const PAST_UNREAD_GAP: Duration = constant(PRESENCE_WINDOW + CONTACT_GRANULARITY + 1);
+const PAST_UNREAD_GAP: Duration = constant(UNREAD_GAP + 1);
 
 /** A listener's window and a millisecond: the first instant after its last ask kept that it no longer listens. */
 const PAST_ASK_GAP: Duration = constant(LISTENER_WINDOW + 1);

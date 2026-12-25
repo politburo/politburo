@@ -47,6 +47,18 @@ export function duration(milliseconds: number): Result<Duration, DurationError> 
 }
 
 /**
+ * A duration as storage keeps it, in an event's payload: a number of
+ * milliseconds, read through {@link duration}, as {@link storedInstant} reads
+ * an instant, so every model reads a stored duration with this one schema.
+ */
+export const storedDuration: z.ZodType<Duration, number> = z.number().transform((input, context) => {
+  const made = duration(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
+
+/**
  * The instant `by` after `at`.
  *
  * Throws if the sum is too large for a number to hold exactly. That is some

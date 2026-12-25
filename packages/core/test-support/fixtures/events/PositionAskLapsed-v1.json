@@ -1,0 +1,25 @@
+{
+  "type": "PositionAskLapsed",
+  "v": 1,
+  "stream": {
+    "kind": "position",
+    "id": "position-1"
+  },
+  "streamVersion": 3,
+  "sequence": 5,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797388380001,
+  "recordedAt": 1797388380001,
+  "commandId": "lapse",
+  "payload": {
+    "generation": 1,
+    "askedAt": 1797379320000,
+    "present": false,
+    "unread": 2,
+    "unreadSince": 1797386520000,
+    "gap": 960000,
+    "tellAfter": 900000
+  }
+}

@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { DomainError, Result } from "../result/result.ts";
-import { addDuration, type Duration, duration, type Instant, instant, storedInstant } from "./time.ts";
+import { addDuration, type Duration, duration, type Instant, instant, storedDuration, storedInstant } from "./time.ts";
 
 const MAX = Number.MAX_SAFE_INTEGER;
 const MIN = Number.MIN_SAFE_INTEGER;
@@ -75,6 +75,40 @@ describe("storedInstant", () => {
 
   it("reads negative zero as zero", () => {
     expect(Object.is(storedInstant.parse(-0), 0)).toBe(true);
+  });
+});
+
+describe("storedDuration", () => {
+  it.each([
+    ["zero", 0],
+    ["fifteen minutes", 900_000],
+    ["the largest safe integer", MAX],
+  ])("reads %s", (_name, milliseconds) => {
+    expect(storedDuration.safeParse(milliseconds)).toEqual({ success: true, data: milliseconds });
+  });
+
+  it.each([
+    ["NaN", Number.NaN],
+    ["infinity", Number.POSITIVE_INFINITY],
+    ["a number as text", "1"],
+    ["nothing", null],
+  ])("refuses %s", (_name, stored) => {
+    expect(storedDuration.safeParse(stored).success).toBe(false);
+  });
+
+  // `duration` is the reader's one check, so a number it refuses is refused with its code.
+  it.each([
+    ["a fraction", 0.5, "duration_not_integer"],
+    ["one past the largest safe integer", MAX + 1, "duration_not_integer"],
+    ["minus one", -1, "duration_negative"],
+  ])("refuses %s as %s", (_name, stored, code) => {
+    const read = storedDuration.safeParse(stored);
+    expect(read.success).toBe(false);
+    expect(read.error?.issues.map((issue) => issue.message)).toEqual([code]);
+  });
+
+  it("reads negative zero as zero", () => {
+    expect(Object.is(storedDuration.parse(-0), 0)).toBe(true);
   });
 });
 
