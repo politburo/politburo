@@ -1,6 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
+  appendEvents,
   appliedTopologyAnswer,
   commandId,
   DUE_RETRY,
@@ -13,7 +14,7 @@ import {
   type Storage,
   sentAnswer,
 } from "@politburo/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ObjectWake, WAKE_AT_KEY } from "../object-wake/object-wake.ts";
 
 // The object's alarm runs the core's `runDue` once the time it was asked for
@@ -248,6 +249,51 @@ describe("the workspace object's alarm", () => {
   // A reset just after the spend runs neither `runDue` nor a `catch`: staged
   // here by spending inside the object and doing nothing more, as the reset
   // leaves it, with the retry's time already past so its alarm runs now.
+  it("logs a mark whose work throws, passes over it and runs the marks after it", async () => {
+    const workspace = "alarm-passed-over";
+    await open(workspace);
+    // A position stream holding an event its model refuses, so the expiry its mark asks for throws on load;
+    // a drain sorts before a return at the same time, so it is met first.
+    await runInDurableObject(env.WORKSPACE.getByName(workspace), async (instance) => {
+      const id = commandId("broken");
+      if (!id.ok) throw new Error(`Expected a command id, got ${id.error.code}`);
+      await instance.storage.transaction(async (tx) => {
+        const appended = await appendEvents(tx, {
+          stream: { kind: "position", id: "broken" },
+          expectedVersion: 0,
+          recordedAt: instantAt(1),
+          events: [
+            {
+              type: "PositionCreated",
+              v: 99,
+              stream: { kind: "position", id: "broken" },
+              assertedBy: { kind: "control_plane" },
+              occurredAt: instantAt(1),
+              commandId: id.value,
+              payload: {},
+            },
+          ],
+        });
+        if (!appended.ok) throw new Error(`The broken event did not append: ${appended.error.code}`);
+        await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES ('drain', 'broken', 1)", []);
+      });
+    });
+    await markDue(workspace, { at: 1, waiting: 1 });
+    const faults = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      expect(await runDurableObjectAlarm(env.WORKSPACE.getByName(workspace))).toBe(true);
+
+      expect(await marks(workspace)).toEqual([{ kind: "drain", stream_id: "broken" }]);
+      expect(faults).toHaveBeenCalledTimes(1);
+      expect(faults.mock.calls[0]?.[0]).toBe(
+        "Politburo: a fault in the workspace object's alarm, work due of kind drain",
+      );
+    } finally {
+      faults.mockRestore();
+    }
+  });
+
   it("cut off once the time is spent runs what is due when its retry fires", async () => {
     const workspace = "alarm-reset";
     await open(workspace);

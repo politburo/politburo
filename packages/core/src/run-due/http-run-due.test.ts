@@ -394,3 +394,157 @@ describe("the alarm's call over a page of marks or more", () => {
     expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT + DUE_RETRY, DUE_AT + 5_000]);
   });
 });
+
+describe("the alarm's call over a mark whose work throws", () => {
+  // A position stream holding an event its model's schema refuses: an
+  // expiry's load of it throws, inside its transaction's own work, which is
+  // the mark's own fault and not the store's.
+  async function broken(position: string): Promise<void> {
+    await world.core((core, host, context) =>
+      host.storage.transaction(async (tx) => {
+        const appended = await core.appendEvents(tx, {
+          stream: { kind: "position", id: position },
+          expectedVersion: 0,
+          recordedAt: context.now,
+          events: [
+            {
+              type: "PositionCreated",
+              v: 99,
+              stream: { kind: "position", id: position },
+              assertedBy: { kind: "control_plane" },
+              occurredAt: context.now,
+              commandId: made(core.commandId(`broken-${position}`)),
+              payload: {},
+            },
+          ],
+        });
+        if (!appended.ok) throw new Error(`The broken event did not append: ${appended.error.code}`);
+        await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", ["drain", position, DUE_AT]);
+      }),
+    );
+    await world.host.wake.callAt(made(instant(DUE_AT)));
+  }
+
+  it("passes over it, runs the marks after it, gives it back and moves it a retry on", async () => {
+    // A drain sorts before a return at the same time, so the broken mark is read first.
+    await broken("broken");
+    const mail = await send("mail");
+    await handOverCutOff();
+
+    world.host.wake.fire(made(instant(DUE_AT)));
+    const passedOver = await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT);
+
+    expect(passedOver.map(({ kind, position }) => ({ kind, position }))).toEqual([
+      { kind: "drain", position: "broken" },
+    ]);
+    expect(passedOver[0]?.error).toBeInstanceOf(Error);
+    expect(await statusOf(mail)).toBe("returned: hand_over");
+    expect(await dueRows()).toEqual([{ kind: "drain", stream_id: "broken", due_at: DUE_AT + DUE_RETRY }]);
+    expect(world.host.wake.waiting).toBe(DUE_AT + DUE_RETRY);
+  });
+
+  it("is not met again by the call a full page asks for at once", async () => {
+    await broken("broken");
+    await world.core((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        for (let each = 1; each < DUE_PAGE; each += 1) {
+          await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", [
+            "returns",
+            `marked-${each}`,
+            DUE_AT,
+          ]);
+        }
+      }),
+    );
+
+    await alarm(DUE_AT);
+    expect(world.host.wake.waiting).toBe(DUE_AT);
+    const again = await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT);
+
+    expect(again).toEqual([]);
+    expect(await dueRows()).toEqual([{ kind: "drain", stream_id: "broken", due_at: DUE_AT + DUE_RETRY }]);
+  });
+
+  it("is tried again at the retry, and passed over again while it still throws", async () => {
+    await broken("broken");
+
+    await alarm(DUE_AT);
+    world.host.wake.fire(made(instant(DUE_AT + DUE_RETRY)));
+    const again = await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT + DUE_RETRY);
+
+    expect(again.map(({ position }) => position)).toEqual(["broken"]);
+    expect(await dueRows()).toEqual([{ kind: "drain", stream_id: "broken", due_at: DUE_AT + 2 * DUE_RETRY }]);
+  });
+
+  it("ends the run when storage refuses a statement of the work, and moves no mark", async () => {
+    const mail = await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    // The returns' first statement is the read of the mailbox, in the second transaction.
+    await expect(
+      world.core(
+        (core, host, context) => core.runDue({ ...host, storage: refusingStatementsIn(host.storage, 1) }, { context }),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Refused");
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
+    expect(await statusOf(mail)).not.toBe("returned: hand_over");
+  });
+
+  it("ends the run when storage refuses a write of the work, and moves no mark", async () => {
+    await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    // The third transaction is the return's command: its reads get through, and its append is refused.
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue({ ...host, storage: refusingStatementsIn(host.storage, 2, "writes") }, { context }),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Refused");
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
+  });
+
+  it("ends the run when notify fails, and moves no mark", async () => {
+    await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            { ...host, notify: { mailWaiting: () => Promise.reject(new Error("Notify failed")) } },
+            { context },
+          ),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Notify failed");
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
+  });
+});
+
+/**
+ * A storage whose transaction at `index`, counted from 0, refuses its
+ * statements, as a store failing would: every one, or its writes alone.
+ */
+function refusingStatementsIn(storage: Storage, index: number, refused: "all" | "writes" = "all"): Storage {
+  let count = 0;
+  return {
+    transaction: (work) => {
+      const at = count;
+      count += 1;
+      if (at !== index) return storage.transaction(work);
+      return storage.transaction((tx) =>
+        work({
+          exec: () => Promise.reject(new Error("Refused")),
+          query:
+            refused === "all" ? () => Promise.reject(new Error("Refused")) : (sql, params) => tx.query(sql, params),
+        }),
+      );
+    },
+  };
+}
