@@ -7,6 +7,7 @@ import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
+import { failKey, isPositionKey, lookUpKeys, POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
 import { errorCode } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./mailbox.ts";
@@ -65,12 +66,24 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
   if (!body.ok) return failUsage(io, { json, message: body.error.message });
   // An empty message carries nothing, and a standard input closed by mistake would send one.
   if (body.value === "") return failUsage(io, { json, message: "The body is empty: give the message's text." });
+  // A key is looked up once, before the request is made, and a lookup that worked says nothing: a session pays for every line.
+  let recipient: SendRequest["to"];
+  if (to.value.kind === "key") {
+    const looked = await lookUpKeys(io, { ...mailbox.value, keys: [to.value.key] });
+    if (looked.kind === "failed") return failMailCall(io, mailbox.value, { json, failure: looked.failure });
+    if (looked.kind === "refused") return failKey(io, { json, code: looked.code, message: looked.message });
+    const id = looked.ids.get(to.value.key);
+    if (id === undefined) throw new Error("a lookup that found its keys gave no id for one");
+    recipient = { kind: "position", position: id };
+  } else {
+    recipient = to.value;
+  }
 
   const request = {
     // Made once, so every retry of this invocation carries it and the server stores one message.
     commandId: io.newCommandId(),
     topology: mailbox.value.topology,
-    to: to.value,
+    to: recipient,
     kind,
     body: body.value,
     ...(values.reference === undefined ? {} : { reference: values.reference }),
@@ -104,16 +117,22 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
 function addressee(values: {
   readonly to?: string | undefined;
   readonly "to-owners"?: boolean | undefined;
-}): Result<SendRequest["to"], UsageError> {
+}): Result<SendRequest["to"] | { readonly kind: "key"; readonly key: string }, UsageError> {
   const owners = values["to-owners"] === true;
   if ((values.to === undefined) === !owners) {
     return usage("Name the recipient once: --to <position> or --to-owners.");
   }
   if (owners) return ok({ kind: "person_role", role: "owner" });
-  const position = positionId(values.to ?? "");
+  const given = values.to ?? "";
+  if (isPositionKey(given)) {
+    return given.length <= POSITION_KEY_MAX_LENGTH
+      ? ok({ kind: "key", key: given })
+      : usage(`--to takes a position key of at most ${POSITION_KEY_MAX_LENGTH} characters.`);
+  }
+  const position = positionId(given);
   return position.ok
     ? ok({ kind: "position", position: position.value })
-    : usage("--to takes a position id: 1 to 64 ASCII letters, digits, '_' and '-'.");
+    : usage("--to takes a position key, such as app/workers-1, or its id: 1 to 64 ASCII letters, digits, '_' and '-'.");
 }
 
 /** The body from `--body`, `--body-file` or standard input, whichever was given, as UTF-8 text exactly. */

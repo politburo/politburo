@@ -46,7 +46,14 @@ import {
   readListenerTold,
   removeListenerTold,
 } from "../state/kept-listener.ts";
-import { errorCode, findState, readStateAt, type SessionState } from "../state/state.ts";
+import {
+  ENVIRONMENT_POSITION_KEY,
+  errorCode,
+  findState,
+  namedPosition,
+  readStateAt,
+  type SessionState,
+} from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 import {
   boundHomeLine,
@@ -290,12 +297,9 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
       line: `${server.error.message.replace(/ or pass --[a-z]+/, "")} The control plane is not configured right for this session: tell the person who started it.`,
     };
   }
-  const named = io.env[ENV.position];
-  const found = await findState({
-    home,
-    workspace: server.value.workspace,
-    position: named === undefined || named === "" ? undefined : named,
-  });
+  const named = namedPosition({ flag: undefined, env: io.env });
+  if (!named.ok) return { kind: "line", line: `${ENVIRONMENT_POSITION_KEY} Tell the person who started this session.` };
+  const found = await findState({ home, workspace: server.value.workspace, position: named.value });
   if (!found.ok) {
     switch (found.error.code) {
       case "state_absent":
@@ -315,6 +319,9 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
           kind: "line",
           line: `${ENV.position} does not name a position id. Tell the person who started this session.`,
         };
+      case "state_key_unknown":
+      case "state_key_ambiguous":
+        throw new Error("findState was given a key from POLITBURO_POSITION, which namedPosition refuses");
       default:
         return unreachable(found.error);
     }

@@ -61,7 +61,8 @@ const SESSION_SECTIONS: readonly Section[] = [
   {
     commands: ["send"],
     text: `  send      Send a message from the session, and print its id.
-              --to <position> | --to-owners   The recipient.
+              --to <position> | --to-owners   The recipient: a position's key,
+                                              such as app/workers-1, or its id.
               --kind direct|inform            Default: direct, or inform with --to-owners.
               --body <text> | --body-file <path>
                                               The body; standard input if neither.
@@ -411,12 +412,13 @@ const PERSON_SECTIONS: readonly Section[] = [
   {
     commands: ["issue-code"],
     text: `  issue-code <position>
-            Issue an enrolment code for a position, and print the prompt
-            to paste into the session that is to staff it, with its
-            invite; the code's expiry goes to standard error, with a line
-            asking you to say in your own words, when you paste it, that
-            you want the session to join. With --json, the answer with the
-            code and the invite, and no prompt.
+            Issue an enrolment code for a position, named by its key or
+            its id, and print the prompt to paste into the session that
+            is to staff it, with its invite; the code's expiry goes to
+            standard error, with a line asking you to say in your own
+            words, when you paste it, that you want the session to join.
+            With --json, the answer with the code and the invite, and no
+            prompt.
               --cli-version <v>    The CLI version the prompt's npx line
                                    names. Default: this CLI's own, which
                                    run from source is none: then give it.
@@ -449,9 +451,11 @@ const PERSON_SECTIONS: readonly Section[] = [
     text: `  end-drain End the drain of a position, whatever its session has done,
             which retires it: for a session that will not hand over.
             Mail it has not acked does not hold it back. On a position
-            already retired it is refused and ends with 1, but still
-            returns any mail a cut-off end of its drain left.
-              --position <id>      The draining position, or one retired.
+            already retired, named by its id, it is refused and ends
+            with 1, but still returns any mail a cut-off end of its
+            drain left; a key names a draining position alone.
+              --position <key|id>  The draining position, or by its id
+                                   one retired.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },
@@ -526,9 +530,10 @@ const SERVER_OPTIONS_TEXT = `Options for the server, the workspace and the outpu
 
 const SESSION_OPTIONS_TEXT = `Options for a command a session runs:
   --position <id>     Which enrolled position to act as, when a workspace
-                      has several. Default: POLITBURO_POSITION. An owner
-                      token in the environment never makes it act as a
-                      person.
+                      has several: its id, or its key, such as
+                      app/workers-1. Default: POLITBURO_POSITION, which
+                      takes an id alone. An owner token in the environment
+                      never makes it act as a person.
 `;
 
 /**

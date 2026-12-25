@@ -19,6 +19,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
+import { POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
 import { ISSUE_CODE_SENTENCES, PERSON_SENTENCES, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { when } from "../time-text/time-text.ts";
@@ -2007,14 +2008,18 @@ describe("issue-code", () => {
 
   it("is a usage error, calling nothing and repeating nothing, for a position, topology or id given wrongly", async () => {
     const cases: readonly (readonly [readonly string[], Readonly<Record<string, string>>, string])[] = [
-      [[], {}, "Give a position id, or --team and --role for a role invite, not both"],
-      [["lead", "pasted.secret"], {}, "takes at most one argument, a position id"],
-      [["lead", "--team", "payments"], {}, "Give a position id, or --team and --role for a role invite, not both"],
-      [["--team", "payments"], {}, "Give a position id, or --team and --role for a role invite, not both"],
-      [["--role", "worker"], {}, "Give a position id, or --team and --role for a role invite, not both"],
+      [[], {}, "Give a position key or id, or --team and --role for a role invite, not both"],
+      [["lead", "pasted.secret"], {}, "takes at most one argument, a position key or id"],
+      [
+        ["lead", "--team", "payments"],
+        {},
+        "Give a position key or id, or --team and --role for a role invite, not both",
+      ],
+      [["--team", "payments"], {}, "Give a position key or id, or --team and --role for a role invite, not both"],
+      [["--role", "worker"], {}, "Give a position key or id, or --team and --role for a role invite, not both"],
       [["--team", "payments", "--role", "worker", "--uses", "0"], {}, "--uses takes a whole number"],
       [["--team", "payments", "--role", "worker", "--uses", "2pasted"], {}, "--uses takes a whole number"],
-      [["pasted.secret", "--topology", "build"], {}, "A position id is"],
+      [["pasted.secret", "--topology", "build"], {}, "Give a position key, such as app/workers-1, or its id"],
       [["lead"], {}, "No topology: set POLITBURO_TOPOLOGY or pass --topology."],
       [["lead", "--topology", "pasted.secret"], {}, "A topology's name is"],
       [["lead"], { POLITBURO_TOPOLOGY: "pasted.secret" }, "A topology's name is"],
@@ -2268,6 +2273,164 @@ describe("a closed output (#285)", () => {
     });
     expect([plain.exit, plain.stdout]).toEqual([EXIT.fault, ""]);
     expect(plain.stderr).not.toMatch(/[^\P{Cc}\n]/u);
+  });
+});
+
+describe("a position named by its key (#374)", () => {
+  it("issue-code looks the key up in one list call and issues for its id", async () => {
+    const positions = await applied();
+    const worker = positions["payments/worker"] ?? "";
+
+    const ran = await cli(["issue-code", "payments/worker", "--topology", "build"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    inviteIn(ran.stdout);
+    expect(callsTo("list_positions")).toHaveLength(1);
+    expect(bodyOf(callsTo("list_positions")[0])).toEqual({ topology: "build", after: 0 });
+    expect(bodyOf(callsTo("issue_enrolment_code")[0])).toMatchObject({ position: worker });
+  });
+
+  it("end-drain takes a draining position's key, and issue-code then refuses the key, naming the version that retired it", async () => {
+    const positions = await applied();
+    const worker = positions["payments/worker"] ?? "";
+    await reportedIn(worker);
+    const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+    const planned = await cli(["plan", removed]);
+    const apply = await cli(["apply", removed, "--base-version", "1", "--plan-hash", hashIn(planned.stdout)]);
+    expect([apply.exit, apply.stderr]).toEqual([EXIT.ok, ""]);
+    const ended = await cli(["end-drain", "--topology", "build", "--position", "payments/worker"]);
+    expect([ended.exit, ended.stderr]).toEqual([EXIT.ok, ""]);
+    expect(bodyOf(callsTo("end_drain")[0])).toMatchObject({ position: worker });
+    const issuedBefore = callsTo("issue_enrolment_code").length;
+
+    const ran = await cli(["issue-code", "payments/worker", "--topology", "build", "--json"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(JSON.parse(ran.stderr)).toEqual({
+      error: {
+        code: "position_key_retired",
+        message:
+          "The position with the key payments/worker was retired at topology version 2, and no position holds the key now.",
+      },
+    });
+    expect(callsTo("issue_enrolment_code")).toHaveLength(issuedBefore);
+
+    // end-drain names the retired position's id, which a run that returns what a cut-off end left takes.
+    const endedBefore = callsTo("end_drain").length;
+    const byKey = await cli(["end-drain", "--topology", "build", "--position", "payments/worker"]);
+    expect([byKey.exit, byKey.stdout, byKey.stderr]).toEqual([
+      EXIT.refused,
+      "",
+      `politburo: The position with the key payments/worker was retired at topology version 2, and no position holds the key now. To return any of its mail a cut-off end of its drain left, run politburo end-drain --topology build --position ${worker}.\n`,
+    ]);
+    expect(callsTo("end_drain")).toHaveLength(endedBefore);
+    // The command the refusal gives runs as it is written, with the topology the owner named (#383).
+    const given = /run politburo (end-drain .*)\.\n$/.exec(byKey.stderr)?.[1]?.split(" ") ?? [];
+    expect(given).toEqual(["end-drain", "--topology", "build", "--position", worker]);
+    const byId = await cli(given);
+    expect(byId.exit).toBe(EXIT.refused);
+    expect(callsTo("end_drain")).toHaveLength(endedBefore + 1);
+    expect(bodyOf(callsTo("end_drain")[endedBefore])).toMatchObject({ position: worker });
+  });
+
+  it("issue-code refuses a key no position has, and never asks for a code", async () => {
+    await applied();
+
+    const ran = await cli(["issue-code", "payments/nobody", "--topology", "build"]);
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.refused,
+      "",
+      "politburo: No position of the topology has that key: politburo positions --as-person lists them.\n",
+    ]);
+    expect(callsTo("issue_enrolment_code")).toEqual([]);
+  });
+
+  it("names each command a key's refusal gives in the form the CLI was run (#383)", async () => {
+    await applied();
+    const npx = "npx -y @politburo/cli@1.2.3";
+
+    const unknown = await cli(["issue-code", "payments/nobody", "--topology", "build"], { cli: npx });
+    const unread = await cli(["end-drain", "--topology", "build", "--position", "not an id"], { cli: npx });
+
+    expect(unknown.stderr).toBe(
+      `politburo: No position of the topology has that key: ${npx} positions --as-person lists them.\n`,
+    );
+    expect(unread.stderr).toBe(
+      `politburo: Name the position with --position <key or id>: ${npx} positions --as-person prints each position's key and id.\n`,
+    );
+  });
+
+  it("issue-code reads a key at its bound and refuses one past it before any call", async () => {
+    await applied();
+    const atBound = `payments/${"w".repeat(POSITION_KEY_MAX_LENGTH - "payments/".length)}`;
+
+    const past = await cli(["issue-code", `${atBound}x`, "--topology", "build"]);
+    const pastCalls = callsTo("list_positions").length;
+    const at = await cli(["issue-code", atBound, "--topology", "build"]);
+
+    expect([past.exit, past.stdout, past.stderr]).toEqual([
+      EXIT.usage,
+      "",
+      `politburo: A position key is at most ${POSITION_KEY_MAX_LENGTH} characters.\n`,
+    ]);
+    expect(pastCalls).toBe(0);
+    expect([at.exit, at.stderr]).toEqual([
+      EXIT.refused,
+      "politburo: No position of the topology has that key: politburo positions --as-person lists them.\n",
+    ]);
+    expect(callsTo("list_positions")).toHaveLength(1);
+  });
+
+  it("issue-code and end-drain print no part of a value no position has, which may be a secret pasted in the wrong place", async () => {
+    await applied();
+    // Shaped as a base64 token: it holds a slash, so it reads as a key and is looked up.
+    const secret = "q8Xv2LmZ0pR7tNcW/fY3hJ9kD1sB6uE4aG5iO0yTzQw=";
+
+    const runs = [
+      await cli(["issue-code", secret, "--topology", "build"]),
+      await cli(["issue-code", secret, "--topology", "build", "--json"]),
+      await cli(["end-drain", "--topology", "build", "--position", secret]),
+      await cli(["end-drain", "--topology", "build", "--position", secret, "--json"]),
+    ];
+
+    expect(runs.map((ran) => ran.exit)).toEqual([EXIT.refused, EXIT.refused, EXIT.refused, EXIT.refused]);
+    expect(callsTo("list_positions")).toHaveLength(4);
+    for (const ran of runs) {
+      for (let at = 0; at + 16 <= secret.length; at += 1) {
+        expect(ran.stdout + ran.stderr).not.toContain(secret.slice(at, at + 16));
+      }
+    }
+  });
+
+  it("issue-code gives up after ten pages, saying so, and reads the eleventh never", async () => {
+    await applied();
+    let pages = 0;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/list_positions")) return undefined;
+      pages += 1;
+      const row = {
+        id: `filler-${pages}`,
+        key: `payments/filler-${pages}`,
+        team: "payments",
+        role: "worker",
+        present: false,
+      };
+      return {
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify({ result: { positions: [row], more: true, next: pages } }),
+      };
+    });
+
+    const ran = await cli(["issue-code", "payments/worker", "--topology", "build"]);
+
+    expect(pages).toBe(10);
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.refused,
+      "politburo: No position in the first 10 pages of the positions of the topology has that key: give the position's id instead.\n",
+    ]);
+    expect(bodyOf(callsTo("list_positions")[1])).toEqual({ topology: "build", after: 1 });
   });
 });
 

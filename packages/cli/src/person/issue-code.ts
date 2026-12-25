@@ -17,6 +17,7 @@ import { shellWord } from "../hook/shell-word.ts";
 import { MESSAGE_WEIGHT, OWN_COMMANDS } from "../hook/standing-instructions.ts";
 import { INVITE_DELIMITER, inviteText, parseInvite } from "../invite/invite.ts";
 import type { PrintingIo } from "../io/io.ts";
+import { failKey, isPositionKey, lookUpKeys, POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
 import { ISSUE_CODE_SENTENCES } from "../refusal/refusal.ts";
 import { when } from "../time-text/time-text.ts";
 import { visibleJson } from "../visible/visible.ts";
@@ -99,10 +100,11 @@ const issuedInvite: z.ZodType<IssuedInvite, unknown> = issuedRoleInviteAnswer.tr
 /** What issue-code issues: a code for one position, or a role invite for a role in a team. */
 type Target =
   | { readonly kind: "position"; readonly position: string }
+  | { readonly kind: "key"; readonly key: string }
   | { readonly kind: "role"; readonly team: string; readonly role: string; readonly uses: number | undefined };
 
 const ONE_TARGET =
-  "Give a position id, or --team and --role for a role invite, not both: issue-code <position>, or issue-code --team <team> --role <role> [--uses <n>].";
+  "Give a position key or id, or --team and --role for a role invite, not both: issue-code <position>, or issue-code --team <team> --role <role> [--uses <n>].";
 
 /** The target the arguments name, or the usage error that says what to give; nothing given is repeated. */
 function targetFrom(given: {
@@ -116,9 +118,17 @@ function targetFrom(given: {
   if (argument !== undefined) {
     if (forRole) return { ok: false, message: ONE_TARGET };
     // The argument is not repeated: it may be a secret pasted in the wrong place.
+    if (isPositionKey(argument)) {
+      return argument.length <= POSITION_KEY_MAX_LENGTH
+        ? { ok: true, value: { kind: "key", key: argument } }
+        : { ok: false, message: `A position key is at most ${POSITION_KEY_MAX_LENGTH} characters.` };
+    }
     return positionId(argument).ok
       ? { ok: true, value: { kind: "position", position: argument } }
-      : { ok: false, message: "A position id is 1 to 64 ASCII letters, digits, '_' and '-'." };
+      : {
+          ok: false,
+          message: "Give a position key, such as app/workers-1, or its id: 1 to 64 ASCII letters, digits, '_' and '-'.",
+        };
   }
   if (team === undefined || role === undefined) return { ok: false, message: ONE_TARGET };
   if (uses !== undefined && !USES.test(uses)) {
@@ -138,7 +148,7 @@ function targetFrom(given: {
  * server gives back for a retry.
  */
 export async function issueCode(io: PrintingIo, args: readonly string[], version: string): Promise<ExitCode> {
-  const options = parseOptionsAndMaybeOne({ args, options: OPTIONS, what: "a position id" });
+  const options = parseOptionsAndMaybeOne({ args, options: OPTIONS, what: "a position key or id" });
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const { values, argument } = options.value;
@@ -157,10 +167,23 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
 
   const commandId = given.value ?? io.newCommandId();
   const call = { io, json, server: owner.value.server, credential: owner.value.credential, topology: topology.value };
-  const handed =
-    target.value.kind === "position"
-      ? await issueForPosition(call, { commandId, position: target.value.position })
-      : await issueForRole(call, { commandId, ...target.value });
+  let handed: Handed;
+  if (target.value.kind === "role") {
+    handed = await issueForRole(call, { commandId, ...target.value });
+  } else if (target.value.kind === "position") {
+    handed = await issueForPosition(call, { commandId, position: target.value.position });
+  } else {
+    // Looked up before the command id is used, so a lookup that fails issues nothing.
+    const key = target.value.key;
+    const looked = await lookUpKeys(io, { ...owner.value, topology: topology.value, keys: [key], caller: "person" });
+    if (looked.kind === "failed") {
+      return failCall(io, { json, failure: looked.failure, caller: "person", sentences: ISSUE_CODE_SENTENCES });
+    }
+    if (looked.kind === "refused") return failKey(io, { json, code: looked.code, message: looked.message });
+    const id = looked.ids.get(key);
+    if (id === undefined) throw new Error("a lookup that found its keys gave no id for one");
+    handed = await issueForPosition(call, { commandId, position: id });
+  }
   if (handed.kind === "ended") return handed.exit;
 
   // A code no invite can carry would make a prompt that join refuses, and one

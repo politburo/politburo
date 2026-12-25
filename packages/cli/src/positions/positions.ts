@@ -220,7 +220,8 @@ function noneWaitingYet(given: {
 function unattendedText(position: Position): string {
   // Mail a cut-off end of its drain left uncollected goes back on an owner's `end-drain`, refused as it is; mail a
   // session took keeps the mark too, and which a row holds waits for #259's part 3c.
-  if (position.retiredIn !== undefined) return "it is retired: `end-drain` returns any mail a cut-off end left";
+  if (position.retiredIn !== undefined)
+    return "it is retired: `end-drain` with its id returns any mail a cut-off end left";
   if (position.generation === undefined) return "no session holds it, give it one with an invite";
   if (position.present) return "its session is present, tell it to listen";
   // A drain's line goes on to name end-drain, so this names the other way out, which hands its work over.

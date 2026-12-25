@@ -609,6 +609,23 @@ describe("hook session-start", () => {
     expect(ofSeveral.stdout.indexOf(sharedHomeLine(second))).toBeLessThan(ofSeveral.stdout.indexOf("Its role charter"));
   });
 
+  it("refuses a key in POLITBURO_POSITION, which takes an id alone, and calls nothing (the owners' ruling on #374)", async () => {
+    const { enrol } = await workspace();
+    const both = join(root, "both");
+    await enrol("payments/lead", both);
+    const { position: worker } = await enrol("payments/worker", both);
+
+    const byKey = await sessionStart(both, { POLITBURO_POSITION: "payments/worker" });
+    const byId = await sessionStart(both, { POLITBURO_POSITION: worker });
+
+    expect([byKey.exit, byKey.stderr, byKey.calls]).toEqual([EXIT.ok, "", 0]);
+    expect(byKey.stdout).toBe(
+      "politburo: POLITBURO_POSITION takes a position's id alone, not its key: set it to the id, or name the key with --position. Tell the person who started this session.\n",
+    );
+    expect(byId.exit).toBe(EXIT.ok);
+    expect(byId.stdout).toContain("Its role charter");
+  });
+
   it("prints the charter while the whole output is within what the agent is shown whole, and points to it one past", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");

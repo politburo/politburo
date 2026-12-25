@@ -2,9 +2,18 @@ import { ok, type Result, unreachable } from "@politburo/core";
 import type { Credential } from "../client/client.ts";
 import { ENV, type Server, serverFrom, stateHome, type UsageError, usage } from "../configuration/configuration.ts";
 import type { PrintingIo } from "../io/io.ts";
+import { isPositionKey } from "../position-key/position-key.ts";
 import { reportInAgainAs } from "../refusal/refusal.ts";
 import { type Joined, readJoined } from "../state/kept-join.ts";
-import { findState, keptPositions, readStateAt, type SessionState, type StateError } from "../state/state.ts";
+import {
+  ENVIRONMENT_POSITION_KEY,
+  findState,
+  keptPositions,
+  namedPosition,
+  readStateAt,
+  type SessionState,
+  type StateError,
+} from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 
 // What every command a session runs starts with: the server from the flags
@@ -48,21 +57,14 @@ export async function openSession(
   const found = await sessionServer(io, given);
   if (!found.ok) return found;
   const { server, home, joined } = found.value;
-  const named = given.position ?? io.env[ENV.position];
-  const state = await findState({
-    home,
-    workspace: server.workspace,
-    position: named === undefined || named === "" ? undefined : named,
-  });
+  const position = namedPosition({ flag: given.position, env: io.env });
+  if (!position.ok) return usage(ENVIRONMENT_POSITION_KEY);
+  const named = position.value;
+  const state = await findState({ home, workspace: server.workspace, position: named });
   if (!state.ok) {
     // The environment named another server or workspace than the one this home joined, which has no session here.
-    if (state.error.code === "state_absent") {
-      const elsewhere = await joinedElsewhere({
-        home,
-        server,
-        joined,
-        position: named === undefined || named === "" ? undefined : named,
-      });
+    if (state.error.code === "state_absent" || state.error.code === "state_key_unknown") {
+      const elsewhere = await joinedElsewhere({ home, server, joined, position: positionNamed(named) });
       if (elsewhere !== undefined) return usage(elsewhere);
     }
     return usage(stateMessage(state.error, { server, cli: io.cli }));
@@ -81,6 +83,20 @@ export async function openSession(
 }
 
 /**
+ * A position named with `--position` or `POLITBURO_POSITION`, as a line may
+ * repeat it: an id as it is, a key never. Whatever the state found, a key is
+ * not repeated, since a value with a slash may be a secret pasted in the
+ * wrong place, and only a state that holds the key shows it was not (#374).
+ */
+export type PositionNamed = { readonly kind: "id"; readonly id: string } | { readonly kind: "key" };
+
+/** How a line may name the position given, or undefined when none was given. */
+export function positionNamed(named: string | undefined): PositionNamed | undefined {
+  if (named === undefined) return undefined;
+  return isPositionKey(named) ? { kind: "key" } : { kind: "id", id: named };
+}
+
+/**
  * What to tell a home that joined one server and workspace when the flags or
  * the environment name another with no session kept here, or undefined when
  * they name the one it joined or it joined none. While any state is kept for
@@ -96,12 +112,17 @@ export async function joinedElsewhere(given: {
   readonly home: string;
   readonly server: Server;
   readonly joined: Joined | undefined;
-  readonly position?: string | undefined;
+  readonly position?: PositionNamed | undefined;
 }): Promise<string | undefined> {
   const { home, server, joined, position } = given;
   if (joined === undefined || (joined.server === server.base && joined.workspace === server.workspace))
     return undefined;
-  const of = position === undefined ? "" : `position ${visibleLine(position)} of `;
+  const of =
+    position === undefined
+      ? ""
+      : position.kind === "key"
+        ? "a position with that key of "
+        : `position ${visibleLine(position.id)} of `;
   // A position named is among what to unset, or a stale one in the environment would still find no session.
   const names =
     position === undefined ? `${ENV.url}, ${ENV.workspace}` : `${ENV.url}, ${ENV.workspace}, ${ENV.position}`;
@@ -253,7 +274,12 @@ export function stateMessage(error: StateError, given: { readonly server: Server
     case "state_ambiguous":
       return `Several positions have reported in here in workspace ${server.workspace} (${error.positions.join(", ")}), and none is named, so the CLI cannot tell which is this session's. Name this session's own with --position on each command; if it is not clear which is this session's, tell the person who started it.`;
     case "state_position_invalid":
-      return "The position named is not a position id.";
+      return "The position named is not a position key or id.";
+    case "state_key_unknown":
+      // The key is not repeated: no state holds it, so it may be a secret pasted in the wrong place.
+      return `No session kept here in workspace ${server.workspace} staffs a position with that key: name the position by its id, or report in as it first.`;
+    case "state_key_ambiguous":
+      return `Several sessions kept here in workspace ${server.workspace} have the key ${visibleLine(error.key)} (${error.positions.join(", ")}), as a retired position's state kept beside its successor's may: name this session's own by its id with --position.`;
     case "state_unreadable":
       return `The session's state in ${error.file} cannot be read: ${reportInAgainAs(cli)}.`;
     default:

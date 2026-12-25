@@ -1,11 +1,10 @@
 import { unreachable } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
-import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { replacedLines, sessionCommand } from "../hook/standing-instructions.ts";
 import type { Io } from "../io/io.ts";
-import { joinedElsewhere, SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
+import { joinedElsewhere, positionNamed, SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
 import {
   BINDING_CLAIM_LIFETIME_MS,
   type BindingStanding,
@@ -13,7 +12,7 @@ import {
   KEPT_AHEAD_TOLERANCE_MS,
 } from "../state/kept-binding.ts";
 import { readStop } from "../state/kept-heartbeat.ts";
-import { findState } from "../state/state.ts";
+import { ENVIRONMENT_POSITION_KEY, findState, namedPosition } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 
 const OPTIONS = SESSION_OPTIONS;
@@ -49,24 +48,31 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
   if (!opened.ok) return failUsage(io, { json, message: opened.error.message });
   const { server, home, joined } = opened.value;
   const { base, workspace } = server;
-  const named = values.position ?? io.env[ENV.position];
-  const position = named === undefined || named === "" ? undefined : named;
+  const named = namedPosition({ flag: values.position, env: io.env });
+  if (!named.ok) return failUsage(io, { json, message: ENVIRONMENT_POSITION_KEY });
+  const position = named.value;
   const found = await findState({ home, workspace, position });
 
   if (!found.ok) {
     switch (found.error.code) {
-      case "state_absent": {
+      // A key no state holds is no session kept, as an id none holds is, and ends the same way (#374).
+      case "state_absent":
+      case "state_key_unknown": {
         // A home that joined elsewhere is told what the session commands tell it, not to join here (#226).
-        const elsewhere = json ? undefined : await joinedElsewhere({ home, server, joined, position });
-        io.stdout(
-          json
-            ? `${visibleJson({ kept: false, server: base, workspace })}\n`
-            : `${elsewhere ?? `No session is kept here for workspace ${workspace} at ${base}: run ${io.cli} join with an invite, or ${io.cli} enrol with a code, first.`}\n`,
-        );
+        const shown = positionNamed(position);
+        const elsewhere = json ? undefined : await joinedElsewhere({ home, server, joined, position: shown });
+        // A key no state holds, where the workspace keeps states, names a position, so the line says so and does not send
+        // the session to join again over a typo; where it keeps none, joining or enrolling is the way on, as `inbox` says.
+        const none =
+          found.error.code === "state_key_unknown"
+            ? `No session is kept here for a position with that key in workspace ${workspace} at ${base}: name the position by its id, or report in as it first.`
+            : `No session is kept here for workspace ${workspace} at ${base}: run ${io.cli} join with an invite, or ${io.cli} enrol with a code, first.`;
+        io.stdout(json ? `${visibleJson({ kept: false, server: base, workspace })}\n` : `${elsewhere ?? none}\n`);
         return STATUS_NONE_KEPT;
       }
       case "state_ambiguous":
       case "state_position_invalid":
+      case "state_key_ambiguous":
       case "state_unreadable":
         return failUsage(io, { json, message: stateMessage(found.error, { server, cli: io.cli }) });
       default:
