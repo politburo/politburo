@@ -68,7 +68,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
       case "state_ambiguous":
       case "state_position_invalid":
       case "state_unreadable":
-        return failUsage(io, { json, message: stateMessage(found.error, server) });
+        return failUsage(io, { json, message: stateMessage(found.error, { server, cli: io.cli }) });
       default:
         return unreachable(found.error);
     }

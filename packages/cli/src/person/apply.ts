@@ -21,6 +21,7 @@ import type { ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, failCall, failUsage } from "../failure/failure.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
+import { inCommandForm } from "../refusal/refusal.ts";
 import { errorCode } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { openOwner } from "./owner.ts";
@@ -78,7 +79,7 @@ export async function apply(io: PrintingIo, args: readonly string[]): Promise<Ex
   // the session at each key to terminate (#259). The server leaves the hash
   // optional, so this rule is the CLI's.
   if (terminate.value !== undefined && planHash.value === undefined) {
-    return failUsage(io, { json, message: TERMINATE_NEEDS_PLAN_HASH });
+    return failUsage(io, { json, message: inCommandForm(TERMINATE_NEEDS_PLAN_HASH, io.cli) });
   }
   const drainLimit = drainLimitFrom(values["drain-within"]);
   if (!drainLimit.ok) return failUsage(io, { json, message: drainLimit.error.message });

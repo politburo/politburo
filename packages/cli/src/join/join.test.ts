@@ -869,6 +869,40 @@ describe("join", () => {
     expect(inbox.stderr).toBe(`politburo: The session's state in ${state} cannot be read: ${again}.\n`);
   });
 
+  it("names a file whose path holds the word politburo as it is, in every command that cannot read the state", async () => {
+    // A path may hold the word bare, after a space; only the commands the line names are in the CLI's form (#373).
+    home = join(root, "my politburo topology");
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+    const state = join(home, "sessions", "acme", `${lead}.json`);
+    writeFileSync(state, "not json");
+    const again = `run ${CLI} join again with the invite this session joined with, or ${CLI} enrol again with the code it enrolled with, whichever way it reported in`;
+
+    const commands = [["inbox"], ["status"], ["charter"], ["send", "--to", lead, "--kind", "inform"]];
+    const ran: (readonly unknown[])[] = [];
+    for (const argv of commands) {
+      const each = await cli(argv, { stdin: "hello" });
+      ran.push([argv, each.exit, each.stdout, each.stderr]);
+    }
+
+    // Compared together, so a failure shows every command's line at once.
+    expect(ran).toEqual(
+      commands.map((argv) => [
+        argv,
+        EXIT.usage,
+        "",
+        `politburo: The session's state in ${state} cannot be read: ${again}.\n`,
+      ]),
+    );
+    const joined = join(home, "joined.json");
+    writeFileSync(joined, "not json");
+    const unjoined = await cli(["inbox"], { env: { POLITBURO_URL: "", POLITBURO_WORKSPACE: "" } });
+    expect(unjoined.stderr).toBe(
+      `politburo: Where this session joined, kept in ${joined}, cannot be read: run ${CLI} join again.\n`,
+    );
+  });
+
   it("refuses, before any call, to join another server or workspace from a home whose joined session is still kept", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     await cli(["join", await invite("payments/lead")]);

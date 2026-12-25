@@ -2,7 +2,7 @@ import { ok, type Result, unreachable } from "@politburo/core";
 import type { Credential } from "../client/client.ts";
 import { ENV, type Server, serverFrom, stateHome, type UsageError, usage } from "../configuration/configuration.ts";
 import type { PrintingIo } from "../io/io.ts";
-import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
+import { reportInAgainAs } from "../refusal/refusal.ts";
 import { type Joined, readJoined } from "../state/kept-join.ts";
 import { findState, keptPositions, readStateAt, type SessionState, type StateError } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
@@ -65,7 +65,7 @@ export async function openSession(
       });
       if (elsewhere !== undefined) return usage(elsewhere);
     }
-    return usage(stateMessage(state.error, server));
+    return usage(stateMessage(state.error, { server, cli: io.cli }));
   }
   if (state.value.server !== server.base) {
     return usage(
@@ -226,7 +226,7 @@ export async function sessionServer(
   // cannot be read.
   const joined = await readJoined(home);
   if (needed && !joined.ok && joined.error.code === "joined_unreadable") {
-    return usage(`Where this session joined, kept in ${joined.error.file}, cannot be read: run politburo join again.`);
+    return usage(`Where this session joined, kept in ${joined.error.file}, cannot be read: run ${io.cli} join again.`);
   }
   const server = serverFrom({
     env: io.env,
@@ -240,18 +240,22 @@ export async function sessionServer(
 
 /**
  * What to do about state that cannot be used. A file's path names only the
- * home, the workspace and a position, none of them secret.
+ * home, the workspace and a position, none of them secret. Each command is
+ * named in `cli`, the form the CLI was run, as the line is written: a path
+ * may hold the word politburo, so the line is never rewritten once one is in
+ * it (#373).
  */
-export function stateMessage(error: StateError, server: Server): string {
+export function stateMessage(error: StateError, given: { readonly server: Server; readonly cli: string }): string {
+  const { server, cli } = given;
   switch (error.code) {
     case "state_absent":
-      return `No session has reported in here in workspace ${server.workspace}: run politburo join with an invite, or politburo enrol with a code, first.`;
+      return `No session has reported in here in workspace ${server.workspace}: run ${cli} join with an invite, or ${cli} enrol with a code, first.`;
     case "state_ambiguous":
       return `Several positions have reported in here in workspace ${server.workspace} (${error.positions.join(", ")}), and none is named, so the CLI cannot tell which is this session's. Name this session's own with --position on each command; if it is not clear which is this session's, tell the person who started it.`;
     case "state_position_invalid":
       return "The position named is not a position id.";
     case "state_unreadable":
-      return `The session's state in ${error.file} cannot be read: ${REPORT_IN_AGAIN}.`;
+      return `The session's state in ${error.file} cannot be read: ${reportInAgainAs(cli)}.`;
     default:
       return unreachable(error);
   }

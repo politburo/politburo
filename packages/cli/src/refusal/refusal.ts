@@ -84,8 +84,10 @@ export function reportInAgainAs(cli: string): string {
  * party wrote, such as a message's body, never goes through it. Only a bare
  * word is a command: one that ends a path, such as an installed form
  * `./node_modules/.bin/politburo`, follows a `/` and is left as it is, so
- * text given in this form already, or a usage error that names a file whose
- * folder is called `politburo`, comes out unchanged. The form itself is left
+ * text given in this form already comes out unchanged. A path can still hold
+ * the word bare, after a space, so only text with no path in it goes through
+ * here: a line that names a file, such as a usage error, names its commands
+ * in `cli` as it is written. The form itself is left
  * as it is wherever the text holds it already, as a charter's advice does,
  * since a path in it, such as `node '/srv/my politburo checkout/main.ts'`,
  * may hold the word bare.

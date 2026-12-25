@@ -49,10 +49,14 @@ function wholeSeconds(milliseconds: number): number {
   return Math.floor(milliseconds / 1_000);
 }
 
-/** Writes a usage error and gives its exit code. */
+/**
+ * Writes a usage error and gives its exit code. The message is printed as
+ * given, never put through `inCommandForm`: a usage error may name a file,
+ * whose path may hold the word politburo, so the caller names each command in
+ * the CLI's form before a path goes in (#373).
+ */
 export function failUsage(io: PrintingIo, given: { readonly json: boolean; readonly message: string }): ExitCode {
-  const { json } = given;
-  const message = inCommandForm(given.message, io.cli);
+  const { json, message } = given;
   io.stderr(json ? `${JSON.stringify({ error: { code: "usage", message } })}\n` : `politburo: ${message}\n`);
   return EXIT.usage;
 }
