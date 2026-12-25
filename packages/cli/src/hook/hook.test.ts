@@ -1222,12 +1222,13 @@ afterAll(() => {
 });
 
 describe("binding a session to its position", () => {
-  const otherLine = (position: string, cleared: boolean): string =>
+  /** The line for a session not the position's; `free` when no stop is kept and no listener runs here for it (#380). */
+  const otherLine = (position: string, cleared: boolean, free: "offered" | "none"): string =>
     `Politburo: position ${position} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${
       cleared
         ? "A session that was cleared is a new session: to take the position again, ask an owner of the topology for a fresh invite and join with it."
         : "To take the position, ask an owner of the topology for a fresh invite and join with it."
-    }\n`;
+    }${free === "offered" ? ` No listener for position ${position} runs on this machine: only if your person says this session is to take it, run \`${CLI} join --again --position ${position}\`, which binds it to this session with no invite.` : ""}\n`;
   // The binding of the generation the home keeps now.
   const bindingIn = (home: string, position: string): string =>
     join(home, "sessions", "acme", `${position}.binding-${generationIn(home, position)}.json`);
@@ -1336,8 +1337,19 @@ describe("binding a session to its position", () => {
     const start = await sessionStartAs(home, { session_id: "session-b", source: "startup" });
     const own = await sessionStartAs(home, { session_id: "session-a", source: "resume" });
 
-    expect(tool).toEqual({ exit: EXIT.ok, stdout: otherLine(position, false), stderr: "", calls: 0, started: [] });
-    expect([start.exit, start.stdout, start.stderr, start.calls]).toEqual([EXIT.ok, otherLine(position, false), "", 0]);
+    expect(tool).toEqual({
+      exit: EXIT.ok,
+      stdout: otherLine(position, false, "none"),
+      stderr: "",
+      calls: 0,
+      started: [],
+    });
+    expect([start.exit, start.stdout, start.stderr, start.calls]).toEqual([
+      EXIT.ok,
+      otherLine(position, false, "none"),
+      "",
+      0,
+    ]);
     // The bound session is still told it was replaced.
     expect(own.stdout).not.toBe(enrolledText(charter, position));
     expect((await toolUseAs(home, bashCall("session-a", "ls"))).exit).toBe(HOOK_TELLS_AGENT);
@@ -1355,7 +1367,7 @@ describe("binding a session to its position", () => {
       source: "clear",
     });
 
-    expect([cleared.exit, cleared.stdout, cleared.stderr]).toEqual([EXIT.ok, otherLine(position, true), ""]);
+    expect([cleared.exit, cleared.stdout, cleared.stderr]).toEqual([EXIT.ok, otherLine(position, true, "offered"), ""]);
   });
 
   it("acts for a subagent as for its parent, whose session id it is given", async () => {
@@ -1529,7 +1541,7 @@ describe("binding a session to its position", () => {
     expect(JSON.parse(readFileSync(bindingIn(home, position), "utf8")).session).toBe("session-b");
     expect(told).toEqual({ exit: HOOK_TELLS_AGENT, stdout: "", stderr: stopLine(position), calls: 0, started: [] });
     expect(toldAgain.exit).toBe(HOOK_TELLS_AGENT);
-    expect([never.exit, never.stdout, never.stderr]).toEqual([EXIT.ok, otherLine(position, false), ""]);
+    expect([never.exit, never.stdout, never.stderr]).toEqual([EXIT.ok, otherLine(position, false, "offered"), ""]);
     expect([resumed.exit, resumed.stdout]).toEqual([EXIT.ok, stopLine(position)]);
   });
 
@@ -1552,7 +1564,7 @@ describe("binding a session to its position", () => {
 
     expect(start.stdout).toContain("Role charter");
     expect([told.exit, told.stderr]).toEqual([HOOK_TELLS_AGENT, stopLine(position)]);
-    expect([never.exit, never.stdout]).toEqual([EXIT.ok, otherLine(position, false)]);
+    expect([never.exit, never.stdout]).toEqual([EXIT.ok, otherLine(position, false, "offered")]);
   });
 
   it("keeps the marker of a binding over a told session for its lifetime, and takes it away after", async () => {
@@ -3678,17 +3690,274 @@ describe("telling a session its listener is gone (#255)", () => {
       expect([told.exit, told.stdout, told.stderr]).toEqual([EXIT.ok, promptLine(position), ""]);
     });
   });
+
+  describe("taking a position back with join --again (#380)", () => {
+    const offer = (position: string): string =>
+      `only if your person says this session is to take it, run \`${CLI} join --again --position ${position}\``;
+    const clear = (home: string, session: string): Promise<Ran> =>
+      sessionStartAs(home, { session_id: session, hook_event_name: "SessionStart", source: "clear" });
+    const stateOf = (home: string, position: string): string =>
+      readFileSync(join(home, "sessions", "acme", `${position}.json`), "utf8");
+
+    it("binds a cleared session that runs it, with no call and no new generation, and the hooks then act for it", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "lead");
+      const { position, charter, stdout } = await enrol("payments/lead", home);
+      await toolUseAs(home, bashCall("session-a", stdout));
+      const before = stateOf(home, position);
+
+      const cleared = await clear(home, "session-c");
+      const again = await cli(home, ["join", "--again", "--position", position]);
+      const bound = await toolUseAs(home, bashCall("session-c", again.stdout));
+      now += HEARTBEAT_INTERVAL;
+      const beat = await toolUseAs(home, bashCall("session-c", "ls"));
+      const started = await sessionStartAs(home, { session_id: "session-c", source: "compact" });
+      keepListener(home, position, now - 1);
+      const firstPrompt = await promptSubmitAs(home, promptOf("session-c", "carry on"));
+      now += 15 * 60_000;
+      const told = await promptSubmitAs(home, promptOf("session-c", "carry on"));
+      const earlier = await toolUseAs(home, bashCall("session-a", "ls"));
+
+      expect(cleared.stdout).toContain(offer(position));
+      expect([again.exit, again.stderr, again.calls]).toEqual([EXIT.ok, "", 0]);
+      expect(again.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
+      expect(again.stdout).toContain(charter);
+      expect([bound.exit, bound.stdout, bound.stderr, bound.calls]).toEqual([EXIT.ok, "", "", 0]);
+      expect(stateOf(home, position)).toBe(before);
+      expect(beat.started).toEqual([["heartbeat", "--position", position]]);
+      expect([started.exit, started.calls]).toEqual([EXIT.ok, 0]);
+      expect(started.stdout).toContain(charter);
+      expect(started.stdout).not.toContain("belongs to another session");
+      expect([firstPrompt.stdout, told.stdout]).toEqual(["", promptLine(position)]);
+      // The earlier session, which was told the position, is told its binding moved, as after a fresh join.
+      expect(earlier.exit).toBe(HOOK_TELLS_AGENT);
+      expect(earlier.stderr).toContain(`Stop working as position ${position}`);
+    });
+
+    it("binds nothing while another session's listener runs on this machine, but with the option for it", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "lead");
+      const { position, stdout } = await enrol("payments/lead", home);
+      await toolUseAs(home, bashCall("session-a", stdout));
+      keepListener(home, position, now + 60_000);
+
+      const cleared = await clear(home, "session-c");
+      const refused = await cli(home, ["join", "--again", "--position", position]);
+      const unbound = await toolUseAs(home, bashCall("session-c", refused.stdout));
+      const still = await toolUseAs(home, bashCall("session-a", "ls"));
+      const taken = await cli(home, ["join", "--again", "--take-from-session-at-work", "--position", position]);
+      const bound = await toolUseAs(home, bashCall("session-c", taken.stdout));
+      const own = await sessionStartAs(home, { session_id: "session-c", source: "compact" });
+
+      expect(cleared.stdout).toContain("belongs to another session");
+      expect(cleared.stdout).not.toContain("join --again");
+      expect([refused.exit, refused.stderr, refused.calls]).toEqual([EXIT.ok, "", 0]);
+      expect(refused.stdout).toMatch(
+        new RegExp(
+          `^Politburo: position ${position} is bound to session session-a, whose listener runs on this machine, so this binds nothing\\.`,
+          "u",
+        ),
+      );
+      expect(refused.stdout).toContain(`${CLI} join --again --take-from-session-at-work --position ${position}`);
+      expect(refused.stdout).not.toContain("binding claim");
+      expect(unbound.stdout).toContain("belongs to another session");
+      expect([still.exit, still.stdout, still.stderr]).toEqual([EXIT.ok, "", ""]);
+      expect(taken.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
+      expect([bound.exit, bound.stdout, bound.stderr]).toEqual([EXIT.ok, "", ""]);
+      expect(own.stdout).not.toContain("belongs to another session");
+    });
+
+    it("binds nothing while a listener runs here for a position bound to no session, but with the option for it", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "lead");
+      // Session A enrolled from a folder whose hooks are not the kit's, so no tool-use hook bound it, and its listener runs.
+      const { position } = await enrol("payments/lead", home);
+      // Its enrol's claim, which no hook took, has lapsed.
+      now += BINDING_CLAIM_LIFETIME_MS + 1;
+      keepListener(home, position, now + 60_000);
+
+      const refused = await cli(home, ["join", "--again", "--position", position]);
+      const unbound = await toolUseAs(home, bashCall("session-c", refused.stdout));
+      const taken = await cli(home, ["join", "--again", "--take-from-session-at-work", "--position", position]);
+      const bound = await toolUseAs(home, bashCall("session-c", taken.stdout));
+      const own = await sessionStartAs(home, { session_id: "session-c", source: "compact" });
+
+      expect([refused.exit, refused.stderr, refused.calls]).toEqual([EXIT.ok, "", 0]);
+      expect(refused.stdout).toMatch(
+        new RegExp(
+          `^Politburo: position ${position} is bound to no session, though a listener for it runs on this machine, so this binds nothing\\. If that listener is this session's own, `,
+          "u",
+        ),
+      );
+      expect(refused.stdout).toContain(`${CLI} join --again --take-from-session-at-work --position ${position}`);
+      expect(refused.stdout).not.toMatch(/binding claim [0-9a-f]{32}/u);
+      expect(unbound.stdout).not.toContain("belongs to another session");
+      expect(existsSync(join(home, "sessions", "acme", `${position}.binding.json`))).toBe(false);
+      expect(taken.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
+      expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
+      expect(own.stdout).not.toContain("belongs to another session");
+      expect(own.stdout).not.toContain("bound to no session");
+    });
+
+    it("tells a session whose claim lapsed unbound, with its own listener running, that the option binds the position to it", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "lead");
+      // Session A enrolled, and its claim lapsed before a tool-use hook took it, while its own listener runs.
+      const { position } = await enrol("payments/lead", home);
+      now += BINDING_CLAIM_LIFETIME_MS + 1;
+      keepListener(home, position, now + 60_000);
+      const command = `${CLI} join --again --take-from-session-at-work --position ${position}`;
+
+      const told = await cli(home, ["join", "--again", "--position", position]);
+      const taken = await cli(home, ["join", "--again", "--take-from-session-at-work", "--position", position]);
+      const bound = await toolUseAs(home, bashCall("session-a", taken.stdout));
+      const own = await sessionStartAs(home, { session_id: "session-a", source: "compact" });
+
+      expect([told.exit, told.stderr]).toEqual([EXIT.ok, ""]);
+      expect(told.stdout).toContain(
+        `If that listener is this session's own, as it is for a session whose binding claim lapsed before a hook took it, run \`${command}\`, which binds the position to this session.`,
+      );
+      const advice = told.stdout.split("\n\n")[0];
+      expect(advice).not.toContain("folder");
+      expect(advice).not.toContain("compaction");
+      expect(told.stdout).not.toMatch(/binding claim [0-9a-f]{32}/u);
+      expect(taken.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
+      expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
+      expect(existsSync(join(home, "sessions", "acme", `${position}.stop.json`))).toBe(false);
+      expect(own.stdout).not.toContain("bound to no session");
+      expect(own.stdout).not.toContain("belongs to another session");
+    });
+
+    it("offers a cleared session nothing while a claim for the position waits for its hook, and offers it once the claim has lapsed", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "lead");
+      const { position, stdout } = await enrol("payments/lead", home);
+      await toolUseAs(home, bashCall("session-a", stdout));
+      // Session B ran join --again, and its claim waits for B's tool-use hook.
+      const waiting = await cli(home, ["join", "--again", "--position", position]);
+      expect(waiting.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
+
+      const cleared = await clear(home, "session-c");
+      now += BINDING_CLAIM_LIFETIME_MS + 1;
+      const later = await clear(home, "session-d");
+
+      expect(cleared.stdout).toContain("belongs to another session");
+      expect(cleared.stdout).not.toContain("join --again");
+      expect(later.stdout).toContain(offer(position));
+    });
+
+    it("prints a stop it keeps and claims nothing, whatever the option", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "lead");
+      const { position, stdout } = await enrol("payments/lead", home);
+      await toolUseAs(home, bashCall("session-a", stdout));
+      now += HEARTBEAT_INTERVAL;
+      await enrol("payments/lead", join(root, "later"));
+      expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.stop);
+
+      const cleared = await clear(home, "session-c");
+      const plain = await cli(home, ["join", "--again", "--position", position]);
+      const taken = await cli(home, ["join", "--again", "--take-from-session-at-work", "--position", position]);
+      const tool = await toolUseAs(home, bashCall("session-c", taken.stdout));
+
+      expect(cleared.stdout).not.toContain("join --again");
+      for (const ran of [plain, taken]) {
+        expect(ran.stdout).not.toContain("binding claim");
+        expect(ran.calls).toBe(0);
+      }
+      expect(existsSync(join(home, "sessions", "acme", `${position}.binding-claim.json`))).toBe(false);
+      expect(tool.stdout).toContain("belongs to another session");
+    });
+
+    it("leaves a claim that waits for its hook alone, and claims once it has lapsed", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "lead");
+      const { position, stdout } = await enrol("payments/lead", home);
+
+      const waiting = await cli(home, ["join", "--again", "--position", position]);
+      const bound = await toolUseAs(home, bashCall("session-a", `${stdout}${waiting.stdout}`));
+      const own = await sessionStartAs(home, { session_id: "session-a", source: "compact" });
+      await clear(home, "session-c");
+      const again = await cli(home, ["join", "--again", "--position", position]);
+      const second = await cli(home, ["join", "--again", "--position", position]);
+      now += BINDING_CLAIM_LIFETIME_MS + 1;
+      const lapsed = await cli(home, ["join", "--again", "--position", position]);
+
+      expect([waiting.exit, waiting.stderr, waiting.calls]).toEqual([EXIT.ok, "", 0]);
+      expect(waiting.stdout).toMatch(
+        new RegExp(
+          `^Politburo: a binding claim for position ${position} waits for the tool call that printed it, `,
+          "u",
+        ),
+      );
+      expect(waiting.stdout).not.toMatch(/binding claim [0-9a-f]{32}/u);
+      expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
+      expect(own.stdout).not.toContain("belongs to another session");
+      // The cleared session's own claim waits too, so a second run binds nothing until it has lapsed.
+      expect(again.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
+      expect(second.stdout).toMatch(/^Politburo: a binding claim for position /u);
+      expect(lapsed.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
+    });
+
+    it("is a usage error with the option and no --again", async () => {
+      const ran = await cli(join(root, "lead"), ["join", "--take-from-session-at-work"]);
+      const withPosition = await cli(join(root, "lead"), ["join", "--take-from-session-at-work", "--position", "p1"]);
+
+      for (const each of [ran, withPosition]) {
+        expect([each.exit, each.stdout, each.calls]).toEqual([EXIT.usage, "", 0]);
+        expect(each.stderr).toContain("--take-from-session-at-work goes only with --again");
+      }
+    });
+
+    it("offers a cleared session of a home of three only the position no listener here holds", async () => {
+      const { enrol } = await workspace(TRIO);
+      const home = join(root, "shared");
+      const held: string[] = [];
+      for (const [key, session] of [
+        ["payments/lead", "session-a"],
+        ["payments/worker", "session-b"],
+        ["payments/tester", "session-d"],
+      ] as const) {
+        const { position, stdout } = await enrol(key, home);
+        await toolUseAs(home, bashCall(session, stdout));
+        held.push(position);
+      }
+      const [lead, worker, free] = held;
+      if (lead === undefined || worker === undefined || free === undefined) throw new Error("Three positions");
+      keepListener(home, lead, now + 60_000);
+      keepListener(home, worker, now + 60_000);
+
+      const cleared = await clear(home, "session-c");
+      const again = await cli(home, ["join", "--again", "--position", free]);
+      await toolUseAs(home, bashCall("session-c", again.stdout));
+      const own = await sessionStartAs(home, { session_id: "session-c", source: "compact" });
+
+      expect(cleared.stdout).toContain(offer(free));
+      expect(cleared.stdout).not.toContain(offer(lead));
+      expect(cleared.stdout).not.toContain(offer(worker));
+      expect(again.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
+      expect(own.stdout).toContain(`position ${free}`);
+      expect(own.stdout).not.toContain("Every position in this home");
+    });
+  });
 });
 
 describe("a home that keeps several positions, none named", () => {
   const severalLine = (positions: readonly string[]): string =>
     `politburo: Several positions are kept in this home in workspace acme (${[...positions].sort().join(", ")}), and none is named, so the hooks cannot tell which is this session's and act as no position: carry on with this session's work, and tell the person who started it.\n`;
-  const everyLine = (positions: readonly string[], cleared: boolean): string =>
+  /** `free`: the positions with no stop kept and no listener running here, each offered back (#380). */
+  const everyLine = (positions: readonly string[], cleared: boolean, free: readonly string[]): string =>
     `politburo: Every position in this home in workspace acme (${[...positions].sort().join(", ")}) belongs to another session, which joined as it; this session joined as none, and must not act as any of them: carry on with its work. ${
       cleared
         ? "A session that was cleared is a new session: to take a position, ask an owner of the topology for a fresh invite and join with it."
         : "To take a position, ask an owner of the topology for a fresh invite and join with it."
-    }\n`;
+    }${[...free]
+      .sort()
+      .map(
+        (each) =>
+          ` No listener for position ${each} runs on this machine: only if your person says this session is to take it, run \`${CLI} join --again --position ${each}\`, which binds it to this session with no invite.`,
+      )
+      .join("")}\n`;
   const stopLine = (position: string): string =>
     `politburo: position ${position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take it back while the topology still holds it, ask an owner of the topology for a fresh invite and join with it; once it is retired, ask them which position to staff instead.\n`;
   /** The line for a position the session lost, naming the ones it still holds, if any. */
@@ -4441,12 +4710,18 @@ describe("a home that keeps several positions, none named", () => {
     const call = await toolUseAs(home, bashCall("session-other", "ls"));
     expect([started.exit, started.stdout, started.stderr, started.calls]).toEqual([
       EXIT.ok,
-      everyLine(positions, false),
+      everyLine(positions, false, positions),
       "",
       0,
     ]);
-    expect(cleared.stdout).toBe(everyLine(positions, true));
-    expect(call).toEqual({ exit: EXIT.ok, stdout: everyLine(positions, false), stderr: "", calls: 0, started: [] });
+    expect(cleared.stdout).toBe(everyLine(positions, true, positions));
+    expect(call).toEqual({
+      exit: EXIT.ok,
+      stdout: everyLine(positions, false, positions),
+      stderr: "",
+      calls: 0,
+      started: [],
+    });
   });
 
   it("acts as no position for a session no binding names while a position is unbound, or with no session id", async () => {
@@ -4508,7 +4783,7 @@ describe("a home that keeps several positions, none named", () => {
       JSON.stringify({ ...elsewhere, position: "elsewhere", server: "https://politburo.example.org" }),
     );
     const every = await start(home, "session-other");
-    expect(every.stdout).toBe(everyLine([lead.position, worker.position], false));
+    expect(every.stdout).toBe(everyLine([lead.position, worker.position], false, [lead.position, worker.position]));
     // A state that does not read may be this session's, so it is not told every position is another's.
     writeFileSync(join(folder, "broken.json"), "{");
     const broken = await start(home, "session-other");

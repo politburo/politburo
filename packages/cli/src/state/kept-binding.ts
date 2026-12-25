@@ -169,6 +169,17 @@ export async function bindingStanding(home: string, session: Session, now: numbe
   return lapsed(claim.keptAt, now, BINDING_CLAIM_LIFETIME_MS) ? "claim_lapsed" : "claimed";
 }
 
+/**
+ * Whether a claim kept for this session of the position still waits for its
+ * tool-use hook: one that has not lapsed, for the state's own generation.
+ * `join --again` leaves such a claim alone, since a join or enrol that kept
+ * it, or a run of its own whose output was cut, waits on it (#380).
+ */
+export async function claimWaits(home: string, session: Session, now: number): Promise<boolean> {
+  const claim = await readKeptJson(bindingClaimFile(home, session), claimSchema);
+  return claim !== undefined && sameSession(claim, session) && !lapsed(claim.keptAt, now, BINDING_CLAIM_LIFETIME_MS);
+}
+
 /** Whether the hooks told any harness session the position, which then reads it to tell a later stop. */
 export async function toldAny(home: string, session: Session): Promise<boolean> {
   return (await readTold(home, session)).length > 0;

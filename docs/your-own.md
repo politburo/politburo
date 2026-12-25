@@ -290,6 +290,8 @@ It is position 49da4e17-4d26-4d86-8254-aa3739fa9b93 (app/workers-2): role worker
 Now arm the listener: run `politburo listen --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` under the Monitor tool.
 ```
 
+**A session cleared.** After `/clear`, or a new conversation in the terminal that held a position, the hooks say the position belongs to another session. If no listener for it runs on this machine, they also say how to take it back, and the session asks you first: say yes, and it runs `politburo join --again --position <id>`, which binds the position to it again with no new invite. If a listener for the position still runs on this machine, the command binds nothing and says why; tell the session to take the position with `--take-from-session-at-work` only once you know the old session is gone, or the listener is its own, since a session bound to it before is then told to stop.
+
 **A new or cleared session.** A session you start afresh with `claude`, or clear with `/clear`, is one the hooks do not know. With the three positions kept in one state folder and each bound to its session, as here, its start hook says that every position in this home belongs to another session, which joined as it, and that this session joined as none and must not act as any of them, and tells it to carry on with its work and to ask an owner for a fresh invite if it should hold one. So it acts as no position. Nothing arms a listener, and the position's mail waits. Resume the old conversation instead, or, if it is gone, treat it as a session gone for good, below.
 
 **A session gone for good.** Issue a new invite for the same position and paste it into a new session, as in steps 5 and 6. The new session joins at the next generation:

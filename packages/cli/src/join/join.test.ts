@@ -43,6 +43,7 @@ import { thisMachine } from "../machine/machine.ts";
 import { joinedHomeKept, KEPT_READER, type KeptReader } from "../mail/session.ts";
 import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
+import { BINDING_CLAIM_LIFETIME_MS } from "../state/kept-binding.ts";
 import { readJoined } from "../state/kept-join.ts";
 
 // `politburo join` run in-process against the core over real HTTP on the
@@ -673,7 +674,7 @@ describe("join", () => {
       `Politburo: binding claim ${claim}, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. \`${CLI} status --position ${lead}\` says whether it is bound to a session.`,
     );
     const head = `Reported in as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.`;
-    const causes = `Either the folder the session runs in has none of the kit's hooks, since a harness runs the hooks of that folder, not of the repository it works on: give it them with init --write, adding --here unless that folder is a repository's top. Without them nothing tells the session its charter or to arm its listener after a restart or a compaction: run \`${CLI} join --again --position ${lead}\` then. Or its hooks are the ones init 0.1.0 or 0.2.0 wrote, which read no tool call's output and so bind no session: put today's in their place with init --replace --write, adding --here unless that folder is a repository's top. Or the claim was not in the tool call's own output, as when that output was redirected or cut, and the hook reads only that output. Whichever it was, once it is put right, run the same join or enrol again as a tool call of this session, its output neither redirected nor cut: it gives the same session back and keeps a new claim.`;
+    const causes = `Either the folder the session runs in has none of the kit's hooks, since a harness runs the hooks of that folder, not of the repository it works on: give it them with init --write, adding --here unless that folder is a repository's top. Without them nothing tells the session its charter or to arm its listener after a restart or a compaction: run \`${CLI} join --again --position ${lead}\` then, which prints them again. A binding claim, whether a join, an enrol or that command keeps it, binds only once a tool-use hook runs, so in such a folder none binds, and each lapses after 5 minutes. Or its hooks are the ones init 0.1.0 or 0.2.0 wrote, which read no tool call's output and so bind no session: put today's in their place with init --replace --write, adding --here unless that folder is a repository's top. Or the claim was not in the tool call's own output, as when that output was redirected or cut, and the hook reads only that output. Whichever it was, once it is put right, run the same join or enrol again as a tool call of this session, its output neither redirected nor cut: it gives the same session back and keeps a new claim.`;
     const waiting = `${head}\nIt is not bound to a session yet: a binding claim waits for the kit's tool-use hook, which binds the session whose tool call printed it as that call ends. If that call has ended, the hook did not bind it. ${causes}\n`;
     const lapsed = `${head}\nIt is not bound to a session: the binding claim enrol or join printed has lapsed with no hook binding it, kept more than 5 minutes ago or more than 1 minute ahead of this clock. ${causes}\n`;
     const status = (now: number, json?: "--json") => cli(json === undefined ? ["status"] : ["status", json], { now });
@@ -1634,17 +1635,43 @@ describe("join", () => {
     });
   });
 
+  it("--again takes the position's key in --position, as #383 made every session command do, and refuses it in POLITBURO_POSITION", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    expect((await cli(["join", await invite("payments/lead")])).exit).toBe(EXIT.ok);
+    // A second state in the home, so a --position the command did not read would not find the lead's.
+    expect((await cli(["join", await invite("payments/worker")])).exit).toBe(EXIT.ok);
+    const calls = server.seen.length;
+
+    const byId = await cli(["join", "--again", "--position", lead], { now: claimLapsed(1) });
+    const byKey = await cli(["join", "--again", "--position", "payments/lead"], { now: claimLapsed(2) });
+    const fromEnv = await cli(["join", "--again"], {
+      env: { POLITBURO_POSITION: "payments/lead" },
+      now: claimLapsed(3),
+    });
+
+    expect([byKey.exit, byKey.stderr]).toEqual([EXIT.ok, ""]);
+    expect(withoutClaim(byKey.stdout)).toBe(withoutClaim(byId.stdout));
+    expect(byKey.stdout).toContain(`position ${lead} (payments/lead)`);
+    expect([fromEnv.exit, fromEnv.stdout, fromEnv.stderr]).toEqual([
+      EXIT.usage,
+      "",
+      "politburo: POLITBURO_POSITION takes a position's id alone, not its key: set it to the id, or name the key with --position.\n",
+    ]);
+    expect(server.seen.length).toBe(calls);
+  });
+
   it("prints it all again with --again, from what was kept, without a call", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");
     const joined = await cli(["join", await invite("payments/lead")]);
     const calls = server.seen.length;
 
-    const again = await cli(["join", "--again"]);
+    const again = await cli(["join", "--again"], { now: claimLapsed(1) });
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(server.seen.length).toBe(calls);
-    expect(again.stdout).toBe(
+    expect(withoutClaim(again.stdout)).toBe(
       withoutClaim(joined.stdout)
         .replace("Politburo: joined workspace", "Politburo: this session joined workspace")
         .replace(
@@ -1652,7 +1679,7 @@ describe("join", () => {
           reportInMailLine((text) => sessionCommand(CLI, text, lead)),
         ),
     );
-    expect(again.stdout).toBe(
+    expect(withoutClaim(again.stdout)).toBe(
       `${headOf(lead, "this session joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${againOf(lead)}`,
     );
   });
@@ -1689,20 +1716,20 @@ describe("join", () => {
     const fixed = `${opening}Its role charter, as the control plane generated it:\n\n\n${againOf(lead)}`.length - 1;
 
     const atBound = keepCharterOf(HOOK_OUTPUT_MAX - fixed);
-    const whole = await cli(["join", "--again"]);
+    const whole = await cli(["join", "--again"], { now: claimLapsed(1) });
     keepCharterOf(HOOK_OUTPUT_MAX - fixed + 1);
-    const pastBound = await cli(["join", "--again"]);
+    const pastBound = await cli(["join", "--again"], { now: claimLapsed(2) });
     rmSync(file);
-    const absent = await cli(["join", "--again"]);
+    const absent = await cli(["join", "--again"], { now: claimLapsed(3) });
 
-    expect(whole.stdout).toBe(
+    expect(withoutClaim(whole.stdout)).toBe(
       `${opening}Its role charter, as the control plane generated it:\n\n${atBound}${againOf(lead)}`,
     );
-    expect(whole.stdout).toHaveLength(HOOK_OUTPUT_MAX);
-    expect(pastBound.stdout).toBe(
+    expect(withoutClaim(whole.stdout)).toHaveLength(HOOK_OUTPUT_MAX);
+    expect(withoutClaim(pastBound.stdout)).toBe(
       `${opening}Its role charter is too long to print here: read it whole with \`${CLI} charter --position ${lead}\`.\n${againOf(lead)}`,
     );
-    expect(absent.stdout).toBe(
+    expect(withoutClaim(absent.stdout)).toBe(
       `${opening}The charter kept for this session cannot be printed (charter_absent): ${charterAgain(CLI, lead)}\n${againOf(lead)}`,
     );
   });
@@ -2073,6 +2100,13 @@ afterAll(() => {
     }
   }
 });
+
+/**
+ * The time of the nth `--again` after a join at the test's own 10 000, each
+ * past the claim the run before it kept, so none finds a claim waiting for
+ * its hook.
+ */
+const claimLapsed = (nth: number): number => 10_000 + nth * (BINDING_CLAIM_LIFETIME_MS + 1);
 
 /** Enrol's and join's output without the binding claim's line, which they print first, once it is checked to be there. */
 function withoutClaim(stdout: string): string {

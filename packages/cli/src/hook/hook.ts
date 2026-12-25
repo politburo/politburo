@@ -11,6 +11,7 @@ import {
   type BindOutcome,
   bindIfClaimed,
   claimedBy,
+  claimWaits,
   isSessionId,
   NOTE_TOLD_SESSION_START_LIMIT_MS,
   noteTold,
@@ -447,9 +448,11 @@ async function chooseAmong(given: {
     input.source === "clear"
       ? "A session that was cleared is a new session: to take a position, ask an owner of the topology for a fresh invite and join with it."
       : "To take a position, ask an owner of the topology for a fresh invite and join with it.";
+  const free: string[] = [];
+  for (const { state } of states) if (await isFree(io, home, state)) free.push(state.position);
   return {
     kind: "line",
-    line: `Every position in this home in workspace ${server.workspace} (${states.map(({ state }) => state.position).join(", ")}) belongs to another session, which joined as it; this session joined as none, and must not act as any of them: carry on with its work. ${rejoin}`,
+    line: `Every position in this home in workspace ${server.workspace} (${states.map(({ state }) => state.position).join(", ")}) belongs to another session, which joined as it; this session joined as none, and must not act as any of them: carry on with its work. ${rejoin}${free.map((position) => ` ${takeBack(io.cli, position)}`).join("")}`,
   };
 }
 
@@ -476,7 +479,7 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
     case "kept": {
       // Read once, so whose session this is and whether the home is shared are decided from the same binding.
       const bound = await readBinding(found.home, found.state);
-      const other = await otherSessionLine({ ...found, bound });
+      const other = await otherSessionLine({ ...found, io, bound });
       if (other !== undefined) {
         io.stdout(`${lostLines(found.lost)}${other.line}`);
         return EXIT.ok;
@@ -551,13 +554,14 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
  * it, is told to stop; any other, that the position is not its own.
  */
 async function otherSessionLine(found: {
+  readonly io: Pick<Io, "cli" | "machine" | "now">;
   readonly home: string;
   readonly state: SessionState;
   readonly input: HookInput;
   /** The harness session the state's binding of its generation names, as `readBinding` read it. */
   readonly bound: string | undefined;
 }): Promise<{ readonly kind: "stop" | "not_its_own"; readonly line: string } | undefined> {
-  const { home, state, input, bound } = found;
+  const { io, home, state, input, bound } = found;
   if (input.session === undefined) return undefined;
   if (bound === undefined || bound === input.session) return undefined;
   if (await wasTold(home, state, input.session)) {
@@ -570,10 +574,30 @@ async function otherSessionLine(found: {
     input.source === "clear"
       ? "A session that was cleared is a new session: to take the position again, ask an owner of the topology for a fresh invite and join with it."
       : "To take the position, ask an owner of the topology for a fresh invite and join with it.";
+  const free = (await isFree(io, home, state)) ? ` ${takeBack(io.cli, state.position)}` : "";
   return {
     kind: "not_its_own",
-    line: `Politburo: position ${state.position} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${rejoin}\n`,
+    line: `Politburo: position ${state.position} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${rejoin}${free}\n`,
   };
+}
+
+/**
+ * Whether a session that is not the position's may be offered it back with
+ * `join --again` (25 Dec 2026, #380): no stop is kept for it, since a stop
+ * wins, and no listener runs for it on this machine, so no session there is
+ * seen at work as it, and no binding claim for it waits for its hook, which
+ * `join --again` leaves alone. A session at work elsewhere, or one whose
+ * listener is not armed, is not seen, which is why the offer waits for the
+ * person's word.
+ */
+async function isFree(io: Pick<Io, "machine" | "now">, home: string, state: SessionState): Promise<boolean> {
+  if ((await readStop(home, state)) !== undefined) return false;
+  if (await claimWaits(home, state, io.now())) return false;
+  return !(await listenerRuns(io, home, state));
+}
+
+function takeBack(cli: string, position: string): string {
+  return `No listener for position ${position} runs on this machine: only if your person says this session is to take it, run \`${sessionCommand(cli, "join --again", position)}\`, which binds it to this session with no invite.`;
 }
 
 function reportInText(cli: string, server: Server, unreadable: string | undefined): string {
@@ -809,7 +833,7 @@ async function afterBinding(
   if (tidied.kind === "not_kept") {
     io.stdout(`politburo: a lapsed binding marker could not be taken away (${kindText(tidied.reason)}).\n`);
   }
-  const other = await otherSessionLine({ ...given, bound: await readBinding(home, state) });
+  const other = await otherSessionLine({ ...given, io, bound: await readBinding(home, state) });
   if (other?.kind === "stop") {
     // Told after every tool call, as a stop is, since exit 2 reaches only the model that made the call.
     io.stderr(other.line);
@@ -876,7 +900,11 @@ async function promptSubmit(io: Io, args: readonly string[]): Promise<ExitCode> 
  * are told to arm it as before, and so is a listener that ended, lapsed, ran
  * elsewhere or whose process is gone.
  */
-async function listenerRuns(io: Io, home: string, state: SessionState): Promise<boolean> {
+export async function listenerRuns(
+  io: Pick<Io, "machine" | "now">,
+  home: string,
+  state: SessionState,
+): Promise<boolean> {
   const listener = await readListener(home, state);
   return (
     listener !== undefined &&
