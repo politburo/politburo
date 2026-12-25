@@ -4,6 +4,11 @@
   "private": true,
   "description": "The Cloudflare host for Politburo: Workers and one Durable Object per workspace.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/politburo/politburo.git",
+    "directory": "packages/host-cloudflare"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
@@ -20,6 +25,7 @@
     "@cloudflare/vitest-plugin": "1.11.3",
     "@cloudflare/workers-types": "5.20261207.1",
     "@types/node": "22.20.7",
+    "esbuild": "0.28.2",
     "vitest": "5.1.2",
     "wrangler": "4.173.1"
   }
