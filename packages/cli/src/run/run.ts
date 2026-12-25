@@ -480,9 +480,12 @@ const SESSION_OPTIONS_TEXT = `Options for a command a session runs:
                       person.
 `;
 
-const ENDING = `State is kept in POLITBURO_HOME, else ~/.politburo.
-
-A session's calls carry its web address, for an owner's list: from
+/**
+ * How a session sends its web address, or none. The invite's prompt says a
+ * session's `--help` tells how to send none, and the one command it is given
+ * is `join`, so the commands that report in carry this paragraph too (#335).
+ */
+const SESSION_LINK_TEXT = `A session's calls carry its web address, for an owner's list: from
 POLITBURO_SESSION_LINK, an https:// address of visible ASCII, at most
 2048 characters, with no user name, password or backslash, else, in a Claude Code cloud session, the address its
 id gives. Set it to a value that does not check, such as none, to send
@@ -490,7 +493,14 @@ none; enrol and join then say so in one line. Set it in the environment
 the session's harness starts with: where a repository has the session
 kit's hooks, they and the heartbeat they start call too, and a setting
 on one command covers that command alone.
+`;
 
+/** The commands whose help carries the link's paragraph: those that report in. */
+const REPORTS_IN: ReadonlySet<string> = new Set(["join", "enrol"]);
+
+const ENDING = `State is kept in POLITBURO_HOME, else ~/.politburo.
+
+${SESSION_LINK_TEXT}
 Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
 send, which may then send the message twice, and apply --fresh, a new
@@ -549,6 +559,7 @@ function commandUsage(command: string): string | undefined {
     // cannot name one it refuses or leave out one it takes.
     takes("url") && takes("workspace") && takes("json") ? `\n${SERVER_OPTIONS_TEXT}` : "",
     takes("position") && !describesPosition(`${own}${person}`) ? `\n${SESSION_OPTIONS_TEXT}` : "",
+    REPORTS_IN.has(command) ? `\n${SESSION_LINK_TEXT}` : "",
     "\nRun politburo help for every command, where state is kept and the exit codes.\n",
   ].join("");
 }

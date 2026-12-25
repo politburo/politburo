@@ -36,7 +36,8 @@ import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
 
 /**
  * A line for the person who pastes the prompt, on standard error so it is never
- * copied with it. The prompt never speaks as the person, since a claim in their
+ * in the prompt a file or a pipe takes; on a terminal it shows under the prompt,
+ * as the owners' ruling accepts. The prompt never speaks as the person, since a claim in their
  * voice would travel with whoever sent it on; the person's own words are what
  * a careful session waits for (#335).
  */
