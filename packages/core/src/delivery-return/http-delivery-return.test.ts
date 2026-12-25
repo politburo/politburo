@@ -19,6 +19,7 @@ import { INBOX_PAGE_MAX } from "../inbox/inbox.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Storage } from "../storage/storage.ts";
 import { topologyName } from "../topology-document/topology-names.ts";
+import { uncollectedAt } from "./delivery-return.ts";
 
 // Given a worker whose position drains, with mail from its lead and an owner
 // that no session collected, mail it fetched and never acked, and mail it
@@ -665,6 +666,21 @@ describe("a drain's end whose returns were cut off", () => {
   async function handOverCutOff(): Promise<void> {
     await expect(handOverDirect((storage) => failingAt(storage, 1))).rejects.toThrow("Cut off");
   }
+
+  // The count an apply reports as left uncollected: the mail that goes back,
+  // and none while the position is not retired, whose mail stays (#360).
+  it("counts as uncollected the mail that goes back once the position retires, and none before", async () => {
+    await mailToWorker();
+    const uncollected = () =>
+      world.core((_core, host) =>
+        host.storage.transaction((tx) => uncollectedAt(tx, made(positionId(worker.position)))),
+      );
+    expect(await uncollected()).toBe(0);
+
+    await handOverCutOff();
+
+    expect(await uncollected()).toBe(3);
+  });
 
   it("leaves the position retired and the mail where it was", async () => {
     const mail = await mailToWorker();

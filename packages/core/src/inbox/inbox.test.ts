@@ -433,6 +433,17 @@ describe("a mailbox's mail that goes back when its position ends", () => {
     expect(await counted(LEADS)).toBe(0);
   });
 
+  // A later server rolled back from may have written a state this one does
+  // not know: passed over, a return would end as if nothing were left and
+  // take its mark away, and that mail would never go back (#360).
+  it("refuses a row in a state this code does not know, and counts it as still to go back", async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    await world.exec("UPDATE inbox SET state = 'a_later_state'", []);
+
+    await expect(goingBack(WORKERS)).rejects.toThrow("An inbox row does not parse");
+    expect(await counted(WORKERS)).toBe(1);
+  });
+
   it("pages over what goes back, passing over mail collected between", async () => {
     for (const id of ["a", "b", "c"]) await sent(send({ commandId: command(id) }), id);
     await workedOn("b-2", "receipt");

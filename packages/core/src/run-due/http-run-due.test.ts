@@ -299,6 +299,30 @@ describe("the alarm's call", () => {
     expect(await dueRows()).toEqual([]);
   });
 
+  // A later server rolled back from may have given mail a state this one
+  // does not know: the return stops at it and the mark stays, moved a retry
+  // on, so the mail goes back once the server that knows the state runs it
+  // (#360). Passed over, the return would take the mark away for good.
+  it("keeps the mark of returns that meet mail in a state this code does not know", async () => {
+    const mail = await send("mail");
+    await handOverCutOff();
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec("UPDATE inbox SET state = 'a_later_state' WHERE delivery_id = ?", [mail]),
+      ),
+    );
+    const passed: PassedOver[] = [];
+
+    world.host.wake.fire(made(instant(DUE_AT)));
+    await world.core(
+      (core, host, context) => core.runDue(host, { context, passedOver: (mark) => passed.push(mark) }),
+      DUE_AT,
+    );
+
+    expect(passed.map((mark) => [mark.kind, mark.position])).toEqual([["returns", worker.position]]);
+    expect(await dueRows()).toEqual([expect.objectContaining({ kind: "returns", due_at: DUE_AT + DUE_RETRY })]);
+  });
+
   it("delivered twice returns each delivery once", async () => {
     const mail = await send("mail");
     await handOverCutOff();
