@@ -117,7 +117,12 @@ describe("reporting in with an issued code", () => {
       key: "payments/lead",
       team: "payments",
       role: "lead",
-      session: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-issue" }, charterVersion: 1 },
+      session: {
+        generation: 1,
+        boundBy: { kind: "enrolment_code", id: "code-issue" },
+        charterVersion: 1,
+        boundAt: 6000,
+      },
     });
   });
 
@@ -442,6 +447,7 @@ describe("a second report-in for the same position", () => {
     expect(state.status === "bound" && state.session).toEqual({
       generation: 2,
       boundBy: { kind: "enrolment_code", id: "code-again" },
+      boundAt: 7000,
       charterVersion: 1,
     });
   });

@@ -84,7 +84,7 @@ describe("the stored SessionBound v1", () => {
     expect(state).toEqual({
       status: "bound",
       ...created.payload,
-      session: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" } },
+      session: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" }, boundAt: fixture.occurredAt },
     });
     expect(state.status === "bound" && Object.hasOwn(state.session, "charterVersion")).toBe(false);
   });
@@ -115,7 +115,12 @@ describe("the stored SessionBound v2", () => {
     expect(state).toEqual({
       status: "bound",
       ...created.payload,
-      session: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" }, charterVersion: 1 },
+      session: {
+        generation: 1,
+        boundBy: { kind: "enrolment_code", id: "code-1" },
+        charterVersion: 1,
+        boundAt: fixture.occurredAt,
+      },
     });
   });
 });
@@ -141,7 +146,11 @@ describe("the stored SessionBound v3", () => {
       { ...fixture, sequence: 2 },
     ]);
     const { state } = (await world.loadPosition(made(positionId(fixture.stream.id)))).model;
-    expect(state).toEqual({ status: "bound", ...created.payload, session: fixture.payload });
+    expect(state).toEqual({
+      status: "bound",
+      ...created.payload,
+      session: { ...fixture.payload, boundAt: fixture.occurredAt },
+    });
     expect(fixture.payload).toEqual({
       generation: 1,
       boundBy: { kind: "enrolment_code", id: "code-1" },

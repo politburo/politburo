@@ -138,6 +138,9 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
       case "PositionDrainExpired":
         // The retirement that follows it in the same command is what changes the list.
         return;
+      case "PositionAskLapsed":
+        // The list judges whether mail is unattended at each read, with the function that decided this event.
+        return;
       default:
         return unreachable(event);
     }

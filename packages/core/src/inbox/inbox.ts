@@ -32,8 +32,10 @@ import { unreachable } from "../unreachable/unreachable.ts";
 
 // The inbox: every mailbox's deliveries, in the order they were created. A
 // mailbox is a query model, not a model: the set of one recipient's
-// deliveries, built from delivery streams alone. No decision reads it; an
-// operation may, to find which delivery streams a command should name.
+// deliveries, built from delivery streams alone. One decision is given what
+// was read of it, `lapseAsk`, which records a position's unread mail as the
+// owners approved on #14; no other decision reads it. An operation may, to
+// find which delivery streams a command should name.
 
 /** The most deliveries one read of the inbox returns. */
 export const INBOX_PAGE_MAX = 100;

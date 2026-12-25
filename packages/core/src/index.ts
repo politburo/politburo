@@ -371,6 +371,8 @@ export {
   type EndDrain,
   type HandOverCharter,
   Position,
+  type PositionAskLapsed,
+  type PositionAskLapsedPayload,
   type PositionCreated,
   type PositionCreatedPayload,
   type PositionDrainApplied,

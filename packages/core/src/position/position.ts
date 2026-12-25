@@ -4,11 +4,13 @@ import { type EnrolmentCodeId, enrolmentCodeId } from "../enrolment-code-id/enro
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
+import type { Unread } from "../inbox/inbox.ts";
+import { type LastHeard, listeningOf, presenceOf } from "../last-heard/last-heard.ts";
 import type { EventBody } from "../model/model.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
-import { addDuration, type Duration, type Instant, storedInstant } from "../time/time.ts";
+import { addDuration, type Duration, type Instant, storedDuration, storedInstant } from "../time/time.ts";
 import {
   storedPositionKey,
   storedRoleName,
@@ -16,6 +18,7 @@ import {
   storedTopologyName,
 } from "../topology-document/topology-document.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+import { attendanceOf, TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import { upcastPositionDrainAppliedV1, upcastSessionBoundV1, upcastSessionBoundV2 } from "./position-upcasters.ts";
 
@@ -167,6 +170,55 @@ export type PositionDrainExpiredPayload = {
  */
 export type PositionDrainExpired = NewEvent<"PositionDrainExpired", 1, PositionDrainExpiredPayload>;
 
+export type PositionAskLapsedPayload = {
+  /** The generation of the binding whose asks lapsed: the one bound when the event was recorded. */
+  readonly generation: number;
+  /**
+   * That binding's ask kept, `last_heard`'s `asked_at`, as `listeningOf` reads
+   * it; absent when it never asked for mail, as a session that reported in and
+   * armed no listener never does. A later ask that moves the ask kept past it
+   * is the position back.
+   */
+  readonly askedAt?: Instant;
+  /**
+   * Whether the session was present, by any contact, when the event was
+   * recorded: a session at work whose listener is not armed. Not present, it
+   * has gone, or is open and waiting for its person. A reading of contacts,
+   * not a claim about the session's process.
+   */
+  readonly present: boolean;
+  /** How many deliveries waited unread by that binding. */
+  readonly unread: number;
+  /** When the oldest of them was created. */
+  readonly unreadSince: Instant;
+  /**
+   * The first instant the mail was unattended for this binding: as
+   * `attendanceOf` gave it, the later of the mail passing its gap and the
+   * binding's listener window ending after its ask kept, or the binding, when
+   * that is later: an earlier session may have attended the mail until then.
+   * The wait before telling ran from it. Recorded so no reader works it out
+   * again from the windows of the code it runs.
+   */
+  readonly unattendedSince: Instant;
+  /** The gap unread mail waited before it could be unattended, {@link UNREAD_GAP} when the event was decided. */
+  readonly gap: Duration;
+  /** How long it stayed unattended before the event, {@link TELL_AFTER} when the event was decided. */
+  readonly tellAfter: Duration;
+};
+
+/**
+ * Asserted by the control plane: the position's asks for mail lapsed while
+ * unread mail waited (#14, step 2). Its mail was unattended, as `attendanceOf`
+ * judges it for the owner's list, for {@link TELL_AFTER}: unread past the gap,
+ * with no listener of its binding asking. It claims only what the control
+ * plane saw, the asks stopping with mail waiting, never why, nor whether the
+ * session stopped or waits for its person. A binding is recorded once until
+ * it asks again: the position is back once its session asks after the event,
+ * moving the ask kept past `askedAt`, or a new session is bound. It records a
+ * fact about mail, never about work: no body, reference or outcome.
+ */
+export type PositionAskLapsed = NewEvent<"PositionAskLapsed", 1, PositionAskLapsedPayload>;
+
 export type PositionEvent =
   | PositionCreated
   | SessionBound
@@ -175,7 +227,8 @@ export type PositionEvent =
   | PositionRetired
   | PositionDrainApplied
   | PositionHandOverDeclared
-  | PositionDrainExpired;
+  | PositionDrainExpired
+  | PositionAskLapsed;
 
 const storedEnrolmentCodeId = z.string().transform((input, context) => {
   const made = enrolmentCodeId(input);
@@ -288,13 +341,34 @@ const positionEvents = z.discriminatedUnion("type", [
     v: z.literal(1),
     payload: z.strictObject({ generation: z.int().min(1) }),
   }),
+  z.strictObject({
+    type: z.literal("PositionAskLapsed"),
+    v: z.literal(1),
+    payload: z.strictObject({
+      generation: z.int().min(1),
+      askedAt: storedInstant.exactOptional(),
+      present: z.boolean(),
+      unread: z.int().min(1),
+      unreadSince: storedInstant,
+      unattendedSince: storedInstant,
+      gap: storedDuration,
+      tellAfter: storedDuration,
+    }),
+  }),
 ]);
 
 /**
- * A bound session as the position holds it: what its binding recorded, and
- * the version of the charter last handed over to it after that, once one is.
+ * A bound session as the position holds it: what its binding recorded, when
+ * the binding was recorded (its event's `occurredAt`), the
+ * version of the charter last handed over to it after that, once one is, and,
+ * once its asks lapsed, the ask kept the last {@link PositionAskLapsed} of its
+ * generation recorded, absent within it when it had never asked.
  */
-export type BoundSession = SessionBoundPayload & { readonly charterHandedOver?: number };
+export type BoundSession = SessionBoundPayload & {
+  readonly boundAt: Instant;
+  readonly charterHandedOver?: number;
+  readonly askLapsed?: { readonly askedAt?: Instant };
+};
 
 /**
  * Each status carries only what exists in it: a position not created has no
@@ -431,7 +505,25 @@ export type PositionError =
    * past, so only a mark that came early meets it, and the alarm moves that
    * mark to the drain's time.
    */
-  | { readonly code: "drain_not_expired" };
+  | { readonly code: "drain_not_expired" }
+  /**
+   * The position's mail is not unattended, as `attendanceOf` judges it:
+   * nothing waits unread, the mail has not waited past the gap, or a listener
+   * of the binding still asks.
+   */
+  | { readonly code: "position_attended" }
+  /**
+   * The mail is unattended, but not yet for {@link TELL_AFTER} since it became
+   * so or since the binding, whichever is later: after a new binding, mail an
+   * earlier session left may have been unattended for hours.
+   */
+  | { readonly code: "position_ask_lapse_recent" }
+  /**
+   * The binding's asks already lapsed, recorded by a {@link PositionAskLapsed}
+   * of its generation, and it has not asked since: its ask kept has not moved
+   * past the one that event recorded.
+   */
+  | { readonly code: "position_ask_lapse_told" };
 
 /** Create the position `position` for the apply that names it. Issued by the topology's policy, never by a caller. */
 export type CreatePosition = Command & { readonly position: PositionId } & PositionCreatedPayload;
@@ -514,6 +606,19 @@ export type EndDrain = Command & {
  * past its time, never by a caller.
  */
 export type ExpireDrain = Command & { readonly position: PositionId };
+
+/**
+ * Record that `position`'s asks lapsed, given what was read for it at the
+ * call's time: `last_heard`'s row, absent when no session of it was ever
+ * heard from, and the unread mail of the binding now current. The decision
+ * judges the row itself, so an ask of an earlier generation holds nothing
+ * attended. Only the control plane's run asks it, never a caller.
+ */
+export type LapseAsk = Command & {
+  readonly position: PositionId;
+  readonly heard?: LastHeard;
+  readonly unread: Unread;
+};
 
 type Decision = Result<readonly PositionEvent[], PositionError>;
 
@@ -950,6 +1055,75 @@ export class Position {
     ]);
   }
 
+  /**
+   * Record that the position's asks lapsed (#14, step 2): its mail has been
+   * unattended, as `attendanceOf` judges it for the owner's list, for
+   * {@link TELL_AFTER}, and its binding has not already been recorded so
+   * without asking since. A draining position's session still holds its mail,
+   * so it decides as a bound one does. The ask kept is read through
+   * `listeningOf` for the binding's generation, so a replaced session's ask
+   * holds nothing attended, and the event records none for the new session.
+   * The wait runs from the later of the mail's unattended time and the
+   * binding, so a session just bound, which has had no time to ask, is not
+   * recorded for mail an earlier session left unread.
+   */
+  lapseAsk(command: LapseAsk, context: CallContext): Decision {
+    switch (this.state.status) {
+      case "absent":
+        return err({ code: "position_unknown" });
+      case "created":
+        return err({ code: "position_session_not_bound" });
+      case "retired":
+        return err({ code: "position_retired" });
+      case "bound":
+      case "draining":
+        break;
+      default:
+        return unreachable(this.state);
+    }
+    const { session } = this.state;
+    const { heard, unread } = command;
+    const now = context.now;
+    const seen = { generation: session.generation, heard, now };
+    const listening = listeningOf(seen);
+    const attendance = attendanceOf({ unread, listening, now });
+    if (unread.kind === "none" || attendance.kind !== "unattended") return err({ code: "position_attended" });
+    // A session just bound has had no time to ask, whatever the mail's age: mail an earlier session took is
+    // unread for it too, so the wait runs from the later of the two, as a listener armed again waits, and the
+    // event records that later time as when the mail was unattended, since an earlier session's asks, which
+    // `attendanceOf` is not given, may have attended it until the binding.
+    const waitFrom = session.boundAt > attendance.since ? session.boundAt : attendance.since;
+    if (now < addDuration(waitFrom, TELL_AFTER)) return err({ code: "position_ask_lapse_recent" });
+    const { lastAskedAt } = listening;
+    if (session.askLapsed !== undefined && !askedSince(session.askLapsed.askedAt, lastAskedAt)) {
+      return err({ code: "position_ask_lapse_told" });
+    }
+    const lapsed: PositionAskLapsedPayload = {
+      generation: session.generation,
+      ...(lastAskedAt === undefined ? {} : { askedAt: lastAskedAt }),
+      present: presenceOf(seen).present,
+      unread: unread.count,
+      unreadSince: unread.oldestAt,
+      unattendedSince: waitFrom,
+      gap: UNREAD_GAP,
+      tellAfter: TELL_AFTER,
+    };
+    return ok([
+      readBack(
+        {
+          type: "PositionAskLapsed",
+          v: 1,
+          stream: Position.stream(command.position),
+          assertedBy: { kind: "control_plane" },
+          occurredAt: now,
+          commandId: command.commandId,
+          payload: lapsed,
+        },
+        "LapseAsk",
+      ),
+    ]);
+  }
+
   #draining(): Result<Extract<PositionState, { readonly status: "draining" }>, PositionError> {
     switch (this.state.status) {
       case "draining":
@@ -1067,7 +1241,7 @@ export class Position {
           key,
           team,
           role,
-          session: event.payload,
+          session: { ...event.payload, boundAt: event.occurredAt },
         });
       }
       case "PositionVersionApplied": {
@@ -1209,6 +1383,19 @@ export class Position {
         }
         return new Position({ ...this.state, drainExpired: true });
       }
+      case "PositionAskLapsed": {
+        if (this.state.status !== "bound" && this.state.status !== "draining") {
+          throw new Error(`PositionAskLapsed cannot follow a position that is ${this.state.status}, ${at}`);
+        }
+        const { generation, askedAt } = event.payload;
+        if (generation !== this.state.session.generation) {
+          throw new Error(
+            `PositionAskLapsed gives generation ${generation} to a session of generation ${this.state.session.generation}, ${at}`,
+          );
+        }
+        const askLapsed = askedAt === undefined ? {} : { askedAt };
+        return new Position({ ...this.state, session: { ...this.state.session, askLapsed } });
+      }
       default:
         return unreachable(event);
     }
@@ -1264,6 +1451,11 @@ function readBack<E extends PositionEvent>(event: E, decidedBy: string): E {
     throw new Error(`${decidedBy} decided an event its own schema refuses:\n${z.prettifyError(read.error)}`);
   }
   return event;
+}
+
+/** Whether the ask kept `now` is later than the one `then`, absent for a binding that had never asked. */
+function askedSince(then: Instant | undefined, now: Instant | undefined): boolean {
+  return now !== undefined && (then === undefined || now > then);
 }
 
 /** Whether `generation` names a session bound before the one of `later`. */
