@@ -285,6 +285,7 @@ politburo join --again --position 49da4e17-4d26-4d86-8254-aa3739fa9b93
 ```
 
 ```text
+Politburo: binding claim 0c3e8a91d2b47f5e6a1c9d08b3f27e64, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. `politburo status --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` says whether it is bound to a session.
 Politburo: this session joined workspace my-team at https://politburo.example.com.
 It is position 49da4e17-4d26-4d86-8254-aa3739fa9b93 (app/workers-2): role worker in team app of topology my-team, generation 1.
 Now arm the listener: run `politburo listen --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` under the Monitor tool.

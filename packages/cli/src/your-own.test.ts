@@ -445,7 +445,10 @@ describe("docs/your-own.md", () => {
     shows(only(await runs(team)).stdout);
     shows(only(await runs(team)).stdout);
 
-    // 8. A session that has no hooks prints its session again.
+    // 8. A session that has no hooks prints its session again. It is resumed later than its join's binding claim lasts,
+    // five minutes, which no hook took, since the page's session has none; while the claim waits, join --again binds
+    // nothing and says so.
+    now += 10 * MINUTE;
     shows(only(await runs(repo)).stdout, "begins");
     // A session gone for good: a new invite for workers-1, joined by a new session, which replaces the old one and ends its listener.
     const again = await cli(["issue-code", workers1], { env: owner, cwd: deploy });
