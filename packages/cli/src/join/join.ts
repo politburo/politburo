@@ -340,7 +340,7 @@ function mailLines(command: (text: string) => string, state: SessionState, openi
       ? [
           opening.session === "new"
             ? `Read and ack receipt of each of those deliveries with \`${command("read <delivery> --ack")}\`, as the standing instructions say; \`${command("inbox --all")}\` lists them again, among every delivery from the start.`
-            : `Read and ack receipt of each of those deliveries with \`${command("read <delivery>")}\`, then \`${command("ack <delivery>")}\`, as the standing instructions say: this session reported in before, its position may have begun to drain since, and a draining session acks receipt only of mail it will deal with. \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
+            : `Read each of those deliveries with a plain \`${command("read <delivery>")}\`, and not as the standing instructions say for a notice: this session may have reported in before, and its position may have begun to drain since. Then ack receipt with \`${command("ack <delivery>")}\` only of those you will deal with; one refused as already acked needs nothing more. \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
         ]
       : []),
   ];
@@ -355,7 +355,9 @@ type Opening =
        * Whether report-in made the session or gave back one it made before. Only a session given back can be
        * draining, since report-in refuses a new session for a draining position, and join cannot tell from the
        * answer replayed whether a drain began since; so a session given back is told the form that holds in a
-       * drain, as the standing instructions give it, and never to ack receipt of every delivery (25 Dec 2026, #348).
+       * drain, in place of what the standing instructions printed above it say for mail join listed, and never to
+       * ack receipt of every delivery. "Given back" says only that this home sent the credential before, not that
+       * the call arrived, so the line says the session may have reported in before (25 Dec 2026, #348).
        */
       readonly session: "new" | "given back";
     }

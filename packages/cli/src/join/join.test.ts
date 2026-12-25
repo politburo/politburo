@@ -1330,7 +1330,11 @@ describe("join", () => {
     const mailPrinted = (stdout: string): readonly string[] => {
       const lines = stdout.split("\n");
       const first = lines.findIndex((line) => line.includes("waiting. Report-in handed"));
-      const last = lines.findIndex((line) => line.startsWith("Read and ack receipt of each of those deliveries"));
+      const last = lines.findIndex(
+        (line) =>
+          line.startsWith("Read and ack receipt of each of those deliveries") ||
+          line.startsWith("Read each of those deliveries with a plain"),
+      );
       return first === -1 || last === -1 ? [] : lines.slice(first, last + 1);
     };
     const NOTICE = /^([\w-]+) ([\w-]+) (\d+)$/;
@@ -1381,17 +1385,19 @@ describe("join", () => {
       expect(mailPrinted(second.stdout).slice(0, -1)).toEqual(mailPrinted(first.stdout).slice(0, -1));
       // A session given back may be draining, so it is told to read and then ack, never to ack all on reading.
       expect(mailPrinted(second.stdout).at(-1)).toBe(
-        `Read and ack receipt of each of those deliveries with \`${CLI} read <delivery> --position ${lead}\`, then \`${CLI} ack <delivery> --position ${lead}\`, as the standing instructions say: this session reported in before, its position may have begun to drain since, and a draining session acks receipt only of mail it will deal with. \`${CLI} inbox --all --position ${lead}\` lists them again, among every delivery from the start.`,
+        `Read each of those deliveries with a plain \`${CLI} read <delivery> --position ${lead}\`, and not as the standing instructions say for a notice: this session may have reported in before, and its position may have begun to drain since. Then ack receipt with \`${CLI} ack <delivery> --position ${lead}\` only of those you will deal with; one refused as already acked needs nothing more. \`${CLI} inbox --all --position ${lead}\` lists them again, among every delivery from the start.`,
       );
     });
 
     it("never tells a session given back to a drained position to ack receipt of every delivery as it reads it (#348)", async () => {
       const { world, positionOf, invite } = await workspaceWithTopology();
       const worker = positionOf("payments/worker");
-      await sendTo(world, worker, "Waiting.");
+      await sendTo(world, worker, "Before the first join.");
       const text = await invite("payments/worker");
       const first = await cli(["join", text]);
       expect(first.exit).toBe(EXIT.ok);
+      // Mail that comes after the first join is handed over by the second as well.
+      await sendTo(world, worker, "After the first join.");
       // The drain begins after the first join, before its mail is dealt with: report-in refuses a new session for
       // a draining position, so only a join that gives the same session back can meet it.
       await giveDrain(world, { lead: positionOf("payments/lead"), worker, generation: 1 });
@@ -1399,11 +1405,17 @@ describe("join", () => {
       const again = await cli(["join", text]);
 
       expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-      expect(mailPrinted(again.stdout)).toHaveLength(3);
-      // A read with --ack would ack mail the draining session will not deal with, which then goes back to no one.
-      expect(mailPrinted(again.stdout).at(-1)).not.toContain("--ack");
+      expect(mailPrinted(again.stdout)).toHaveLength(4);
+      // The whole output is read: the one --ack it may hold is the standing instructions' own line for a notice,
+      // printed whole and unchanged, which the mail line after it sets aside for mail join listed. A read with
+      // --ack would ack mail the draining session will not deal with, which then goes back to no one.
+      const instructions = standingInstructions(CLI, worker);
+      expect(again.stdout).toContain(instructions);
+      expect(again.stdout.replace(instructions, "")).not.toContain("--ack");
+      expect(mailPrinted(again.stdout).at(-1)).toContain("not as the standing instructions say for a notice");
+      expect(mailPrinted(again.stdout).at(-1)).toContain(`\`${CLI} read <delivery> --position ${worker}\`, and not as`);
       expect(mailPrinted(again.stdout).at(-1)).toContain(
-        `\`${CLI} read <delivery> --position ${worker}\`, then \`${CLI} ack <delivery> --position ${worker}\``,
+        `Then ack receipt with \`${CLI} ack <delivery> --position ${worker}\` only of those you will deal with`,
       );
     });
 
