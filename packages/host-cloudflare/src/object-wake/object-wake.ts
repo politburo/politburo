@@ -79,8 +79,15 @@ export class ObjectWake implements Wake {
   }
 }
 
-/** The keys and alarm wake reads and writes, in the object's storage or in one of its transactions. */
-type WakeStorage = Pick<DurableObjectTransaction, "get" | "put" | "delete" | "getAlarm" | "setAlarm" | "deleteAlarm">;
+/**
+ * The keys and alarm wake reads and writes, in one of the object's
+ * transactions only: the object's storage itself lacks `rollback`, so the
+ * compiler refuses it, and a call made on it would not be whole (#330).
+ */
+type WakeStorage = Pick<
+  DurableObjectTransaction,
+  "get" | "put" | "delete" | "getAlarm" | "setAlarm" | "deleteAlarm" | "rollback"
+>;
 
 async function ask(storage: WakeStorage, at: Instant): Promise<void> {
   // While an alarm's call has not settled, the time waiting is its retry,

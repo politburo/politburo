@@ -283,9 +283,10 @@ describe("the workspace object's alarm", () => {
 
     expect(await stateOf(stub)).toEqual({ waiting: kept, alarm: kept });
   });
-  // A settle is several writes, and a reset may cut it off between any two:
-  // whatever it had written, the ask kept beside the retry must still be kept,
-  // in its own key or as the time waiting, or the call it asked for never comes.
+  // A settle is one transaction (#330), but its writes keep an order that would
+  // hold were they not held together: cut off between any two, whatever it had
+  // written, the ask kept beside the retry is still kept, in its own key or as
+  // the time waiting, or the call it asked for would never come.
   it("keeps the ask when its settle is cut off at any of its writes, whether a retry or an ask was waiting", async () => {
     const setups: readonly ((stub: Stub) => Promise<Instant>)[] = [
       // The retry waits, and the ask later than it is kept beside it.
@@ -339,44 +340,46 @@ describe("the workspace object's alarm", () => {
   // Each call is one transaction (#330): cut off at any of its writes, it
   // leaves the keys and the alarm as they were, not a part of what it meant to write.
   it("leaves the keys and the alarm as they were when any of its calls is cut off at any of its writes", async () => {
-    const retry = () => at(Date.now() + HOUR);
+    // Every time is ahead, so no alarm falls due while a case runs; a spend is
+    // given its own `now`, past the time waiting.
+    const t = (hours: number) => at(Date.now() + hours * HOUR);
     const calls: Readonly<
       Record<string, { setup: (stub: Stub) => Promise<void>; call: (wake: ObjectWake) => Promise<unknown> }>
     > = {
-      "an ask with nothing waiting": { setup: async () => {}, call: (wake) => wake.callAt(at(Date.now() + HOUR)) },
+      "an ask with nothing waiting": { setup: async () => {}, call: (wake) => wake.callAt(t(1)) },
       "an ask beside a retry": {
         setup: async (stub) => {
-          await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
-          await inObject(stub, ({ wake }) => wake.spend(at(1_000), retry()));
+          await inObject(stub, ({ wake }) => wake.callAt(t(1)));
+          await inObject(stub, ({ wake }) => wake.spend(t(1), t(3)));
         },
-        call: (wake) => wake.callAt(at(Date.now() + HOUR / 2)),
+        call: (wake) => wake.callAt(t(2)),
       },
       "a spend": {
         setup: async (stub) => {
-          await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+          await inObject(stub, ({ wake }) => wake.callAt(t(1)));
         },
-        call: (wake) => wake.spend(at(1_000), retry()),
+        call: (wake) => wake.spend(t(1), t(2)),
       },
       "a spend again, with an ask kept beside the retry": {
         setup: async (stub) => {
-          await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
-          await inObject(stub, ({ wake }) => wake.spend(at(1_000), at(5_000)));
-          await inObject(stub, ({ wake }) => wake.callAt(at(Date.now() + 2 * HOUR)));
+          await inObject(stub, ({ wake }) => wake.callAt(t(1)));
+          await inObject(stub, ({ wake }) => wake.spend(t(1), t(2)));
+          await inObject(stub, ({ wake }) => wake.callAt(t(4)));
         },
-        call: (wake) => wake.spend(at(5_000), retry()),
+        call: (wake) => wake.spend(t(2), t(3)),
       },
       "a settle with an ask kept": {
         setup: async (stub) => {
-          await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
-          await inObject(stub, ({ wake }) => wake.spend(at(1_000), retry()));
-          await inObject(stub, ({ wake }) => wake.callAt(at(Date.now() + 2 * HOUR)));
+          await inObject(stub, ({ wake }) => wake.callAt(t(1)));
+          await inObject(stub, ({ wake }) => wake.spend(t(1), t(2)));
+          await inObject(stub, ({ wake }) => wake.callAt(t(4)));
         },
         call: (wake) => wake.settle(),
       },
       "a settle with nothing asked": {
         setup: async (stub) => {
-          await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
-          await inObject(stub, ({ wake }) => wake.spend(at(1_000), retry()));
+          await inObject(stub, ({ wake }) => wake.callAt(t(1)));
+          await inObject(stub, ({ wake }) => wake.spend(t(1), t(2)));
         },
         call: (wake) => wake.settle(),
       },
@@ -414,14 +417,15 @@ describe("the workspace object's alarm", () => {
       for (const first of ["settle", "ask"] as const) {
         for (let stepAt = 1; ; stepAt += 1) {
           const stub = newObject();
+          const spent = at(Date.now() + HOUR / 4);
           const retry = at(Date.now() + HOUR);
           const asked = at(retry + by);
-          await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
-          await inObject(stub, ({ wake }) => wake.spend(at(1_000), retry));
+          await inObject(stub, ({ wake }) => wake.callAt(spent));
+          await inObject(stub, ({ wake }) => wake.spend(spent, retry));
           const reached = await inObject(stub, async ({ storage }) => {
             const other = new ObjectWake(storage);
             const second = () => (first === "settle" ? other.callAt(asked) : other.settle());
-            const stepped = steppedAt(storage, stepAt, second);
+            const stepped = steppedAt(storage, { stepAt, step: second });
             const wake = new ObjectWake(stepped.storage);
             await (first === "settle" ? wake.settle() : wake.callAt(asked));
             await stepped.done();
@@ -461,9 +465,9 @@ function keptOf(stub: Stub): Promise<Readonly<Record<string, number | null | und
  */
 function steppedAt(
   storage: DurableObjectStorage,
-  stepAt: number,
-  step: () => Promise<void>,
+  at: { readonly stepAt: number; readonly step: () => Promise<void> },
 ): { readonly storage: DurableObjectStorage; readonly done: () => Promise<void>; readonly reached: () => boolean } {
+  const { stepAt, step } = at;
   let count = 0;
   let begun: Promise<void> | undefined;
   const stepping = <S extends object>(target: S): S =>
