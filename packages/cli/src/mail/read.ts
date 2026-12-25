@@ -1,9 +1,10 @@
 import { ackedAnswer, deliveryId, type FetchedAnswer, fetchedAnswer, unreachable } from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
-import { callRetrying } from "../client/client.ts";
+import { callRetrying, type DrainDeadline } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
+import { drainDeadlineText } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import type { RefusalCode } from "../refusal/refusal.ts";
 import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
@@ -53,10 +54,15 @@ export async function read(io: PrintingIo, args: readonly string[]): Promise<Exi
   // receipt is acked only of mail the session will deal with, which only it can tell. A drain that begins after
   // this fetch is not seen, as a plain ack after a read does not see it (25 Dec 2026, #348).
   if (result.drainTold === true) {
+    const limit = result.drainDeadline;
     io.stderr(
       json
-        ? `${JSON.stringify({ ackSent: false, reason: "position_draining" })}\n`
-        : `${parted(text)}politburo: ${DRAINING_NOT_ACKED}\n`,
+        ? `${JSON.stringify({
+            ackSent: false,
+            reason: "position_draining",
+            ...(limit === undefined ? {} : { drainEndsBy: limit.endsBy, drainLeft: limit.left }),
+          })}\n`
+        : `${parted(text)}politburo: ${drainingNotAcked(limit)}\n`,
     );
     return EXIT.ok;
   }
@@ -94,8 +100,11 @@ function parted(printed: string): string {
 // It says only what this command did: the drain is told before any ack, so a
 // receipt acked before, or a delivery acked as done, is not known here, and a
 // line that called the receipt not acked would be untrue of both.
-const DRAINING_NOT_ACKED =
-  "this position is being removed, so read --ack acked nothing. Mail whose receipt no session has acked goes back to its sender at the hand-over; mail acked before does not. Ack receipt with ack <delivery> only of mail this session will deal with.";
+// A drain with a limit says by when it ends and how long is left, in the words the listener's line uses (#362).
+function drainingNotAcked(limit: DrainDeadline | undefined): string {
+  const by = limit === undefined ? "" : ` ${drainDeadlineText(limit)}`;
+  return `this position is being removed${by}, so read --ack acked nothing. Mail whose receipt no session has acked goes back to its sender at the hand-over; mail acked before does not. Ack receipt with ack <delivery> only of mail this session will deal with.`;
+}
 
 const DONE_BEFORE: RefusalCode = "delivery_processing_already_acked";
 

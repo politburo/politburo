@@ -18,10 +18,10 @@ import { z } from "zod";
 import { EXIT } from "./exit-code/exit-code.ts";
 import type { Io } from "./io/io.ts";
 import { thisMachine } from "./machine/machine.ts";
-import { age } from "./person/issue-code.ts";
 import { POSITIONS_PAGES_MAX } from "./positions/positions.ts";
 import { REFUSAL_SENTENCES } from "./refusal/refusal.ts";
 import { run } from "./run/run.ts";
+import { age } from "./time-text/time-text.ts";
 
 // The commands a session's hooks and its owner use around its work:
 // `heartbeat`, `charter`, `status` and `positions`, a session's and with

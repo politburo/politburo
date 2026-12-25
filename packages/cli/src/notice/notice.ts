@@ -1,5 +1,7 @@
 import type { ReceivedAnswer } from "@politburo/core";
+import type { DrainDeadline } from "../client/client.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
+import { age, when } from "../time-text/time-text.ts";
 import { visibleLine } from "../visible/visible.ts";
 
 // One notice as a session is told of it: the listener prints a line for each
@@ -63,10 +65,20 @@ export function cursorOf(mail: Mail): number {
  * The line the listener prints, once a run, when the server told the session
  * its position drains: an apply no longer holds it, so the session is to hand
  * over, as the standing instructions say. It begins with a word, never a
- * delivery id's shape, so no reader takes it for a notice.
+ * delivery id's shape, so no reader takes it for a notice. A drain with a
+ * limit says by when, as the server's clock gives it, and how long is left
+ * then, as the server counted it, so a session whose own clock is off is
+ * told the right time left (#362).
  */
-export const DRAINING_LINE =
-  "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop";
+export function drainingLine(limit?: DrainDeadline): string {
+  const by = limit === undefined ? "" : ` ${drainDeadlineText(limit)}`;
+  return `draining: an apply no longer holds this position, so hand over${by}: tell whoever directs you, inform the positions \`positions\` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run \`hand-over\` and stop`;
+}
+
+/** A drain's limit in words: by its last instant, in the time the server said was left. */
+export function drainDeadlineText(limit: DrainDeadline): string {
+  return `by ${when(limit.endsBy)}, in ${age(limit.left)}`;
+}
 
 /**
  * The line a listener prints as it ends because a later listener of the same

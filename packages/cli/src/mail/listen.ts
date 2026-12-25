@@ -9,7 +9,7 @@ import {
   unreachable,
 } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
-import { CALL_TIMEOUT_DEFAULT, type CallResult, call } from "../client/client.ts";
+import { CALL_TIMEOUT_DEFAULT, type CallResult, call, type DrainDeadline } from "../client/client.ts";
 import { ENV, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, type CallTiming, failCall, failUsage, lineStart, timingFields } from "../failure/failure.ts";
@@ -20,7 +20,7 @@ import {
   charterStandingLine,
   charterUnreadLine,
   cursorOf,
-  DRAINING_LINE,
+  drainingLine,
   type Mail,
   mailInOrder,
   noticeLine,
@@ -408,7 +408,7 @@ class Listener {
     // A drain the renewal's answer told is said before the token is kept, since a token that cannot be kept ends
     // the run before any receive could tell it.
     if (result.drainTold === true) {
-      const closed = await this.#drain();
+      const closed = await this.#drain(result.drainDeadline);
       if (closed !== undefined) return closed;
     }
     const mailboxToken = { text: new Secret(result.value.text), validUntil: result.value.validUntil };
@@ -457,7 +457,7 @@ class Listener {
     // else is printed: telling it takes no fetch, and a charter that cannot
     // be fetched or kept would otherwise keep it from the session.
     if (result.drainTold === true) {
-      const closed = await this.#drain();
+      const closed = await this.#drain(result.drainDeadline);
       if (closed !== undefined) return closed;
     }
     // Then the charter, so mail in the same answer is read under the charter
@@ -499,10 +499,16 @@ class Listener {
     });
   }
 
-  // Says the position drains, once a run, from whichever answer tells it first.
-  async #drain(): Promise<Turn | undefined> {
+  // Says the position drains, once a run, from whichever answer tells it first, with the limit that answer gave.
+  async #drain(limit: DrainDeadline | undefined): Promise<Turn | undefined> {
     if (this.#drainPrinted) return undefined;
-    const line = this.#json ? visibleJson({ draining: true }) : DRAINING_LINE;
+    const line = this.#json
+      ? visibleJson(
+          limit === undefined
+            ? { draining: true }
+            : { draining: true, drainEndsBy: limit.endsBy, drainLeft: limit.left },
+        )
+      : drainingLine(limit);
     const printed = await this.#io.print(`${line}\n`);
     if (printed !== "written") return this.#unwritten(printed.unwritten);
     this.#drainPrinted = true;
@@ -544,7 +550,7 @@ class Listener {
         // already due that cannot be kept ends every run here, before any receive could tell it. An output that
         // closed on the drain's line ends the run there, or the charter's line meets it and says it closed again.
         if (obtained.drainTold === true) {
-          const closed = await this.#drain();
+          const closed = await this.#drain(obtained.drainDeadline);
           if (closed !== undefined) return closed;
         }
         const { version, printed } = obtained;

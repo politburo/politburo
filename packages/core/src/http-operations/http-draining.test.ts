@@ -3,7 +3,13 @@ import { z } from "zod";
 import { drainingWorker, type ReportedSession } from "../../test-support/http/draining-session.ts";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import type { DrainingSessionCall } from "../http-caller/http-caller.ts";
-import { DRAIN_HEADER, DRAIN_READS, DRAIN_TOLD } from "../http-route/http-route.ts";
+import {
+  DRAIN_ENDS_BY_HEADER,
+  DRAIN_HEADER,
+  DRAIN_LEFT_HEADER,
+  DRAIN_READS,
+  DRAIN_TOLD,
+} from "../http-route/http-route.ts";
 import { lastHeardFrom } from "../last-heard/last-heard.ts";
 import { positionId } from "../position-id/position-id.ts";
 import {
@@ -228,6 +234,13 @@ describe("a draining session told to hand over (#257)", () => {
 
     expect(beat.status).toBe(200);
     expect(beat.headers.get(DRAIN_HEADER)).toBe(DRAIN_TOLD);
+  });
+
+  it("is told no limit when its apply gave the drain none, as before #362", async () => {
+    const beat = await world.post("heartbeat", {}, { authorization: `Bearer ${worker.token}`, headers: reads });
+
+    expect(beat.headers.get(DRAIN_HEADER)).toBe(DRAIN_TOLD);
+    expect([beat.headers.get(DRAIN_ENDS_BY_HEADER), beat.headers.get(DRAIN_LEFT_HEADER)]).toEqual([null, null]);
   });
 
   it("is told on a receive under its listener's mailbox token", async () => {

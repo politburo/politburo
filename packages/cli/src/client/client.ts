@@ -2,7 +2,9 @@ import {
   CHARTER_CHANGED,
   CHARTER_HEADER,
   CHARTER_READS,
+  DRAIN_ENDS_BY_HEADER,
   DRAIN_HEADER,
+  DRAIN_LEFT_HEADER,
   DRAIN_READS,
   DRAIN_TOLD,
   NAMES_HEADER,
@@ -36,14 +38,20 @@ export type Credential =
 /**
  * How a call ended.
  *
- * - `ok`: the answer's `result`, read by the operation's schema, `charterChanged` when the server told the calling session its charter changed, and `drainTold` when it told the session its position drains, so it is to hand over.
+ * - `ok`: the answer's `result`, read by the operation's schema, `charterChanged` when the server told the calling session its charter changed, and `drainTold` when it told the session its position drains, so it is to hand over, with `drainDeadline` when the drain has a limit and the server said what it is and how long is left by its own clock (#362).
  * - `refused`: an `error` with its code and the refusal's other fields, such as `path` or `current`. A code is always of the core's shape, safe to print as it is; the other fields are the server's text, printed only through `visibleJson`.
  * - `stop`: a refusal with `stop: true`: a later session holds this position, or it is retired, by an apply or the end of its drain, and this session must stop.
  * - `fault`: an answer, with its status, that is not a result or a refusal: the server failed (500 or more), or answered with something the schemas do not read; `reason` says which, never what was sent.
  * - `network`: no answer came: the connection failed or the call timed out.
  */
 export type CallResult<T> =
-  | { readonly kind: "ok"; readonly value: T; readonly charterChanged?: true; readonly drainTold?: true }
+  | {
+      readonly kind: "ok";
+      readonly value: T;
+      readonly charterChanged?: true;
+      readonly drainTold?: true;
+      readonly drainDeadline?: DrainDeadline;
+    }
   | {
       readonly kind: "refused";
       readonly status: number;
@@ -148,7 +156,7 @@ export async function call<T>(request: {
     }
     // A header, not a key of the result: a CLI published before it reads results with strict schemas.
     const told = response.headers.get(CHARTER_HEADER) === CHARTER_CHANGED ? { charterChanged: true as const } : {};
-    const drain = response.headers.get(DRAIN_HEADER) === DRAIN_TOLD ? { drainTold: true as const } : {};
+    const drain = response.headers.get(DRAIN_HEADER) === DRAIN_TOLD ? drainToldBy(response.headers) : {};
     return { kind: "ok", value: result.data, ...told, ...drain };
   }
   const refused = refusal.safeParse(parsed);
@@ -159,6 +167,26 @@ export async function call<T>(request: {
   if (status >= 500) return { kind: "fault", status, reason: faultReason(status, code) };
   if (stop === true) return { kind: "stop", code };
   return { kind: "refused", status, code, fields };
+}
+
+/** A drain's limit as the server told it: its last instant, and the time left by the server's clock at its answer. */
+export type DrainDeadline = { readonly endsBy: number; readonly left: number };
+
+// The drain the server told, with its limit when both of the limit's headers read as whole milliseconds. A header
+// that does not read drops the limit and keeps the drain, so a bad value never stops a session from handing over.
+function drainToldBy(headers: Headers): { readonly drainTold: true; readonly drainDeadline?: DrainDeadline } {
+  const endsBy = milliseconds(headers.get(DRAIN_ENDS_BY_HEADER));
+  const left = milliseconds(headers.get(DRAIN_LEFT_HEADER));
+  return endsBy === undefined || left === undefined
+    ? { drainTold: true }
+    : { drainTold: true, drainDeadline: { endsBy, left } };
+}
+
+// A header's whole milliseconds: digits alone, with no sign, space or leading zero, within what a number holds exactly.
+function milliseconds(value: string | null): number | undefined {
+  if (value === null || !/^(?:0|[1-9][0-9]*)$/.test(value)) return undefined;
+  const read = Number(value);
+  return Number.isSafeInteger(read) ? read : undefined;
 }
 
 // A server's failure in words: its status and code, and for the host's

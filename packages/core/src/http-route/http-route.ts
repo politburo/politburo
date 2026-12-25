@@ -6,7 +6,7 @@ import type { JsonObject } from "../json/json.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import { type SessionLink, sessionLinkOf } from "../session-link/session-link.ts";
-import type { Duration } from "../time/time.ts";
+import { type Duration, duration, type Instant } from "../time/time.ts";
 
 // One operation as an HTTP route: its caller worked out, its body read within
 // a bound and parsed by its schema, the operation run, and its answer made
@@ -81,6 +81,24 @@ export const DRAIN_READS = "reads";
 export const DRAIN_TOLD = "hand-over";
 
 /**
+ * The answer header that tells a draining session the last instant its drain
+ * may run, in milliseconds since the epoch, beside {@link DRAIN_HEADER} and
+ * only where that header is sent and the drain's apply gave a limit. A header
+ * of its own, since CLIs from #257 compare the drain header's value whole,
+ * and a released CLI passes over a header it does not name (25 Dec 2026, #362).
+ */
+export const DRAIN_ENDS_BY_HEADER = "politburo-drain-ends-by";
+
+/**
+ * The answer header that tells a draining session how long its drain has
+ * left, in milliseconds, by the server's clock at the moment of the answer,
+ * sent with {@link DRAIN_ENDS_BY_HEADER}. A client whose clock is off would
+ * misstate the time left from the instant alone; a held receive's answer is
+ * served afresh when the hold ends, so it says what is left then (#362).
+ */
+export const DRAIN_LEFT_HEADER = "politburo-drain-left";
+
+/**
  * The request header that says the client reads returns, the mail it sent
  * that came back, with the value {@link RETURNS_READS}. A receive and a
  * report-in give returns only to such a request, under keys of their
@@ -114,8 +132,14 @@ export type RouteAnswer = {
   readonly result: JsonObject;
   readonly wait?: MailWait;
   readonly charterChanged?: true;
-  readonly drainTold?: true;
+  readonly drainTold?: DrainTold;
 };
+
+/** That a session is told its position drains, with the drain's limit, where its apply gave one. */
+export type DrainTold = { readonly deadline?: DrainDeadline };
+
+/** A drain's limit as an answer tells it: its last instant, and how long is left at the answer. */
+export type DrainDeadline = { readonly endsBy: Instant; readonly left: Duration };
 
 /**
  * One operation, as the boundary serves it. Its refusals are the caller
@@ -202,15 +226,23 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       const result = definition.answer(done.value);
       const told = definition.charterChanged?.(done.value) === true ? { charterChanged: true as const } : {};
       // Only a client that says it reads the header is told, by it alone, and never by the answer that ends the drain.
+      const { draining } = caller.value;
       const drain =
-        caller.value.draining === true &&
-        definition.endsDrain !== true &&
-        request.headers.get(DRAIN_HEADER) === DRAIN_READS
-          ? { drainTold: true as const }
+        draining !== undefined && definition.endsDrain !== true && request.headers.get(DRAIN_HEADER) === DRAIN_READS
+          ? { drainTold: drainToldAt(draining.drainEndsBy, context.now) }
           : {};
       return ok(wait === undefined ? { result, ...told, ...drain } : { result, wait, ...told, ...drain });
     },
   };
+}
+
+// The caller rule expires a drain whose limit passed before the call, so a drain still served has
+// its limit at or after the call's time, and the time left is never negative.
+function drainToldAt(endsBy: Instant | undefined, now: Instant): DrainTold {
+  if (endsBy === undefined) return {};
+  const left = duration(endsBy - now);
+  if (!left.ok) throw new Error(`A drain served at ${now} ended at ${endsBy}`);
+  return { deadline: { endsBy, left: left.value } };
 }
 
 /**

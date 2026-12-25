@@ -15,7 +15,9 @@ import {
   appliedTopologyAnswer,
   CHARTER_CHANGED,
   CHARTER_HEADER,
+  DRAIN_ENDS_BY_HEADER,
   DRAIN_HEADER,
+  DRAIN_LEFT_HEADER,
   DRAIN_READS,
   DRAIN_TOLD,
   issuedEnrolmentCodeAnswer,
@@ -376,10 +378,10 @@ function toldOnce(): (seen: SeenRequest) => Interception | undefined {
 }
 
 /** Answers each receive with the header that tells a draining session to hand over, the third with a notice and the first two with none. */
-function drainTold(notice: {
-  readonly delivery: string;
-  readonly message: string;
-}): (seen: SeenRequest) => Interception | undefined {
+function drainTold(
+  notice: { readonly delivery: string; readonly message: string },
+  limit: Readonly<Record<string, string>> = {},
+): (seen: SeenRequest) => Interception | undefined {
   let answered = 0;
   return (seen) => {
     if (!seen.path.endsWith("/receive")) return undefined;
@@ -389,10 +391,18 @@ function drainTold(notice: {
       kind: "answer",
       status: 200,
       body: JSON.stringify({ result: { notices, next: answered } }),
-      headers: { [DRAIN_HEADER]: DRAIN_TOLD },
+      headers: { [DRAIN_HEADER]: DRAIN_TOLD, ...limit },
     };
   };
 }
+
+/** The limit's two headers, as the server sends them for a drain that ends by `endsBy` with `left` to go. */
+function limitHeaders(endsBy: string, left: string): Readonly<Record<string, string>> {
+  return { [DRAIN_ENDS_BY_HEADER]: endsBy, [DRAIN_LEFT_HEADER]: left };
+}
+
+const DRAINING_PLAIN =
+  "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop";
 
 describe("listen", () => {
   it("asks to be told a drain, and prints the line that says to hand over once however often it is told (#257)", async () => {
@@ -436,6 +446,97 @@ describe("listen", () => {
         .map((line) => line.includes('"not_held"')),
     ).toEqual([true, true]);
     expect(heard.stdout.split("\n")[0]).toBe(JSON.stringify({ draining: true }));
+  });
+
+  // The limit is printed as the server gave it: its time, and the time left by the server's clock, which a session
+  // whose own clock is off would get wrong from the time alone. 2026-12-25T12:00:00Z is 1_798_200_000_000.
+  for (const [left, said] of [
+    ["0", "0s"],
+    ["119999", "119s"],
+    ["120000", "2m"],
+    ["5400000", "90m"],
+  ] as const) {
+    it(`says by when the drain ends and how long is left, ${left} ms as ${said} (#362)`, async () => {
+      const { worker } = await team();
+      interceptions.push(drainTold({ delivery: "d-1", message: "m-1" }, limitHeaders("1798200000000", left)));
+
+      const heard = await worker.as(["listen", "--once"]);
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(heard.stdout.split("\n")[0]).toBe(
+        DRAINING_PLAIN.replace("so hand over:", `so hand over by 2026-12-25T12:00:00.000Z, in ${said}:`),
+      );
+    });
+  }
+
+  it("gives the limit as numbers beside the drain with --json (#362)", async () => {
+    const { worker } = await team();
+    interceptions.push(drainTold({ delivery: "d-1", message: "m-1" }, limitHeaders("1798200000000", "5400000")));
+
+    const heard = await worker.as(["listen", "--once", "--json"]);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout.split("\n")[0]).toBe(
+      JSON.stringify({ draining: true, drainEndsBy: 1_798_200_000_000, drainLeft: 5_400_000 }),
+    );
+  });
+
+  // A value that does not read drops the limit and keeps the drain, so a session is still told to hand over.
+  for (const [what, headers] of [
+    ["no time left", { [DRAIN_ENDS_BY_HEADER]: "1798200000000" }],
+    ["no time it ends by", { [DRAIN_LEFT_HEADER]: "5400000" }],
+    ["a negative time left", limitHeaders("1798200000000", "-1")],
+    ["a leading zero", limitHeaders("01798200000000", "5400000")],
+    ["a fraction", limitHeaders("1798200000000", "1.5")],
+    ["a sign", limitHeaders("+1798200000000", "5400000")],
+    ["a space", limitHeaders("1798200000000", "54 00")],
+    ["an exponent", limitHeaders("1.7982e12", "5400000")],
+    ["more than a number holds exactly", limitHeaders("9007199254740992", "5400000")],
+    ["an empty value", limitHeaders("", "5400000")],
+  ] as const) {
+    it(`prints the drain without a limit for ${what} (#362)`, async () => {
+      const { worker } = await team();
+      interceptions.push(drainTold({ delivery: "d-1", message: "m-1" }, headers));
+
+      const heard = await worker.as(["listen", "--once"]);
+      expect([heard.exit, heard.stdout.split("\n")[0]]).toEqual([EXIT.ok, DRAINING_PLAIN]);
+    });
+  }
+
+  it("reads the largest whole number a number holds exactly (#362)", async () => {
+    const { worker } = await team();
+    interceptions.push(
+      drainTold({ delivery: "d-1", message: "m-1" }, limitHeaders("1798200000000", "9007199254740991")),
+    );
+
+    const heard = await worker.as(["listen", "--once", "--json"]);
+    expect(JSON.parse(heard.stdout.split("\n")[0] ?? "")).toEqual({
+      draining: true,
+      drainEndsBy: 1_798_200_000_000,
+      drainLeft: 9_007_199_254_740_991,
+    });
+  });
+
+  it("says the limit of the answer that told the drain first, once a run (#362)", async () => {
+    const { worker } = await team();
+    let answered = 0;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive")) return undefined;
+      answered += 1;
+      const notices = answered === 2 ? [{ delivery: "d-1", message: "m-1", cursor: 1 }] : [];
+      return {
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify({ result: { notices, next: answered } }),
+        headers: { [DRAIN_HEADER]: DRAIN_TOLD, ...limitHeaders("1798200000000", answered === 1 ? "600000" : "540000") },
+      };
+    });
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.stdout).toBe(
+      `${DRAINING_PLAIN.replace("so hand over:", "so hand over by 2026-12-25T12:00:00.000Z, in 10m:")}\nd-1 m-1 1\n`,
+    );
   });
 
   it("takes no other value of the header as a drain (#257)", async () => {

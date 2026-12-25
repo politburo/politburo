@@ -5,7 +5,9 @@ import {
   appliedTopologyAnswer,
   CHARTER_CHANGED,
   CHARTER_HEADER,
+  DRAIN_ENDS_BY_HEADER,
   DRAIN_HEADER,
+  DRAIN_LEFT_HEADER,
   DRAIN_READS,
   DRAIN_TOLD,
   grantSet,
@@ -150,8 +152,11 @@ function carriedOn(workspace: string, position: string): Promise<void> {
   );
 }
 
-/** Appends a drain of the lead's position, for the generation bound, at a version 2 no apply made, inside the object. */
-function drained(workspace: string, position: string): Promise<void> {
+/**
+ * Appends a drain of the lead's position, for the generation bound, at a version 2 no apply made, inside the object,
+ * with the last instant given, where one is.
+ */
+function drained(workspace: string, position: string, ...drainEndsBy: readonly [] | readonly [number]): Promise<void> {
   return inWorkspace(workspace, ({ storage }) =>
     storage.transaction(async (tx) => {
       const events = await readStream(tx, { kind: "position", id: position });
@@ -164,7 +169,11 @@ function drained(workspace: string, position: string): Promise<void> {
         assertedBy: { kind: "control_plane" },
         occurredAt: first.occurredAt,
         commandId: first.commandId,
-        payload: { topologyVersion: 2, generation: 1 },
+        payload: {
+          topologyVersion: 2,
+          generation: 1,
+          ...(drainEndsBy.length === 0 ? {} : { drainEndsBy: drainEndsBy[0] }),
+        },
       };
       const appended = await appendEvents(tx, {
         stream: drain.stream,
@@ -190,8 +199,41 @@ describe("the Worker", () => {
 
     expect(before.headers.get(DRAIN_HEADER)).toBeNull();
     expect(beat.headers.get(DRAIN_HEADER)).toBe(DRAIN_TOLD);
+    expect([beat.headers.get(DRAIN_ENDS_BY_HEADER), beat.headers.get(DRAIN_LEFT_HEADER)]).toEqual([null, null]);
     expect(await resultOf(beat)).toEqual({});
   });
+
+  // Its own timeout, as the charter's test below has: the receive is held for its whole second of real time. The
+  // time left is the server's at the answer, which a hold serves afresh when it ends, so the instant it was measured
+  // at, the limit less the time left, falls a whole wait after the receive was sent (#362).
+  it("passes on the drain's limit and the time left at the answer, of a heartbeat and of a held receive (#362)", async () => {
+    const workspace = "drain-limit-told";
+    const { position, token } = await boundLead(workspace);
+    const asked = { authorization: `Bearer ${token}`, headers: { [DRAIN_HEADER]: DRAIN_READS } };
+    const drainEndsBy = Date.now() + 60 * 60 * 1_000;
+
+    await drained(workspace, position, drainEndsBy);
+    const beatSent = Date.now();
+    const beat = await post(workspace, { operation: "heartbeat", body: {}, ...asked });
+    const sent = Date.now();
+    const received = await post(workspace, {
+      operation: "receive",
+      body: { topology: "build", after: 0, wait: 1_000 },
+      ...asked,
+    });
+
+    for (const answer of [beat, received]) {
+      expect(answer.headers.get(DRAIN_HEADER)).toBe(DRAIN_TOLD);
+      expect(answer.headers.get(DRAIN_ENDS_BY_HEADER)).toBe(String(drainEndsBy));
+    }
+    const measuredAt = drainEndsBy - Number(received.headers.get(DRAIN_LEFT_HEADER));
+    expect(measuredAt).toBeGreaterThanOrEqual(sent + 1_000);
+    // The heartbeat's time left was measured between its sending and its answer, so a time left too small fails too.
+    const beatAt = drainEndsBy - Number(beat.headers.get(DRAIN_LEFT_HEADER));
+    expect(beatAt).toBeGreaterThanOrEqual(beatSent);
+    expect(beatAt).toBeLessThanOrEqual(sent);
+    expect([await resultOf(beat), await resultOf(received)]).toEqual([{}, { notices: [], next: 0 }]);
+  }, 30_000);
 
   // Its own timeout: the receive, sent without the header that asks to be answered at once, is held for its whole
   // second of real time, which no clock of the test's own can stand in for inside the object (#268).

@@ -2,7 +2,12 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from "no
 // Default imports: the lint rule against type assertions reads `import { a as b }` as one.
 import https from "node:https";
 import type { AddressInfo } from "node:net";
-import { CHARTER_HEADER, DRAIN_HEADER } from "../../src/http-route/http-route.ts";
+import {
+  CHARTER_HEADER,
+  DRAIN_ENDS_BY_HEADER,
+  DRAIN_HEADER,
+  DRAIN_LEFT_HEADER,
+} from "../../src/http-route/http-route.ts";
 import { personAuthorization } from "../fake-identity.ts";
 import { holdReceive } from "../waiting-receive.ts";
 import { type Answer, type HttpWorld, httpWorld, ORIGIN } from "./http-world.ts";
@@ -232,12 +237,10 @@ function write(
   response: ServerResponse,
   answer: { readonly status: number; readonly body: unknown; readonly headers?: Headers },
 ): void {
-  const charter = answer.headers?.get(CHARTER_HEADER);
-  const drain = answer.headers?.get(DRAIN_HEADER);
-  response.writeHead(answer.status, {
-    "content-type": "application/json",
-    ...(charter === null || charter === undefined ? {} : { [CHARTER_HEADER]: charter }),
-    ...(drain === null || drain === undefined ? {} : { [DRAIN_HEADER]: drain }),
+  const passed = [CHARTER_HEADER, DRAIN_HEADER, DRAIN_ENDS_BY_HEADER, DRAIN_LEFT_HEADER].flatMap((name) => {
+    const value = answer.headers?.get(name);
+    return value === null || value === undefined ? [] : [[name, value] as const];
   });
+  response.writeHead(answer.status, { "content-type": "application/json", ...Object.fromEntries(passed) });
   response.end(JSON.stringify(answer.body));
 }

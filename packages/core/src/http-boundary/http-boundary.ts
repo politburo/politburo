@@ -5,7 +5,9 @@ import { DRAINING_SESSION_CALLS, OPERATIONS, type OperationRefusal } from "../ht
 import {
   CHARTER_CHANGED,
   CHARTER_HEADER,
+  DRAIN_ENDS_BY_HEADER,
   DRAIN_HEADER,
+  DRAIN_LEFT_HEADER,
   DRAIN_TOLD,
   type MailWait,
   type Route,
@@ -198,7 +200,13 @@ export async function serveRoutes<Name extends string>(
   if (!done.ok) return refused(done.error);
   const headers: Readonly<Record<string, string>> = {
     ...(done.value.charterChanged === true ? { [CHARTER_HEADER]: CHARTER_CHANGED } : {}),
-    ...(done.value.drainTold === true ? { [DRAIN_HEADER]: DRAIN_TOLD } : {}),
+    ...(done.value.drainTold === undefined ? {} : { [DRAIN_HEADER]: DRAIN_TOLD }),
+    ...(done.value.drainTold?.deadline === undefined
+      ? {}
+      : {
+          [DRAIN_ENDS_BY_HEADER]: String(done.value.drainTold.deadline.endsBy),
+          [DRAIN_LEFT_HEADER]: String(done.value.drainTold.deadline.left),
+        }),
   };
   const response = answer({ status: 200, body: { result: done.value.result }, headers });
   return done.value.wait === undefined ? { response } : { response, wait: done.value.wait };
