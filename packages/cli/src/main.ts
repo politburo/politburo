@@ -138,7 +138,7 @@ switch (launch.kind) {
           main: MAIN,
           version,
           ...(await installedHere(process.cwd())),
-          ...(await onPath({ path: process.env.PATH, main: MAIN, startedBy: startedBy(process.env) })),
+          ...(await onPath({ path: process.env.PATH, main: MAIN, version, startedBy: startedBy(process.env) })),
         }),
         startDetached: (argv) => {
           // Its own process group, so it outlives this process and is not
