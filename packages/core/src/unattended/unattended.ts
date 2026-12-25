@@ -1,0 +1,60 @@
+import type { Unread } from "../inbox/inbox.ts";
+import { ASK_GRANULARITY, CONTACT_GRANULARITY, type Listening, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
+import { addDuration, type Duration, duration, type Instant } from "../time/time.ts";
+
+/**
+ * Whether a position's mail is read, judged as an owner's list marks it and
+ * as wake's alarm will tell a person of it (#14, step 2): one function, so the
+ * two never disagree. Mail is unattended once it has waited unread past the
+ * gap, {@link PRESENCE_WINDOW} and a {@link CONTACT_GRANULARITY} more, and no
+ * listener asks for it, as {@link Listening} says. A session that works on
+ * with its listener gone is heard from at every call, so presence says
+ * nothing here; only its asks do (issue #256).
+ *
+ * - `nothing_unread`: no delivery waits unread, so nothing is to be attended.
+ * - `attended`: mail waits, but has not waited past the gap or a listener
+ *   still asks; `from` is the first instant it would be unattended if no mail
+ *   is read and no listener asks again.
+ * - `unattended`: since `since`, the first instant both held.
+ */
+export type Attendance =
+  | { readonly kind: "nothing_unread" }
+  | { readonly kind: "attended"; readonly from: Instant }
+  | { readonly kind: "unattended"; readonly since: Instant };
+
+/**
+ * How a position's unread mail stands at `now`. Mail that has waited exactly
+ * the gap is not yet unattended, and a listener whose ask kept is exactly
+ * {@link PRESENCE_WINDOW} and an {@link ASK_GRANULARITY} old still listens, as
+ * `listeningOf` says: a millisecond more is past each. A binding that never
+ * asked, or a position no session holds, has no listener, so its mail is
+ * unattended from the moment it passes the gap.
+ */
+export function attendanceOf(seen: {
+  readonly unread: Unread;
+  readonly listening: Listening;
+  readonly now: Instant;
+}): Attendance {
+  const { unread, listening, now } = seen;
+  if (unread.kind === "none") return { kind: "nothing_unread" };
+  const pastGap = addDuration(unread.oldestAt, PAST_UNREAD_GAP);
+  const from =
+    listening.lastAskedAt === undefined ? pastGap : later(pastGap, addDuration(listening.lastAskedAt, PAST_ASK_GAP));
+  return now < from ? { kind: "attended", from } : { kind: "unattended", since: from };
+}
+
+function later(a: Instant, b: Instant): Instant {
+  return a < b ? b : a;
+}
+
+/** The gap unread mail waits and a millisecond: the first instant it has waited past the gap. */
+const PAST_UNREAD_GAP: Duration = constant(PRESENCE_WINDOW + CONTACT_GRANULARITY + 1);
+
+/** A listener's window and a millisecond: the first instant after its last ask kept that it no longer listens. */
+const PAST_ASK_GAP: Duration = constant(PRESENCE_WINDOW + ASK_GRANULARITY + 1);
+
+function constant(milliseconds: number): Duration {
+  const made = duration(milliseconds);
+  if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
+  return made.value;
+}

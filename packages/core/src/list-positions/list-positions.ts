@@ -4,14 +4,7 @@ import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import type { Caller } from "../identity/identity.ts";
 import { readUnread } from "../inbox/inbox.ts";
-import {
-  CONTACT_GRANULARITY,
-  type LastHeard,
-  lastHeardFrom,
-  listeningOf,
-  PRESENCE_WINDOW,
-  presenceOf,
-} from "../last-heard/last-heard.ts";
+import { type LastHeard, lastHeardFrom, listeningOf, presenceOf } from "../last-heard/last-heard.ts";
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { SessionCaller, SessionPositionRetired } from "../position/session-token.ts";
@@ -25,6 +18,7 @@ import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
 import type { NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+import { attendanceOf } from "../unattended/unattended.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // Listing a topology's positions, for an owner or for a session of the
@@ -113,7 +107,8 @@ export type MailWatch = {
   readonly listening: boolean;
   /**
    * Whether mail has waited unread longer than a listener's gap, `PRESENCE_WINDOW` and a `CONTACT_GRANULARITY` more,
-   * while no listener asks: what an owner should look at. A position no session holds is marked as well.
+   * while no listener asks: what an owner should look at, as `attendanceOf` judges it. A position no session holds
+   * is marked as well.
    */
   readonly unattended: boolean;
 };
@@ -316,9 +311,8 @@ export function listPositions(
 
 /**
  * What an owner is shown of `position`'s mail at `now`, for a position whose
- * current binding is `generation` and whose last contact is `heard`. Mail
- * that has waited exactly the gap is not yet unattended; a millisecond more
- * is.
+ * current binding is `generation` and whose last contact is `heard`, marked
+ * unattended as {@link attendanceOf} judges it, which wake's alarm shares.
  */
 async function mailWatchOf(
   tx: StorageTransaction,
@@ -332,14 +326,9 @@ async function mailWatchOf(
   const { position, generation, heard, now } = seen;
   const unread = await readUnread(tx, { position, generation });
   const listening = listeningOf({ generation, heard, now });
-  if (unread.kind === "none") return { unread: 0, ...listening, unattended: false };
-  const waitedPastGap = now - unread.oldestAt > PRESENCE_WINDOW + CONTACT_GRANULARITY;
-  return {
-    unread: unread.count,
-    oldestUnreadAt: unread.oldestAt,
-    ...listening,
-    unattended: waitedPastGap && !listening.listening,
-  };
+  const unattended = attendanceOf({ unread, listening, now }).kind === "unattended";
+  if (unread.kind === "none") return { unread: 0, ...listening, unattended };
+  return { unread: unread.count, oldestUnreadAt: unread.oldestAt, ...listening, unattended };
 }
 
 /** Whether a position is given to the caller, and with what addressing: `given` with none for an owner. */
