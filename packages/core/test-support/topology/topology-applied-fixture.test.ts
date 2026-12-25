@@ -57,7 +57,7 @@ const FIRST_APPLIED_AT = 1_765_756_800_000;
 const APPLIED_AGAIN_AT = FIRST_APPLIED_AT + 120_000;
 const DRAIN_LIMIT = 3_600_000;
 
-/** The first apply, as every fixture's version wrote it. */
+/** The first apply, as the fixtures of versions 1 to 4 were written, and the one the version 5 fixture's apply follows. */
 async function firstApply(): Promise<void> {
   const result = await world.when(
     {
@@ -244,7 +244,9 @@ describe("the stored TopologyApplied v5", () => {
   it("reopens after the first apply: it appends unchanged but for its sequence, and loads into the state it records, with the last instant its drains may run", async () => {
     const fixture = readEventFixture("TopologyApplied", 5);
     await firstApply();
-    const before = (await world.log()).length;
+    const given = await world.log();
+    const before = given.length;
+    const first = given.find(({ type }) => type === "TopologyApplied")?.payload;
 
     const log = await reopen(fixture);
     // Written after the session's binding as well, it moves by that one event in a log without it.
@@ -253,6 +255,7 @@ describe("the stored TopologyApplied v5", () => {
     // The apply's time plus its limit, computed once by the decision and kept, so replay never computes it.
     expect(fixture.payload.drainEndsBy).toBe(APPLIED_AGAIN_AT + DRAIN_LIMIT);
     const { state } = (await world.load(BUILD)).model;
+    expect(state).toEqual({ status: "applied", ...fixture.payload, earlier: [first] });
     expect(
       state.status === "applied" && [
         state.positions,

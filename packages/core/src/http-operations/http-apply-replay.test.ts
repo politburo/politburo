@@ -31,8 +31,12 @@ describe("a retry of an apply stored at TopologyApplied version 4", () => {
       await storedCommandId({ operation: "apply_topology", owner: { kind: "person", id: "ada" }, given: given.value }),
     );
     if (!stored.ok) throw new Error(stored.error.code);
-    // As the route stored it then: the event under the command id the route
-    // scoped, and the command's outcome naming it.
+    // The apply's own event under the command id the route scopes, and the
+    // command's outcome naming it. A real first apply's outcome also covers
+    // the events its policies wrote, the positions created and the owner
+    // bound; they are left out, since the answer reads the apply's event
+    // alone. The request does not send `politburo-charter: reads`, so the
+    // answer shows no `terminated` or `unreturned`, as for a released CLI.
     await world.core(async (loaded, host) =>
       host.storage.transaction(async (tx) => {
         const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
