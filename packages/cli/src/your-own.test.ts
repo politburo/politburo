@@ -228,9 +228,9 @@ describe("docs/your-own.md", () => {
       next += 1;
       return block;
     };
-    /** Compares the next text block with what a run printed, whole or only its beginning. */
     /** The neutral name of each of the run's ids, shared by every block, so a block that names another position than the run's fails. */
     const names = new Map<string, string>();
+    /** Compares the next text block with what a run printed, whole or only its beginning. */
     const shows = (printed: string, how: "whole" | "begins" | "line" = "whole"): void => {
       const block = take("text");
       const where = `the text block at line ${block.line} of docs/your-own.md`;
@@ -290,7 +290,11 @@ describe("docs/your-own.md", () => {
         // The page's commands name its own run's positions; this run names its own.
         let ours = line;
         for (const [pageId, runId] of runIds) ours = ours.split(pageId).join(runId);
-        const words = wordsOf(ours).map((word) => (existsSync(join(cwd, word)) ? join(cwd, word) : word));
+        // apply reads its file from the process's own folder, not from Io's; only that word names a file, so a message
+        // or another argument that happens to name one runs as the page wrote it.
+        const words = wordsOf(ours).map((word, index, all) =>
+          all[1] === "apply" && index === 2 ? join(cwd, word) : word,
+        );
         if (words[0] !== "politburo")
           throw new Error(`Line ${block.line} of the page: the test cannot run \`${line}\``);
         const redirect = words.indexOf(">");
@@ -400,8 +404,10 @@ describe("docs/your-own.md", () => {
         await setTimeout(10);
       }
     };
+    // A mailbox token is its position, generation and end, then its MAC: a position is the token's first part, and an id
+    // found elsewhere in the header, such as inside a longer id or the MAC, is not its.
     const heldFor = (position: string): number =>
-      holds.filter((authorization) => authorization.includes(position)).length;
+      holds.filter((authorization) => authorization.startsWith(`Bearer ${position}.`)).length;
     /** What a listener prints next, once it has printed a whole line. */
     const noticeOf = async (listener: Listener, after: number): Promise<string> => {
       await until(() => listener.printed().slice(after).includes("\n"), [listener]);
