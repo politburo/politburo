@@ -119,7 +119,7 @@ function movedTo(topologyVersion: number): PositionVersionApplied {
 function drained(topologyVersion: number, generation: number): PositionDrainApplied {
   return {
     type: "PositionDrainApplied",
-    v: 1,
+    v: 2,
     stream: { kind: "position", id: "position-1" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(2_000)),

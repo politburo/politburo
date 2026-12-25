@@ -159,7 +159,7 @@ function drained(workspace: string, position: string): Promise<void> {
       if (first === undefined) throw new Error("No position was created");
       const drain: NewEvent = {
         type: "PositionDrainApplied",
-        v: 1,
+        v: 2,
         stream: { kind: "position", id: position },
         assertedBy: { kind: "control_plane" },
         occurredAt: first.occurredAt,

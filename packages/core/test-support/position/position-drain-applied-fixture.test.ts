@@ -2,20 +2,21 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { enrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.ts";
 import type { StoredEvent } from "../../src/event/event.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
-import { instant } from "../../src/time/time.ts";
+import { duration, instant } from "../../src/time/time.ts";
 import { topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "../topology/topology-world.ts";
 
-// The stored PositionDrainApplied v1, written by version 1 and reopened by
-// every later one. No operation writes it yet: an apply still refuses to
-// remove a key a session is bound to, until the last pull request of #259.
-// This test writes it as the Position model decides it, for a session bound
-// to a position its topology's first apply created, drained by version 2, the
-// apply that would no longer hold its key, and stores it through the event
-// store.
+// The stored PositionDrainApplied, version 1 and version 2, each written by
+// its own version and reopened by every later one. Version 1 was written as
+// the Position model decided it, for a session bound to a position its
+// topology's first apply created, drained by version 2, the apply that no
+// longer held its key. Version 2 is written by the same scenario, the drain
+// given a limit of an hour, so its fixture holds `drainEndsBy` and pins the
+// key's shape; a drain given no limit writes the same event without it.
 
 const APPLIED_AT = 1_797_379_200_000;
+const DRAIN_LIMIT = 3_600_000;
 
 let world: TopologyWorld;
 beforeEach(() => {
@@ -48,7 +49,7 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
   if (!bound.ok) throw new Error(`Expected a session bound, got ${bound.error.code}`);
   await world.record(bound.value, made(instant(APPLIED_AT + 60_000)));
   const decided = (await world.loadPosition(position)).model.drain(
-    { commandId: command("reapply"), position, topologyVersion: 2 },
+    { commandId: command("reapply"), position, topologyVersion: 2, limit: made(duration(DRAIN_LIMIT)) },
     at(APPLIED_AT + 120_000),
   );
   if (!decided.ok) throw new Error(`Expected the position drained, got ${decided.error.code}`);
@@ -59,14 +60,6 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
 }
 
 describe("the stored PositionDrainApplied v1", () => {
-  // While v1 is the version the code writes. When v2 arrives, this test moves
-  // to the v2 fixture, and this one is only reopened.
-  it("is what the code writes now, field for field", async () => {
-    const written = await writtenByThisVersion();
-
-    expect(eventFixture(written)).toEqual(written);
-  });
-
   it("reopens after the creation and binding it follows: all three append to a fresh log unchanged, and load into the draining position", async () => {
     const created = readEventFixture("PositionCreated", 1);
     const bound = readEventFixture("SessionBound", 3);
@@ -93,6 +86,49 @@ describe("the stored PositionDrainApplied v1", () => {
       ...created.payload,
       session: bound.payload,
       drainAppliedIn: 2,
+    });
+    // Version 1 could hold no limit, so its upcast drain has none: the key is absent, not invented.
+    expect(Object.hasOwn(state, "drainEndsBy")).toBe(false);
+  });
+});
+
+describe("the stored PositionDrainApplied v2", () => {
+  // While v2 is the version the code writes. When v3 arrives, this test moves
+  // to the v3 fixture, and this one is only reopened.
+  it("is what the code writes now, field for field", async () => {
+    const written = await writtenByThisVersion();
+
+    expect(eventFixture(written)).toEqual(written);
+  });
+
+  it("reopens after the creation and binding it follows: all three append to a fresh log unchanged, and load into the draining position with the last instant its drain may run", async () => {
+    const created = readEventFixture("PositionCreated", 1);
+    const bound = readEventFixture("SessionBound", 3);
+    const fixture = readEventFixture("PositionDrainApplied", 2);
+    const stream = fixture.stream;
+    for (const each of [created, bound, fixture]) {
+      const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = each;
+      await world.record([{ ...event, stream }], recordedAt);
+    }
+
+    expect(await world.log()).toEqual([
+      { ...created, stream, sequence: 1 },
+      { ...bound, stream, sequence: 2 },
+      { ...fixture, sequence: 3 },
+    ]);
+    // The drain's time plus its limit, computed once by the decision and kept, so replay never computes it.
+    expect(fixture.payload).toEqual({
+      topologyVersion: 2,
+      generation: 1,
+      drainEndsBy: APPLIED_AT + 120_000 + DRAIN_LIMIT,
+    });
+    const { state } = (await world.loadPosition(made(positionId(stream.id)))).model;
+    expect(state).toEqual({
+      status: "draining",
+      ...created.payload,
+      session: bound.payload,
+      drainAppliedIn: 2,
+      drainEndsBy: APPLIED_AT + 120_000 + DRAIN_LIMIT,
     });
   });
 });

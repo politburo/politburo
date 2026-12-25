@@ -577,7 +577,7 @@ function drainingEvents() {
     },
     {
       type: "PositionDrainApplied",
-      v: 1,
+      v: 2,
       stream,
       assertedBy: { kind: "control_plane" },
       occurredAt: made(instant(700)),

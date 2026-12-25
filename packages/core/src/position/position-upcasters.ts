@@ -1,6 +1,6 @@
 import type { EnrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent } from "../event/event.ts";
-import type { SessionBoundPayload } from "./position.ts";
+import type { PositionDrainAppliedPayload, SessionBoundPayload } from "./position.ts";
 
 // The released versions of the Position model's events that the code no
 // longer writes, and a pure function from each to the next. The model's
@@ -45,4 +45,20 @@ export function upcastSessionBoundV2(payload: SessionBoundV2Payload): SessionBou
   return payload.charterVersion === undefined
     ? { generation: payload.generation, boundBy }
     : { generation: payload.generation, boundBy, charterVersion: payload.charterVersion };
+}
+
+/** `PositionDrainApplied` as version 1 recorded it: the topology version and the session's generation. */
+export type PositionDrainAppliedV1Payload = {
+  readonly topologyVersion: number;
+  readonly generation: number;
+};
+
+export type PositionDrainAppliedV1 = NewEvent<"PositionDrainApplied", 1, PositionDrainAppliedV1Payload>;
+
+/**
+ * A version 1 drain as version 2. Version 1 could hold no limit, so the
+ * result has no `drainEndsBy`: the key is absent, as for a drain given none.
+ */
+export function upcastPositionDrainAppliedV1(payload: PositionDrainAppliedV1Payload): PositionDrainAppliedPayload {
+  return { topologyVersion: payload.topologyVersion, generation: payload.generation };
 }

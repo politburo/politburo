@@ -895,7 +895,7 @@ describe("a key removed whose position is retired or drains already", () => {
     },
     {
       type: "PositionDrainApplied",
-      v: 1,
+      v: 2,
       stream: { kind: "position", id: "earlier-1" },
       assertedBy: { kind: "control_plane" },
       occurredAt: made(instant(600)),
@@ -1908,7 +1908,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
       {
         ...created,
         type: "PositionDrainApplied",
-        v: 1,
+        v: 2,
         streamVersion: 3,
         sequence: 3,
         commandId: command("drain"),
@@ -1966,7 +1966,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
       ...positionEvents("position-1", "payments/api/reviewer", true),
       {
         type: "PositionDrainApplied",
-        v: 1,
+        v: 2,
         stream: { kind: "position", id: "position-1" },
         streamVersion: 3,
         sequence: 3,

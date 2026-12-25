@@ -34,7 +34,7 @@ const bound: NewEvent = {
 const drained: NewEvent = {
   ...control,
   type: "PositionDrainApplied",
-  v: 1,
+  v: 2,
   stream: { kind: "position", id: "position-1" },
   commandId: command("drain"),
   payload: { topologyVersion: 2, generation: 1 },
