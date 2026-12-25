@@ -283,4 +283,77 @@ describe("the workspace object's alarm", () => {
 
     expect(await stateOf(stub)).toEqual({ waiting: kept, alarm: kept });
   });
+  // A settle is several writes, and a reset may cut it off between any two:
+  // whatever it had written, the ask kept beside the retry must still be kept,
+  // in its own key or as the time waiting, or the call it asked for never comes.
+  it("keeps the ask when its settle is cut off at any of its writes, whether a retry or an ask was waiting", async () => {
+    const setups: readonly ((stub: Stub) => Promise<Instant>)[] = [
+      // The retry waits, and the ask later than it is kept beside it.
+      async (stub) => {
+        const asked = at(Date.now() + 2 * HOUR);
+        await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+        await inObject(stub, ({ wake }) => wake.spend(at(1_000), at(Date.now() + HOUR)));
+        await inObject(stub, ({ wake }) => wake.callAt(asked));
+        return asked;
+      },
+      // A later ask waits in the second retry's place, and an earlier call's ask is kept beside it.
+      async (stub) => {
+        const first = at(Date.now() + HOUR);
+        const asked = at(Date.now() + 2 * HOUR);
+        await inObject(stub, ({ wake }) => wake.callAt(at(1_000)));
+        await inObject(stub, ({ wake }) => wake.spend(at(1_000), first));
+        await inObject(stub, ({ wake }) => wake.callAt(asked));
+        await inObject(stub, ({ wake }) => wake.spend(first, at(Date.now() + 4 * HOUR)));
+        await inObject(stub, ({ wake }) => wake.callAt(at(Date.now() + 3 * HOUR)));
+        return asked;
+      },
+    ];
+    for (const setup of setups) {
+      let cuts = 0;
+      for (let cutAt = 1; ; cutAt += 1) {
+        const stub = newObject();
+        const asked = await setup(stub);
+        const cut = await inObject(stub, ({ storage }) =>
+          new ObjectWake(cutOffAt(storage, cutAt)).settle().then(
+            () => false,
+            (error: unknown) => {
+              if (error instanceof CutOff) return true;
+              throw error;
+            },
+          ),
+        );
+        if (!cut) break;
+        cuts += 1;
+        const kept = await inObject(stub, async ({ storage }) => ({
+          waiting: await storage.get<number>(WAKE_AT_KEY),
+          asked: await storage.get<number>(WAKE_ASKED_KEY),
+        }));
+        expect(kept.waiting === asked || kept.asked === asked, `cut at write ${cutAt}: ${JSON.stringify(kept)}`).toBe(
+          true,
+        );
+      }
+      expect(cuts).toBeGreaterThan(1);
+    }
+  });
 });
+
+class CutOff extends Error {}
+
+/** The object's storage, but the `cutAt`th write throws in its place, as a reset there would leave it. */
+function cutOffAt(storage: DurableObjectStorage, cutAt: number): DurableObjectStorage {
+  const writes = new Set(["put", "delete", "setAlarm", "deleteAlarm"]);
+  let count = 0;
+  return new Proxy(storage, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        if (typeof key === "string" && writes.has(key)) {
+          count += 1;
+          if (count === cutAt) throw new CutOff(`cut off at write ${cutAt}`);
+        }
+        return Reflect.apply(value, target, args);
+      };
+    },
+  });
+}

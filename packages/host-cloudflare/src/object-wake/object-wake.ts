@@ -96,20 +96,25 @@ export class ObjectWake implements Wake {
       this.#storage.get<number>(WAKE_RETRY_KEY),
       this.#storage.get<number>(WAKE_ASKED_KEY),
     ]);
+    // The time waiting is replaced before the keys beside it are taken away,
+    // so a call cut off between the two still keeps the ask: the next spend
+    // finds the retry or the ask waiting, and the next settle replaces it
+    // again. Taking the keys away first would lose the ask for good.
+    if (waiting !== undefined) {
+      if (waiting !== retry) {
+        if (asked !== undefined && asked < waiting) await this.#wait(asked);
+      } else if (asked === undefined) {
+        await this.#storage.delete(WAKE_AT_KEY);
+        await this.#storage.deleteAlarm();
+      } else {
+        await this.#wait(asked);
+      }
+    }
     await this.#storage.delete([WAKE_RETRY_KEY, WAKE_ASKED_KEY]);
-    if (waiting === undefined) return;
-    if (waiting !== retry) {
-      if (asked === undefined || asked >= waiting) return;
-      await this.#storage.put(WAKE_AT_KEY, asked);
-      await this.#storage.setAlarm(Math.max(asked, ALARM_EARLIEST));
-      return;
-    }
-    if (asked === undefined) {
-      await this.#storage.delete(WAKE_AT_KEY);
-      await this.#storage.deleteAlarm();
-      return;
-    }
-    await this.#storage.put(WAKE_AT_KEY, asked);
-    await this.#storage.setAlarm(Math.max(asked, ALARM_EARLIEST));
+  }
+
+  async #wait(at: number): Promise<void> {
+    await this.#storage.put(WAKE_AT_KEY, at);
+    await this.#storage.setAlarm(Math.max(at, ALARM_EARLIEST));
   }
 }
