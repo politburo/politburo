@@ -1065,8 +1065,8 @@ const listReturnsRoute: Route<CallerRefusal | ReceiveError> = route({
 /**
  * List the mail the calling session sent and where each delivery stands
  * (#348): a page, newest first, from before a cursor or from the newest,
- * optionally only the deliveries whose receipt no session acked; or one
- * delivery by its id. The caller is a position's session; a person keeps no
+ * optionally only the deliveries still created or handed over, neither
+ * acked nor returned; or one delivery by its id. The caller is a position's session; a person keeps no
  * list of its own.
  */
 export type ListSentRequest =
@@ -1077,15 +1077,35 @@ export type ListSentRequest =
       readonly filter?: "all" | "receipt_not_acked";
     };
 
-export const listSentRequest: z.ZodType<ListSentRequest> = z.union([
-  z.strictObject({ topology: idOf(topologyName), delivery: idOf(deliveryId) }),
-  z.strictObject({
+// One object with every key optional, not a union of the two shapes: a
+// union that refuses reports a single issue at its top, so the refusal's
+// path would be empty, where one object names the key it refused.
+export const listSentRequest: z.ZodType<ListSentRequest> = z
+  .strictObject({
     topology: idOf(topologyName),
+    delivery: idOf(deliveryId).exactOptional(),
     // A cursor a number holds exactly, which `listSent` requires.
     before: z.int().min(1).max(Number.MAX_SAFE_INTEGER).exactOptional(),
     filter: z.enum(["all", "receipt_not_acked"]).exactOptional(),
-  }),
-]);
+  })
+  .superRefine((request, context) => {
+    if (request.delivery === undefined) return;
+    for (const key of ["before", "filter"] as const) {
+      if (request[key] !== undefined) {
+        context.addIssue({ code: "custom", path: [key], message: "A delivery asked for by its id takes no page" });
+      }
+    }
+  })
+  .transform(
+    ({ topology, delivery, before, filter }): ListSentRequest =>
+      delivery === undefined
+        ? {
+            topology,
+            ...(before === undefined ? {} : { before }),
+            ...(filter === undefined ? {} : { filter }),
+          }
+        : { topology, delivery },
+  );
 
 /**
  * A recipient as its sender's list names it: a position by its id, a person

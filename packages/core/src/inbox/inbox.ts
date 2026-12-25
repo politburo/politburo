@@ -425,7 +425,11 @@ export const SENT_PAGE_MAX = 20;
 /** The session whose sent mail is read: a position and its generation. */
 export type SentBy = { readonly position: PositionId; readonly generation: number };
 
-/** Which of a session's sent deliveries a read gives: all, or those whose receipt no session acked. */
+/**
+ * Which of a session's sent deliveries a read gives: all, or those still
+ * created or handed over, whose receipt no session acked and which did not
+ * come back.
+ */
 export type SentFilter = "all" | "receipt_not_acked";
 
 /**

@@ -61,9 +61,16 @@ async function reportIn(position: string, prefix: string): Promise<Session> {
 
 const as = (session: Session) => ({ authorization: `Bearer ${session.token}` });
 
-async function inform(from: Session, id: string, to: object = { kind: "position", position: lead.position }) {
+async function inform(
+  from: Session,
+  id: string,
+  to: object = { kind: "position", position: lead.position },
+  extra: object = {},
+) {
   const sent = sentAnswer.parse(
-    resultOf(await world.post("send", { commandId: id, topology: "build", to, kind: "inform", body: id }, as(from))),
+    resultOf(
+      await world.post("send", { commandId: id, topology: "build", to, kind: "inform", body: id, ...extra }, as(from)),
+    ),
   );
   const [delivery] = sent.deliveries;
   if (delivery === undefined) throw new Error("The send made no delivery");
@@ -110,6 +117,23 @@ describe("a session's list of the mail it sent", () => {
     expect(JSON.stringify(answer)).not.toContain("ada");
     expect(deliveries(await list(lead))).toEqual([byLead]);
     expect(deliveries(await list(worker))).not.toContain(byEarlier);
+  });
+
+  it("gives a delivery's reference where its send named one, and no key where it did not", async () => {
+    await inform(earlier, "with-reference", undefined, { reference: "https://example.com/issues/348" });
+    await inform(earlier, "without-reference");
+
+    const [without, withReference] = (await list(earlier)).sent;
+
+    expect(withReference?.reference).toBe("https://example.com/issues/348");
+    expect(without === undefined ? undefined : Object.hasOwn(without, "reference")).toBe(false);
+  });
+
+  it("is refused for a topology other than the session's", async () => {
+    expect(await world.post("list_sent", { topology: "other" }, as(earlier))).toMatchObject({
+      status: 404,
+      body: { error: { code: "mailbox_unknown" } },
+    });
   });
 
   it("is empty, with no cursor, for a session that sent nothing", async () => {
@@ -269,20 +293,30 @@ describe("a list of sent mail", () => {
     });
   });
 
-  it("is refused for a delivery asked for with a page's cursor or filter", async () => {
-    for (const extra of [{ before: 1 }, { filter: "all" }]) {
+  it("is refused for a delivery asked for with a page's cursor or filter, naming the key", async () => {
+    for (const [key, extra] of [
+      ["before", { before: 1 }],
+      ["filter", { filter: "all" }],
+    ] as const) {
       expect(
         await world.post("list_sent", { topology: "build", delivery: "a-delivery", ...extra }, as(earlier)),
-      ).toMatchObject({ status: 400, body: { error: { code: "request_invalid" } } });
+      ).toMatchObject({ status: 400, body: { error: { code: "request_invalid", path: [key] } } });
     }
   });
 
-  it("is refused for a cursor that is not a positive integer", async () => {
-    for (const before of [0, -1, 1.5]) {
+  it("is refused for a cursor that is not a positive integer, naming the key", async () => {
+    for (const before of [0, -1, 1.5, "5"]) {
       expect(await world.post("list_sent", { topology: "build", before }, as(earlier))).toMatchObject({
         status: 400,
-        body: { error: { code: "request_invalid" } },
+        body: { error: { code: "request_invalid", path: ["before"] } },
       });
     }
+  });
+
+  it("is refused for a filter it does not know, naming the key", async () => {
+    expect(await world.post("list_sent", { topology: "build", filter: "unread" }, as(earlier))).toMatchObject({
+      status: 400,
+      body: { error: { code: "request_invalid", path: ["filter"] } },
+    });
   });
 });

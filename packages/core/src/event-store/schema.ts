@@ -93,6 +93,17 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * Step 16 adds to each `last_heard` row the web address its binding's
  * session gave, NULL until it gives one and for every row written before the
  * step (#309). See `last-heard`.
+ *
+ * Step 17 is the marks of work due: one row per piece of work that falls
+ * due at a time, by its kind and stream, written with the command that makes
+ * it due and taken away once the work is done (#297). See `due`.
+ *
+ * Step 18 adds to each inbox row the mailbox and the generation of the
+ * session that sent it, and a partial index over them, so a session lists
+ * the mail it sent. The inbox's projector moved to version 6 with this step,
+ * so the open that runs it rebuilds the inbox and fills both for every
+ * delivery already made; a person's send has no generation and is left out
+ * of the index (#348). See `inbox`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {

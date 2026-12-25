@@ -399,6 +399,91 @@ describe("a mailbox's open mail", () => {
   });
 });
 
+describe("a sender's list", () => {
+  const LEADS_FIRST = { position: LEAD, generation: 1 } as const;
+  const readLeads = (read: { readonly before?: number; readonly limit: number }) =>
+    world.inTransaction((_core, tx) =>
+      readSent(tx, { by: LEADS_FIRST, before: read.before, limit: read.limit, filter: "all" }),
+    );
+
+  beforeEach(async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    await sent(send({ commandId: command("b") }), "b");
+  });
+
+  it.each([1, 20])("reads with a limit of %d", async (limit) => {
+    const page = await readLeads({ limit });
+    expect(page.entries.map((entry) => entry.delivery)).toEqual(["b-2", "a-2"].slice(0, limit));
+    expect(page.more).toBe(limit === 1);
+  });
+
+  it.each([0, 21])("refuses a limit of %d", async (limit) => {
+    await expect(readLeads({ limit })).rejects.toThrow(/Sent limit out of range/);
+  });
+
+  it("reads before a cursor of 1, which nothing comes before", async () => {
+    expect(await readLeads({ before: 1, limit: 20 })).toEqual({ entries: [], more: false });
+  });
+
+  it("refuses a cursor of 0", async () => {
+    await expect(readLeads({ before: 0, limit: 20 })).rejects.toThrow(/Sent cursor out of range/);
+  });
+
+  // Read through the recipient's mailbox, since a sender's own read finds a
+  // row by these columns and would pass over one they no longer match.
+  it.each([
+    ["mailbox", "UPDATE inbox SET sender_mailbox = ?", [JSON.stringify(["position", WORKER])]],
+    ["generation", "UPDATE inbox SET sender_generation = 2", []],
+  ] as const)("throws on a row whose sender's %s is not its sender's", async (_what, sql, params) => {
+    await world.exec(sql, params);
+
+    await expect(world.inbox(WORKERS)).rejects.toThrow("names another sender than its own");
+  });
+
+  it("throws on a returned row with no return", async () => {
+    await world.exec("UPDATE inbox SET state = 'returned'", []);
+
+    await expect(readLeads({ limit: 20 })).rejects.toThrow("has no return row");
+  });
+
+  it("throws on a row with a return that is not returned", async () => {
+    await world.exec(
+      `INSERT INTO inbox_returns (delivery_id, mailbox, message_id, recipient, sender, kind, reason, returned_at)
+       SELECT delivery_id, mailbox, message_id, recipient, sender, kind, 'hand_over', 6000 FROM inbox WHERE delivery_id = 'a-2'`,
+      [],
+    );
+
+    await expect(readLeads({ limit: 20 })).rejects.toThrow("has a return and is created");
+  });
+
+  it.each(["all", "receipt_not_acked"] as const)(
+    "reads the %s filter through the partial index of senders",
+    async (filter) => {
+      expect(await world.query("SELECT sql FROM sqlite_schema WHERE name = 'inbox_by_sender'", [])).toEqual([
+        {
+          sql: "CREATE INDEX inbox_by_sender ON inbox (sender_mailbox, sender_generation, sequence) WHERE sender_generation IS NOT NULL",
+        },
+      ]);
+      const plan = await world.inTransaction(async (_core, tx) => {
+        // The statement the read runs, as it runs it, is the one whose plan is read.
+        const ran: { sql: string; params: readonly SqlValue[] }[] = [];
+        const watched: StorageTransaction = {
+          exec: (sql, params) => tx.exec(sql, params),
+          query: (sql, params) => {
+            ran.push({ sql, params });
+            return tx.query(sql, params);
+          },
+        };
+        await readSent(watched, { by: LEADS_FIRST, before: undefined, limit: 20, filter });
+        const [statement, ...rest] = ran;
+        if (statement === undefined || rest.length > 0) throw new Error("Expected one statement");
+        return tx.query(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params);
+      });
+      expect(plan.map((row) => row.detail)).toContainEqual(expect.stringContaining("USING INDEX inbox_by_sender"));
+    },
+  );
+});
+
 /** What undoes schema step 15, for a test that stages a workspace from before it. */
 const UNDO_INBOX_OPEN = [
   "DROP INDEX inbox_open",
