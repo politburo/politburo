@@ -15,6 +15,11 @@ function ownerToken(): string {
   return env.OWNER_TOKEN;
 }
 
+function deploymentSecret(): string {
+  if (env.DEPLOYMENT_SECRET === undefined) throw new Error("The test configuration sets DEPLOYMENT_SECRET");
+  return env.DEPLOYMENT_SECRET;
+}
+
 function request(path: string, authorization?: string): Request {
   return new Request(`${ORIGIN}${path}`, {
     method: "POST",
@@ -131,7 +136,11 @@ describe("a fault in telling it", () => {
     const line = logged.mock.calls[0]?.map(String).join(" ") ?? "";
     expect(line).toContain("HOST_VERSION is not a release's version");
     expect(line).toContain(FAULT_POINTER);
-    expect(line).not.toContain(ownerToken().slice(0, 16));
+    // Every part of each secret, not only its start: a log that held the end of one would pass a search for the start.
+    const text = `${line} ${JSON.stringify(logged.mock.calls)}`;
+    for (const secret of [ownerToken(), deploymentSecret()]) {
+      for (let at = 0; at + 16 <= secret.length; at += 1) expect(text).not.toContain(secret.slice(at, at + 16));
+    }
     // The owner's request never reached the object, so the workspace was
     // never opened: a stranger's request there is still the Worker's 404.
     const stranger = await exports.default.fetch(request(`/w/${workspace}/v1/receive`));

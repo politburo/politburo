@@ -46,12 +46,10 @@ export async function hostVersionFor(given: {
     token: env.OWNER_TOKEN === undefined ? undefined : new Secret(env.OWNER_TOKEN),
     personId: env.OWNER_PERSON_ID,
   });
-  const caller = await identity.identify(request).then(
-    (identified) => identified,
-    // The object meets the same fault where it asks, as it did before this check (see above).
-    () => undefined,
-  );
-  if (caller?.kind !== "person") return undefined;
+  // A set-up that identifies nobody tells nobody; the object meets the same fault where it asks (see above).
+  if (!identity.setUp().ok) return undefined;
+  const caller = await identity.identify(request);
+  if (caller.kind !== "person") return undefined;
   if (!VERSION.test(version)) throw new Error("HOST_VERSION is not a release's version: the owner cannot be told it");
   return version;
 }

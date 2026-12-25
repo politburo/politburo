@@ -1,4 +1,4 @@
-import { type Caller, type Identity, isPersonId, type Secret } from "@politburo/core";
+import { type Caller, err, type Identity, isPersonId, ok, type Result, type Secret } from "@politburo/core";
 
 /** The shortest owner token accepted, in bytes of its UTF-8 text: as long as a credential key, so it cannot be guessed. */
 export const OWNER_TOKEN_MIN_BYTES = 32;
@@ -38,22 +38,55 @@ export class OwnerIdentity implements Identity {
 
   async identify(request: Request): Promise<Caller> {
     const presented = OWNER.exec(request.headers.get("authorization") ?? "")?.groups?.token;
+    if (presented === undefined) return NOBODY;
+    const setUp = this.setUp();
+    if (!setUp.ok) throw new Error(setUp.error.reason);
+    const owner = setUp.value;
+    if (owner.kind === "none") return NOBODY;
+    return (await sameText(presented, owner.token.reveal())) ? { kind: "person", id: owner.personId } : NOBODY;
+  }
+
+  /**
+   * Whether the owner set-up can identify the owner: the owner's token and
+   * person id when it can, the fault in the set-up when an owner token is set
+   * and cannot be used, and no owner when none is set. `identify` throws the
+   * fault for a request presenting an owner credential; a caller that only
+   * tells the owner something, as the host's version is told, reads it here
+   * and tells nobody (#375).
+   */
+  setUp(): Result<OwnerSetUp, OwnerSetUpFault> {
     const token = this.#token;
-    if (presented === undefined || token === undefined) return NOBODY;
+    if (token === undefined) return ok({ kind: "none" });
     const personId = this.#personId;
     if (new TextEncoder().encode(token.reveal()).length < OWNER_TOKEN_MIN_BYTES) {
-      throw new Error(`OWNER_TOKEN is shorter than ${OWNER_TOKEN_MIN_BYTES} bytes: the owner cannot be identified`);
+      return ownerSetUpFault(
+        `OWNER_TOKEN is shorter than ${OWNER_TOKEN_MIN_BYTES} bytes: the owner cannot be identified`,
+      );
     }
     // A header's token holds no whitespace, so such a token, a pasted newline
     // say, would never match: a fault to report, not nobody to answer.
     if (/\s/.test(token.reveal())) {
-      throw new Error("OWNER_TOKEN holds whitespace, which no presented token can: the owner cannot be identified");
+      return ownerSetUpFault(
+        "OWNER_TOKEN holds whitespace, which no presented token can: the owner cannot be identified",
+      );
     }
     if (personId === undefined || !isPersonId(personId)) {
-      throw new Error("OWNER_PERSON_ID is absent or not a person's id: the owner cannot be identified");
+      return ownerSetUpFault("OWNER_PERSON_ID is absent or not a person's id: the owner cannot be identified");
     }
-    return (await sameText(presented, token.reveal())) ? { kind: "person", id: personId } : NOBODY;
+    return ok({ kind: "owner", token, personId });
   }
+}
+
+/** The owner a set-up that can be used names: none when no owner token is set. */
+export type OwnerSetUp =
+  | { readonly kind: "none" }
+  | { readonly kind: "owner"; readonly token: Secret<string>; readonly personId: string };
+
+/** An owner token that is set and cannot be used, with what is wrong with the set-up. */
+export type OwnerSetUpFault = { readonly code: "owner_set_up_invalid"; readonly reason: string };
+
+function ownerSetUpFault(reason: string): Result<never, OwnerSetUpFault> {
+  return err({ code: "owner_set_up_invalid", reason });
 }
 
 // Digests first: `timingSafeEqual` needs inputs of one length, and comparing

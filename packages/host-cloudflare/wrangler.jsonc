@@ -15,10 +15,6 @@
 //                               1000 to 300000. Unset, 50000. Keep it below
 //                               the idle timeout of anything between the
 //                               listener and the Worker.
-//   HOST_VERSION       setting  The host's version, told to the owner alone
-//                               in `politburo-host-version`. A deployment
-//                               of the published package names it; one from
-//                               source leaves it unset, and tells no one.
 // The tests set their own values in vitest.config.ts.
 {
   "name": "politburo",
