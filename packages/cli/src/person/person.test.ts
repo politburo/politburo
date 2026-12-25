@@ -2321,10 +2321,13 @@ describe("a position named by its key (#374)", () => {
     expect([byKey.exit, byKey.stdout, byKey.stderr]).toEqual([
       EXIT.refused,
       "",
-      `politburo: The position with the key payments/worker was retired at topology version 2, and no position holds the key now. To return any of its mail a cut-off end of its drain left, run end-drain with --position ${worker}.\n`,
+      `politburo: The position with the key payments/worker was retired at topology version 2, and no position holds the key now. To return any of its mail a cut-off end of its drain left, run end-drain --topology build --position ${worker}.\n`,
     ]);
     expect(callsTo("end_drain")).toHaveLength(endedBefore);
-    const byId = await cli(["end-drain", "--topology", "build", "--position", worker]);
+    // The command the refusal gives runs as it is written, with the topology the owner named (#383).
+    const given = /run (end-drain .*)\.\n$/.exec(byKey.stderr)?.[1]?.split(" ") ?? [];
+    expect(given).toEqual(["end-drain", "--topology", "build", "--position", worker]);
+    const byId = await cli(given);
     expect(byId.exit).toBe(EXIT.refused);
     expect(callsTo("end_drain")).toHaveLength(endedBefore + 1);
     expect(bodyOf(callsTo("end_drain")[endedBefore])).toMatchObject({ position: worker });

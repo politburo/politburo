@@ -1334,7 +1334,7 @@ describe("positions --as-person", () => {
       /a\/empty .*mail waiting, no listener: no session holds it, give it one with an invite\n/,
     );
     expect(filtered.stdout).toMatch(
-      /a\/over .*mail waiting, no listener: it is retired: `end-drain` returns any mail a cut-off end left\n/,
+      /a\/over .*mail waiting, no listener: it is retired: `end-drain` with its id returns any mail a cut-off end left\n/,
     );
     expect(filtered.stdout).toMatch(
       /a\/drain .*mail waiting, no listener: its session is not present, open it again to hand over {2}no session present to hand over: an owner may end its drain with `end-drain`\n/,

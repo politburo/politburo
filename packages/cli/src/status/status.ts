@@ -4,7 +4,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { replacedLines, sessionCommand } from "../hook/standing-instructions.ts";
 import type { Io } from "../io/io.ts";
-import { joinedElsewhere, SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
+import { joinedElsewhere, positionNamed, SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
 import {
   BINDING_CLAIM_LIFETIME_MS,
   type BindingStanding,
@@ -59,13 +59,14 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
       case "state_absent":
       case "state_key_unknown": {
         // A home that joined elsewhere is told what the session commands tell it, not to join here (#226).
-        const shown = found.error.code === "state_key_unknown" ? undefined : position;
+        const shown = positionNamed(position);
         const elsewhere = json ? undefined : await joinedElsewhere({ home, server, joined, position: shown });
-        io.stdout(
-          json
-            ? `${visibleJson({ kept: false, server: base, workspace })}\n`
-            : `${elsewhere ?? `No session is kept here for workspace ${workspace} at ${base}: run ${io.cli} join with an invite, or ${io.cli} enrol with a code, first.`}\n`,
-        );
+        // A key no state holds names a position, not a workspace with none kept, so the line says so and does not send the session to join again over a typo.
+        const none =
+          shown?.kind === "key"
+            ? `No session is kept here for a position with that key in workspace ${workspace} at ${base}: name the position by its id, or report in as it first.`
+            : `No session is kept here for workspace ${workspace} at ${base}: run ${io.cli} join with an invite, or ${io.cli} enrol with a code, first.`;
+        io.stdout(json ? `${visibleJson({ kept: false, server: base, workspace })}\n` : `${elsewhere ?? none}\n`);
         return STATUS_NONE_KEPT;
       }
       case "state_ambiguous":

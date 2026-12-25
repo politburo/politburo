@@ -68,7 +68,7 @@ export async function endDrain(io: PrintingIo, args: readonly string[]): Promise
       const message =
         looked.retired === undefined
           ? looked.message
-          : `${looked.message} To return any of its mail a cut-off end of its drain left, run end-drain with --position ${looked.retired}.`;
+          : `${looked.message} To return any of its mail a cut-off end of its drain left, run end-drain --topology ${visibleLine(topology.value)} --position ${looked.retired}.`;
       return failKey(io, { json, code: looked.code, message });
     }
     const found = looked.ids.get(key);
