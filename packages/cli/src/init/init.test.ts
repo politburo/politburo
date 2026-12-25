@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -43,11 +44,14 @@ let umaskBefore: number;
 
 beforeEach(() => {
   umaskBefore = process.umask(0o022);
-  root = mkdtempSync(join(tmpdir(), "politburo-init-"));
+  // The real path, as the shell's `pwd` gives it where the temporary folder is reached through a link.
+  root = realpathSync(mkdtempSync(join(tmpdir(), "politburo-init-")));
   home = join(root, "user-home");
   repository = join(root, "repository");
   mkdirSync(home, { recursive: true });
   mkdirSync(join(repository, ".git"), { recursive: true });
+  // A project folder of the test's own above the repository, so init's walk to npm's project never reads what lies above the temporary folder.
+  writeFileSync(join(root, "package.json"), "{}\n");
 });
 afterEach(() => {
   process.umask(umaskBefore);
@@ -127,7 +131,12 @@ describe("init", () => {
 
   describe("in a repository whose .npmrc refuses young releases (#334)", () => {
     const guard = (days: string, file = ".npmrc"): string =>
-      `\npolitburo: the .npmrc npm reads here (${file}) sets min-release-age to ${days}, so npm from 11.10 refuses a release of @politburo/cli younger than that, the hooks' own included: until the version the hooks run is that old, the session-start hook says it could not start the CLI, so where it is younger, name an older version with --cli-version.`;
+      `\npolitburo: the .npmrc of the nearest folder holding package.json or node_modules (${file}) sets min-release-age to ${days}, so npm from 11.10 refuses a release of @politburo/cli younger than that, unless a workspace above names that folder, the hooks' own included: until the version the hooks run is that old, the session-start hook says it could not start the CLI, so where it is younger, name an older version with --cli-version.`;
+
+    // The repository is npm's project, so nothing above the temporary folder decides what these tests read.
+    beforeEach(() => {
+      writeFileSync(join(repository, "package.json"), "{}\n");
+    });
 
     it("says so after everything else, in the preview and when it writes", async () => {
       writeFileSync(join(repository, ".npmrc"), "registry=https://registry.example/\nmin-release-age = 2\n");
@@ -168,7 +177,7 @@ describe("init", () => {
       expect(ran.exit).toBe(EXIT.ok);
       expect(ran.stderr).toMatch(
         new RegExp(
-          `\\npolitburo: the \\.npmrc npm reads here \\(\\.npmrc\\) sets min-release-age to 2 days, so npm from 11\\.10 refuses a release of @politburo/cli younger than that, so it installs no @politburo/cli@${VERSION.replaceAll(".", "\\.")} until it is that old, and where none is installed, the session-start hook says it could not start the CLI: where it is younger, pin an older version in package\\.json and install it\\.\\n$`,
+          `\\npolitburo: the \\.npmrc of the nearest folder holding package\\.json or node_modules \\(\\.npmrc\\) sets min-release-age to 2 days, so npm from 11\\.10 refuses a release of @politburo/cli younger than that, unless a workspace above names that folder, so it installs no @politburo/cli@${VERSION.replaceAll(".", "\\.")} until it is that old, and where none is installed, the session-start hook says it could not start the CLI: where it is younger, pin an older version in package\\.json and install it\\.\\n$`,
         ),
       );
       expect(ran.stderr).not.toContain("with --cli-version.");
@@ -195,37 +204,30 @@ describe("init", () => {
       expect((await cli(["init", "--here"], { cwd: app })).stderr).toContain(`${guard("3 days")}\n`);
     });
 
-    it("reads the workspace root's .npmrc in a folder it names among its workspaces, and only there", async () => {
+    it("leaves a workspace root above to the hook, whatever its patterns, and reads the folder's own .npmrc", async () => {
       writeFileSync(join(repository, ".npmrc"), "min-release-age=2\n");
       const member = join(repository, "packages", "a");
-      const nested = join(repository, "libs", "deep", "b");
-      const outside = join(repository, "tools", "c");
-      for (const folder of [member, nested, outside]) {
-        mkdirSync(folder, { recursive: true });
-        writeFileSync(join(folder, "package.json"), "{}\n");
-        // npm ignores a workspace's own .npmrc, as the root's is the project's.
-        writeFileSync(join(folder, ".npmrc"), "min-release-age=0\n");
-      }
-      const rootGuard = `${guard("2 days", join(repository, ".npmrc"))}\n`;
+      mkdirSync(member, { recursive: true });
+      writeFileSync(join(member, "package.json"), "{}\n");
 
-      for (const workspaces of [["packages/*", "./libs/**/"], { packages: ["packages/{a,z}", "libs/de?p/*"] }]) {
+      // An unpaired brace once stopped init writing anything; npm takes the pattern and matches nothing.
+      for (const workspaces of [["packages/*"], ["{app"], { packages: ["packages/{a"] }]) {
         writeFileSync(join(repository, "package.json"), JSON.stringify({ workspaces }));
 
-        expect((await cli(["init", "--here"], { cwd: member })).stderr).toContain(rootGuard);
-        expect((await cli(["init", "--here"], { cwd: nested })).stderr).toContain(rootGuard);
-        expect((await cli(["init", "--here"], { cwd: outside })).stderr).not.toContain("min-release-age");
-      }
-      for (const text of [
-        JSON.stringify({ workspaces: ["!packages/a"] }),
-        JSON.stringify({ workspaces: ["packages/*", "!packages/a"] }),
-        JSON.stringify({ workspaces: { packages: ["packages/**", "!packages/{a,b}"] } }),
-        JSON.stringify({ workspaces: "packages/*" }),
-        "{",
-      ]) {
-        writeFileSync(join(repository, "package.json"), text);
+        const ran = await cli(["init", "--here", "--write"], { cwd: member });
 
-        expect((await cli(["init", "--here"], { cwd: member })).stderr).not.toContain("min-release-age");
+        expect(ran.exit).toBe(EXIT.ok);
+        expect(ran.stdout).toContain("politburo: wrote the session kit's hooks to");
+        expect(`${ran.stdout}${ran.stderr}`).not.toContain("min-release-age");
+        rmSync(join(member, ".claude"), { recursive: true });
       }
+      // A package.json that is a link still makes the folder npm's project.
+      rmSync(join(member, "package.json"));
+      writeFileSync(join(repository, "member.json"), "{}\n");
+      symlinkSync(join(repository, "member.json"), join(member, "package.json"));
+      expect((await cli(["init", "--here"], { cwd: member })).stderr).not.toContain("min-release-age");
+      writeFileSync(join(member, ".npmrc"), "min-release-age=3\n");
+      expect((await cli(["init", "--here"], { cwd: member })).stderr).toContain(`${guard("3 days")}\n`);
     });
 
     it("reads the last setting, as npm does, and names one day as a day", async () => {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
-import { dirname, join, parse, relative, sep } from "node:path";
+import { dirname, join, parse, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { ENV } from "../configuration/configuration.ts";
@@ -991,73 +991,25 @@ async function pinnedCli(file: string): Promise<Pin> {
 const NPMRC_FILE = ".npmrc";
 
 /**
- * The `.npmrc` npm reads as its project's when run in `start`: the one in the
- * folder npm takes as its project, the nearest folder from `start` upwards
- * that holds `package.json` or `node_modules`, or `start` itself where none
- * does, or else the root of a workspace that names that folder among its
- * workspaces, as npm's config walks (#334). A workspace pattern is matched as
- * a glob of `*`, `**`, `?` and `{a,b}`, and one beginning with `!` excludes
- * what it matches, which covers the patterns npm's documentation shows; a
- * `package.json` that does not read is passed over.
+ * The `.npmrc` of the folder npm takes as its project when run in `start`,
+ * unless a workspace above names that folder: the nearest folder from `start`
+ * upwards that holds `package.json` or `node_modules`, a link to one
+ * included, since npm asks only that the name is there, or `start` itself
+ * where none does (#334). A workspace root above is left to the session-start hook,
+ * which asks `npm prefix` at each start: matching npm's workspace patterns
+ * here would disagree with npm somewhere, and a pattern that does not read
+ * once stopped init writing anything (the second review of PR #336).
  */
 async function projectNpmrc(start: string): Promise<string> {
-  let project: string | undefined;
   for (let folder = start; ; folder = dirname(folder)) {
-    const holdsPackage = (await kindOf(join(folder, PACKAGE_FILE))) === "file";
-    if (project === undefined) {
-      if (holdsPackage || (await kindOf(join(folder, "node_modules"))) === "folder") project = folder;
-    } else if (holdsPackage) {
-      const path = relative(folder, project);
-      const patterns = await workspacePatterns(join(folder, PACKAGE_FILE));
-      const named = patterns.some((pattern) => !pattern.startsWith("!") && globMatches(pattern, path));
-      const excluded = patterns.some((pattern) => pattern.startsWith("!") && globMatches(pattern.slice(1), path));
-      if (named && !excluded) return join(folder, NPMRC_FILE);
+    if (
+      (await kindOf(join(folder, PACKAGE_FILE))) !== "absent" ||
+      (await kindOf(join(folder, "node_modules"))) !== "absent"
+    ) {
+      return join(folder, NPMRC_FILE);
     }
-    if (folder === parse(folder).root) break;
+    if (folder === parse(folder).root) return join(start, NPMRC_FILE);
   }
-  return join(project ?? start, NPMRC_FILE);
-}
-
-/** The workspace patterns a `package.json` names, a negated one beginning with `!`; none where it does not read. */
-async function workspacePatterns(file: string): Promise<readonly string[]> {
-  const bytes = await readFile(file).then(
-    (read) => new Uint8Array(read),
-    (error: unknown) => {
-      if (isFileSystemError(error)) return undefined;
-      throw error;
-    },
-  );
-  const text = bytes === undefined ? undefined : utf8Text(bytes);
-  let value: unknown;
-  try {
-    value = text === undefined ? undefined : JSON.parse(text);
-  } catch {
-    return [];
-  }
-  if (!isObject(value) || !Object.hasOwn(value, "workspaces")) return [];
-  const named = value.workspaces;
-  const listed = isObject(named) && Object.hasOwn(named, "packages") ? named.packages : named;
-  return Array.isArray(listed) ? listed.filter((pattern): pattern is string => typeof pattern === "string") : [];
-}
-
-/** Whether a folder's path from a workspace root matches one of its workspace patterns. */
-function globMatches(pattern: string, path: string): boolean {
-  if (path === "" || path.startsWith("..")) return false;
-  const trimmed = pattern.replace(/^\.\//, "").replace(/\/+$/, "");
-  let source = "";
-  for (let at = 0; at < trimmed.length; at += 1) {
-    const char = trimmed[at] ?? "";
-    if (trimmed.startsWith("**", at)) {
-      source += ".*";
-      at += 1;
-    } else if (char === "*") source += "[^/]*";
-    else if (char === "?") source += "[^/]";
-    else if (char === "{") source += "(?:";
-    else if (char === "}") source += ")";
-    else if (char === ",") source += "|";
-    else source += char.replace(/[.+^$()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${source}$`).test(path.split(sep).join("/"));
 }
 
 /**
@@ -1091,7 +1043,7 @@ async function releaseAgeOf(file: string): Promise<string | undefined> {
 }
 
 /**
- * What init says of a folder whose project `.npmrc` refuses young releases,
+ * What init says of a folder whose nearest project `.npmrc` refuses young releases,
  * after all else it says; else empty. npm from 11.10 applies the setting, an
  * earlier one ignores it, and init cannot see which npm the sessions run, so
  * the sentence names the version. Where `package.json` pins the CLI, npx runs
@@ -1106,7 +1058,7 @@ function youngGuardSentence(given: {
   const { age, file, pinned } = given;
   if (age === undefined) return "";
   const days = Number(age) === 1 ? "1 day" : `${age} days`;
-  const said = `\npolitburo: the ${NPMRC_FILE} npm reads here (${visibleLine(file)}) sets min-release-age to ${days}, so npm from 11.10 refuses a release of ${CLI_PACKAGE} younger than that`;
+  const said = `\npolitburo: the ${NPMRC_FILE} of the nearest folder holding ${PACKAGE_FILE} or node_modules (${visibleLine(file)}) sets min-release-age to ${days}, so npm from 11.10 refuses a release of ${CLI_PACKAGE} younger than that, unless a workspace above names that folder`;
   return pinned === undefined
     ? `${said}, the hooks' own included: until the version the hooks run is that old, the session-start hook says it could not start the CLI, so where it is younger, name an older version with --cli-version.`
     : `${said}, so it installs no ${CLI_PACKAGE}@${pinned} until it is that old, and where none is installed, the session-start hook says it could not start the CLI: where it is younger, pin an older version in ${PACKAGE_FILE} and install it.`;
