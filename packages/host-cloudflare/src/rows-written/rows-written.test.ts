@@ -68,7 +68,9 @@ type WakeCount = { readonly due: () => number; readonly wake: () => number };
 /**
  * As {@link countRows}, but keeps only the cursors of statements on `due`, and
  * counts each put, delete, alarm set and alarm deleted on the object's
- * storage. Wake holds the same storage object, so it meets the wrappers.
+ * storage or on the handle of a transaction it opens. Wake writes only in
+ * transactions of the storage it holds, which is the same storage object, so
+ * its writes meet the wrappers on the handle.
  */
 async function countWake(workspace: string): Promise<WakeCount> {
   const cursors: Cursor[] = [];
@@ -84,16 +86,29 @@ async function countWake(workspace: string): Promise<WakeCount> {
         return cursor;
       },
     });
-    for (const name of ["put", "delete", "setAlarm", "deleteAlarm"] as const) {
-      const method = state.storage[name];
-      Object.defineProperty(state.storage, name, {
-        configurable: true,
-        value: (...args: unknown[]): unknown => {
-          wake += 1;
-          return Reflect.apply(method, state.storage, args);
-        },
-      });
-    }
+    const counted = (storage: DurableObjectStorage | DurableObjectTransaction): void => {
+      for (const name of ["put", "delete", "setAlarm", "deleteAlarm"] as const) {
+        const method = storage[name];
+        Object.defineProperty(storage, name, {
+          configurable: true,
+          value: (...args: unknown[]): unknown => {
+            wake += 1;
+            return Reflect.apply(method, storage, args);
+          },
+        });
+      }
+    };
+    counted(state.storage);
+    // Wake writes in a transaction of the storage's own (#330), so its writes are counted there too.
+    const transaction = state.storage.transaction.bind(state.storage);
+    Object.defineProperty(state.storage, "transaction", {
+      configurable: true,
+      value: <T>(work: (txn: DurableObjectTransaction) => Promise<T>): Promise<T> =>
+        transaction((txn) => {
+          counted(txn);
+          return work(txn);
+        }),
+    });
   });
   return { due: () => cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0), wake: () => wake };
 }
