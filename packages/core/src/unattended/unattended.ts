@@ -1,5 +1,5 @@
 import type { Unread } from "../inbox/inbox.ts";
-import { ASK_GRANULARITY, CONTACT_GRANULARITY, type Listening, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
+import { CONTACT_GRANULARITY, LISTENER_WINDOW, type Listening, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
 import { addDuration, type Duration, duration, type Instant } from "../time/time.ts";
 
 /**
@@ -25,10 +25,11 @@ export type Attendance =
 /**
  * How a position's unread mail stands at `now`. Mail that has waited exactly
  * the gap is not yet unattended, and a listener whose ask kept is exactly
- * {@link PRESENCE_WINDOW} and an {@link ASK_GRANULARITY} old still listens, as
- * `listeningOf` says: a millisecond more is past each. A binding that never
+ * {@link LISTENER_WINDOW} old still listens, as `listeningOf` says, since both
+ * read that one constant: a millisecond more is past each. A binding that never
  * asked, or a position no session holds, has no listener, so its mail is
- * unattended from the moment it passes the gap.
+ * unattended from the moment it passes the gap. Throws, as `addDuration` does,
+ * for a time kept within the gap of the last safe integer, which no clock gives.
  */
 export function attendanceOf(seen: {
   readonly unread: Unread;
@@ -51,7 +52,7 @@ function later(a: Instant, b: Instant): Instant {
 const PAST_UNREAD_GAP: Duration = constant(PRESENCE_WINDOW + CONTACT_GRANULARITY + 1);
 
 /** A listener's window and a millisecond: the first instant after its last ask kept that it no longer listens. */
-const PAST_ASK_GAP: Duration = constant(PRESENCE_WINDOW + ASK_GRANULARITY + 1);
+const PAST_ASK_GAP: Duration = constant(LISTENER_WINDOW + 1);
 
 function constant(milliseconds: number): Duration {
   const made = duration(milliseconds);

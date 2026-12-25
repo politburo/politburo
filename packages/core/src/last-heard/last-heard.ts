@@ -62,6 +62,20 @@ export const CONTACT_GRANULARITY: Duration = oneMinute();
  */
 export const ASK_GRANULARITY: Duration = fiveMinutes();
 
+/**
+ * How long after the ask kept a binding still listens: {@link PRESENCE_WINDOW}
+ * and an {@link ASK_GRANULARITY} more, as {@link listeningOf} reads it. It is
+ * one constant so that what else judges by a listener, such as whether mail
+ * is unattended, cannot drift from it.
+ */
+export const LISTENER_WINDOW: Duration = listenerWindow();
+
+function listenerWindow(): Duration {
+  const made = duration(PRESENCE_WINDOW + ASK_GRANULARITY);
+  if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
+  return made.value;
+}
+
 function fiveMinutes(): Duration {
   const made = duration(5 * 60 * 1_000);
   if (!made.ok) throw new Error(`A constant does not parse: ${made.error.code}`);
@@ -148,8 +162,8 @@ export type Listening = { readonly lastAskedAt?: Instant; readonly listening: bo
 
 /**
  * Whether a position's current binding is listening: its session asked for
- * mail no more than {@link PRESENCE_WINDOW} plus {@link ASK_GRANULARITY}
- * before `now`, as the ask kept says, since the ask kept may lag the last ask
+ * mail no more than {@link LISTENER_WINDOW}, {@link PRESENCE_WINDOW} plus
+ * {@link ASK_GRANULARITY}, before `now`, as the ask kept says, since the ask kept may lag the last ask
  * by up to that granularity.
  * A listener asks at least every five minutes, so one that has not asked in
  * that window is gone, whatever else its session calls. An ask of an earlier
@@ -172,7 +186,7 @@ export function listeningOf(seen: {
   if (heard.generation < generation || heard.askedAt === undefined) return { listening: false };
   return {
     lastAskedAt: heard.askedAt,
-    listening: now - heard.askedAt <= PRESENCE_WINDOW + ASK_GRANULARITY,
+    listening: now - heard.askedAt <= LISTENER_WINDOW,
   };
 }
 

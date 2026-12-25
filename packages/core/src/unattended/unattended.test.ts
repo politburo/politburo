@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { made } from "../../test-support/topology/topology-world.ts";
 import type { Unread } from "../inbox/inbox.ts";
-import type { Listening } from "../last-heard/last-heard.ts";
+import { type Listening, listeningOf } from "../last-heard/last-heard.ts";
+import { positionId } from "../position-id/position-id.ts";
 import { type Instant, instant } from "../time/time.ts";
 import { attendanceOf } from "./unattended.ts";
 
@@ -21,8 +22,15 @@ function waiting(oldestAt: number): Unread {
   return { kind: "waiting", count: 3, oldestAt: at(oldestAt) };
 }
 
+const POSITION = made(positionId("worker-1"));
+
+/** What `listeningOf` says at `now` of a binding whose ask kept is `milliseconds`, so the tests judge with the list's own reading. */
 function askedAt(milliseconds: number, now: number): Listening {
-  return { lastAskedAt: at(milliseconds), listening: now - milliseconds <= LISTENER_GAP };
+  return listeningOf({
+    generation: 1,
+    heard: { position: POSITION, generation: 1, at: at(milliseconds), askedAt: at(milliseconds) },
+    now: at(now),
+  });
 }
 
 const NEVER_ASKED: Listening = { listening: false };
@@ -67,6 +75,18 @@ describe("attendanceOf", () => {
       kind: "unattended",
       since: from,
     });
+  });
+
+  it("never marks mail unattended while listeningOf says the binding listens, and marks it once it does not", () => {
+    // Mail long past its gap, so only the listener decides. An owner's row reads both, and must never show a
+    // listener asking beside mail marked unattended: this fails if either function's window moves alone.
+    const asked = SENT_AT + 10 * GAP;
+    for (const offset of [0, 1, LISTENER_GAP - 1, LISTENER_GAP, LISTENER_GAP + 1, LISTENER_GAP + 2, 2 * LISTENER_GAP]) {
+      const now = asked + offset;
+      const listening = askedAt(asked, now);
+      const attendance = attendanceOf({ unread: waiting(SENT_AT), listening, now: at(now) });
+      expect(attendance.kind).toBe(listening.listening ? "attended" : "unattended");
+    }
   });
 
   it("counts from the gap when the last ask ended before the mail had waited it", () => {
