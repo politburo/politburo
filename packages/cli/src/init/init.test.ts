@@ -2419,6 +2419,25 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
       );
     });
 
+    it("says beside bare rules alone why it writes none of the installed form, and those an earlier init wrote", async () => {
+      const ran = await cli(["init", "--write", "--allow-bare", "--cli-version", PINNED]);
+      expect(ran.stdout).toContain(
+        `${TRUST}${NEVER}\npolitburo: init writes no allow rules for ./node_modules/.bin/politburo, so a harness's classifier may judge a session's commands run as ./node_modules/.bin/politburo: to have them allowed, add "@politburo/cli": "${PINNED}" to package.json's devDependencies, install it and run init again.\n`,
+      );
+
+      rmSync(join(repository, ".claude"), { recursive: true, force: true });
+      pin({ devDependencies: { "@politburo/cli": PINNED } });
+      await cli(["init", "--write"]);
+      pin({ devDependencies: { "@politburo/cli": `^${PINNED}` } });
+
+      const ranged = await cli(["init", "--write", "--replace", "--allow-bare", "--cli-version", PINNED]);
+
+      expect(settings()).toEqual({ hooks: kitHooks(PINNED), permissions: { allow: [...RULES, ...BARE] } });
+      expect(ranged.stdout).toContain(
+        `${TRUST}${NEVER}\npolitburo: package.json names @politburo/cli at no one exact version, so init writes no allow rules for ./node_modules/.bin/politburo and a harness's classifier may judge a session's commands run as ./node_modules/.bin/politburo: to have them allowed, pin it, as "@politburo/cli": "${PINNED}", install it and run init again. ${RULES.length} allow rules for a session's commands, which an earlier init wrote, are still in its permissions.allow, since init takes no rule away: remove them by hand if a session is no longer to run its commands unjudged.\n`,
+      );
+    });
+
     it("says the bare rules are already there on a second run, and would be in a preview", async () => {
       const preview = await cli(["init", "--allow-bare", "--cli-version", PINNED]);
       expect(preview.stderr).toContain(" Its allow rules for politburo would allow a session's commands,");

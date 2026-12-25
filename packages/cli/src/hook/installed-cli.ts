@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { access, readFile, realpath, stat } from "node:fs/promises";
-import { delimiter, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { isFileSystemError } from "../state/kept-heartbeat.ts";
 import { BARE_CLI, INSTALLED_CLI } from "./shell-word.ts";
 
@@ -39,7 +39,9 @@ export async function installedHere(cwd: string): Promise<{ readonly installedHe
  * `cliCommand` takes it: the first file of that name a shell would run
  * resolves to this copy's entry point, which is how a global install links
  * its bin (#354). Another tool's `politburo`, another install of this one,
- * a shim a package manager writes instead of a link, or a match in a folder
+ * a shim a package manager writes instead of a link, a match in a package's
+ * own `node_modules/.bin`, which a runner such as npx puts on the PATH of
+ * the process it starts and not of the agent's shell, or a match in a folder
  * the `PATH` names relatively, whose meaning moves with the folder a command
  * runs in, is not this copy, and the kit then prints `npx`.
  */
@@ -49,6 +51,11 @@ export async function onPath(given: {
 }): Promise<{ readonly onPath?: "this copy" }> {
   if (given.path === undefined) return {};
   for (const folder of given.path.split(delimiter)) {
+    // npx, npm run and pnpm exec put the package's own `node_modules/.bin`
+    // first on the PATH of the process they start, and npx's link there
+    // resolves to the copy it runs; the agent's shell has no such folder, so
+    // a match there says nothing about what it will find (#354).
+    if (isPackageBin(folder)) continue;
     const candidate = join(folder, BARE_CLI);
     let found: string;
     try {
@@ -70,4 +77,10 @@ export async function onPath(given: {
     return found === self ? { onPath: "this copy" } : {};
   }
   return {};
+}
+
+/** Whether a PATH folder is a package's own `node_modules/.bin`, which a runner adds for the process it starts. */
+function isPackageBin(folder: string): boolean {
+  const trimmed = folder.replace(/[\\/]+$/u, "");
+  return basename(trimmed) === ".bin" && basename(dirname(trimmed)) === "node_modules";
 }

@@ -100,6 +100,26 @@ describe("onPath", () => {
     expect(await onPath({ path, main: here.main })).toEqual({ onPath: "this copy" });
   });
 
+  it("passes over a package's own node_modules/.bin, which npx puts first for the copy it runs", async () => {
+    // As npx lays out its cache: the package under the entry's node_modules, its bin linked in node_modules/.bin.
+    const entry = join(folder, "_npx", "0123abcd", "node_modules");
+    const cli = join(entry, "@politburo", "cli");
+    mkdirSync(join(cli, "dist"), { recursive: true });
+    writeFileSync(join(cli, "dist", "main.js"), "");
+    chmodSync(join(cli, "dist", "main.js"), 0o755);
+    mkdirSync(join(entry, ".bin"), { recursive: true });
+    symlinkSync(join("..", "@politburo", "cli", "dist", "main.js"), join(entry, ".bin", "politburo"));
+    const main = join(cli, "dist", "main.js");
+
+    expect(await onPath({ path: join(entry, ".bin"), main })).toEqual({});
+    expect(await onPath({ path: `${join(entry, ".bin")}/`, main })).toEqual({});
+    // Passed over, not taken as the first: a global install of this very copy after it is still found.
+    const here = globalInstall("global");
+    expect(await onPath({ path: [join(entry, ".bin"), here.bin].join(":"), main: here.main })).toEqual({
+      onPath: "this copy",
+    });
+  });
+
   it("names none when the first politburo is in a folder the PATH names relatively, or there is no PATH", async () => {
     const here = globalInstall("global");
     const cwd = process.cwd();

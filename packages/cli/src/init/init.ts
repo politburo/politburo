@@ -1195,7 +1195,8 @@ function allowSentence(given: {
     heldBare === 0
       ? ""
       : ` ${heldBare === 1 ? "One allow rule" : `${heldBare} allow rules`} for a session's commands run as ${BARE_CLI}, which an earlier init --allow-bare wrote, ${heldBare === 1 ? "is" : "are"} still in its permissions.allow, since init takes no rule away: remove ${heldBare === 1 ? "it" : "them"} by hand if a session is no longer to run them unjudged.`;
-  return `${rulesWritten({ rules, bareRules, added, act, person }) ?? noRules({ pin, hooksOnly, held, named })}${heldPlain}`;
+  // Bare rules alone still leave the pin's reason for no installed rules, and those an earlier init wrote, to be said.
+  return `${rulesWritten({ rules, bareRules, added, act, person }) ?? ""}${rules.length === 0 ? noRules({ pin, hooksOnly, held, named, bare: bareRules.length > 0 }) : ""}${heldPlain}`;
 }
 
 /** What an ending says of the rules it writes, where it writes any. */
@@ -1230,8 +1231,12 @@ function noRules(given: {
   readonly hooksOnly: boolean;
   readonly held: number;
   readonly named: string;
+  /** Whether bare rules were written beside none of the installed form, so the sentence names the form it writes none for. */
+  readonly bare: boolean;
 }): string {
-  const { pin, hooksOnly, held, named } = given;
+  const { pin, hooksOnly, held, named, bare } = given;
+  const none = bare ? `no allow rules for ${INSTALLED_CLI}` : "no allow rules";
+  const judged = bare ? `a session's commands run as ${INSTALLED_CLI}` : "a session's commands";
   // Said wherever init writes none: a person who declined the rules, or whose pin no longer has them, may think them gone.
   const remaining =
     held === 0
@@ -1241,13 +1246,13 @@ function noRules(given: {
   if (hooksOnly) return ` With --hooks-only it writes no allow rules.${remaining}`;
   const since = releaseText(INSTALLED_FORM_SINCE);
   if (pin.kind === "exact") {
-    return `\npolitburo: ${PACKAGE_FILE} pins ${CLI_PACKAGE} at ${pin.version}, whose kit prints a session's commands in a form the allow rules do not match, so init writes no allow rules: to have them, raise the pin to "${CLI_PACKAGE}": "${since}" or later, install it and run init again.${remaining}`;
+    return `\npolitburo: ${PACKAGE_FILE} pins ${CLI_PACKAGE} at ${pin.version}, whose kit prints a session's commands in a form the allow rules do not match, so init writes ${none}: to have them, raise the pin to "${CLI_PACKAGE}": "${since}" or later, install it and run init again.${remaining}`;
   }
   // A version before the installed form would get no rules once pinned, so the floor is named in its place.
   const version = atLeast(named, INSTALLED_FORM_SINCE) ? `"${named}"` : `"${since}" or later`;
   return pin.kind === "inexact"
-    ? `\npolitburo: ${PACKAGE_FILE} names ${CLI_PACKAGE} at no one exact version, so init writes no allow rules and a harness's classifier may judge a session's commands: to have them allowed, pin it, as "${CLI_PACKAGE}": ${version}, install it and run init again.${remaining}`
-    : `\npolitburo: init writes no allow rules, so a harness's classifier may judge a session's commands: to have them allowed, add "${CLI_PACKAGE}": ${version} to ${PACKAGE_FILE}'s devDependencies, install it and run init again.${remaining}`;
+    ? `\npolitburo: ${PACKAGE_FILE} names ${CLI_PACKAGE} at no one exact version, so init writes ${none} and a harness's classifier may judge ${judged}: to have them allowed, pin it, as "${CLI_PACKAGE}": ${version}, install it and run init again.${remaining}`
+    : `\npolitburo: init writes ${none}, so a harness's classifier may judge ${judged}: to have them allowed, add "${CLI_PACKAGE}": ${version} to ${PACKAGE_FILE}'s devDependencies, install it and run init again.${remaining}`;
 }
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
