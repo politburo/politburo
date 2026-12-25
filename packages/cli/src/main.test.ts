@@ -540,7 +540,7 @@ describe("the entry point", () => {
     const next = await politburo(["hook", "prompt-submit", "--hook-input"], env, { stdin: prompt });
     expect([next.exit, next.stderr]).toEqual([EXIT.ok, ""]);
     expect(next.stdout).toMatch(
-      /^politburo: your listener stopped\. Run `.+ listen --once --position \S+` under Monitor\.\n$/,
+      /^politburo: your listener stopped\. Run `.+ listen --position \S+` under Monitor\.\n$/,
     );
   }, 30_000);
 
@@ -847,7 +847,7 @@ describe("the CLI started again for a proxy", () => {
     const next = await politburo(["hook", "prompt-submit", "--hook-input"], env, { stdin: prompt });
     expect([next.exit, next.stderr]).toEqual([EXIT.ok, ""]);
     expect(next.stdout).toMatch(
-      /^politburo: your listener stopped\. Run `.+ listen --once --position \S+` under Monitor\.\n$/,
+      /^politburo: your listener stopped\. Run `.+ listen --position \S+` under Monitor\.\n$/,
     );
   }, 30_000);
 
@@ -872,7 +872,7 @@ describe("the CLI started again for a proxy", () => {
     const next = await politburo(["hook", "prompt-submit", "--hook-input"], env, { stdin: prompt });
     expect([next.exit, next.stderr]).toEqual([EXIT.ok, ""]);
     expect(next.stdout).toMatch(
-      /^politburo: your listener stopped\. Run `.+ listen --once --position \S+` under Monitor\.\n$/,
+      /^politburo: your listener stopped\. Run `.+ listen --position \S+` under Monitor\.\n$/,
     );
   }, 30_000);
 

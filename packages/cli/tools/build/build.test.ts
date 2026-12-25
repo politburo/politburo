@@ -150,10 +150,10 @@ describe("the first run from the tarball, with no registry for the CLI", () => {
     // Run from the folder it is installed in, the CLI names that copy in the commands it prints for an agent, which
     // the allow rules `init` writes match (#288); run from any other folder, it names its published version.
     expect(await politburo(["hook", "session-start"], env)).toContain(
-      `Now arm the listener: run \`./node_modules/.bin/politburo listen --once --position ${position}\``,
+      `Now arm the listener: run \`./node_modules/.bin/politburo listen --position ${position}\``,
     );
     expect(await politburo(["hook", "session-start"], env, scratch)).toContain(
-      `Now arm the listener: run \`npx -y @politburo/cli@${VERSION} listen --once --position ${position}\``,
+      `Now arm the listener: run \`npx -y @politburo/cli@${VERSION} listen --position ${position}\``,
     );
   }, 30_000);
 });

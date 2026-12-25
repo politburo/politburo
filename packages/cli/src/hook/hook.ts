@@ -450,7 +450,10 @@ async function chooseAmong(given: {
 /**
  * `politburo hook session-start`: run at every start, resume, clear and
  * compaction, and printing the same each time, since a restart ends every
- * process and a compaction drops the conversation's copy of the charter.
+ * process and a compaction drops the conversation's copy of the charter, but
+ * for the line about the listener: a compaction whose listener still runs, in
+ * the session bound to the position, is told it is armed already instead of
+ * to arm it (25 Dec 2026, #348).
  * Claude Code gives a `SessionStart` hook's standard output to the agent.
  */
 async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> {
@@ -486,7 +489,18 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
       io.stdout(
         // Named whatever the home holds now, and whether or not the environment named it, since the report-in
         // steps name it for one command alone: so a later join of another position into it refuses none of them.
-        await keptText(io.cli, { ...found, homeLine, position: found.state.position }),
+        await keptText(io.cli, {
+          ...found,
+          homeLine,
+          position: found.state.position,
+          // Only the session bound to the position is told so: in a home no session is bound to, the listener kept may
+          // be another sharing session's.
+          armed:
+            found.input.source === "compact" &&
+            bound !== undefined &&
+            bound === found.input.session &&
+            (await listenerRuns(io, found.home, found.state)),
+        }),
       );
       const { session } = found.input;
       // Kept so that, if a later join binds the state to another session, this one is told to stop.
@@ -579,9 +593,11 @@ async function keptText(
     readonly position: string;
     /** The positions this session lost, whose lines are printed first and counted towards the output's bound. */
     readonly lost: Lost;
+    /** Whether a compaction found this session's listener still running, which is told so instead of arming a second. */
+    readonly armed: boolean;
   },
 ): Promise<string> {
-  const { server, home, state, homeLine, position } = found;
+  const { server, home, state, homeLine, position, armed } = found;
   const stop = await readStop(home, state);
   // Read after the lost were chosen: a stop kept since for the position acted as takes it out of those held,
   // so the lines for the lost say so, as the tool-use hook's do, and do not contradict the stop that follows.
@@ -595,7 +611,9 @@ async function keptText(
     ...(lost === "" ? [] : [lost.slice(0, -1)]),
     `Politburo: this session is enrolled in workspace ${server.workspace} at ${visibleLine(server.base)}.`,
     ...(homeLine === undefined ? [] : [homeLine]),
-    `Now arm the listener: run \`${listenerCommand(cli, position)}\` under the Monitor tool.`,
+    armed
+      ? `Your listener is armed already: \`${listenerCommand(cli, position)}\` still runs from before this compaction, so do not arm a second one; arm it again when its monitor ends, as the standing instructions say.`
+      : `Now arm the listener: run \`${listenerCommand(cli, position)}\` under the Monitor tool.`,
     "",
     // After the standing instructions, in the order join prints the same state.
     standingInstructions(cli, position),
@@ -839,6 +857,29 @@ async function promptSubmit(io: Io, args: readonly string[]): Promise<ExitCode> 
   if ((await readStop(found.home, found.state)) !== undefined) return EXIT.ok;
   await tellListenerGone(io, found, "prompt-submit");
   return EXIT.ok;
+}
+
+/**
+ * Whether this session's listener still runs on this machine with its promise
+ * holding, which a session start after a compaction tells instead of saying to
+ * arm one (25 Dec 2026, #348): two listeners of one home, each under its own
+ * monitor, both print every notice, and a compaction is the one start a
+ * monitor was seen to live through. Its caller asks only for the session
+ * bound to the position. After a resume or any other start the
+ * process may still be listed with nobody reading what it prints, so those
+ * are told to arm it as before, and so is a listener that ended, lapsed, ran
+ * elsewhere or whose process is gone.
+ */
+async function listenerRuns(io: Io, home: string, state: SessionState): Promise<boolean> {
+  const listener = await readListener(home, state);
+  return (
+    listener !== undefined &&
+    listener.state === "listening" &&
+    listener.machine !== "" &&
+    listener.machine === io.machine.name &&
+    io.now() <= listener.until &&
+    io.machine.running(listener.process) === "running"
+  );
 }
 
 /**

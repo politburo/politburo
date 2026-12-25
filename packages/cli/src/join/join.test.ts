@@ -263,7 +263,7 @@ const headOf = (position: string, opening: "joined" | "this session joined"): st
   [
     `Politburo: ${opening} workspace acme at ${new URL(server.url).origin}.`,
     `It is position ${position} (payments/lead): role lead in team payments of topology build, generation 1.`,
-    `Now arm the listener: run \`${CLI} listen --once --position ${position}\` under the Monitor tool.`,
+    `Now arm the listener: run \`${CLI} listen --position ${position}\` under the Monitor tool.`,
     "",
     standingInstructions(CLI, position),
     opening === "joined"
@@ -753,7 +753,7 @@ describe("join", () => {
       // Every command printed is run below; one added to what join prints must be added here too.
       expect(commands).toEqual([
         `status --position ${position}`,
-        `listen --once --position ${position}`,
+        `listen --position ${position}`,
         `read <delivery> --ack --position ${position}`,
         `ack <delivery> --done --position ${position}`,
         `charter --position ${position}`,
@@ -772,7 +772,9 @@ describe("join", () => {
       for (const command of commands) {
         // A worker may only message the lead, which the instructions say to send as an inform.
         const kind = command.startsWith("send --to <id>") && position === worker ? ["--kind", "inform"] : [];
-        const argv = [...command.replace("<delivery>", delivery).replace("<id>", other).split(" "), ...kind];
+        // The listener the kit arms runs until its monitor stops it; here it ends at the mail waiting.
+        const once = command.startsWith("listen ") ? ["--once"] : [];
+        const argv = [...command.replace("<delivery>", delivery).replace("<id>", other).split(" "), ...kind, ...once];
         const each = await cli(argv, { stdin: `From ${position}.` });
         // Nothing drains here, so the hand-over is refused, and nothing came back, so fetch-return is refused the
         // delivery handed to this session: each refusal shows it ran as its own position.

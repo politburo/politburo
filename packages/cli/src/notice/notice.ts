@@ -69,6 +69,18 @@ export const DRAINING_LINE =
   "draining: an apply no longer holds this position, so hand over: tell whoever directs you, inform the positions `positions` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run `hand-over` and stop";
 
 /**
+ * The line a listener prints as it ends because a later listener of the same
+ * session, running on this machine, took its place (25 Dec 2026, #348). The
+ * kit says to arm the listener again whenever its monitor ends, so an end
+ * without a word would have a session that reads two monitors arm a third
+ * each time one gives way, for ever. It begins with a word, never a delivery
+ * id's shape, and holds neither "replaced" nor "stop", which tell a session
+ * to stop working as its position.
+ */
+export const TAKEN_OVER_LINE =
+  "taken over: a later listener of this session runs on this machine and listens in its place, so do not arm this one again";
+
+/**
  * The line the listener prints when the server told the session its role
  * charter changed and the listener has fetched and kept the new one. It
  * begins with a word, never a delivery id's shape, so no reader takes it

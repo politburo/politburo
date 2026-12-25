@@ -32,7 +32,7 @@ import { CALL_TIMEOUT_DEFAULT } from "../client/client.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import { type Io, STARTER_GONE, STDERR_LOST } from "../io/io.ts";
 import { type Machine, thisMachine } from "../machine/machine.ts";
-import { SERVER_ANSWERING_LINE, serverFailingLine } from "../notice/notice.ts";
+import { SERVER_ANSWERING_LINE, serverFailingLine, TAKEN_OVER_LINE } from "../notice/notice.ts";
 import { REFUSAL_SENTENCES, REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { LISTENER_GRACE_MS, LISTENER_REARM_MS } from "../state/kept-listener.ts";
@@ -694,6 +694,29 @@ describe("listen", () => {
     expect(bodyOf(receives[0])).toEqual({ topology: "build", after: 0, wait: LISTEN_WAIT_DEFAULT });
     expect(callsTo("issue_mailbox_token")).toEqual([]);
     expect(stateIn(worker.file).cursor).toBe(notice?.cursor);
+  });
+
+  it("prints the same notice from each of two listeners of one home held at once, which is why a compaction is told its listener is armed (#348)", async () => {
+    const { lead, worker } = await team();
+    holding = true;
+    let holds = 0;
+    const bothHeld = new Promise<void>((resolve) => {
+      onHeld = () => {
+        holds += 1;
+        if (holds === 2) resolve();
+      };
+    });
+
+    const [first, second, message] = await Promise.all([
+      worker.as(["listen", "--once"]),
+      worker.as(["listen", "--once"]),
+      bothHeld.then(() => send(lead, worker)),
+    ]);
+
+    expect([first.exit, first.stderr, second.exit, second.stderr]).toEqual([EXIT.ok, "", EXIT.ok, ""]);
+    expect(lines(first.stdout).map((line) => line.message)).toEqual([message]);
+    expect(lines(second.stdout).map((line) => line.message)).toEqual([message]);
+    expect(first.stdout).toBe(second.stdout);
   });
 
   it("resumes from its cursor: what it printed is not printed again, and what came while it was stopped is", async () => {
@@ -2450,6 +2473,213 @@ describe("listen", () => {
       expect(heard.exit).toBe(EXIT.stop);
       expect(other).toContain("another-run");
       expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
+    });
+
+    /** Binds the worker's state to a harness session, as the tool-use hook does after enrol (#192). */
+    const bindWorker = (worker: Session): void => {
+      const state: unknown = JSON.parse(readFileSync(worker.file, "utf8"));
+      if (typeof state !== "object" || state === null || !("server" in state)) throw new Error("Not state");
+      writeFileSync(
+        join(worker.home, "sessions", "acme", `${worker.position}.binding-1.json`),
+        `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position: worker.position, generation: 1, session: "session-a" }, null, 2)}\n`,
+      );
+    };
+    /** Another run's promise to be listening, from a process that runs on this machine: the test's parent. */
+    const anotherRun = (worker: Session): string =>
+      readFileSync(listenerFileOf(worker), "utf8")
+        .replace(/"id": "[^"]*"/, '"id": "another-run"')
+        .replace(/"process": \d+/, `"process": ${process.ppid}`);
+    /** Listens, interrupted at its third receive, so a run that does not end on its own ends there. */
+    const listenThreeTimes = async (worker: Session, atFirst: () => void, machine = thisMachine()): Promise<Ran> => {
+      const interrupt = new AbortController();
+      let receives = 0;
+      interceptions.push((seen) => {
+        if (!seen.path.endsWith("/receive")) return undefined;
+        receives += 1;
+        if (receives === 1) atFirst();
+        if (receives === 3) interrupt.abort();
+        return undefined;
+      });
+      return worker.as(["listen"], { interrupt, machine });
+    };
+
+    it("prints and keeps nothing of a receive answered after a later run running on this machine replaced its promise, in a home bound to a session, so the mail is left for that run (#348)", async () => {
+      const { lead, worker } = await team();
+      bindWorker(worker);
+      // Mail waiting, so the first receive answers with a notice at once, after the promise was replaced.
+      await send(lead, worker);
+      const cursorOf = (): unknown =>
+        z.object({ cursor: z.number() }).parse(JSON.parse(readFileSync(worker.file, "utf8"))).cursor;
+      const before = cursorOf();
+      let other = "";
+
+      const heard = await listenThreeTimes(worker, () => {
+        other = anotherRun(worker);
+        writeFileSync(listenerFileOf(worker), other);
+      });
+
+      expect([heard.exit, heard.stderr, heard.stdout]).toEqual([EXIT.ok, "", `${TAKEN_OVER_LINE}\n`]);
+      expect(cursorOf()).toBe(before);
+      expect(callsTo("receive")).toHaveLength(1);
+      expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
+    });
+
+    /** Listens, the first call to `operation` answered with `status` once `replace` has run, interrupted at the third receive. */
+    const listenAnswering = async (
+      worker: Session,
+      given: {
+        readonly operation: string;
+        readonly status: number;
+        readonly code: string;
+        readonly replace: () => void;
+      },
+      onSleep?: () => void,
+    ): Promise<Ran> => {
+      const interrupt = new AbortController();
+      let answered = false;
+      let receives = 0;
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) {
+          receives += 1;
+          if (receives === 3) interrupt.abort();
+        }
+        if (answered || !seen.path.endsWith(`/${given.operation}`)) return undefined;
+        answered = true;
+        given.replace();
+        return { kind: "answer", status: given.status, body: JSON.stringify({ error: { code: given.code } }) };
+      });
+      return worker.as(["listen"], { interrupt, ...(onSleep === undefined ? {} : { onSleep }) });
+    };
+
+    it("waits no more once a later run replaced its promise during a receive that failed, and ends (#348)", async () => {
+      const { worker } = await team();
+      bindWorker(worker);
+      let other = "";
+
+      const heard = await listenAnswering(worker, {
+        operation: "receive",
+        status: 500,
+        code: "internal",
+        replace: () => {
+          other = anotherRun(worker);
+          writeFileSync(listenerFileOf(worker), other);
+        },
+      });
+
+      expect([heard.exit, heard.stdout, heard.waits]).toEqual([EXIT.ok, `${TAKEN_OVER_LINE}\n`, []]);
+      expect(callsTo("receive")).toHaveLength(1);
+      expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
+    });
+
+    it("makes no receive more once a later run replaced its promise during its wait after a failed receive (#348)", async () => {
+      const { worker } = await team();
+      bindWorker(worker);
+      let other = "";
+
+      const heard = await listenAnswering(
+        worker,
+        { operation: "receive", status: 500, code: "internal", replace: () => {} },
+        () => {
+          other = anotherRun(worker);
+          writeFileSync(listenerFileOf(worker), other);
+        },
+      );
+
+      expect([heard.exit, heard.stdout, heard.waits.length]).toEqual([EXIT.ok, `${TAKEN_OVER_LINE}\n`, 1]);
+      expect(callsTo("receive")).toHaveLength(1);
+      expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
+    });
+
+    it("asks for no mailbox token once a later run replaced its promise during a receive whose token was refused (#348)", async () => {
+      const { worker } = await team();
+      bindWorker(worker);
+      let other = "";
+
+      const heard = await listenAnswering(worker, {
+        operation: "receive",
+        status: 401,
+        code: "mailbox_token_invalid",
+        replace: () => {
+          other = anotherRun(worker);
+          writeFileSync(listenerFileOf(worker), other);
+        },
+      });
+
+      expect([heard.exit, heard.stdout]).toEqual([EXIT.ok, `${TAKEN_OVER_LINE}\n`]);
+      expect(callsTo("issue_mailbox_token")).toEqual([]);
+      expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
+    });
+
+    it("runs on in its place when another run's promise was kept before its own first, since the run armed later wins (#348)", async () => {
+      const { worker } = await team();
+      bindWorker(worker);
+      const state: unknown = JSON.parse(readFileSync(worker.file, "utf8"));
+      if (typeof state !== "object" || state === null || !("server" in state)) throw new Error("Not state");
+      const earlier = {
+        format: 1,
+        server: state.server,
+        workspace: "acme",
+        position: worker.position,
+        generation: 1,
+        id: "another-run",
+        until: START + 600_000,
+        machine: thisMachine().name,
+        process: process.ppid,
+        state: "listening",
+      };
+      writeFileSync(listenerFileOf(worker), `${JSON.stringify(earlier, null, 2)}\n`);
+
+      const heard = await listenThreeTimes(worker, () => {});
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(callsTo("receive").length).toBeGreaterThanOrEqual(3);
+      expect(listenerIn(worker)).toMatchObject({ process: process.pid, state: "ended" });
+    });
+
+    it("runs on when the run that replaced its promise is not running, is not listening, is of another machine or of a machine with no name, or is this process (#348)", async () => {
+      const { worker } = await team();
+      bindWorker(worker);
+      for (const replace of [
+        (text: string) => text.replace(/"process": \d+/, '"process": 4194305'),
+        (text: string) => text.replace(/"state": "listening"/, '"state": "ended"'),
+        (text: string) => text.replace(/"machine": "[^"]*"/, '"machine": "another-machine"'),
+        (text: string) => text.replace(/"machine": "[^"]*"/, '"machine": ""'),
+        (text: string) => text.replace(/"process": \d+/, `"process": ${process.pid}`),
+      ]) {
+        const heard = await listenThreeTimes(worker, () => {
+          writeFileSync(listenerFileOf(worker), replace(anotherRun(worker)));
+        });
+
+        expect([heard.exit, heard.stdout.includes("taken over:")]).toEqual([EXIT.ok, false]);
+        expect(listenerIn(worker)).toMatchObject({ process: process.pid, state: "ended" });
+        interceptions.length = 0;
+      }
+      expect(callsTo("receive").length).toBeGreaterThanOrEqual(15);
+    });
+
+    it("runs on when it and the run that replaced its promise both run on a machine with no name, which may be two machines (#348)", async () => {
+      const { worker } = await team();
+      bindWorker(worker);
+
+      const heard = await listenThreeTimes(worker, () => writeFileSync(listenerFileOf(worker), anotherRun(worker)), {
+        ...thisMachine(),
+        name: "",
+      });
+
+      expect([heard.exit, heard.stdout.includes("taken over:")]).toEqual([EXIT.ok, false]);
+      expect(callsTo("receive").length).toBeGreaterThanOrEqual(3);
+    });
+
+    it("runs on, as before #348, in a home no session is bound to, though a later running run replaced its promise", async () => {
+      const { worker } = await team();
+
+      const heard = await listenThreeTimes(worker, () => {
+        writeFileSync(listenerFileOf(worker), anotherRun(worker));
+      });
+
+      expect(heard.exit).toBe(EXIT.ok);
+      expect(callsTo("receive").length).toBeGreaterThanOrEqual(3);
+      expect(listenerIn(worker)).toMatchObject({ process: process.pid, state: "ended" });
     });
 
     it("never writes over the file of a later generation of its position", async () => {
