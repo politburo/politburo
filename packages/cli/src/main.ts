@@ -8,7 +8,7 @@ import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { unreachable } from "@politburo/core";
 import { EXIT } from "./exit-code/exit-code.ts";
-import { installedHere } from "./hook/installed-cli.ts";
+import { installedHere, onPath, startedBy } from "./hook/installed-cli.ts";
 import { cliCommand } from "./hook/shell-word.ts";
 import { STARTER_GONE, STDERR_LOST } from "./io/io.ts";
 import { thisMachine } from "./machine/machine.ts";
@@ -134,7 +134,12 @@ switch (launch.kind) {
         now: () => Date.now(),
         interrupt: interrupt.signal,
         newCommandId: () => randomUUID(),
-        cli: cliCommand({ main: MAIN, version, ...(await installedHere(process.cwd())) }),
+        cli: cliCommand({
+          main: MAIN,
+          version,
+          ...(await installedHere(process.cwd())),
+          ...(await onPath({ path: process.env.PATH, main: MAIN, startedBy: startedBy(process.env) })),
+        }),
         startDetached: (argv) => {
           // Its own process group, so it outlives this process and is not
           // ended with it; nothing it writes goes anywhere. The environment is

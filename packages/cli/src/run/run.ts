@@ -280,7 +280,10 @@ const SESSION_SECTIONS: readonly Section[] = [
             end-drain and init. Rules an earlier init wrote stay where
             this one writes none, to be removed by hand.
             Anywhere else, or with --hooks-only, it writes the hooks
-            alone, and says what to add unless --hooks-only was given.
+            and no rules for ./node_modules/.bin/politburo, and says
+            what to add unless --hooks-only was given. --allow-bare
+            writes its rules for plain politburo with or without a pin,
+            and is refused with --hooks-only.
             It never edits package.json and installs nothing.
               --write              Write the file instead of printing it.
               --replace            Put this version's hooks in place of
@@ -298,6 +301,11 @@ const SESSION_SECTIONS: readonly Section[] = [
                                    version, and naming another is refused.
               --hooks-only         Write the hooks alone, and no allow
                                    rules, where package.json pins the CLI.
+              --allow-bare         Also allow a session's commands run as
+                                   plain politburo, for a CLI installed on
+                                   the PATH. These rules name no version:
+                                   they trust whatever politburo comes
+                                   first there. The hooks still run npx.
 `,
   },
 ];

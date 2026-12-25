@@ -1490,9 +1490,12 @@ describe("issue-code", () => {
     const positions = await applied();
     const lead = positions["payments/lead"] ?? "";
 
+    // This CLI names itself plain politburo here, as one first on the PATH does, and the prompt still runs npx,
+    // since the session that reads it may have installed nothing (#354).
     const ran = await cli(["issue-code", lead, "--topology", "build"]);
 
     expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).not.toMatch(/^politburo /mu);
     const { invite, code } = inviteIn(ran.stdout);
     expect(code).toMatch(/^[A-Za-z0-9_-]+\.[0-9a-f]{64}$/);
     expect(ran.stdout).toBe(

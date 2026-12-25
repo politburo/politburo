@@ -2377,4 +2377,107 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
       );
     });
   });
+
+  describe("with --allow-bare (#354)", () => {
+    const BARE = SESSION_COMMANDS.map((command) => `Bash(politburo ${command} *)`);
+    const NEVER =
+      " A session's commands can act as a person where an owner token is in its environment or in a file it can read, so keep an owner token out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team or write settings: apply, plan, issue-code, bind-role, unbind-role, end-drain and init.";
+    const TRUST =
+      " These name no version: they trust whatever politburo comes first on the PATH of the shell a session runs in, another tool's or another version's as well as this one.";
+
+    it("writes no bare rules unless asked, and the hooks still run npx at the pinned version", async () => {
+      pin({ devDependencies: { "@politburo/cli": PINNED } });
+
+      await cli(["init", "--write"]);
+
+      expect(settings()).toEqual({ hooks: kitHooks(PINNED), permissions: { allow: RULES } });
+      expect(JSON.stringify(settings())).not.toContain("Bash(politburo ");
+    });
+
+    it("adds a bare rule for each session command after the installed ones, and says they trust the PATH", async () => {
+      pin({ devDependencies: { "@politburo/cli": PINNED } });
+
+      const ran = await cli(["init", "--write", "--allow-bare"]);
+
+      expect(ran.exit).toBe(EXIT.ok);
+      expect(settings()).toEqual({ hooks: kitHooks(PINNED), permissions: { allow: [...RULES, ...BARE] } });
+      expect(ran.stdout).toContain(
+        ` Its allow rules now allow a session's commands, each run as ./node_modules/.bin/politburo <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. Its allow rules for politburo now allow the same commands run as politburo <command>.${TRUST}${NEVER}\n`,
+      );
+      // The hooks stay on npx: a person who installed nothing runs them too.
+      const hooks = JSON.stringify(kitHooks(PINNED));
+      expect(hooks).toContain(`npx --prefer-offline -y @politburo/cli@${PINNED} hook`);
+      expect(hooks).not.toMatch(/"politburo /u);
+    });
+
+    it("writes bare rules alone where package.json pins no copy, with every caution", async () => {
+      const ran = await cli(["init", "--write", "--allow-bare", "--cli-version", PINNED]);
+
+      expect(settings()).toEqual({ hooks: kitHooks(PINNED), permissions: { allow: BARE } });
+      expect(ran.stdout).toContain(
+        ` Its allow rules for politburo now allow a session's commands, each run as politburo <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes.${TRUST}${NEVER}\n`,
+      );
+    });
+
+    it("says beside bare rules alone why it writes none of the installed form, and those an earlier init wrote", async () => {
+      const ran = await cli(["init", "--write", "--allow-bare", "--cli-version", PINNED]);
+      expect(ran.stdout).toContain(
+        `${TRUST}${NEVER}\npolitburo: init writes no allow rules for ./node_modules/.bin/politburo, so a harness's classifier may judge a session's commands run as ./node_modules/.bin/politburo: to have them allowed, add "@politburo/cli": "${PINNED}" to package.json's devDependencies, install it and run init again.\n`,
+      );
+
+      rmSync(join(repository, ".claude"), { recursive: true, force: true });
+      pin({ devDependencies: { "@politburo/cli": PINNED } });
+      await cli(["init", "--write"]);
+      pin({ devDependencies: { "@politburo/cli": `^${PINNED}` } });
+
+      const ranged = await cli(["init", "--write", "--replace", "--allow-bare", "--cli-version", PINNED]);
+
+      expect(settings()).toEqual({ hooks: kitHooks(PINNED), permissions: { allow: [...RULES, ...BARE] } });
+      expect(ranged.stdout).toContain(
+        `${TRUST}${NEVER}\npolitburo: package.json names @politburo/cli at no one exact version, so init writes no allow rules for ./node_modules/.bin/politburo and a harness's classifier may judge a session's commands run as ./node_modules/.bin/politburo: to have them allowed, pin it, as "@politburo/cli": "${PINNED}", install it and run init again. ${RULES.length} allow rules for a session's commands, which an earlier init wrote, are still in its permissions.allow, since init takes no rule away: remove them by hand if a session is no longer to run its commands unjudged.\n`,
+      );
+    });
+
+    it("says the bare rules are already there on a second run, and would be in a preview", async () => {
+      const preview = await cli(["init", "--allow-bare", "--cli-version", PINNED]);
+      expect(preview.stderr).toContain(" Its allow rules for politburo would allow a session's commands,");
+
+      await cli(["init", "--write", "--allow-bare", "--cli-version", PINNED]);
+      const again = await cli(["init", "--write", "--allow-bare", "--cli-version", PINNED]);
+
+      expect(again.stdout).toContain("and its allow rules. Nothing was written.");
+      expect(again.stdout).toContain(" Its allow rules for politburo already allow a session's commands,");
+    });
+
+    it("says bare rules an earlier init wrote are still there when a later one is not asked for them", async () => {
+      await cli(["init", "--write", "--allow-bare", "--cli-version", PINNED]);
+
+      const later = await cli(["init", "--write", "--replace", "--cli-version", PINNED]);
+
+      expect(settings()).toEqual({ hooks: kitHooks(PINNED), permissions: { allow: BARE } });
+      expect(later.stdout).toContain(
+        ` ${BARE.length} allow rules for a session's commands run as politburo, which an earlier init --allow-bare wrote, are still in its permissions.allow, since init takes no rule away: remove them by hand if a session is no longer to run them unjudged.`,
+      );
+    });
+
+    it("refuses --allow-bare with --hooks-only, writing nothing", async () => {
+      const refused = await cli(["init", "--write", "--allow-bare", "--hooks-only", "--cli-version", PINNED]);
+
+      expect(refused.exit).toBe(EXIT.usage);
+      expect(refused.stderr).toContain(
+        "--allow-bare writes allow rules, which --hooks-only declines: give one or the other.",
+      );
+      expect(existsSync(settingsFile())).toBe(false);
+    });
+
+    it("carries --allow-bare in the commands it names", async () => {
+      pin({ devDependencies: { "@politburo/cli": PINNED } });
+      await cli(["init", "--write", "--allow-bare"]);
+      pin({ devDependencies: { "@politburo/cli": "0.9.1" } });
+
+      const refused = await cli(["init", "--write", "--allow-bare"]);
+
+      expect(refused.stderr).toContain("init --replace --allow-bare --cli-version 0.9.1");
+    });
+  });
 });

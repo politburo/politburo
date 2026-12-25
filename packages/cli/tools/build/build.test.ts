@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
 import { type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
@@ -156,6 +157,82 @@ describe("the first run from the tarball, with no registry for the CLI", () => {
       `Now arm the listener: run \`npx -y @politburo/cli@${VERSION} listen --position ${position}\``,
     );
   }, 30_000);
+});
+
+describe("a global install, as the session kit's hooks run it through npx (#354)", () => {
+  const global = join(scratch, "global");
+  const work = join(scratch, "kit-work");
+  /** A registry of the test's own that knows only this version, so npx finds the global copy as it would a published one. */
+  let registry: http.Server;
+  let registryUrl = "";
+  beforeAll(async () => {
+    mkdirSync(work);
+    await npm(["install", "--global", "--prefix", global, tarball], scratch);
+    registry = http.createServer((_request, response) => {
+      const manifest = { name: "@politburo/cli", version: VERSION, bin: { politburo: BUILT_MAIN } };
+      const document = {
+        name: "@politburo/cli",
+        "dist-tags": { latest: VERSION },
+        versions: { [VERSION]: { ...manifest, dist: { tarball: `${registryUrl}none.tgz` } } },
+      };
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify(document));
+    });
+    await new Promise<void>((listening) => registry.listen(0, "127.0.0.1", listening));
+    const address = registry.address();
+    registryUrl = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}/`;
+  }, 120_000);
+  afterAll(() => new Promise<void>((closed) => registry.close(() => closed())));
+
+  /** The shell's own folders: node and npx, and what a shell needs, after any the case puts first. */
+  function shellPath(...first: readonly string[]): string {
+    return [...first, dirname(process.execPath), "/usr/bin", "/bin"].join(":");
+  }
+
+  /** Another tool's executable named politburo, which reads what it is given and says nothing. */
+  function stranger(): string {
+    const bin = join(scratch, "stranger");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "politburo"), "#!/bin/sh\ncat >/dev/null\n");
+    chmodSync(join(bin, "politburo"), 0o755);
+    return bin;
+  }
+
+  /** The hook's line for an invite, run as the kit's settings run it, `npx` and all, or straight from the shell. */
+  async function inviteLine(how: "through npx" | "from the shell", path: string): Promise<string> {
+    const env = {
+      PATH: path,
+      HOME: join(scratch, "kit-home"),
+      POLITBURO_URL: "http://127.0.0.1:9",
+      POLITBURO_WORKSPACE: "acme",
+      npm_config_cache: join(scratch, "npm-cache"),
+      npm_config_userconfig: join(scratch, "user-npmrc"),
+      npm_config_globalconfig: join(scratch, "global-npmrc"),
+      npm_config_prefix: global,
+      npm_config_registry: registryUrl,
+      npm_config_update_notifier: "false",
+      NO_PROXY: "127.0.0.1",
+    };
+    const [file, argv] =
+      how === "through npx"
+        ? ["npx", ["--prefer-offline", "-y", `@politburo/cli@${VERSION}`, "hook", "session-start"]]
+        : [join(global, "bin", "politburo"), ["hook", "session-start"]];
+    const { stdout } = await run(file, argv, { cwd: work, env, timeout: 60_000 });
+    return stdout.split("\n").find((line) => line.includes("With an invite, run")) ?? stdout;
+  }
+
+  const bare = "With an invite, run `politburo join - <<'INVITE'`";
+  const npx = `With an invite, run \`npx -y @politburo/cli@${VERSION} join - <<'INVITE'\``;
+
+  it("names plain politburo when the global copy is the first on the shell's PATH", async () => {
+    expect(await inviteLine("from the shell", shellPath(join(global, "bin")))).toContain(bare);
+    expect(await inviteLine("through npx", shellPath(join(global, "bin")))).toContain(bare);
+  }, 120_000);
+
+  it("names npx when npx runs the global copy and the shell finds none, or another tool's first", async () => {
+    expect(await inviteLine("through npx", shellPath())).toContain(npx);
+    expect(await inviteLine("through npx", shellPath(stranger(), join(global, "bin")))).toContain(npx);
+  }, 120_000);
 });
 
 describe("what the build refuses", () => {
