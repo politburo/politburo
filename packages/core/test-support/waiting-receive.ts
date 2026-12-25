@@ -9,9 +9,11 @@ import type { FakeNotify } from "./fake-notify.ts";
 // between the asks: each is a call of its own.
 
 /**
- * Which ask of a hold a serve is: the first, one after a notice, which may
- * take the hold again, or the last, made when the wait has run out, after
- * which nothing is held whatever it answers.
+ * Which ask of a hold a serve is: the first; one made again while the wait
+ * lasts, straight after the first to catch mail that came while the core
+ * answered or after a notice, which may take the hold again; or the last,
+ * made when the wait has run out, after which nothing is held whatever it
+ * answers.
  */
 export type HoldAsk = "first" | "again" | "last";
 
