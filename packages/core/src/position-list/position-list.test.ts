@@ -14,6 +14,7 @@ import { command, GIVEN_AT, made } from "../../test-support/topology/topology-wo
 import type { NewEvent, StoredEvent } from "../event/event.ts";
 import type {
   CharterHandedOver,
+  PositionAskLapsed,
   PositionCreated,
   PositionDrainApplied,
   PositionRetired,
@@ -30,6 +31,7 @@ import {
   type TopologyName,
   topologyName,
 } from "../topology-document/topology-names.ts";
+import { TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
 import type { PositionListEntry, PositionListPage } from "./position-list.ts";
 
 // Given position events in the log, when the position list is projected,
@@ -142,6 +144,28 @@ function drained(id: string, topologyVersion: number, generation: number, drainE
 function boundAt(id: string, generation: number, charterVersion: number): SessionBound {
   const event = bound(id, generation);
   return { ...event, payload: { ...event.payload, charterVersion } };
+}
+
+/** The lapse recorded for `id`'s binding `generation`, which had asked at `askedAt`, or never where absent. */
+function lapsed(id: string, generation: number, askedAt?: number): PositionAskLapsed {
+  return {
+    type: "PositionAskLapsed",
+    v: 1,
+    stream: { kind: "position", id },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: GIVEN_AT,
+    commandId: command("lapse"),
+    payload: {
+      generation,
+      ...(askedAt === undefined ? {} : { askedAt: made(instant(askedAt)) }),
+      present: false,
+      unread: 1,
+      unreadSince: made(instant(1_000)),
+      unattendedSince: made(instant(2_000)),
+      gap: UNREAD_GAP,
+      tellAfter: TELL_AFTER,
+    },
+  } as const satisfies PositionAskLapsed;
 }
 
 /** The sequence number the log gave a position's PositionCreated. */
@@ -264,7 +288,7 @@ describe("a page of a topology's list", () => {
  * Positions with distinct ids, each in one of two topologies, created at
  * increasing sequence numbers with gaps, each then given up to 8 bindings,
  * applies that carry it to a new version and charters handed over, in any
- * mix, all later in the log than every creation; a binding and a handover
+ * mix, and lapses of the binding there is, all later in the log than every creation; a binding and a handover
  * record the version their position is at, and a handover drawn before any
  * binding is an apply instead, since the fold refuses one. A position never
  * bound may be retired last, at the version after its own; one bound may
@@ -276,7 +300,9 @@ const positions = fc
       fc.stringMatching(/^[a-z0-9]{1,6}$/),
       fc.boolean(),
       fc.integer({ min: 1, max: 3 }),
-      fc.array(fc.constantFrom("bind" as const, "apply" as const, "handOver" as const), { maxLength: 8 }),
+      fc.array(fc.constantFrom("bind" as const, "apply" as const, "handOver" as const, "lapse" as const), {
+        maxLength: 8,
+      }),
       fc.boolean(),
       fc.boolean(),
     ),
@@ -294,12 +320,15 @@ const positions = fc
       let version = 1;
       const events = steps.map((step, index): StoredEvent => {
         sequence += 1;
+        // A lapse is recorded for the binding there is, and alternately with and without an ask kept.
         const event =
           step === "bind"
             ? boundAt(id, ++generation, version)
             : step === "handOver" && generation > 0
               ? handedOver(id, generation, version)
-              : versionApplied(id, ++version);
+              : step === "lapse" && generation > 0
+                ? lapsed(id, generation, index % 2 === 0 ? 3_000 + index : undefined)
+                : versionApplied(id, ++version);
         return { ...event, streamVersion: index + 2, sequence, recordedAt: event.occurredAt };
       });
       // A position that ends is retired if it was never bound, and drains if it was, which may then end in its
@@ -346,7 +375,8 @@ const TOPOLOGIES: readonly TopologyName[] = [BUILD, PROD];
  * by the sequence number of their creation, but those retired, each with as
  * many bindings as it has `SessionBound` events, the last generation being
  * their count, at the version its last `PositionVersionApplied` names or the
- * first, and draining since its drain's `recordedAt` if it has one; a
+ * first, draining since its drain's `recordedAt` if it has one, and with
+ * the last lapse recorded after its last binding, if any; a
  * position whose drain ended is listed with the version it retired in, and
  * no session or drain. No two positions drawn share a key.
  */
@@ -378,6 +408,10 @@ function expected(events: readonly StoredEvent[]): readonly PositionListPage[] {
             : [],
         );
         const drain = own.find((each) => each.type === "PositionDrainApplied");
+        // The last lapse recorded after the last binding, which a new binding ends.
+        const lastBinding = own.findLastIndex((each) => each.type === "SessionBound");
+        const lapse = own.slice(lastBinding + 1).findLast((each) => each.type === "PositionAskLapsed");
+        const lapseAskedAt = lapse?.payload.askedAt;
         const retiredVersion = retiredIn.get(event.stream.id);
         if (retiredVersion !== undefined)
           return {
@@ -403,6 +437,14 @@ function expected(events: readonly StoredEvent[]): readonly PositionListPage[] {
           ...(drain === undefined || typeof drain.payload.drainEndsBy !== "number"
             ? {}
             : { drainEndsBy: made(instant(drain.payload.drainEndsBy)) }),
+          ...(lapse === undefined
+            ? {}
+            : {
+                lapse: {
+                  generation,
+                  ...(typeof lapseAskedAt === "number" ? { askedAt: made(instant(lapseAskedAt)) } : {}),
+                },
+              }),
         };
       });
     return { entries, next: entries.at(-1)?.cursor ?? 0, more: false };
@@ -478,7 +520,7 @@ describe("rebuilding the position list", () => {
       await world.query(
         "SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'position_list'",
       ),
-    ).toEqual([{ projector: "position_list", version: 4, rebuilt_at: GIVEN_AT }]);
+    ).toEqual([{ projector: "position_list", version: 5, rebuilt_at: GIVEN_AT }]);
   });
 
   it("is done when the workspace is opened over a list built at version 1, whose rows hold no version and no drain", async () => {
@@ -510,20 +552,24 @@ describe("rebuilding the position list", () => {
         await tx.exec("DROP INDEX inbox_by_sender", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN sender_mailbox", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN sender_generation", []);
+        // Step 20's columns.
+        await tx.exec("ALTER TABLE position_list DROP COLUMN lapse_generation", []);
+        await tx.exec("ALTER TABLE position_list DROP COLUMN lapse_asked_at", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),
     );
 
     expect(await everyTopology()).toEqual(before);
-    // The three steps this list's columns came in, so a later step's row does not change the answer.
-    expect(await world.query("SELECT step FROM schema_migrations WHERE step IN (12, 13, 18)")).toEqual([
+    // The four steps this list's columns came in, so a later step's row does not change the answer.
+    expect(await world.query("SELECT step FROM schema_migrations WHERE step IN (12, 13, 18, 20)")).toEqual([
       { step: 12 },
       { step: 13 },
       { step: 18 },
+      { step: 20 },
     ]);
     expect(await world.query("SELECT version FROM projector_versions WHERE projector = 'position_list'")).toEqual([
-      { version: 4 },
+      { version: 5 },
     ]);
     const entries = before.flatMap((page) => page.entries);
     expect(entries.find((each) => each.position === WORKER)).toMatchObject({

@@ -43,7 +43,8 @@ import type { Wake } from "../wake/wake.ts";
  * later throw that ends the run, loses none. The telling of people failing
  * is the `tell` mark's own failure, so a channel that is down holds back no
  * drain or return after it; and a `tell` run gives `passedOver`, as kind
- * `tell`, another position it gathered whose stream failed to read. A throw
+ * `tell`, another position it gathered whose stream failed to read, each
+ * position once a run, however many tellings and its own mark meet it. A throw
  * from any other host part the work was given, storage refusing a
  * transaction or a statement, or notify or wake failing, is not the mark's
  * own and still ends the run, as a throw
@@ -65,16 +66,26 @@ export async function runDue(
     return;
   }
   await host.wake.callAt(addDuration(context.now, DUE_RETRY));
+  // Every telling of the run reads every `tell` mark, so a position that does not read would be given to
+  // `passedOver` by each, and once more by its own mark: it is given once a run.
+  const told = new Set<PositionId>();
+  const once = (mark: PassedOver): void => {
+    if (mark.kind === "tell") {
+      if (told.has(mark.position)) return;
+      told.add(mark.position);
+    }
+    passedOver(mark);
+  };
   for (const work of due) {
     const seen: HostFaults = { met: false };
     try {
-      await run(watched(host, seen), { work, context, passedOver });
+      await run(watched(host, seen), { work, context, passedOver: once });
     } catch (error) {
       if (seen.met) {
         const moved = await postponeAfterHostFault(host, { work, context });
         throw hostFault({ work, error, moved });
       }
-      passedOver({ kind: work.kind, position: work.position, error });
+      once({ kind: work.kind, position: work.position, error });
       await postpone(host, { work, context });
     }
   }

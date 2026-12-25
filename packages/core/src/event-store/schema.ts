@@ -380,4 +380,17 @@ END`,
       "CREATE INDEX inbox_by_sender ON inbox (sender_mailbox, sender_generation, sequence) WHERE sender_generation IS NOT NULL",
     ],
   },
+  {
+    step: 20,
+    name: "position_list_lapse",
+    statements: [
+      // The lapse recorded for each position's current binding: its
+      // generation, and the ask kept it recorded, NULL when the binding had
+      // never asked; both NULL while none is recorded, and for every row
+      // written before the step. The position list's version 5 rebuilds the
+      // table on the open that runs this step (#14, step 2, change 4).
+      "ALTER TABLE position_list ADD COLUMN lapse_generation INTEGER",
+      "ALTER TABLE position_list ADD COLUMN lapse_asked_at INTEGER",
+    ],
+  },
 ];

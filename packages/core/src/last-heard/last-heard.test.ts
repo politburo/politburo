@@ -611,6 +611,8 @@ describe("a workspace written before the ask was kept", () => {
         await tx.exec("DROP INDEX inbox_by_sender", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN sender_mailbox", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN sender_generation", []);
+        await tx.exec("ALTER TABLE position_list DROP COLUMN lapse_generation", []);
+        await tx.exec("ALTER TABLE position_list DROP COLUMN lapse_asked_at", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 10", []);
       }),
     );

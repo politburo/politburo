@@ -1,10 +1,11 @@
 import { markUnasked } from "../ask-lapse/ask-lapse.ts";
 import { clearDue, DUE_RETRY, dueAt, postponeDue, readDueOf } from "../due/due.ts";
+import { readStream } from "../event-store/event-store.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
-import { readUnread } from "../inbox/inbox.ts";
-import { lastHeardFrom, listeningOf, presenceOf } from "../last-heard/last-heard.ts";
-import { load } from "../model/model.ts";
+import { readUnread, type Unread } from "../inbox/inbox.ts";
+import { type LastHeard, lastHeardFrom, listeningOf, presenceOf } from "../last-heard/last-heard.ts";
+import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
@@ -27,10 +28,18 @@ const KEY_ORDER = new Intl.Collator("en", { numeric: true });
 /**
  * The most positions a telling's line names: 20. The rest are counted, so a
  * topology whose sessions all stopped together gives a line a person reads
- * at a glance, and one whose length the host's channel takes. The telling's
- * `positions` still lists every one.
+ * at a glance. The telling's `positions` still lists every one.
  */
 export const TELL_LINE_NAMED = 20;
+
+/**
+ * The longest link a telling's line shows, as {@link linkShown} writes it:
+ * 300 characters. A longer one is left out of the line, though `positions`
+ * still carries it, so with {@link TELL_LINE_NAMED} the line's length has a
+ * bound: a session's link may be 2048 characters, and three times that once
+ * encoded.
+ */
+export const TELL_LINK_SHOWN = 300;
 
 /** What one run of a `tell` mark did: told the host of `positions`, or found no one to tell. */
 export type TellRun = { readonly kind: "told"; readonly positions: readonly PositionId[] } | { readonly kind: "none" };
@@ -48,12 +57,16 @@ type Gathered = {
  * transaction of its own finds the position's topology and gathers every
  * `tell` mark of a position in it, due yet or not, so the lapses recorded
  * over `TELL_GATHER` go in one telling. Each position is read at the run's
- * moment: one no session holds, one bound since its lapse, one that asked
- * since, or one whose lapse's mail was read, is told of no more, and its
- * mark goes in that read, which marks its unread mail, if any, to be judged
- * again, since its lapse no longer stands; for the rest the telling says
+ * moment: one no session holds, one bound since its lapse, or one that
+ * asked since, is told of no more, and its mark goes in that read, which
+ * marks its unread mail, if any, to be judged again, since its lapse no
+ * longer stands. Reading its mail does not end a lapse, so the rest are told
+ * whatever they read since, with the mail waiting now, none included, and
  * whether the session is present now, never what it was at the lapse. A
- * mark another run's telling took is not there, and the run does nothing.
+ * mark another run's telling took is not there, and one a refused telling
+ * moved a retry on is not due, and in either case the run does nothing, so
+ * a channel that is down is called once a run, not once for each mark the
+ * alarm read before the move.
  * Another position whose stream fails to read is left out with its mark as
  * it is and given to `passedOver`, for the host to log, so it holds back no
  * telling of the rest, as the alarm's run holds back no mark after one that
@@ -96,10 +109,14 @@ export async function tellLapsed(
         for (const each of positions) await postponeDue(tx, { due: { kind: "tell", position: each, at: now }, until });
       });
     } catch (moveError) {
-      // Both are thrown, the host's first, so the log still says why the telling was refused.
-      throw new AggregateError([error, moveError], "The host refused a telling, and moving its marks failed too", {
-        cause: error,
-      });
+      // Both are thrown, the host's first and as the cause, and the move's message is in this one's own, since a
+      // host's log may read an error's message and cause and not an `AggregateError`'s `errors`.
+      const said = moveError instanceof Error ? moveError.message : typeof moveError;
+      throw new AggregateError(
+        [error, moveError],
+        `The host refused a telling, and moving its marks failed too: ${said}`,
+        { cause: error },
+      );
     }
     throw error;
   }
@@ -118,7 +135,10 @@ async function gather(
   run: { readonly position: PositionId; readonly now: Instant; readonly passedOver: (mark: TellPassedOver) => void },
 ): Promise<Gathered | undefined> {
   const { position, now, passedOver } = run;
-  if ((await dueAt(tx, { kind: "tell", stream: position })) === undefined) return undefined;
+  // A mark another run's telling took is gone, and one a refused telling moved a retry on is not due yet: the
+  // alarm's page was read before that move, and telling again here would call the channel once for each mark.
+  const ownAt = await dueAt(tx, { kind: "tell", stream: position });
+  if (ownAt === undefined || ownAt > now) return undefined;
   const { model } = await load(tx, Position, position);
   // A `tell` mark is written only with a lapse, which a position no apply created cannot record.
   if (model.state.status === "absent") throw new Error(`Position ${position} is marked to be told and has no stream`);
@@ -145,8 +165,9 @@ type MarkRead =
   | { readonly kind: "passed_over" };
 
 // One mark's position, loaded and read as it is to be told. Another position
-// than the run's own whose reading throws is passed over and given to
-// `passedOver`; the run's own throws, as its mark is the alarm's to pass over.
+// than the run's own whose events do not parse, or whose reading throws, is
+// passed over and given to `passedOver`; the run's own throws, as its mark is
+// the alarm's to pass over. A refusal from storage is thrown either way.
 async function readMark(
   tx: StorageTransaction,
   mark: {
@@ -157,30 +178,44 @@ async function readMark(
   },
 ): Promise<MarkRead> {
   const { position, own, now, passedOver } = mark;
-  try {
-    const { model } = await load(tx, Position, position);
-    if (model.state.status === "absent") return { kind: "read", model };
-    const told = await toldAs(tx, { position, model, now });
-    return told === undefined ? { kind: "read", model } : { kind: "read", model, told };
-  } catch (error) {
+  const passOver = (error: unknown): MarkRead => {
     if (own) throw error;
     passedOver({ position, error });
     return { kind: "passed_over" };
+  };
+  // Storage is read outside the `try`s: a store that refuses a statement is a host part's fault, which ends the
+  // run, not a position to pass over.
+  const stored = await readStream(tx, { kind: Position.streamKind, id: position });
+  let model: Position;
+  try {
+    model = Position.fromEvents(stored.map((event) => parseEvent(Position, event)));
+  } catch (error) {
+    return passOver(error);
+  }
+  const generation = model.heldBy();
+  if (generation === undefined) return { kind: "read", model };
+  const heard = await lastHeardFrom(tx, position);
+  const unread = await readUnread(tx, { position, generation });
+  try {
+    const told = toldAs({ position, model, generation, heard, unread, now });
+    return told === undefined ? { kind: "read", model } : { kind: "read", model, told };
+  } catch (error) {
+    return passOver(error);
   }
 }
 
-async function toldAs(
-  tx: StorageTransaction,
-  seen: { readonly position: PositionId; readonly model: Position; readonly now: Instant },
-): Promise<ToldPosition | undefined> {
-  const { position, model, now } = seen;
-  const generation = model.heldBy();
-  if (generation === undefined) return undefined;
-  const heard = await lastHeardFrom(tx, position);
-  const unread = await readUnread(tx, { position, generation });
-  const lapse = model.lapseToTell({ ...(heard === undefined ? {} : { heard }), now, unread });
-  // A lapse stands only while mail waits, so `unread` holds some whenever there is one.
-  if (lapse === undefined || unread.kind === "none") return undefined;
+function toldAs(seen: {
+  readonly position: PositionId;
+  readonly model: Position;
+  readonly generation: number;
+  readonly heard: LastHeard | undefined;
+  readonly unread: Unread;
+  readonly now: Instant;
+}): ToldPosition | undefined {
+  const { position, model, generation, heard, unread, now } = seen;
+  const lapse = model.lapseToTell({ ...(heard === undefined ? {} : { heard }), now });
+  // A lapse stands until an ask, whatever was read since, so the mail now may be none.
+  if (lapse === undefined) return undefined;
   const presence = presenceOf({ generation, heard, now });
   const { lastAskedAt } = listeningOf({ generation, heard, now });
   // The link is the binding's own only when its contact is: an earlier session's says nothing of this one.
@@ -194,8 +229,7 @@ async function toldAs(
     ...(presence.lastHeardAt === undefined ? {} : { lastHeardAt: presence.lastHeardAt }),
     present: presence.present,
     ...(lastAskedAt === undefined ? {} : { askedAt: lastAskedAt }),
-    unread: unread.count,
-    unreadSince: unread.oldestAt,
+    ...(unread.kind === "none" ? { unread: 0 } : { unread: unread.count, unreadSince: unread.oldestAt }),
     ...(link === undefined ? {} : { link }),
   };
 }
@@ -206,7 +240,8 @@ async function toldAs(
  * not present is named by when it was last heard from, since it may be gone
  * or open and waiting for its person; it never says a session stopped. It
  * names at most {@link TELL_LINE_NAMED} positions, in key order, and counts
- * the rest, and it gives a session's link as {@link linkShown} writes it.
+ * the rest, and it gives a session's link as {@link linkShown} writes it,
+ * leaving out one longer than {@link TELL_LINK_SHOWN}.
  */
 export function tellingText(telling: {
   readonly topology: TopologyName;
@@ -214,40 +249,60 @@ export function tellingText(telling: {
   readonly now: Instant;
 }): string {
   const { topology, told, now } = telling;
-  const what = told.length === 1 ? "1 position has" : `${told.length} positions have`;
+  const what =
+    told.length === 1
+      ? "1 position has no session asking for its mail"
+      : `${told.length} positions have no session asking for their mail`;
   const parts = told.slice(0, TELL_LINE_NAMED).map((each) => {
     const messages = each.unread === 1 ? "1 message" : `${each.unread} messages`;
-    const waiting = `${messages} waiting for ${timeSince(now, each.unreadSince)}`;
+    const waiting =
+      each.unreadSince === undefined
+        ? "no message waiting now"
+        : `${messages} waiting for ${timeSince(now, each.unreadSince)}`;
     const session = each.present
       ? "its session is at work, but not asking for its mail"
       : each.lastHeardAt === undefined
         ? "its session has not been heard from: open it, it may be waiting for you"
         : `its session was last heard from ${timeSince(now, each.lastHeardAt)} ago: open it, it may be waiting for you`;
-    const link = each.link === undefined ? "" : ` at ${linkShown(each.link)}`;
+    const shown = each.link === undefined ? undefined : linkShown(each.link);
+    const link = shown === undefined || shown.length > TELL_LINK_SHOWN ? "" : ` at ${shown}`;
     return `${each.key}: ${waiting}; ${session}${link}`;
   });
   const rest = told.length - parts.length;
   if (rest > 0) parts.push(rest === 1 ? "and 1 more position" : `and ${rest} more positions`);
-  return `In topology ${topology}, ${what} unread mail and no session asking for it. ${parts.join(". ")}.`;
+  return `In topology ${topology}, ${what}. ${parts.join(". ")}.`;
 }
 
-// Characters a URL may hold only percent-encoded, or that no chat reads as
-// part of a link, kept out of the line: `<`, `>` and `|` make a Slack link of
-// another text, `[`, `]`, `(` and `)` a Markdown one, and a backtick, a quote,
-// braces and a caret are not a URL's own. Everything else of a link's visible
-// ASCII is a URL's own character or a percent sign, so the line holds the link
-// a reader opens and nothing that chat markup reads.
+// Characters kept out of a link's path, query and fragment in the line: `<`,
+// `>` and `|` make a Slack link or a mention of another text, `[`, `]`, `(`
+// and `)` a Markdown link, and a backtick, a quote, braces and a caret are
+// not a URL's own there. The rest of a link's visible ASCII is a URL's own
+// character or a percent sign, so the line holds the link a reader opens and
+// no markup that makes a link or a mention. `*`, `_` and `~` pass, and a chat
+// may read them as bold, italic or struck through: they can restyle the line
+// and no more.
 const NOT_SHOWN_PLAIN = /[<>|[\]()`"{}^]/g;
 
+// The scheme and host a session's link begins with, up to its path, query or
+// fragment, which is left as it is: an IPv6 host is in brackets, which must
+// stay. The link holds no user name or password, and the URL parser refuses
+// `<`, `>`, `|`, `^` and brackets in a host but for an IPv6 address's, so a
+// host carries no link or mention; `(`, `)`, a backtick, a quote and braces
+// may pass there, and can restyle the line and no more.
+const SCHEME_AND_HOST = /^https:\/\/[^/?#]*/;
+
 /**
- * A session's link as a telling's line shows it: each character that chat
- * markup reads, or that a URL holds only encoded, percent-encoded, so a
- * session's link cannot carry markup into a person's channel. The link was
- * checked as visible ASCII beginning `https://` and a host, so what is left
- * is that same link to the browser that opens it.
+ * A session's link as a telling's line shows it: each character after the
+ * host that makes a link or a mention in chat markup, or that a URL holds
+ * there only encoded, percent-encoded, so a session's link cannot carry a
+ * link or a mention into a person's channel. The link was checked as visible
+ * ASCII beginning `https://` and a host, and its host is left as it is, so
+ * what is left is that same link to the browser that opens it.
  */
 export function linkShown(link: string): string {
-  return link.replace(NOT_SHOWN_PLAIN, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+  const host = SCHEME_AND_HOST.exec(link)?.[0] ?? "";
+  const rest = link.slice(host.length);
+  return host + rest.replace(NOT_SHOWN_PLAIN, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
 // How long from `since` to `now`, in hours and minutes, as a person reads it;

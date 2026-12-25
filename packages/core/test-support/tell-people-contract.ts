@@ -52,7 +52,7 @@ export function sampleTelling(topology: string): Telling {
         unreadSince: parsed(instant(10_000)),
       },
     ],
-    text: `In topology ${topology}, 1 position has unread mail and no session asking for it.`,
+    text: `In topology ${topology}, 1 position has no session asking for its mail.`,
   };
 }
 

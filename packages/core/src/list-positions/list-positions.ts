@@ -18,7 +18,7 @@ import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
 import type { NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
-import { attendanceOf } from "../unattended/unattended.ts";
+import { attendanceOf, lapseStands } from "../unattended/unattended.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // Listing a topology's positions, for an owner or for a session of the
@@ -108,7 +108,8 @@ export type MailWatch = {
   /**
    * Whether mail has waited unread longer than the unread mail's gap, `PRESENCE_WINDOW` and a `CONTACT_GRANULARITY` more,
    * while no listener asks: what an owner should look at, as `attendanceOf` judges it. A position no session holds
-   * is marked as well.
+   * is marked as well, and so is one whose binding's lapse still stands, as `lapseStands` judges it, whatever it
+   * read since, so the list calls unattended every position a telling names (#14, step 2, change 4).
    */
   readonly unattended: boolean;
 };
@@ -284,7 +285,7 @@ export function listPositions(
       const presence = presenceOf({ generation, heard, now });
       const mail =
         caller.kind === "person"
-          ? await mailWatchOf(tx, { position: entry.position, generation, heard, now })
+          ? await mailWatchOf(tx, { position: entry.position, generation, lapse: entry.lapse, heard, now })
           : undefined;
       // The link kept is the generation's heard from, which may be a binding a later one replaced before its
       // session called: an owner is shown only the session bound now's.
@@ -311,22 +312,27 @@ export function listPositions(
 
 /**
  * What an owner is shown of `position`'s mail at `now`, for a position whose
- * current binding is `generation` and whose last contact is `heard`, marked
- * unattended as {@link attendanceOf} judges it, which wake's alarm shares.
+ * current binding is `generation`, whose binding's recorded lapse is `lapse`
+ * and whose last contact is `heard`, marked unattended as {@link attendanceOf}
+ * judges it, which wake's alarm shares, or while the lapse stands, as
+ * {@link lapseStands} judges it for the telling.
  */
 async function mailWatchOf(
   tx: StorageTransaction,
   seen: {
     readonly position: PositionId;
     readonly generation: number | undefined;
+    readonly lapse: PositionListEntry["lapse"];
     readonly heard: LastHeard | undefined;
     readonly now: Instant;
   },
 ): Promise<MailWatch> {
-  const { position, generation, heard, now } = seen;
+  const { position, generation, lapse, heard, now } = seen;
   const unread = await readUnread(tx, { position, generation });
   const listening = listeningOf({ generation, heard, now });
-  const unattended = attendanceOf({ unread, listening, now }).kind === "unattended";
+  // The list keeps only the current binding's lapse: a new binding or a retirement clears it.
+  const lapsed = lapseStands({ lapse, lastAskedAt: listening.lastAskedAt });
+  const unattended = lapsed || attendanceOf({ unread, listening, now }).kind === "unattended";
   if (unread.kind === "none") return { unread: 0, ...listening, unattended };
   return { unread: unread.count, oldestUnreadAt: unread.oldestAt, ...listening, unattended };
 }

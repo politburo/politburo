@@ -26,9 +26,13 @@ export type ToldPosition = {
   readonly present: boolean;
   /** When its listener last asked for mail, as the time kept says; absent when it never asked. */
   readonly askedAt?: Instant;
-  /** How many deliveries wait unread, and since when the oldest has. */
+  /**
+   * How many deliveries wait unread at the telling, and since when the oldest
+   * has, absent when none waits: a lapse stands until its listener asks, so a
+   * session that read its mail without asking is told of all the same.
+   */
   readonly unread: number;
-  readonly unreadSince: Instant;
+  readonly unreadSince?: Instant;
   /** The session's own web address, where it gave one. */
   readonly link?: SessionLink;
 };

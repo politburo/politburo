@@ -50,6 +50,15 @@ export type PositionListEntry = {
    * generation and no drain either.
    */
   readonly retiredIn?: number;
+  /**
+   * The lapse recorded for its current binding, its `PositionAskLapsed`: the
+   * binding's generation and the ask kept it recorded, absent within it when
+   * the binding had never asked. Absent while no lapse is recorded for the
+   * binding; a new binding or a retirement ends it. Whether it still stands
+   * is judged when the list is read, against the ask kept then, as
+   * `lapseStands` judges it for the telling (#14, step 2, change 4).
+   */
+  readonly lapse?: { readonly generation: number; readonly askedAt?: Instant };
 };
 
 /**
@@ -81,8 +90,9 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
   name: "position_list",
   // Version 2 keeps the version each position is at and when it began to drain (#257); version 3 keeps the row of a
   // position whose drain ended, with the version it retired in (#258); version 4 keeps the last instant of a drain
-  // given a limit (#297).
-  version: 4,
+  // given a limit (#297); version 5 keeps the lapse recorded for the current binding, so the list calls its mail
+  // unattended while the telling still names it (#14, step 2, change 4).
+  version: 5,
   source: Position,
   tables: ["position_list"],
   async project(tx, event) {
@@ -94,11 +104,12 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         // A position's own events arrive in its stream's order, so the latest binding is the last one projected.
         // A binding with no row is left alone, as the inbox leaves a handover: a test world's given creation,
         // appended without a projection, is followed by bindings through `handle`.
+        // A new binding ends the lapse of the one before it.
         storedGeneration.parse(event.payload.generation);
-        await tx.exec("UPDATE position_list SET generation = ? WHERE position_id = ?", [
-          event.payload.generation,
-          event.stream.id,
-        ]);
+        await tx.exec(
+          "UPDATE position_list SET generation = ?, lapse_generation = NULL, lapse_asked_at = NULL WHERE position_id = ?",
+          [event.payload.generation, event.stream.id],
+        );
         return;
       case "PositionVersionApplied":
         // A kept position moves to the version applied; a session's list judges a draining row at the version its
@@ -118,7 +129,7 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         // session and no drain left, and a retirement with no session takes it away, as before.
         storedVersion.parse(event.payload.topologyVersion);
         await tx.exec(
-          "UPDATE position_list SET retired_in = ?, generation = NULL, draining_since = NULL, drain_ends_by = NULL WHERE position_id = ? AND draining_since IS NOT NULL",
+          "UPDATE position_list SET retired_in = ?, generation = NULL, draining_since = NULL, drain_ends_by = NULL, lapse_generation = NULL, lapse_asked_at = NULL WHERE position_id = ? AND draining_since IS NOT NULL",
           [event.payload.topologyVersion, event.stream.id],
         );
         await tx.exec("DELETE FROM position_list WHERE position_id = ? AND retired_in IS NULL", [event.stream.id]);
@@ -138,9 +149,19 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
       case "PositionDrainExpired":
         // The retirement that follows it in the same command is what changes the list.
         return;
-      case "PositionAskLapsed":
-        // The list judges whether mail is unattended at each read, with the function that decided this event.
+      case "PositionAskLapsed": {
+        // Recorded for the binding the list holds, since a position's events arrive in its stream's order. Whether
+        // the lapse still stands, and whether mail is unattended, is judged at each read, with the functions that
+        // decided this event.
+        const { generation, askedAt } = event.payload;
+        storedGeneration.parse(generation);
+        await tx.exec("UPDATE position_list SET lapse_generation = ?, lapse_asked_at = ? WHERE position_id = ?", [
+          generation,
+          askedAt === undefined ? null : storedInstant.parse(askedAt),
+          event.stream.id,
+        ]);
         return;
+      }
       default:
         return unreachable(event);
     }
@@ -216,6 +237,8 @@ const COLUMNS = [
   "draining_since",
   "drain_ends_by",
   "retired_in",
+  "lapse_generation",
+  "lapse_asked_at",
 ] as const;
 
 type Column = (typeof COLUMNS)[number];
@@ -234,6 +257,8 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
     draining_since: null,
     drain_ends_by: null,
     retired_in: null,
+    lapse_generation: null,
+    lapse_asked_at: null,
   };
   // Through the reader's parser first, so no row is written that could not be read.
   parseRow(row);
@@ -264,6 +289,8 @@ const positionListRow = z.strictObject({
   draining_since: z.union([z.null(), storedInstant]),
   drain_ends_by: z.union([z.null(), storedInstant]),
   retired_in: z.union([z.null(), storedVersion]),
+  lapse_generation: z.union([z.null(), storedGeneration]),
+  lapse_asked_at: z.union([z.null(), storedInstant]),
 });
 
 function parseRow(row: StorageRow): PositionListEntry {
@@ -282,5 +309,18 @@ function parseRow(row: StorageRow): PositionListEntry {
     ...(columns.draining_since === null ? {} : { drainingSince: columns.draining_since }),
     ...(columns.drain_ends_by === null ? {} : { drainEndsBy: columns.drain_ends_by }),
     ...(columns.retired_in === null ? {} : { retiredIn: columns.retired_in }),
+    ...lapseOf(columns),
   };
+}
+
+function lapseOf(columns: {
+  readonly lapse_generation: number | null;
+  readonly lapse_asked_at: Instant | null;
+}): Pick<PositionListEntry, "lapse"> {
+  const { lapse_generation: generation, lapse_asked_at: askedAt } = columns;
+  if (generation === null) {
+    if (askedAt !== null) throw new Error("A position list row holds a lapse's ask and no lapse");
+    return {};
+  }
+  return { lapse: askedAt === null ? { generation } : { generation, askedAt } };
 }

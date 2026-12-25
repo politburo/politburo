@@ -692,8 +692,7 @@ describe("one bound session at a time", () => {
             boundBy: { kind: "enrolment_code", id: last },
             charterVersion: versionsBound.at(-1),
             ...(handedOver === undefined ? {} : { charterHandedOver: handedOver }),
-            // The lapse's unread mail is the step's own, oldest at 0.
-            ...(lapsed ? { askLapsed: { unreadSince: 0 } } : {}),
+            ...(lapsed ? { askLapsed: {} } : {}),
           };
           expect(position.state).toEqual({
             ...created("position-1", { topologyVersion: version }).payload,

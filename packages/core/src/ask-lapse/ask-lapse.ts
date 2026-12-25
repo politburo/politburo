@@ -141,8 +141,9 @@ export function unaskedDueAt(judged: {
  * a later binding replaced; the ask is the first after a telling, or after
  * mail a mark no longer covered, as one at a position no session held. A
  * position no session holds marks nothing, nor does one whose lapse is
- * recorded with no ask since: a told position rings no alarm until it asks
- * again (the lead's ruling on #14, 25 Dec 2026). The checks go cheapest first,
+ * recorded with no ask since, whatever it read since: a told position rings
+ * no alarm until it asks again (the lead's ruling on #14, 25 Dec 2026, and
+ * the owners' the same day, that reading mail does not end a lapse). The checks go cheapest first,
  * so an ask that finds a mark, or no mail, reads no position.
  */
 export async function markUnasked(
@@ -163,7 +164,7 @@ export async function markUnasked(
   if (held === undefined || (generation !== undefined && held !== generation)) return marked;
   const heard = await lastHeardFrom(tx, position);
   const unread = await readUnread(tx, { position, generation: held });
-  const watch = model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now, unread });
+  const watch = model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now });
   if (watch === undefined) return marked;
   const attendance = attendanceOf({
     unread,
@@ -238,7 +239,7 @@ export async function lapseUnasked(
     const heard = await lastHeardFrom(tx, position);
     const unread = generation === undefined ? undefined : await readUnread(tx, { position, generation });
     const watch =
-      unread === undefined ? undefined : model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now, unread });
+      unread === undefined ? undefined : model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now });
     if (generation === undefined || unread === undefined || watch === undefined) {
       await clearDue(tx, { kind: "unasked", stream: position });
       return { kind: "done", judged: { kind: "cleared" } };
