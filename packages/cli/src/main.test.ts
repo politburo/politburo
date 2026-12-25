@@ -723,16 +723,24 @@ async function startedBy(parent: ChildProcess): Promise<number> {
 
 /**
  * When the process of this pid began, or "" when no process holds the pid: in clock ticks since boot from
- * `/proc/<pid>/stat` where Linux gives one, and to the second from `ps` elsewhere, as on macOS.
+ * `/proc/<pid>/stat` where Linux gives one, and to the second from `ps` elsewhere, as on macOS. `read` reads
+ * `/proc/<pid>/stat`, and is not asked where there is no `/proc`.
  */
-function startTime(pid: string): string {
+function startTime(pid: string, read: (path: string) => string = (path) => readFileSync(path, "latin1")): string {
   if (existsSync("/proc/self/stat")) {
     try {
       // The fields after the name, which ends at the last closing bracket, start at the third; the start is the 22nd.
-      const stat = readFileSync(`/proc/${pid}/stat`, "latin1");
+      const stat = read(`/proc/${pid}/stat`);
       return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
     } catch (error) {
-      if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return "";
+      // ENOENT when the process was gone before the open, ESRCH when it ended between the open and the read (#341).
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error.code === "ENOENT" || error.code === "ESRCH")
+      )
+        return "";
       throw error;
     }
   }
@@ -1023,4 +1031,25 @@ describe("the CLI started again for a proxy", () => {
     expect(direct.exit).toBe(EXIT.usage);
     expect(restarted).toEqual(direct);
   }, 30_000);
+});
+
+// The test's own helper, since a test that meets a process ending during its read fails in its clean-up (#341).
+describe("startTime", () => {
+  const words: Readonly<Record<string, string>> = {
+    ESRCH: "no such process",
+    ENOENT: "no such file or directory",
+    EACCES: "permission denied",
+  };
+  const failing = (code: string) => (): string => {
+    throw Object.assign(new Error(`${code}: ${words[code] ?? "failed"}, read`), { code, syscall: "read" });
+  };
+
+  it.skipIf(!existsSync("/proc/self/stat"))(
+    "reads a process that ended between the open and the read, or before the open, as gone, and passes on any other failure (skipped where there is no /proc, which this branch reads)",
+    () => {
+      expect(startTime("1", failing("ESRCH"))).toBe("");
+      expect(startTime("1", failing("ENOENT"))).toBe("");
+      expect(() => startTime("1", failing("EACCES"))).toThrow("EACCES");
+    },
+  );
 });
