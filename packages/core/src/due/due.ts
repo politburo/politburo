@@ -103,6 +103,19 @@ export async function clearDue(
   await tx.exec("DELETE FROM due WHERE kind = ? AND stream_id = ?", [work.kind, work.stream]);
 }
 
+/**
+ * Moves the row for `due` to fall due at `until`, once its work has thrown or
+ * a host part has failed it, so a later call tries it again. A row the work
+ * took away is not there to move.
+ */
+export async function postponeDue(
+  tx: StorageTransaction,
+  move: { readonly due: Due; readonly until: Instant },
+): Promise<void> {
+  const { due, until } = move;
+  await tx.exec("UPDATE due SET due_at = ? WHERE kind = ? AND stream_id = ?", [until, due.kind, due.position]);
+}
+
 /** At most `limit` rows due at or before `now`, earliest first. */
 export async function readDue(
   tx: StorageTransaction,

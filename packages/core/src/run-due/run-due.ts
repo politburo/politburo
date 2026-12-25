@@ -1,10 +1,14 @@
 import { returnUncollected } from "../delivery-return/delivery-return.ts";
 import { expireDrain } from "../drain-end/drain-end.ts";
-import { DUE_PAGE, DUE_RETRY, earliestDue, readDue } from "../due/due.ts";
+import { DUE_PAGE, DUE_RETRY, type Due, type DueKind, earliestDue, postponeDue, readDue } from "../due/due.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
+import type { Notify } from "../notify/notify.ts";
+import type { PositionId } from "../position-id/position-id.ts";
+import type { Storage, StorageTransaction } from "../storage/storage.ts";
 import { addDuration } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
+import type { Wake } from "../wake/wake.ts";
 
 /**
  * The core's one entry for wake: the host calls it when the time it was asked
@@ -24,12 +28,28 @@ import { unreachable } from "../unreachable/unreachable.ts";
  * again and finds the marks it left; once it has run the page, it asks for the
  * earliest mark left, or at once if its page was full. The retry's call, when
  * the run finished, finds nothing and asks nothing more.
+ *
+ * A mark whose work throws is passed over, so it holds back none after it
+ * (25 Dec 2026, the owners' ruling on #330): it is given to `passedOver`,
+ * with what was thrown, for the host to log, since the core does not log,
+ * and then moved a retry's time on, in a transaction of its own, so neither
+ * the call it asks for at once after a full page nor any other before then
+ * meets it again. It is given before the move, so a move that fails, or a
+ * later throw that ends the run, loses none. A throw from a host part the
+ * work was given, storage refusing a transaction or a statement, or notify
+ * or wake failing, is not the mark's own and still ends the run, as a throw
+ * reading the marks does; the mark is moved a retry on first all the same,
+ * so a refusal that comes back at every call, such as a constraint the
+ * work's own statement breaks, holds back none after it at the next. The
+ * run then throws an error that names the mark and says whether it was
+ * moved, with the host's fault as its cause and that fault's message in its
+ * own, even when the move fails too.
  */
 export async function runDue(
   host: Pick<Host, "storage" | "notify" | "wake">,
-  call: { readonly context: CallContext },
+  call: { readonly context: CallContext; readonly passedOver: (mark: PassedOver) => void },
 ): Promise<void> {
-  const { context } = call;
+  const { context, passedOver } = call;
   const due = await host.storage.transaction((tx) => readDue(tx, { now: context.now, limit: DUE_PAGE }));
   if (due.length === 0) {
     await askForEarliest(host);
@@ -37,15 +57,16 @@ export async function runDue(
   }
   await host.wake.callAt(addDuration(context.now, DUE_RETRY));
   for (const work of due) {
-    switch (work.kind) {
-      case "returns":
-        await returnUncollected(host, { position: work.position, context });
-        break;
-      case "drain":
-        await expireDrain(host, { command: { position: work.position }, context });
-        break;
-      default:
-        unreachable(work.kind);
+    const seen: HostFaults = { met: false };
+    try {
+      await run(watched(host, seen), { work, context });
+    } catch (error) {
+      if (seen.met) {
+        const moved = await postponeAfterHostFault(host, { work, context });
+        throw hostFault({ work, error, moved });
+      }
+      passedOver({ kind: work.kind, position: work.position, error });
+      await postpone(host, { work, context });
     }
   }
   if (due.length === DUE_PAGE) {
@@ -53,6 +74,129 @@ export async function runDue(
     return;
   }
   await askForEarliest(host);
+}
+
+function postpone(
+  host: Pick<Host, "storage">,
+  task: { readonly work: Due; readonly context: CallContext },
+): Promise<void> {
+  return host.storage.transaction((tx) =>
+    postponeDue(tx, { due: task.work, until: addDuration(task.context.now, DUE_RETRY) }),
+  );
+}
+
+// A host part failed the work: the mark is moved a retry on all the same, so
+// a fault that comes back each time, such as a statement of the work that a
+// constraint refuses, holds back no mark after it at the next call. Whatever
+// the move does, the run ends with the error `hostFault` makes, whose cause is
+// the host's fault: a store that refused the work may refuse the move too,
+// and its first error says why.
+async function postponeAfterHostFault(
+  host: Pick<Host, "storage">,
+  task: { readonly work: Due; readonly context: CallContext },
+): Promise<"moved" | "not_moved"> {
+  try {
+    await postpone(host, task);
+    return "moved";
+  } catch {
+    // The move's own error is let go: the run ends with the error `hostFault`
+    // makes from the host's fault, whose message says the move failed too.
+    return "not_moved";
+  }
+}
+
+// The run's error for a host part that failed a mark's work: it names the
+// mark and whether it was moved, which the host's own error cannot, and keeps
+// that error's message, for a host whose log leaves out a cause, and the
+// error itself as its cause.
+function hostFault(fault: {
+  readonly work: Due;
+  readonly error: unknown;
+  readonly moved: "moved" | "not_moved";
+}): Error {
+  const { work, error, moved } = fault;
+  const said = error instanceof Error ? error.message : typeof error;
+  const move = moved === "moved" ? "moved a retry on" : "not moved, as its move failed too";
+  return new Error(`A host part failed the work due of kind ${work.kind} for ${work.position}, ${move}: ${said}`, {
+    cause: error,
+  });
+}
+
+/** A mark whose work threw, passed over by a call of {@link runDue}, and what its work threw. */
+export type PassedOver = { readonly kind: DueKind; readonly position: PositionId; readonly error: unknown };
+
+async function run(
+  host: Pick<Host, "storage" | "notify" | "wake">,
+  task: { readonly work: Due; readonly context: CallContext },
+): Promise<void> {
+  const { work, context } = task;
+  switch (work.kind) {
+    case "returns":
+      await returnUncollected(host, { position: work.position, context });
+      return;
+    case "drain":
+      await expireDrain(host, { command: { position: work.position }, context });
+      return;
+    default:
+      unreachable(work.kind);
+  }
+}
+
+/** Whether a host part the work was given has failed it since the work began. */
+type HostFaults = { met: boolean };
+
+// The host as the work is given it, which notes in `seen` each failure of a
+// host part: a transaction refused or not committed, a statement refused,
+// notify or wake failing (an expiry asks wake itself). A transaction whose
+// own work threw is not the store's failure, so a fault the work raises
+// inside one stays the mark's own.
+function watched(
+  host: Pick<Host, "storage" | "notify" | "wake">,
+  seen: HostFaults,
+): Pick<Host, "storage" | "notify" | "wake"> {
+  const storage: Storage = {
+    transaction: async (work) => {
+      // The work's own error, kept to tell it by identity: a store that fails
+      // as it undoes the work rejects with an error of its own, its fault.
+      let thrown: { readonly error: unknown } | undefined;
+      try {
+        return await host.storage.transaction(async (tx) => {
+          try {
+            return await work(watchedTransaction(tx, seen));
+          } catch (error) {
+            thrown = { error };
+            throw error;
+          }
+        });
+      } catch (error) {
+        if (thrown === undefined || thrown.error !== error) seen.met = true;
+        throw error;
+      }
+    },
+  };
+  const notify: Notify = {
+    mailWaiting: (position) => noted(() => host.notify.mailWaiting(position), seen),
+  };
+  const wake: Wake = { callAt: (at) => noted(() => host.wake.callAt(at), seen) };
+  return { storage, notify, wake };
+}
+
+function watchedTransaction(tx: StorageTransaction, seen: HostFaults): StorageTransaction {
+  return {
+    exec: (sql, params) => noted(() => tx.exec(sql, params), seen),
+    query: (sql, params) => noted(() => tx.query(sql, params), seen),
+  };
+}
+
+// The part is called inside the `try`, so a part that throws before it
+// returns its promise is noted as one that rejects is.
+async function noted<T>(call: () => Promise<T>, seen: HostFaults): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    seen.met = true;
+    throw error;
+  }
 }
 
 // Wake keeps one time, and the call that spent it may have been asked for by

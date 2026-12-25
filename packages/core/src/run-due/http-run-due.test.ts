@@ -6,6 +6,7 @@ import { deliveryId } from "../delivery-id/delivery-id.ts";
 import { DUE_PAGE, DUE_RETRY } from "../due/due.ts";
 import { sentAnswer } from "../http-operations/http-operations.ts";
 import { positionId } from "../position-id/position-id.ts";
+import type { PassedOver } from "../run-due/run-due.ts";
 import type { Storage } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
 import { noWake } from "../wake/wake.ts";
@@ -96,7 +97,7 @@ async function handOverCutOff(): Promise<void> {
 /** The alarm's call: fires the fake wake at `at` and runs `runDue` at that time, as the host does. */
 async function alarm(at: number): Promise<void> {
   world.host.wake.fire(made(instant(at)));
-  await world.core((core, host, context) => core.runDue(host, { context }), at);
+  await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), at);
 }
 
 describe("a drain's end", () => {
@@ -269,7 +270,7 @@ describe("the alarm's call", () => {
     const log = await world.log();
 
     world.host.wake.fireAgain(made(instant(DUE_AT)));
-    await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT);
+    await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), DUE_AT);
 
     expect(await world.log()).toEqual(log);
     expect(log.filter((event) => event.type === "DeliveryReturned").map((event) => event.stream.id)).toEqual([mail]);
@@ -279,7 +280,7 @@ describe("the alarm's call", () => {
     const mail = await send("mail");
     await handOverCutOff();
 
-    await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT - 1);
+    await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), DUE_AT - 1);
 
     expect(await statusOf(mail)).toBe("created");
     expect(await dueRows()).toHaveLength(1);
@@ -320,7 +321,8 @@ describe("the alarm's call", () => {
     // `runDue` reads the marks in the first transaction, and the returns read the mailbox in the second.
     await expect(
       world.core(
-        (core, host, context) => core.runDue({ ...host, storage: failingAt(host.storage, 1) }, { context }),
+        (core, host, context) =>
+          core.runDue({ ...host, storage: failingAt(host.storage, 1) }, { context, passedOver: unexpected }),
         DUE_AT,
       ),
     ).rejects.toThrow("Cut off");
@@ -336,7 +338,7 @@ describe("the alarm's call", () => {
   it("in a workspace where nothing is due writes nothing and asks nothing", async () => {
     const before = await world.everyValue();
 
-    await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT);
+    await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), DUE_AT);
 
     expect(await world.everyValue()).toEqual(before);
     expect(world.host.wake.asked).toEqual([]);
@@ -394,3 +396,338 @@ describe("the alarm's call over a page of marks or more", () => {
     expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT + DUE_RETRY, DUE_AT + 5_000]);
   });
 });
+
+describe("the alarm's call over a mark whose work throws", () => {
+  // A position stream holding an event its model's schema refuses: an
+  // expiry's load of it throws, inside its transaction's own work, which is
+  // the mark's own fault and not the store's.
+  async function broken(position: string): Promise<void> {
+    await world.core((core, host, context) =>
+      host.storage.transaction(async (tx) => {
+        const appended = await core.appendEvents(tx, {
+          stream: { kind: "position", id: position },
+          expectedVersion: 0,
+          recordedAt: context.now,
+          events: [
+            {
+              type: "PositionCreated",
+              v: 99,
+              stream: { kind: "position", id: position },
+              assertedBy: { kind: "control_plane" },
+              occurredAt: context.now,
+              commandId: made(core.commandId(`broken-${position}`)),
+              payload: {},
+            },
+          ],
+        });
+        if (!appended.ok) throw new Error(`The broken event did not append: ${appended.error.code}`);
+        await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", ["drain", position, DUE_AT]);
+      }),
+    );
+    await world.host.wake.callAt(made(instant(DUE_AT)));
+  }
+
+  // The marks a call at `at` passes over, each as it is given.
+  async function passingOver(at: number): Promise<readonly PassedOver[]> {
+    const given: PassedOver[] = [];
+    await world.core(
+      (core, host, context) => core.runDue(host, { context, passedOver: (mark) => given.push(mark) }),
+      at,
+    );
+    return given;
+  }
+
+  it("passes over it, runs the marks after it, gives it at once and moves it a retry on", async () => {
+    // A drain sorts before a return at the same time, so the broken mark is read first.
+    await broken("broken");
+    const mail = await send("mail");
+    await handOverCutOff();
+
+    world.host.wake.fire(made(instant(DUE_AT)));
+    const passedOver = await passingOver(DUE_AT);
+
+    expect(passedOver.map(({ kind, position }) => ({ kind, position }))).toEqual([
+      { kind: "drain", position: "broken" },
+    ]);
+    expect(passedOver[0]?.error).toBeInstanceOf(Error);
+    expect(await statusOf(mail)).toBe("returned: hand_over");
+    expect(await dueRows()).toEqual([{ kind: "drain", stream_id: "broken", due_at: DUE_AT + DUE_RETRY }]);
+    expect(world.host.wake.waiting).toBe(DUE_AT + DUE_RETRY);
+  });
+
+  it("is not met again by the call a full page asks for at once", async () => {
+    await broken("broken");
+    await world.core((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        for (let each = 1; each < DUE_PAGE; each += 1) {
+          await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", [
+            "returns",
+            `marked-${each}`,
+            DUE_AT,
+          ]);
+        }
+      }),
+    );
+
+    world.host.wake.fire(made(instant(DUE_AT)));
+    expect((await passingOver(DUE_AT)).map(({ position }) => position)).toEqual(["broken"]);
+    expect(world.host.wake.waiting).toBe(DUE_AT);
+    const again = await passingOver(DUE_AT);
+
+    expect(again).toEqual([]);
+    expect(await dueRows()).toEqual([{ kind: "drain", stream_id: "broken", due_at: DUE_AT + DUE_RETRY }]);
+  });
+
+  it("is tried again at the retry, and passed over again while it still throws", async () => {
+    await broken("broken");
+
+    world.host.wake.fire(made(instant(DUE_AT)));
+    await passingOver(DUE_AT);
+    world.host.wake.fire(made(instant(DUE_AT + DUE_RETRY)));
+    const again = await passingOver(DUE_AT + DUE_RETRY);
+
+    expect(again.map(({ position }) => position)).toEqual(["broken"]);
+    expect(await dueRows()).toEqual([{ kind: "drain", stream_id: "broken", due_at: DUE_AT + 2 * DUE_RETRY }]);
+  });
+
+  it("ends the run when storage refuses a statement of the work, and moves the mark a retry on first", async () => {
+    const mail = await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    // The returns' first statement is the read of the mailbox, in the second transaction.
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue({ ...host, storage: refusingStatementsIn(host.storage, 1) }, { context, passedOver: unexpected }),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Refused");
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
+    expect(await statusOf(mail)).not.toBe("returned: hand_over");
+  });
+
+  it("ends the run when storage refuses a write of the work, and moves the mark a retry on first", async () => {
+    await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    // The third transaction is the return's command: its reads get through, and its append is refused.
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            { ...host, storage: refusingStatementsIn(host.storage, 2, "writes") },
+            { context, passedOver: unexpected },
+          ),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Refused");
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
+  });
+
+  it("ends the run when a transaction of the work is not committed, and moves the mark a retry on first", async () => {
+    const mail = await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    // The third transaction is the return's command: its work runs whole, and its commit fails.
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue({ ...host, storage: uncommittedAt(host.storage, 2) }, { context, passedOver: unexpected }),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Not committed");
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
+    // The return's command was undone with its commit, so its delivery is still open.
+    expect(await statusOf(mail)).toBe("created");
+  });
+
+  it("ends the run when the store fails with an error of its own as it undoes the work that threw", async () => {
+    await broken("broken");
+
+    // The second transaction is the expiry's command, whose load throws; the store then fails as it undoes it.
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue({ ...host, storage: failingUndoAt(host.storage, 1) }, { context, passedOver: unexpected }),
+        DUE_AT,
+      ),
+    ).rejects.toMatchObject({
+      message: "A host part failed the work due of kind drain for broken, moved a retry on: Not undone",
+    });
+    expect(await dueRows()).toEqual([{ kind: "drain", stream_id: "broken", due_at: DUE_AT + DUE_RETRY }]);
+  });
+
+  it("gives a mark it passed over before a later fault ends the run", async () => {
+    await broken("broken");
+    await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    const given: PassedOver[] = [];
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            { ...host, notify: { mailWaiting: () => Promise.reject(new Error("Notify failed")) } },
+            { context, passedOver: (mark) => given.push(mark) },
+          ),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Notify failed");
+    expect(given.map(({ position }) => position)).toEqual(["broken"]);
+  });
+
+  it("gives a mark whose work threw before its move, so a move that fails loses none", async () => {
+    await broken("broken");
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    // The marks are read in the first transaction, the broken expiry's load
+    // throws in the second, and its move is the third.
+    const given: PassedOver[] = [];
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            { ...host, storage: failingAt(host.storage, 2) },
+            { context, passedOver: (mark) => given.push(mark) },
+          ),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Cut off");
+    expect(given.map(({ position }) => position)).toEqual(["broken"]);
+  });
+
+  it("ends the run with the host's fault when the move after it fails too", async () => {
+    await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    // The returns' statements are refused in the second transaction, and the move is the third.
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            { ...host, storage: refusingStatementsIn(failingAt(host.storage, 2), 1) },
+            { context, passedOver: unexpected },
+          ),
+        DUE_AT,
+      ),
+    ).rejects.toThrow(
+      `A host part failed the work due of kind returns for ${worker.position}, not moved, as its move failed too: Refused`,
+    );
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
+  });
+
+  it("ends the run when notify throws before it gives a promise, as when it rejects", async () => {
+    await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            {
+              ...host,
+              notify: {
+                mailWaiting: (): Promise<void> => {
+                  throw new Error("Notify threw");
+                },
+              },
+            },
+            { context, passedOver: unexpected },
+          ),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Notify threw");
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
+  });
+
+  it("ends the run when notify fails, and moves the mark a retry on first", async () => {
+    await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            { ...host, notify: { mailWaiting: () => Promise.reject(new Error("Notify failed")) } },
+            { context, passedOver: unexpected },
+          ),
+        DUE_AT,
+      ),
+    ).rejects.toMatchObject({
+      message: `A host part failed the work due of kind returns for ${worker.position}, moved a retry on: Notify failed`,
+      cause: { message: "Notify failed" },
+    });
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
+  });
+});
+
+/**
+ * A storage whose transaction at `index`, counted from 0, runs its work and
+ * then fails to commit: it throws inside the store's own transaction, after
+ * the work, so what the work wrote is undone.
+ */
+function uncommittedAt(storage: Storage, index: number): Storage {
+  let count = 0;
+  return {
+    transaction: (work) => {
+      const at = count;
+      count += 1;
+      return storage.transaction(async (tx) => {
+        const result = await work(tx);
+        if (at === index) throw new Error("Not committed");
+        return result;
+      });
+    },
+  };
+}
+
+/**
+ * A storage whose transaction at `index`, counted from 0, fails with an error
+ * of its own when it fails, as a store whose undoing of a transaction fails
+ * would: its work's own error does not reach the caller.
+ */
+function failingUndoAt(storage: Storage, index: number): Storage {
+  let count = 0;
+  return {
+    transaction: (work) => {
+      const at = count;
+      count += 1;
+      const done = storage.transaction(work);
+      return at === index ? done.catch(() => Promise.reject(new Error("Not undone"))) : done;
+    },
+  };
+}
+
+/**
+ * A storage whose transaction at `index`, counted from 0, refuses its
+ * statements, as a store failing would: every one, or its writes alone.
+ */
+function refusingStatementsIn(storage: Storage, index: number, refused: "all" | "writes" = "all"): Storage {
+  let count = 0;
+  return {
+    transaction: (work) => {
+      const at = count;
+      count += 1;
+      if (at !== index) return storage.transaction(work);
+      return storage.transaction((tx) =>
+        work({
+          exec: () => Promise.reject(new Error("Refused")),
+          query:
+            refused === "all" ? () => Promise.reject(new Error("Refused")) : (sql, params) => tx.query(sql, params),
+        }),
+      );
+    },
+  };
+}
+
+// A run that passes over no mark: one passed over is a fault the test did not stage.
+function unexpected(mark: { readonly error: unknown }): never {
+  throw new Error("A mark was passed over", { cause: mark.error });
+}

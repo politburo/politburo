@@ -97,7 +97,7 @@ async function heardAt(): Promise<readonly unknown[]> {
 /** The alarm's call: fires the fake wake at `at` and runs `runDue` at that time, as the host does. */
 async function alarm(at: number): Promise<void> {
   world.host.wake.fire(made(instant(at)));
-  await world.core((core, host, context) => core.runDue(host, { context }), at);
+  await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), at);
 }
 
 /** A storage that fails the transaction at `index`, counted from 0, as a restart between two would. */
@@ -165,10 +165,48 @@ describe("the alarm at a drain's mark", () => {
     ]);
   });
 
+  it("whose own statement storage refuses at every call is moved a retry on, so the marks after it still run", async () => {
+    // A returns row the position already holds, written far ahead so no call
+    // reads it: the expiry's mark of its returns then breaks the table's key at
+    // every try, as a bug in the work would. A mark after it, of a position
+    // with no mail, finishes at once whenever it is run.
+    const ahead = EXPIRES_AT + 100 * DUE_RETRY;
+    await world.core((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", [
+          "returns",
+          worker.position,
+          ahead,
+        ]);
+        await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", ["returns", "after", EXPIRES_AT]);
+      }),
+    );
+    const marks = (): Promise<readonly unknown[]> =>
+      world.core((_core, host) =>
+        host.storage.transaction((tx) =>
+          tx.query("SELECT kind, stream_id, due_at FROM due ORDER BY kind, stream_id", []),
+        ),
+      );
+
+    await expect(alarm(EXPIRES_AT)).rejects.toThrow("UNIQUE");
+    expect(await marks()).toEqual([
+      { kind: "drain", stream_id: worker.position, due_at: EXPIRES_AT + DUE_RETRY },
+      { kind: "returns", stream_id: "after", due_at: EXPIRES_AT },
+      { kind: "returns", stream_id: worker.position, due_at: ahead },
+    ]);
+    await expect(alarm(EXPIRES_AT + DUE_RETRY)).rejects.toThrow("UNIQUE");
+
+    expect(await marks()).toEqual([
+      { kind: "drain", stream_id: worker.position, due_at: EXPIRES_AT + 2 * DUE_RETRY },
+      { kind: "returns", stream_id: worker.position, due_at: ahead },
+    ]);
+    expect(await positionEvents()).not.toContain("PositionDrainExpired");
+  });
+
   it("a millisecond before the mark finds nothing due and expires nothing", async () => {
     const mail = await send("mail");
 
-    await world.core((core, host, context) => core.runDue(host, { context }), DRAIN_ENDS_BY);
+    await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), DRAIN_ENDS_BY);
 
     expect(await positionEvents()).not.toContain("PositionDrainExpired");
     expect(await statusOf(mail)).toBe("created");
@@ -237,12 +275,14 @@ describe("the alarm at a drain's mark", () => {
     // the returns read the mailbox in the third.
     await expect(
       world.core(
-        (core, host, context) => core.runDue({ ...host, storage: failingAt(host.storage, 2) }, { context }),
+        (core, host, context) =>
+          core.runDue({ ...host, storage: failingAt(host.storage, 2) }, { context, passedOver: unexpected }),
         EXPIRES_AT,
       ),
     ).rejects.toThrow("Cut off");
+    // The drain's mark is moved a retry on, as a mark whose work storage failed is.
     expect(await dueRows()).toEqual([
-      { kind: "drain", due_at: EXPIRES_AT },
+      { kind: "drain", due_at: EXPIRES_AT + DUE_RETRY },
       { kind: "returns", due_at: EXPIRES_AT + DUE_RETRY },
     ]);
 
@@ -271,7 +311,7 @@ describe("the alarm at a drain's mark", () => {
                 },
               },
             },
-            { context },
+            { context, passedOver: unexpected },
           ),
         EXPIRES_AT,
       ),
@@ -288,7 +328,7 @@ describe("the alarm at a drain's mark", () => {
 
 describe("the alarm at a drain mark that is not due by its drain", () => {
   async function runDueAt(at: number): Promise<void> {
-    await world.core((core, host, context) => core.runDue(host, { context }), at);
+    await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), at);
   }
 
   async function exec(sql: string, values: readonly (string | number)[]): Promise<void> {
@@ -566,3 +606,8 @@ describe("a draining session told its drain's limit (#362)", () => {
     expect(told(handed)).toEqual([null, null, null]);
   });
 });
+
+// A run that passes over no mark: one passed over is a fault the test did not stage.
+function unexpected(mark: { readonly error: unknown }): never {
+  throw new Error("A mark was passed over", { cause: mark.error });
+}

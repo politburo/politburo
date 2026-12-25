@@ -1,6 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
+  appendEvents,
   appliedTopologyAnswer,
   commandId,
   DUE_RETRY,
@@ -13,7 +14,7 @@ import {
   type Storage,
   sentAnswer,
 } from "@politburo/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ObjectWake, WAKE_AT_KEY } from "../object-wake/object-wake.ts";
 
 // The object's alarm runs the core's `runDue` once the time it was asked for
@@ -243,6 +244,86 @@ describe("the workspace object's alarm", () => {
       state.storage.get<number>(WAKE_AT_KEY),
     );
     expect(waiting).toBeGreaterThanOrEqual(before + DUE_RETRY);
+  });
+
+  it("logs a mark whose work throws, passes over it and runs the marks after it", async () => {
+    const workspace = "alarm-passed-over";
+    await open(workspace);
+    // A position stream holding an event its model refuses, so the expiry its mark asks for throws on load;
+    // a drain sorts before a return at the same time, so it is met first.
+    await runInDurableObject(env.WORKSPACE.getByName(workspace), async (instance) => {
+      const id = commandId("broken");
+      if (!id.ok) throw new Error(`Expected a command id, got ${id.error.code}`);
+      await instance.storage.transaction(async (tx) => {
+        const appended = await appendEvents(tx, {
+          stream: { kind: "position", id: "broken" },
+          expectedVersion: 0,
+          recordedAt: instantAt(1),
+          events: [
+            {
+              type: "PositionCreated",
+              v: 99,
+              stream: { kind: "position", id: "broken" },
+              assertedBy: { kind: "control_plane" },
+              occurredAt: instantAt(1),
+              commandId: id.value,
+              payload: {},
+            },
+          ],
+        });
+        if (!appended.ok) throw new Error(`The broken event did not append: ${appended.error.code}`);
+        await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES ('drain', 'broken', 1)", []);
+      });
+    });
+    await markDue(workspace, { at: 1, waiting: 1 });
+    const faults = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      expect(await runDurableObjectAlarm(env.WORKSPACE.getByName(workspace))).toBe(true);
+
+      expect(await marks(workspace)).toEqual([{ kind: "drain", stream_id: "broken" }]);
+      expect(faults).toHaveBeenCalledTimes(1);
+      expect(faults.mock.calls[0]?.[0]).toBe(
+        "Politburo: a fault in the workspace object's alarm, work due of kind drain for broken",
+      );
+    } finally {
+      faults.mockRestore();
+    }
+  });
+
+  // A host part that fails a mark's work ends the run with an error that
+  // names the mark and wraps the host's fault (#330); the platform's log
+  // keeps no cause, so the line must carry the fault's own stack, which shows
+  // the statement that failed.
+  it("logs the host's fault under the error that names its mark, with the fault's own stack", async () => {
+    const workspace = "alarm-host-fault";
+    await open(workspace);
+    await runInDurableObject(env.WORKSPACE.getByName(workspace), (instance) =>
+      instance.storage.transaction((tx) =>
+        tx.exec(
+          "CREATE TRIGGER refuse_clear BEFORE DELETE ON due BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+          [],
+        ),
+      ),
+    );
+    await markDue(workspace, { at: 1, waiting: 1 });
+    const faults = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      await expect(runDurableObjectAlarm(env.WORKSPACE.getByName(workspace))).rejects.toThrow(
+        "A host part failed the work due of kind returns for marked",
+      );
+
+      expect(faults).toHaveBeenCalledTimes(1);
+      expect(faults.mock.calls[0]?.[0]).toBe("Politburo: a fault in the workspace object's alarm");
+      const logged: unknown = JSON.parse(String(faults.mock.calls[0]?.[1]));
+      expect(logged).toMatchObject({
+        message: expect.stringContaining("A host part failed the work due of kind returns for marked"),
+        cause: { message: expect.stringContaining("refused by the test"), stack: expect.stringContaining("clearDue") },
+      });
+    } finally {
+      faults.mockRestore();
+    }
   });
 
   // A reset just after the spend runs neither `runDue` nor a `catch`: staged

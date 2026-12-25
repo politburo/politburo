@@ -448,7 +448,7 @@ export {
   type RoleInviteHost,
 } from "./role-invite/role-invite-handlers.ts";
 export type { RoleInviteId } from "./role-invite-id/role-invite-id.ts";
-export { runDue } from "./run-due/run-due.ts";
+export { type PassedOver, runDue } from "./run-due/run-due.ts";
 export {
   type Runner,
   type RunnerError,
