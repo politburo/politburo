@@ -362,8 +362,10 @@ const PERSON_SECTIONS: readonly Section[] = [
     text: `  issue-code <position>
             Issue an enrolment code for a position, and print the prompt
             to paste into the session that is to staff it, with its
-            invite; the code's expiry goes to standard error. With --json,
-            the answer with the code and the invite, and no prompt.
+            invite; the code's expiry goes to standard error, with a line
+            asking you to say in your own words, when you paste it, that
+            you want the session to join. With --json, the answer with the
+            code and the invite, and no prompt.
               --cli-version <v>    The CLI version the prompt's npx line
                                    names. Default: this CLI's own, which
                                    run from source is none: then give it.

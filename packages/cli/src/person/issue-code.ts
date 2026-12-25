@@ -34,6 +34,15 @@ import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
 // instead, which up to `--uses` sessions join with, each taking a free
 // position of the role in the team, and prints the same kind of prompt.
 
+/**
+ * A line for the person who pastes the prompt, on standard error so it is never
+ * copied with it. The prompt never speaks as the person, since a claim in their
+ * voice would travel with whoever sent it on; the person's own words are what
+ * a careful session waits for (#335).
+ */
+export const SAY_IT_YOURSELF =
+  "A careful session asks before it runs this. When you paste it, say in your own words that you want it to join.\n";
+
 const OPTIONS = {
   url: { type: "string" },
   workspace: { type: "string" },
@@ -180,7 +189,7 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
     );
     return EXIT.fault;
   }
-  if (!json) io.stderr(handed.expiry);
+  if (!json) io.stderr(`${handed.expiry}${SAY_IT_YOURSELF}`);
   return EXIT.ok;
 }
 

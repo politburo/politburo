@@ -193,7 +193,9 @@ describe("the entry point", () => {
     expect(issued.exit).toBe(EXIT.ok);
     expect(issued.stdout).toContain("npx -y @politburo/cli@1.2.3 join - <<'INVITE'\npb1.");
     expect(issued.stdout).toMatch(/^pb1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[0-9a-f]{64}$/m);
-    expect(issued.stderr).toMatch(/^The code for position \S+ expires at \S+\. It is used once\.\n$/);
+    expect(issued.stderr).toMatch(
+      /^The code for position \S+ expires at \S+\. It is used once\.\nA careful session asks before it runs this\. When you paste it, say in your own words that you want it to join\.\n$/,
+    );
     expect(`${applied.stdout}${applied.stderr}${issued.stdout}${issued.stderr}`).not.toContain(token);
   }, 30_000);
 

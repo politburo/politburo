@@ -27,7 +27,7 @@ import {
   TOPOLOGY_FILE_MAX_BYTES,
   YAML_ALIAS_APPEARANCES_MAX,
 } from "./apply.ts";
-import { SOURCE_VERSION, when } from "./issue-code.ts";
+import { SAY_IT_YOURSELF, SOURCE_VERSION, when } from "./issue-code.ts";
 
 // A person's commands, `apply`, `plan`, `issue-code`, `bind-role` and `unbind-role`,
 // run in-process against the core over real HTTP on the loopback, with the
@@ -1532,8 +1532,10 @@ describe("issue-code", () => {
     expect(call?.headers.authorization).toBe(`Owner ${ADA_TOKEN}`);
     expect(bodyOf(call)).toEqual({ commandId: ran.made[0], topology: "build", position: lead });
     expect(ran.stderr).toBe(
-      `The code for position ${lead} expires at ${new Date(10_000 + 3_600_000).toISOString()}. It is used once.\n`,
+      `The code for position ${lead} expires at ${new Date(10_000 + 3_600_000).toISOString()}. It is used once.\n${SAY_IT_YOURSELF}`,
     );
+    // Said to the person alone: it is never part of what they copy.
+    expect(ran.stdout).not.toContain(SAY_IT_YOURSELF.trim());
     expect(ran.stderr).not.toContain(code);
     const enrolled = await cli(["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } });
     expect(enrolled.exit).toBe(EXIT.ok);
@@ -1716,7 +1718,7 @@ describe("issue-code", () => {
     expect(ran.exit).toBe(EXIT.ok);
     expect(inviteIn(ran.stdout).code).toBe(result.code);
     expect(ran.stderr).toBe(
-      "The code for position p expires at 9000000000000000 milliseconds after the epoch. It is used once.\n",
+      `The code for position p expires at 9000000000000000 milliseconds after the epoch. It is used once.\n${SAY_IT_YOURSELF}`,
     );
   });
 
@@ -2103,8 +2105,9 @@ teams:
       uses: 2,
     });
     expect(ran.stderr).toBe(
-      `The invite to role worker in team payments expires at ${new Date(10_000 + 3_600_000).toISOString()}. It takes positions for 2 sessions.\n`,
+      `The invite to role worker in team payments expires at ${new Date(10_000 + 3_600_000).toISOString()}. It takes positions for 2 sessions.\n${SAY_IT_YOURSELF}`,
     );
+    expect(ran.stdout).not.toContain(SAY_IT_YOURSELF.trim());
   });
 
   it("sends no uses when --uses is not given, and says the invite is for one session", async () => {
