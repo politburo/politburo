@@ -13,6 +13,7 @@ import { ASK_GRANULARITY, CONTACT_GRANULARITY, LISTENER_WINDOW, PRESENCE_WINDOW 
 import { positionId } from "../position-id/position-id.ts";
 import type { PassedOver } from "../run-due/run-due.ts";
 import { sessionLink } from "../session-link/session-link.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
 import type { ToldPosition } from "../tell-people/tell-people.ts";
 import { instant } from "../time/time.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
@@ -491,6 +492,39 @@ describe("telling a person of a lapse", () => {
     await alarm(TELL_DUE + DUE_RETRY);
     expect(told()).toEqual([["payments/worker-1", "payments/worker-2"]]);
     expect(await tellRows()).toEqual([]);
+  });
+
+  it("throws the host's refusal with the storage's fault when moving the marks fails too", async () => {
+    await send(first);
+    await alarm(MAIL_DUE);
+    world.host.tellPeople.failNext();
+
+    const thrown = await world.core(async (_core, host, context) => {
+      // The run's second transaction is the move a retry on, after the gathering's read.
+      let transactions = 0;
+      const failingMove = {
+        ...host,
+        storage: {
+          transaction: <T>(work: (tx: StorageTransaction) => Promise<T>) => {
+            transactions += 1;
+            return transactions === 2 ? Promise.reject(new Error("storage is down")) : host.storage.transaction(work);
+          },
+        },
+      };
+      return tellLapsed(failingMove, {
+        position: made(positionId(first.position)),
+        context,
+        passedOver: unexpected,
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    }, TELL_DUE);
+
+    expect(thrown).toBeInstanceOf(AggregateError);
+    const errors = thrown instanceof AggregateError ? thrown.errors.map((each: unknown) => String(each)) : [];
+    expect(errors).toEqual([expect.stringMatching(/telling/i), "Error: storage is down"]);
+    expect(await tellRows()).toEqual([{ stream_id: first.position, due_at: TELL_DUE }]);
   });
 
   it("holds back no other work due in the same run when the host cannot take a telling", async () => {

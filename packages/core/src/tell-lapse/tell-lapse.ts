@@ -90,10 +90,17 @@ export async function tellLapsed(
     await host.tellPeople.tell(telling);
   } catch (error) {
     const until = addDuration(now, DUE_RETRY);
-    await host.storage.transaction(async (tx) => {
-      // One after another: calls on one storage transaction are never made together.
-      for (const each of positions) await postponeDue(tx, { due: { kind: "tell", position: each, at: now }, until });
-    });
+    try {
+      await host.storage.transaction(async (tx) => {
+        // One after another: calls on one storage transaction are never made together.
+        for (const each of positions) await postponeDue(tx, { due: { kind: "tell", position: each, at: now }, until });
+      });
+    } catch (moveError) {
+      // Both are thrown, the host's first, so the log still says why the telling was refused.
+      throw new AggregateError([error, moveError], "The host refused a telling, and moving its marks failed too", {
+        cause: error,
+      });
+    }
     throw error;
   }
   await host.storage.transaction(async (tx) => {
