@@ -147,16 +147,21 @@ describe("the host's package", () => {
     const elsewhere = join(scratch, "elsewhere");
     mkdirSync(elsewhere);
     // A build that went wrong puts the folder in the source package, where it
-    // would fail every later run, so it is taken away whatever the test finds.
-    const strayed = join(PACKAGE, "relative");
+    // would fail every later run, so the test takes away what it made there,
+    // whatever it finds. The name is the test's own, and the test refuses to
+    // start where the package already holds it, so it never takes away a
+    // folder of a developer's.
+    const name = "built-by-the-relative-folder-test";
+    const strayed = join(PACKAGE, name);
+    if (existsSync(strayed)) throw new Error(`${strayed} is there already: take it away before running this test`);
     try {
-      await run(process.execPath, [join(import.meta.dirname, "build.ts"), "--version", VERSION, "--out", "relative"], {
+      await run(process.execPath, [join(import.meta.dirname, "build.ts"), "--version", VERSION, "--out", name], {
         cwd: elsewhere,
         env: { PATH: process.env.PATH ?? "", HOME: home },
       });
 
       for (const file of ["package.json", BUILT_NOTICES, BUILT_SETTINGS, BUILT_WORKER]) {
-        expect(existsSync(join(elsewhere, "relative", file)), file).toBe(true);
+        expect(existsSync(join(elsewhere, name, file)), file).toBe(true);
       }
       expect(existsSync(strayed)).toBe(false);
     } finally {
