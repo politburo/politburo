@@ -55,7 +55,7 @@ export async function read(io: PrintingIo, args: readonly string[]): Promise<Exi
   if (result.drainTold === true) {
     io.stderr(
       json
-        ? `${JSON.stringify({ receiptAcked: false, reason: "position_draining" })}\n`
+        ? `${JSON.stringify({ ackSent: false, reason: "position_draining" })}\n`
         : `${parted(text)}politburo: ${DRAINING_NOT_ACKED}\n`,
     );
     return EXIT.ok;
@@ -91,8 +91,11 @@ function parted(printed: string): string {
   return printed.endsWith("\n") ? "" : "\n";
 }
 
+// It says only what this command did: the drain is told before any ack, so a
+// receipt acked before, or a delivery acked as done, is not known here, and a
+// line that called the receipt not acked would be untrue of both.
 const DRAINING_NOT_ACKED =
-  "this position is being removed, so its receipt was not acked: mail no session acked receipt of goes back to its sender at the hand-over. Ack receipt with ack <delivery> only of mail this session will deal with.";
+  "this position is being removed, so read --ack acked nothing. Mail whose receipt no session has acked goes back to its sender at the hand-over; mail acked before does not. Ack receipt with ack <delivery> only of mail this session will deal with.";
 
 const DONE_BEFORE: RefusalCode = "delivery_processing_already_acked";
 
