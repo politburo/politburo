@@ -31,8 +31,13 @@ export interface Wake {
 /**
  * The plain default, for a host that cannot call the core back. It keeps
  * nothing, so nothing falls due by itself: work marked due is done when a call
- * next meets its stream, as an owner's end of a drain, run again, finishes the
- * returns of one cut off.
+ * next meets its stream. A run of returns cut off, whichever command began it,
+ * a hand-over, an owner's end, an expiry or an apply that retired the
+ * position, is finished on such a host when an owner ends the drain again,
+ * which returns a retired position's mail while it refuses the end, or when
+ * the same apply is sent again; until then the mail waits and the mark stays
+ * (#330, the owners' ruling of 25 Dec 2026). A drain with a limit likewise
+ * expires only when its session next calls.
  */
 export const noWake: Wake = {
   callAt: () => Promise.resolve(),

@@ -5,9 +5,9 @@ import { addDuration, type Duration, duration, type Instant, instant } from "../
 
 // Work that falls due at a time (#297): a write-side table of the core, `due`,
 // with one row for each piece of work, keyed by its kind and the stream it is
-// about. A hand-over, an owner's `end-drain` and a drain's expiry write a
-// row for their returns in the transaction that ends the drain, so none
-// leaves its returns unmarked; an apply's returns write none. A drain with a
+// about. A hand-over, an owner's `end-drain`, a drain's expiry and an apply
+// that retires a position write a row for its returns in the transaction that
+// retires it, so no command leaves its returns unmarked (#330). A drain with a
 // limit has a row of its own, for its expiry, which the expiry, or the
 // alarm's run of a drain already ended, takes away. A row is taken away once
 // its work is done. It only says where to look: whatever runs the work loads
@@ -18,9 +18,9 @@ import { addDuration, type Duration, duration, type Instant, instant } from "../
 
 /**
  * The kinds of work that fall due, each about a position. `returns`: a
- * position's drain has ended, and its uncollected mail is to go back to its
- * senders, which the drain's end does at once and the alarm finishes if that
- * run was cut off. `drain`: a position drains with a limit, and its drain
+ * position has retired, by a drain's end or an apply, and its uncollected mail
+ * is to go back to its senders, which the command's operation does at once and
+ * the alarm finishes if that run was cut off. `drain`: a position drains with a limit, and its drain
  * expires the millisecond after the last instant it may run, `drainEndsBy`,
  * unless a hand-over or an owner's end comes first (#297).
  */
@@ -31,12 +31,20 @@ export type Due = { readonly kind: DueKind; readonly position: PositionId; reado
 
 /**
  * How long after the work's own time a row for returns falls due: one minute.
- * The drain's end runs the returns itself straight after its command, so the
- * row is only for a run cut off, and an alarm at the same instant would run
+ * The command that retires the position, a drain's end or an apply, runs the
+ * returns itself straight after it, so the row is only for a run cut off, and an alarm at the same instant would run
  * them twice, the second for nothing. It is also how long `runDue` gives a run
  * before its next call finds what that run left.
  */
 export const DUE_RETRY: Duration = oneMinute();
+
+/**
+ * When the returns of a position retired at `now` fall due: `DUE_RETRY`
+ * after it, since the operation that retired it runs them at once.
+ */
+export function returnsDueAt(now: Instant): Instant {
+  return addDuration(now, DUE_RETRY);
+}
 
 /** When a drain whose last instant is `drainEndsBy` falls due to expire: the millisecond after it. */
 export function drainDueAt(drainEndsBy: Instant): Instant {

@@ -13,7 +13,8 @@ import {
 // owner applies the file with one builder through the HTTP boundary and a
 // drain limit, then the drain the apply gives is marked due the millisecond
 // after its limit and wake is asked for that time; a termination, or a drain
-// with no limit, marks nothing and asks nothing. The route takes a limit in
+// with no limit, marks no drain and asks wake only for the returns of the
+// third builder, which the apply retires (#330). The route takes a limit in
 // whole minutes from `DRAIN_LIMIT_MIN` to `DRAIN_LIMIT_MAX` and refuses one
 // past either end, or not of whole minutes, before anything is stored (#297).
 
@@ -33,6 +34,8 @@ const REPORTED_AT = 10_000;
 const REAPPLIED_AT = 20_000;
 const LIMIT = 3_600_000;
 const MINUTE = 60_000;
+/** When the returns of the third builder, which every reapply here retires, fall due: a retry after the apply. */
+const RETURNS_DUE = REAPPLIED_AT + MINUTE;
 
 function apply(commandId: string, baseVersion: number, document: object, extra: object = {}): Promise<Answer> {
   return world.post(
@@ -74,8 +77,14 @@ describe("an apply that drains a key with a limit", () => {
     const asked = world.host.wake.asked.length;
     expect(resultOf(await apply("reapply", 1, builders(1), { drainLimit: LIMIT }))).toMatchObject({ version: 2 });
     expect(await dueRows()).toEqual([{ kind: "drain", due_at: REAPPLIED_AT + LIMIT + 1 }]);
-    // Once before the command, so a cut-off apply has asked, and once after its commit.
-    expect(world.host.wake.asked.slice(asked)).toEqual([REAPPLIED_AT + LIMIT + 1, REAPPLIED_AT + LIMIT + 1]);
+    // Once before the command, so a cut-off apply has asked, and once after its commit,
+    // each beside the ask for the returns of the third builder, retired.
+    expect(world.host.wake.asked.slice(asked)).toEqual([
+      REAPPLIED_AT + LIMIT + 1,
+      RETURNS_DUE,
+      REAPPLIED_AT + LIMIT + 1,
+      RETURNS_DUE,
+    ]);
   });
 
   it("retried asks wake again and marks nothing more", async () => {
@@ -84,7 +93,12 @@ describe("an apply that drains a key with a limit", () => {
     const asked = world.host.wake.asked.length;
     expect(resultOf(await apply("reapply", 1, builders(1), { drainLimit: LIMIT }))).toMatchObject({ version: 2 });
     expect(await dueRows()).toEqual([{ kind: "drain", due_at: REAPPLIED_AT + LIMIT + 1 }]);
-    expect(world.host.wake.asked.slice(asked)).toEqual([REAPPLIED_AT + LIMIT + 1, REAPPLIED_AT + LIMIT + 1]);
+    // A replay looks at nothing, so it asks for the returns only after its command.
+    expect(world.host.wake.asked.slice(asked)).toEqual([
+      REAPPLIED_AT + LIMIT + 1,
+      REAPPLIED_AT + LIMIT + 1,
+      RETURNS_DUE,
+    ]);
   });
 
   it("asks wake before the command, so one refused costs an alarm and marks nothing", async () => {
@@ -93,26 +107,26 @@ describe("an apply that drains a key with a limit", () => {
     const applied = await apply("unused", 1, builders(2), { drainLimit: LIMIT });
     expect(applied).toMatchObject({ status: 422, body: { error: { code: "topology_drain_limit_unused" } } });
     expect(await dueRows()).toEqual([]);
-    expect(world.host.wake.asked.slice(asked)).toEqual([REAPPLIED_AT + LIMIT + 1]);
+    expect(world.host.wake.asked.slice(asked)).toEqual([REAPPLIED_AT + LIMIT + 1, RETURNS_DUE]);
   });
 });
 
 describe("an apply that ends a held key without a limit", () => {
-  it("by a drain with no limit marks nothing and asks nothing", async () => {
+  it("by a drain with no limit marks no drain and asks only for the returns of the key it retires", async () => {
     await running();
     const asked = world.host.wake.asked.length;
     expect(resultOf(await apply("reapply", 1, builders(1)))).toMatchObject({ version: 2 });
     expect(await dueRows()).toEqual([]);
-    expect(world.host.wake.asked.slice(asked)).toEqual([]);
+    expect(world.host.wake.asked.slice(asked)).toEqual([RETURNS_DUE, RETURNS_DUE]);
   });
 
-  it("by terminating it marks nothing and asks nothing", async () => {
+  it("by terminating it marks no drain and asks only for the returns of the keys it retires", async () => {
     await running();
     const asked = world.host.wake.asked.length;
     const terminate = { terminate: "removed" };
     expect(resultOf(await apply("reapply", 1, builders(1), terminate))).toMatchObject({ version: 2 });
     expect(await dueRows()).toEqual([]);
-    expect(world.host.wake.asked.slice(asked)).toEqual([]);
+    expect(world.host.wake.asked.slice(asked)).toEqual([RETURNS_DUE, RETURNS_DUE]);
   });
 });
 
