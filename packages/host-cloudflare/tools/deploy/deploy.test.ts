@@ -1,0 +1,673 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { HOLD_LIMIT_MAX, HOLD_LIMIT_MIN } from "../../src/receive-hold/receive-hold.ts";
+import { configHome, type DeployIo, deploy, VERSION_WAIT_MS, type WranglerRun } from "./deploy.ts";
+
+// The deploy command with everything it reaches given by the test: a fake
+// Wrangler that records each call and answers as a script says, a package
+// folder holding a stand-in for the build's output, and a home of the test's
+// own. Nothing here reaches an account or a deployed Worker.
+
+const scratch = mkdtempSync(join(tmpdir(), "politburo-deploy-test-"));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+let made = 0;
+function folders(): { readonly home: string; readonly packageFolder: string } {
+  made += 1;
+  const root = join(scratch, String(made));
+  const packageFolder = join(root, "package");
+  mkdirSync(join(packageFolder, "dist"), { recursive: true });
+  writeFileSync(join(packageFolder, "dist", "worker.js"), "export default {};\n");
+  writeFileSync(
+    join(packageFolder, "dist", "worker-settings.json"),
+    JSON.stringify({ compatibility_date: "2026-12-01", vars: { HOST_VERSION: "1.2.0" }, migrations: [] }),
+  );
+  return { home: join(root, "config", "politburo"), packageFolder };
+}
+
+type Call = {
+  readonly args: readonly string[];
+  readonly input?: string;
+  readonly cwd: string;
+  readonly kept: boolean;
+  readonly token: boolean;
+};
+
+/** Wrangler's answer as a test gives it: its standard output is the whole of `out` unless it says otherwise. */
+type Answer = { readonly code: number; readonly out: string; readonly stdout?: string };
+
+const NO_WORKER: Answer = {
+  code: 1,
+  out: "✘ [ERROR] A request to the Cloudflare API failed. This Worker does not exist on your account. [code: 10007]",
+};
+const DEPLOYED: Answer = {
+  code: 0,
+  out: "Uploaded my-team\nDeployed my-team triggers\n  https://my-team.example-account.workers.dev\n",
+};
+
+/** A run of the command: `answer` gives Wrangler's answer to each call, by its first two words. */
+async function run(options: {
+  readonly args: readonly string[];
+  readonly version?: string;
+  readonly at?: { readonly home: string; readonly packageFolder: string };
+  readonly answer?: (args: readonly string[]) => Answer;
+  readonly fetch?: DeployIo["fetch"];
+  /** Standard error's lines, given by a test whose run throws, which returns nothing to read them from. */
+  readonly err?: string[];
+}) {
+  const at = options.at ?? folders();
+  const calls: Call[] = [];
+  const out: string[] = [];
+  const err: string[] = options.err ?? [];
+  let byte = 0;
+  const answer =
+    options.answer ??
+    ((args: readonly string[]): Answer => {
+      if (args[0] === "secret" && args[1] === "list") return NO_WORKER;
+      if (args[0] === "deploy") return DEPLOYED;
+      return { code: 0, out: "✨ Success! Uploaded secret" };
+    });
+  const code = await deploy({
+    args: options.args,
+    home: at.home,
+    packageFolder: at.packageFolder,
+    version: options.version ?? "1.2.0",
+    out: (line) => out.push(line),
+    err: (line) => err.push(line),
+    wrangler: async (args, { cwd, input }) => {
+      const name = "my-team";
+      calls.push({
+        args,
+        ...(input === undefined ? {} : { input }),
+        cwd,
+        kept: existsSync(join(at.home, name, "deployment.json")),
+        token: existsSync(join(at.home, name, "owner-token")),
+      });
+      const given = answer(args);
+      const run: WranglerRun = { code: given.code, out: given.out, stdout: given.stdout ?? given.out };
+      return run;
+    },
+    fetch: options.fetch ?? (async () => new Response(null, { status: 404 })),
+    // Distinct bytes per call, so the deployment secret and the owner token differ.
+    randomBytes: (count) => Uint8Array.from({ length: count }, () => (byte++ * 37 + 11) % 256),
+  });
+  const kept = join(at.home, "my-team", "deployment.json");
+  return {
+    code,
+    calls,
+    out,
+    err,
+    at,
+    kept: existsSync(kept) ? JSON.parse(readFileSync(kept, "utf8")) : undefined,
+    config: (): Record<string, unknown> => JSON.parse(readFileSync(join(at.home, "my-team", "wrangler.json"), "utf8")),
+  };
+}
+
+const words = (call: Call) => call.args.slice(0, 2).join(" ");
+
+describe("the deploy command's first run", () => {
+  it("writes the file, deploys, and sets each secret from standard input, in that order", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team"] });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.calls.map(words)).toEqual(["secret list", "deploy --config", "secret put", "secret put"]);
+    const [list, deployed, secret, token] = result.calls;
+    // The file is kept before the Worker is deployed, and the token's file before the token is set.
+    expect([list?.kept, deployed?.kept, token?.kept]).toEqual([false, true, true]);
+    expect([secret?.token, token?.token]).toEqual([false, true]);
+    const config = join(result.at.home, "my-team", "wrangler.json");
+    expect(secret?.args).toEqual(["secret", "put", "DEPLOYMENT_SECRET", "--name", "my-team", "--config", config]);
+    expect(token?.args).toEqual(["secret", "put", "OWNER_TOKEN", "--name", "my-team", "--config", config]);
+    expect(secret?.input).toMatch(/^[0-9a-f]{64}$/);
+    const kept = readFileSync(join(result.at.home, "my-team", "owner-token"), "utf8").trim();
+    expect(token?.input).toBe(kept);
+    expect(kept).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(result.kept).toEqual({
+      name: "my-team",
+      ownerPersonId: "owner",
+      observability: { enabled: true, logs: { enabled: true, invocation_logs: false } },
+      address: "https://my-team.example-account.workers.dev",
+      version: "1.2.0",
+    });
+    expect(result.out.join("\n")).toContain("POLITBURO_URL=https://my-team.example-account.workers.dev");
+  });
+
+  it("keeps the folder 700 and every file in it 600", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team"] });
+    const mode = (path: string) => statSync(path).mode & 0o777;
+    const folder = join(result.at.home, "my-team");
+    expect([
+      mode(folder),
+      ...["deployment.json", "owner-token", "wrangler.json"].map((f) => mode(join(folder, f))),
+    ]).toEqual([0o700, 0o600, 0o600, 0o600]);
+  });
+
+  it("prints neither secret, nor any 16 characters of either, on either stream or in an argument", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team"] });
+    const printed = [...result.out, ...result.err, ...result.calls.flatMap((call) => call.args)].join("\n");
+    const secrets = result.calls.flatMap((call) => (call.input === undefined ? [] : [call.input]));
+    expect(secrets).toHaveLength(2);
+    // The search finds what is printed: the Worker's name, which is no secret.
+    expect(printed).toContain("my-team");
+    for (const secret of secrets)
+      for (let start = 0; start + 16 <= secret.length; start += 1)
+        expect(printed).not.toContain(secret.slice(start, start + 16));
+  });
+
+  it("gives Wrangler the package's Worker with the deployment's settings", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--owner-person-id", "alex", "--hold-limit-ms", "25000"],
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.config()).toEqual({
+      compatibility_date: "2026-12-01",
+      migrations: [],
+      name: "my-team",
+      main: join(result.at.packageFolder, "dist", "worker.js"),
+      no_bundle: true,
+      find_additional_modules: false,
+      vars: { HOST_VERSION: "1.2.0", OWNER_PERSON_ID: "alex", RECEIVE_HOLD_LIMIT_MS: "25000" },
+      observability: { enabled: true, logs: { enabled: true, invocation_logs: false } },
+      workers_dev: true,
+    });
+  });
+
+  it("serves a domain given, and takes the address from it", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team", "--domain", "politburo.example.org"] });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.config()).toMatchObject({
+      workers_dev: false,
+      routes: [{ pattern: "politburo.example.org", custom_domain: true }],
+    });
+    expect(result.kept).toMatchObject({ domain: "politburo.example.org", address: "https://politburo.example.org" });
+    expect(result.out.join("\n")).not.toContain("workers.dev address");
+  });
+
+  it("runs Wrangler on settings of its own, in a folder of its own, never the one it was started in", async () => {
+    // Wrangler reads a configuration and .env files from the folder it runs in, which could name another account.
+    const result = await run({ args: ["deploy", "--name", "my-team"] });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    const folder = join(result.at.home, "my-team");
+    for (const call of result.calls) {
+      expect(call.args, words(call)).toContain("--config");
+      expect(call.cwd, words(call)).not.toBe(process.cwd());
+    }
+    const [list, ...rest] = result.calls;
+    // The list runs before anything is kept, from settings in a folder removed after it.
+    expect(list?.args.at(-1)).toBe(join(list?.cwd ?? "", "wrangler.json"));
+    expect(existsSync(list?.cwd ?? folder)).toBe(false);
+    expect(rest.map((call) => call.cwd)).toEqual(rest.map(() => folder));
+  });
+
+  it("reads the secrets' list from Wrangler's standard output alone, so a warning on its error stream changes nothing", async () => {
+    const list = '[{"name":"DEPLOYMENT_SECRET"},{"name":"OWNER_TOKEN"}]';
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--take-over"],
+      answer: (args) =>
+        args[1] === "list"
+          ? { code: 0, out: `▲ [WARNING] A warning of Wrangler's own.\n${list}`, stdout: list }
+          : DEPLOYED,
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.calls.map(words)).toEqual(["secret list", "deploy --config"]);
+  });
+
+  it("says, without a domain, that moving the address later means reporting in again", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team"] });
+    expect(result.out[0]).toContain("every session reports in again");
+  });
+
+  it("refuses a Worker of that name it keeps nothing of, and writes nothing", async () => {
+    const listed: Answer = { code: 0, out: '[{"name":"DEPLOYMENT_SECRET","type":"secret_text"}]' };
+    const result = await run({ args: ["deploy", "--name", "my-team"], answer: () => listed });
+    expect(result.code).toBe(1);
+    expect(result.err.join("\n")).toContain("--take-over");
+    expect(result.calls.map(words)).toEqual(["secret list"]);
+    expect(existsSync(join(result.at.home, "my-team"))).toBe(false);
+  });
+
+  it("takes such a Worker over with --take-over, setting only the secret it lacks", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--take-over"],
+      answer: (args) =>
+        args[1] === "list"
+          ? {
+              code: 0,
+              out: 'Listing secrets\n[{"name":"DEPLOYMENT_SECRET","type":"secret_text"}]',
+              stdout: '[{"name":"DEPLOYMENT_SECRET","type":"secret_text"}]',
+            }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "" },
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.calls.map((call) => call.args.slice(0, 3).join(" "))).toEqual([
+      "secret list --name",
+      `deploy --config ${join(result.at.home, "my-team", "wrangler.json")}`,
+      "secret put OWNER_TOKEN",
+    ]);
+  });
+
+  it("sends the owner token to no address given now, taking a Worker over, since only a deploy records one", async () => {
+    const at = folders();
+    const file = join(at.home, "..", "kept-token");
+    mkdirSync(join(at.home, ".."), { recursive: true });
+    writeFileSync(file, `${"t".repeat(40)}\n`);
+    const asked: string[] = [];
+    const result = await run({
+      at,
+      args: [
+        "deploy",
+        "--name",
+        "my-team",
+        "--take-over",
+        "--domain",
+        "politburo.example.org",
+        "--owner-token-file",
+        file,
+      ],
+      answer: (args) => (args[1] === "list" ? { code: 0, out: '[{"name":"OWNER_TOKEN"}]' } : DEPLOYED),
+      fetch: async (url) => {
+        asked.push(url);
+        return new Response(null, { status: 404, headers: { "politburo-host-version": "1.3.0" } });
+      },
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(asked).toEqual([]);
+  });
+
+  it("asks the address an earlier deploy recorded, not a domain given now, sending the token there alone", async () => {
+    const at = folders();
+    expect((await run({ args: ["deploy", "--name", "my-team"], at, version: "1.0.0" })).code).toBe(0);
+    const asked: string[] = [];
+    const moved = await run({
+      args: ["deploy", "--name", "my-team", "--domain", "politburo.exmaple.org"],
+      at,
+      version: "1.2.0",
+      answer: (args) =>
+        args[1] === "list" ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"},{"name":"OWNER_TOKEN"}]' } : DEPLOYED,
+      fetch: async (url) => {
+        asked.push(url);
+        return new Response(null, { status: 404 });
+      },
+    });
+    expect(moved.code, moved.err.join("\n")).toBe(0);
+    expect(asked).toEqual(["https://my-team.example-account.workers.dev/"]);
+  });
+
+  it("refuses a token file that is a folder, calling no Wrangler", async () => {
+    const at = folders();
+    const file = join(at.home, "..", "a-folder");
+    mkdirSync(file, { recursive: true });
+    const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", file] });
+    expect(result.code).toBe(1);
+    expect(result.err.join("\n")).toContain(`${file} is not a file, so it holds no owner token.`);
+    expect(result.calls).toEqual([]);
+  });
+
+  it("sends the owner token to no address when no Worker of that name exists", async () => {
+    const at = folders();
+    const file = join(at.home, "..", "kept-token");
+    mkdirSync(join(at.home, ".."), { recursive: true });
+    writeFileSync(file, `${"t".repeat(40)}\n`);
+    const asked: string[] = [];
+    const result = await run({
+      at,
+      args: ["deploy", "--name", "my-team", "--domain", "politburo.example.org", "--owner-token-file", file],
+      fetch: async (url) => {
+        asked.push(url);
+        return new Response(null, { status: 404 });
+      },
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(asked).toEqual([]);
+  });
+
+  it("stops, writing nothing, when Wrangler cannot say whether the Worker exists", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team"],
+      answer: () => ({ code: 1, out: "Not logged in." }),
+    });
+    expect(result.code).toBe(1);
+    expect(result.err.join("\n")).toContain("Not logged in.");
+    expect(existsSync(join(result.at.home, "my-team"))).toBe(false);
+  });
+});
+
+describe("a run that fails midway", () => {
+  it("says what exists when the deploy fails, and a second run finishes", async () => {
+    const at = folders();
+    const failed = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) => (args[0] === "deploy" ? { code: 1, out: "Authentication error" } : NO_WORKER),
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.err.join("\n")).toContain("is kept, at");
+    expect(failed.err.join("\n")).toContain(
+      "The Worker is not deployed. DEPLOYMENT_SECRET is not set. OWNER_TOKEN is not set.",
+    );
+    expect(failed.kept).not.toHaveProperty("version");
+    const again = await run({ args: ["deploy", "--name", "my-team"], at });
+    expect(again.code, again.err.join("\n")).toBe(0);
+    expect(again.kept).toMatchObject({ version: "1.2.0" });
+  });
+
+  it("keeps the token's file when setting the token fails, and sets the same token on the next run", async () => {
+    const at = folders();
+    const failed = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) =>
+        args[1] === "list"
+          ? NO_WORKER
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : args[2] === "OWNER_TOKEN"
+              ? { code: 1, out: "fault" }
+              : { code: 0, out: "" },
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.err.join("\n")).toContain(
+      "DEPLOYMENT_SECRET is set. OWNER_TOKEN is not set, and its token is kept in",
+    );
+    const token = readFileSync(join(at.home, "my-team", "owner-token"), "utf8").trim();
+    const again = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) =>
+        args[1] === "list"
+          ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET","type":"secret_text"}]' }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "" },
+    });
+    expect(again.code, again.err.join("\n")).toBe(0);
+    expect(again.calls.at(-1)).toMatchObject({
+      args: [
+        "secret",
+        "put",
+        "OWNER_TOKEN",
+        "--name",
+        "my-team",
+        "--config",
+        join(at.home, "my-team", "wrangler.json"),
+      ],
+      input: token,
+    });
+  });
+
+  it("says what exists when a step after the deploy faults, and lets the fault through", async () => {
+    const at = folders();
+    const err: string[] = [];
+    const failed = run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      err,
+      answer: (args) => {
+        if (args[1] === "put") throw new Error("Wrangler could not be started");
+        return args[1] === "list" ? NO_WORKER : DEPLOYED;
+      },
+    });
+    await expect(failed).rejects.toThrow("Wrangler could not be started");
+    expect(err.join("\n")).toContain("The Worker is deployed. DEPLOYMENT_SECRET is not set.");
+  });
+
+  it("keeps the owner token file it was given, and reads the token from it on a later run", async () => {
+    const at = folders();
+    const file = join(at.home, "..", "elsewhere-token");
+    mkdirSync(join(at.home, ".."), { recursive: true });
+    const first = await run({
+      args: ["deploy", "--name", "my-team", "--owner-token-file", file],
+      at,
+      answer: (args) =>
+        args[1] === "list"
+          ? NO_WORKER
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : args[2] === "OWNER_TOKEN"
+              ? { code: 1, out: "fault" }
+              : { code: 0, out: "" },
+    });
+    expect(first.code).toBe(1);
+    expect(first.kept).toMatchObject({ ownerTokenFile: file });
+    const token = readFileSync(file, "utf8").trim();
+    const again = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) =>
+        args[1] === "list"
+          ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"}]' }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "" },
+    });
+    expect(again.code, again.err.join("\n")).toBe(0);
+    expect(again.calls.at(-1)?.input).toBe(token);
+    expect(existsSync(join(at.home, "my-team", "owner-token"))).toBe(false);
+    expect(again.out.join("\n")).toContain(`the owner token in ${file}`);
+  });
+
+  it("refuses a kept file whose values the options would refuse, calling no Wrangler", async () => {
+    for (const change of [
+      { holdLimitMs: 0 },
+      { holdLimitMs: 1.5e3 + 0.5 },
+      { ownerPersonId: "" },
+      { domain: "https://politburo.example.org" },
+      { address: "politburo.example.org" },
+      { name: "another-team" },
+    ]) {
+      const at = folders();
+      mkdirSync(join(at.home, "my-team"), { recursive: true });
+      const kept = {
+        name: "my-team",
+        ownerPersonId: "owner",
+        observability: { enabled: true },
+        ...change,
+      };
+      writeFileSync(join(at.home, "my-team", "deployment.json"), JSON.stringify(kept));
+      const result = await run({ args: ["deploy", "--name", "my-team"], at });
+      expect(result.code, JSON.stringify(change)).toBe(1);
+      expect(result.err.join("\n"), JSON.stringify(change)).toContain("is not a deployment's file");
+      expect(result.calls, JSON.stringify(change)).toEqual([]);
+    }
+  });
+
+  it("refuses, before calling Wrangler, an owner token file in a folder that does not exist", async () => {
+    const at = folders();
+    const missing = join(at.home, "..", "nowhere", "owner-token");
+    const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", missing] });
+    expect(result.code).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.kept).toBeUndefined();
+    expect(result.err.join("\n")).toContain("no folder");
+  });
+
+  it("refuses, before calling Wrangler, an owner token file that holds no token", async () => {
+    const at = folders();
+    const file = join(at.home, "..", "short-token");
+    mkdirSync(join(at.home, ".."), { recursive: true });
+    writeFileSync(file, "too short\n");
+    const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", file] });
+    expect(result.code).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.kept).toBeUndefined();
+    expect(result.err.join("\n")).toContain("32 visible characters");
+    // The refusal names the file, never what it holds.
+    expect(result.err.join("\n")).not.toContain("too short");
+  });
+
+  it("warns when the token is set and no copy is kept", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--take-over"],
+      answer: (args) =>
+        args[1] === "list"
+          ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"},{"name":"OWNER_TOKEN"}]' }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "" },
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.out.join("\n")).toContain("holds no copy of it");
+    // Nothing after the warning says the token is in a file that does not exist.
+    expect(result.out.join("\n")).not.toContain("the owner token in");
+    expect(result.out.join("\n")).not.toContain("the token in that file");
+  });
+});
+
+describe("a later run", () => {
+  const secretsSet: Answer = { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"},{"name":"OWNER_TOKEN"}]' };
+  const answer = (args: readonly string[]): Answer => (args[1] === "list" ? secretsSet : DEPLOYED);
+
+  it("refuses an older package than the one last deployed, unless given --older", async () => {
+    const at = folders();
+    expect((await run({ args: ["deploy", "--name", "my-team"], at, version: "1.2.0" })).code).toBe(0);
+    const older = await run({ args: ["deploy", "--name", "my-team"], at, version: "1.2.0-rc.1", answer });
+    expect(older.code).toBe(1);
+    expect(older.err.join("\n")).toContain("older than 1.2.0");
+    expect(older.calls).toEqual([]);
+    const forced = await run({ args: ["deploy", "--name", "my-team", "--older"], at, version: "1.2.0-rc.1", answer });
+    expect(forced.code, forced.err.join("\n")).toBe(0);
+    expect(forced.kept).toMatchObject({ version: "1.2.0-rc.1" });
+  });
+
+  it("refuses an older package than the Worker says it runs, asking with the owner token", async () => {
+    const at = folders();
+    expect((await run({ args: ["deploy", "--name", "my-team"], at, version: "1.0.0" })).code).toBe(0);
+    const token = readFileSync(join(at.home, "my-team", "owner-token"), "utf8").trim();
+    const asked: { url: string; authorization?: string }[] = [];
+    const fetch: DeployIo["fetch"] = async (url, init) => {
+      asked.push({
+        url,
+        ...(init.headers.authorization === undefined ? {} : { authorization: init.headers.authorization }),
+      });
+      return new Response(null, { status: 404, headers: { "politburo-host-version": "1.3.0" } });
+    };
+    const older = await run({ args: ["deploy", "--name", "my-team"], at, version: "1.2.0", answer, fetch });
+    expect(older.code).toBe(1);
+    expect(older.err.join("\n")).toContain("older than 1.3.0, the version the Worker says it runs");
+    expect(asked).toEqual([{ url: "https://my-team.example-account.workers.dev/", authorization: `Owner ${token}` }]);
+    expect(older.calls.map(words)).toEqual(["secret list"]);
+  });
+
+  it("waits for the Worker's version as long as its bound, and then goes on by the version kept", async () => {
+    const at = folders();
+    expect((await run({ args: ["deploy", "--name", "my-team"], at, version: "1.0.0" })).code).toBe(0);
+    let asked: () => void = () => {};
+    const askedNow = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = run({
+        args: ["deploy", "--name", "my-team"],
+        at,
+        version: "1.1.0",
+        answer,
+        fetch: (_url, init) => {
+          asked();
+          return new Promise((_resolve, reject) => {
+            init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+          });
+        },
+      });
+      let settled = false;
+      void pending.then(() => {
+        settled = true;
+      });
+      await askedNow;
+      await vi.advanceTimersByTimeAsync(VERSION_WAIT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await pending;
+      expect(result.code, result.err.join("\n")).toBe(0);
+      expect(result.calls.map(words)).toEqual(["secret list", "deploy --config"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says, when an upgrade's deploy fails, that the Worker still runs what an earlier deploy put there", async () => {
+    const at = folders();
+    expect((await run({ args: ["deploy", "--name", "my-team"], at, version: "1.0.0" })).code).toBe(0);
+    const failed = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      version: "1.1.0",
+      answer: (args) => (args[1] === "list" ? secretsSet : { code: 1, out: "✘ [ERROR] it did not go" }),
+    });
+    expect(failed.code).toBe(1);
+    const said = failed.err.join("\n");
+    expect(said).toContain("This package is not deployed: the Worker runs what an earlier deploy put there.");
+    expect(said).not.toContain("The Worker is deployed.");
+  });
+
+  it("deploys a newer package and sets no secret already set", async () => {
+    const at = folders();
+    expect((await run({ args: ["deploy", "--name", "my-team"], at, version: "1.0.0" })).code).toBe(0);
+    const newer = await run({ args: ["deploy", "--name", "my-team"], at, version: "1.1.0", answer });
+    expect(newer.code, newer.err.join("\n")).toBe(0);
+    expect(newer.calls.map(words)).toEqual(["secret list", "deploy --config"]);
+    expect(newer.kept).toMatchObject({ version: "1.1.0", address: "https://my-team.example-account.workers.dev" });
+  });
+});
+
+describe("a dry run", () => {
+  it("asks Wrangler to build without deploying, and keeps nothing", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--dry-run"],
+      answer: () => ({ code: 0, out: "--dry-run: exiting now." }),
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.calls).toHaveLength(1);
+    expect(result.calls[0]?.args.slice(0, 3)).toEqual(["deploy", "--dry-run", "--config"]);
+    expect(existsSync(result.at.home)).toBe(false);
+  });
+});
+
+describe("the command line", () => {
+  it.each([
+    [[], "The one command is deploy."],
+    [["deploy"], "Give --name"],
+    [["deploy", "--name", "My_Team"], "--name is not a Worker's name"],
+    [["deploy", "--name", "team-"], "--name is not a Worker's name"],
+    [["deploy", "--name", "my-team", "--domain", "https://x.example.org"], "--domain is not a host name"],
+    // The Worker's own bounds, which the command keeps as numbers of its own so that its bundle holds no core.
+    [["deploy", "--name", "my-team", "--hold-limit-ms", String(HOLD_LIMIT_MIN - 1)], "--hold-limit-ms"],
+    [["deploy", "--name", "my-team", "--hold-limit-ms", String(HOLD_LIMIT_MAX + 1)], "--hold-limit-ms"],
+    [["deploy", "--name", "my-team", "--hold-limit-ms", "1e4"], "--hold-limit-ms"],
+    [["deploy", "--name", "my-team", "--owner-person-id", "a b"], "--owner-person-id"],
+    [["deploy", "--name", "my-team", "--older", "--dry-run"], "--older deploys"],
+  ])("refuses %j with a usage error", async (args, message) => {
+    const result = await run({ args });
+    expect(result.code).toBe(2);
+    expect(result.err[0]).toContain(message);
+    expect(result.calls).toEqual([]);
+  });
+
+  it("takes the hold limit's bounds themselves", async () => {
+    for (const ms of [String(HOLD_LIMIT_MIN), String(HOLD_LIMIT_MAX)])
+      expect((await run({ args: ["deploy", "--name", "my-team", "--hold-limit-ms", ms] })).code).toBe(0);
+  });
+
+  it("never repeats an argument it cannot read, which may be a secret given by mistake", async () => {
+    const pasted = "pb1.0123456789abcdef0123456789abcdef";
+    for (const args of [
+      ["deploy", pasted],
+      ["deploy", "--name", "my-team", `--${pasted}`],
+    ]) {
+      const result = await run({ args });
+      expect(result.code).toBe(2);
+      expect(result.err.join("\n")).not.toContain(pasted.slice(4, 20));
+    }
+  });
+});
+
+describe("where deployments are kept", () => {
+  it("is under XDG_CONFIG_HOME when that names a folder, and ~/.config otherwise", () => {
+    expect(configHome({ XDG_CONFIG_HOME: "/x/config" }, "/home/a")).toBe("/x/config/politburo");
+    expect(configHome({ XDG_CONFIG_HOME: "relative" }, "/home/a")).toBe("/home/a/.config/politburo");
+    expect(configHome({}, "/home/a")).toBe("/home/a/.config/politburo");
+  });
+});

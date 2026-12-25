@@ -85,7 +85,7 @@ jobs:
       # The OIDC token npm exchanges for a short-lived publish credential, and signs the provenance with.
       id-token: write
     steps:
-      # v7.0.1. For .nvmrc and the toolchain check alone.
+      # v7.0.1. For .nvmrc alone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -93,8 +93,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .nvmrc
+      # The build job checked the toolchain, on the same runner, Node and npm: a script run here would run
+      # with the token, and nothing of the repository's needs to.
       - run: npm install --global --ignore-scripts npm@11.21.3
-      - run: node packages/cli/tools/build/release-toolchain.ts
       # v8.0.2.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -105,12 +106,14 @@ jobs:
           TAG: ${{ github.ref_name }}
         working-directory: ${{ runner.temp }}/package
         run: |
-          # A prerelease goes out as next, so an unpinned npx never installs one.
+          # A prerelease goes out as next, so an unpinned npx never installs one. A release names no tag: npm
+          # then makes it latest only when it is the highest version published, and refuses one below it, so
+          # two tags approved out of order, or a patch to an older line, never move latest back.
           case "${TAG#cli-v}" in
-            *-*) dist_tag=next ;;
-            *) dist_tag=latest ;;
+            *-*) set -- --tag next ;;
+            *) set -- ;;
           esac
-          npm publish "./politburo-cli-${TAG#cli-v}.tgz" --provenance --access public --tag "$dist_tag" --ignore-scripts
+          npm publish "./politburo-cli-${TAG#cli-v}.tgz" --provenance --access public "$@" --ignore-scripts
 
   # The first run from the registry: the version just published, as a session
   # would run it. It installs from the registry, so it holds no OIDC token.
