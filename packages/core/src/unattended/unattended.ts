@@ -1,5 +1,5 @@
 import type { Unread } from "../inbox/inbox.ts";
-import { CONTACT_GRANULARITY, LISTENER_WINDOW, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
+import { CONTACT_GRANULARITY, LISTENER_WINDOW, type Listening, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
 import { addDuration, type Duration, duration, type Instant } from "../time/time.ts";
 
 /**
@@ -8,8 +8,11 @@ import { addDuration, type Duration, duration, type Instant } from "../time/time
  * two never disagree. Mail is unattended once it has waited unread past the
  * gap, {@link PRESENCE_WINDOW} and a {@link CONTACT_GRANULARITY} more, and no
  * listener asks for it: its ask kept is more than {@link LISTENER_WINDOW} old,
- * as `listeningOf` reads it. It takes the ask kept, not a `Listening`, so no
- * flag judged at another time can disagree with its answer. A session that works on
+ * as `listeningOf` reads it. It takes only the ask kept of what `listeningOf`
+ * gives, not its flag, so no flag judged at another time can disagree with its
+ * answer; and it takes it from `listeningOf`, which drops an ask kept by an
+ * earlier generation, never from `last_heard` as it is, which would let a
+ * replaced session's ask hold mail attended. A session that works on
  * with its listener gone is heard from at every call, so presence says
  * nothing here; only its asks do (issue #256).
  *
@@ -40,11 +43,12 @@ export type Attendance =
  */
 export function attendanceOf(seen: {
   readonly unread: Unread;
-  /** The current binding's ask kept, as `Listening.lastAskedAt` gives it; `undefined` when it never asked. */
-  readonly lastAskedAt: Instant | undefined;
+  /** The current binding's ask kept, as `listeningOf` gives it: none when it never asked, or the ask was an earlier generation's. */
+  readonly listening: Pick<Listening, "lastAskedAt">;
   readonly now: Instant;
 }): Attendance {
-  const { unread, lastAskedAt, now } = seen;
+  const { unread, now } = seen;
+  const { lastAskedAt } = seen.listening;
   if (unread.kind === "none") return { kind: "nothing_unread" };
   const pastGap = addDuration(unread.oldestAt, PAST_UNREAD_GAP);
   const from = lastAskedAt === undefined ? pastGap : later(pastGap, addDuration(lastAskedAt, PAST_ASK_GAP));

@@ -24,7 +24,7 @@ function waiting(oldestAt: number): Unread {
 
 const POSITION = made(positionId("worker-1"));
 
-/** What `listeningOf` says at `now` of a binding whose ask kept is `milliseconds`, so the tests judge with the list's own reading. */
+/** What `listeningOf` says at `now` of a binding whose ask kept is `milliseconds`, for the test that compares the two readings. */
 function askedAt(milliseconds: number, now: number): Listening {
   return listeningOf({
     generation: 1,
@@ -33,14 +33,17 @@ function askedAt(milliseconds: number, now: number): Listening {
   });
 }
 
-const NEVER_ASKED: Listening = { listening: false };
+/** The ask kept alone, which is all `attendanceOf` reads of a binding's listening. */
+function askKept(milliseconds: number): Pick<Listening, "lastAskedAt"> {
+  return { lastAskedAt: at(milliseconds) };
+}
+
+const NEVER_ASKED: Pick<Listening, "lastAskedAt"> = {};
 
 describe("attendanceOf", () => {
   it("has nothing to attend when no mail waits unread, whatever the listener does", () => {
-    for (const listening of [NEVER_ASKED, askedAt(SENT_AT, SENT_AT + 10 * LISTENER_GAP)]) {
-      expect(
-        attendanceOf({ unread: { kind: "none" }, lastAskedAt: listening.lastAskedAt, now: at(SENT_AT + 10 * GAP) }),
-      ).toEqual({
+    for (const listening of [NEVER_ASKED, askKept(SENT_AT)]) {
+      expect(attendanceOf({ unread: { kind: "none" }, listening, now: at(SENT_AT + 10 * GAP) })).toEqual({
         kind: "nothing_unread",
       });
     }
@@ -49,20 +52,16 @@ describe("attendanceOf", () => {
   it("marks mail no listener asks for once it has waited a millisecond past the gap, and not at the gap", () => {
     const from = at(SENT_AT + GAP + 1);
 
-    expect(
-      attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: NEVER_ASKED.lastAskedAt, now: at(SENT_AT + GAP) }),
-    ).toEqual({
+    expect(attendanceOf({ unread: waiting(SENT_AT), listening: NEVER_ASKED, now: at(SENT_AT + GAP) })).toEqual({
       kind: "attended",
       from,
     });
-    expect(attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: NEVER_ASKED.lastAskedAt, now: from })).toEqual({
+    expect(attendanceOf({ unread: waiting(SENT_AT), listening: NEVER_ASKED, now: from })).toEqual({
       kind: "unattended",
       since: from,
     });
     // Later still, it has been unattended since the same instant.
-    expect(
-      attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: NEVER_ASKED.lastAskedAt, now: at(SENT_AT + 5 * GAP) }),
-    ).toEqual({
+    expect(attendanceOf({ unread: waiting(SENT_AT), listening: NEVER_ASKED, now: at(SENT_AT + 5 * GAP) })).toEqual({
       kind: "unattended",
       since: from,
     });
@@ -73,15 +72,11 @@ describe("attendanceOf", () => {
     const from = at(asked + LISTENER_GAP + 1);
     const now = asked + LISTENER_GAP;
 
-    expect(
-      attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: askedAt(asked, now).lastAskedAt, now: at(now) }),
-    ).toEqual({
+    expect(attendanceOf({ unread: waiting(SENT_AT), listening: askKept(asked), now: at(now) })).toEqual({
       kind: "attended",
       from,
     });
-    expect(
-      attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: askedAt(asked, now + 1).lastAskedAt, now: from }),
-    ).toEqual({
+    expect(attendanceOf({ unread: waiting(SENT_AT), listening: askKept(asked), now: from })).toEqual({
       kind: "unattended",
       since: from,
     });
@@ -94,9 +89,25 @@ describe("attendanceOf", () => {
     for (const offset of [0, 1, LISTENER_GAP - 1, LISTENER_GAP, LISTENER_GAP + 1, LISTENER_GAP + 2, 2 * LISTENER_GAP]) {
       const now = asked + offset;
       const listening = askedAt(asked, now);
-      const attendance = attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: listening.lastAskedAt, now: at(now) });
+      const attendance = attendanceOf({ unread: waiting(SENT_AT), listening, now: at(now) });
       expect(attendance.kind).toBe(listening.listening ? "attended" : "unattended");
     }
+  });
+
+  it("marks mail unattended past its gap when the only ask kept was a replaced session's", () => {
+    // listeningOf drops an earlier generation's ask, so a fresh ask by the session replaced holds nothing attended.
+    // Counted, the ask a millisecond ago would keep the mail attended for twenty minutes more.
+    const now = SENT_AT + GAP + 1;
+    const listening = listeningOf({
+      generation: 2,
+      heard: { position: POSITION, generation: 1, at: at(now - 1), askedAt: at(now - 1) },
+      now: at(now),
+    });
+
+    expect(attendanceOf({ unread: waiting(SENT_AT), listening, now: at(now) })).toEqual({
+      kind: "unattended",
+      since: at(now),
+    });
   });
 
   it("counts from the gap when the last ask ended before the mail had waited it", () => {
@@ -107,12 +118,13 @@ describe("attendanceOf", () => {
     expect(
       attendanceOf({
         unread: waiting(SENT_AT),
-        lastAskedAt: askedAt(asked, SENT_AT + GAP).lastAskedAt,
+        listening: askKept(asked),
         now: at(SENT_AT + GAP),
       }),
     ).toEqual({ kind: "attended", from });
-    expect(
-      attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: askedAt(asked, SENT_AT + GAP + 1).lastAskedAt, now: from }),
-    ).toEqual({ kind: "unattended", since: from });
+    expect(attendanceOf({ unread: waiting(SENT_AT), listening: askKept(asked), now: from })).toEqual({
+      kind: "unattended",
+      since: from,
+    });
   });
 });

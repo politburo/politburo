@@ -326,7 +326,7 @@ async function mailWatchOf(
   const { position, generation, heard, now } = seen;
   const unread = await readUnread(tx, { position, generation });
   const listening = listeningOf({ generation, heard, now });
-  const unattended = attendanceOf({ unread, lastAskedAt: listening.lastAskedAt, now }).kind === "unattended";
+  const unattended = attendanceOf({ unread, listening, now }).kind === "unattended";
   if (unread.kind === "none") return { unread: 0, ...listening, unattended };
   return { unread: unread.count, oldestUnreadAt: unread.oldestAt, ...listening, unattended };
 }
