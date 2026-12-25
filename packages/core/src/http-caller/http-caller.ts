@@ -307,7 +307,8 @@ function narrowedFor<C>(
  * session's web address the request carried, absent when it carried none.
  * A receive, or a report-in that names `marks`, that finds the session's mail
  * unread and no mark marks it, in the same transaction, and asks wake once it
- * commits for the mark it wrote or found.
+ * commits for the mark it wrote or found; a report-in also moves a mark due
+ * later than its binding's wait to the end of that wait.
  */
 export async function heardFrom(
   host: Pick<Host, "storage" | "wake">,
@@ -335,7 +336,13 @@ export async function heardFrom(
     // report-in, which marks the mail its new binding holds, so a session that
     // never listens is judged though nothing more is sent to it.
     return kind === "receive" || marks === "unread_mail"
-      ? await markUnasked(tx, { position: session.position, generation: session.generation, now })
+      ? await markUnasked(tx, {
+          position: session.position,
+          generation: session.generation,
+          now,
+          // A report-in's binding starts a wait of its own, which a mark an earlier session's asks moved on would outlast.
+          ...(marks === "unread_mail" ? { judged: "afresh" } : {}),
+        })
       : undefined;
   });
   if (due !== undefined) await host.wake.callAt(due);

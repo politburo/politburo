@@ -23,9 +23,11 @@ import { addDuration, type Duration, duration, type Instant } from "../time/time
  * - `unattended`: since `since`, the first instant both held.
  *
  * The owner's list reads only the kind. `from` and `since` are for wake's
- * alarm, the next change of step 2: it wakes at `from` and tells a person how
- * long mail has been unattended from `since`, so it never works either out
- * again and drifts from the list.
+ * alarm (step 2, change 3): `unaskedDueAt` marks the mail to be judged
+ * {@link TELL_AFTER} after `from`, or after `since`, or after the binding
+ * where that is later, so the alarm never works either out again and drifts
+ * from the list; the change after it tells a person how long mail has been
+ * unattended from `since`.
  */
 export type Attendance =
   | { readonly kind: "nothing_unread" }

@@ -92,7 +92,12 @@ export function unaskedDueAt(judged: {
  * unread now; says when the mark is due, the one it wrote or the one it
  * found, for the caller to ask of wake once it commits, or nothing when no
  * mark is there. Giving a mark found as well is what lets a caller whose
- * first ask of wake was lost have the alarm called for at its next call. A send marks for each position it reached,
+ * first ask of wake was lost have the alarm called for at its next call.
+ * Judged `afresh`, as a report-in is, it works the moment out even where a
+ * mark is there, and moves a mark due later to it: only a new binding can
+ * bring the moment earlier, since an ask moves it later and a read leaves the
+ * alarm to find, and a mark the replaced session's asks had moved on would
+ * otherwise stand for the new session, whose wait starts at its binding. A send marks for each position it reached,
  * and a listener's ask for its own session, its `generation`, which may be one
  * a later binding replaced; the ask is the first after a telling, or after
  * mail a mark no longer covered, as one at a position no session held. A
@@ -103,24 +108,31 @@ export function unaskedDueAt(judged: {
  */
 export async function markUnasked(
   tx: StorageTransaction,
-  seen: { readonly position: PositionId; readonly now: Instant; readonly generation?: number },
+  seen: {
+    readonly position: PositionId;
+    readonly now: Instant;
+    readonly generation?: number;
+    readonly judged?: "afresh";
+  },
 ): Promise<Instant | undefined> {
-  const { position, now, generation } = seen;
+  const { position, now, generation, judged } = seen;
   const marked = await dueAt(tx, { kind: "unasked", stream: position });
-  if (marked !== undefined) return marked;
-  if (generation !== undefined && (await readUnread(tx, { position, generation })).kind === "none") return undefined;
+  if (marked !== undefined && judged !== "afresh") return marked;
+  if (generation !== undefined && (await readUnread(tx, { position, generation })).kind === "none") return marked;
   const { model } = await load(tx, Position, position);
   const heard = await lastHeardFrom(tx, position);
   const watch = model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now });
-  if (watch === undefined || (generation !== undefined && watch.generation !== generation)) return undefined;
+  if (watch === undefined || (generation !== undefined && watch.generation !== generation)) return marked;
   const unread = await readUnread(tx, { position, generation: watch.generation });
   const attendance = attendanceOf({
     unread,
     listening: listeningOf({ generation: watch.generation, heard, now }),
     now,
   });
-  if (attendance.kind === "nothing_unread") return undefined;
+  if (attendance.kind === "nothing_unread") return marked;
   const due: Due = { kind: "unasked", position, at: unaskedDueAt({ attendance, boundAt: watch.boundAt }) };
+  if (marked !== undefined && marked <= due.at) return marked;
+  if (marked !== undefined) await clearDue(tx, { kind: "unasked", stream: position });
   await markDue(tx, due);
   return due.at;
 }

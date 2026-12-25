@@ -25,8 +25,10 @@ import { addDuration, type Duration, duration, type Instant, storedInstant } fro
  * unless a hand-over or an owner's end comes first (#297). `unasked`: a
  * position has mail waiting, and whether its asks lapsed is to be judged once
  * the mail could have been unattended for `TELL_AFTER`, as
- * `lapseUnasked` does (#14, step 2); a send writes it, and so does an ask
- * that finds mail waiting, each only where none is marked.
+ * `lapseUnasked` does (#14, step 2); a send writes it, and so do an ask
+ * that finds mail waiting and a report-in whose binding holds mail, each only
+ * where none is marked, but for a report-in, which moves a mark due later
+ * than its binding's wait to the end of that wait.
  */
 export type DueKind = "returns" | "drain" | "unasked";
 
@@ -93,7 +95,9 @@ function rowOf(due: Due): { readonly kind: DueKind; readonly stream_id: string; 
 /**
  * Marks `due` in the caller's transaction. A row for the same kind and stream
  * throws: each piece of work is marked once, by the one command that makes it
- * due, and a retry of that command replays its outcome without marking again.
+ * due, and a retry of that command replays its outcome without marking again,
+ * or, for work more than one call can make due, by whichever finds none
+ * marked, as `dueAt` says.
  */
 export async function markDue(tx: StorageTransaction, due: Due): Promise<void> {
   const row = rowOf(due);

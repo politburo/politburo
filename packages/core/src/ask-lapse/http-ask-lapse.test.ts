@@ -13,7 +13,7 @@ import { positionId } from "../position-id/position-id.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
 import { TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
-import { markUnasked } from "./ask-lapse.ts";
+import { earliestUnasked, markUnasked } from "./ask-lapse.ts";
 
 // Given a lead, a worker whose session reported in and a second worker
 // position no session holds yet, when mail is sent or a listener asks, then
@@ -282,6 +282,58 @@ describe("marking a position's unread mail to be judged", () => {
     expect(world.host.wake.asked.slice(asked)).toEqual([]);
   });
 
+  it("moves a mark an earlier session's asks moved on back to a new binding's wait at its report-in, and records the lapse then", async () => {
+    await send("mail", worker.position);
+    const askedLate = MAIL_DUE - 60_000;
+    await ask(worker, askedLate);
+    await alarm(MAIL_DUE);
+    const movedOn = askedLate + LISTENER_WINDOW + 1 + TELL_AFTER;
+    expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: movedOn }]);
+    const boundAt = MAIL_DUE + 60_000;
+    const asked = world.host.wake.asked.length;
+
+    await reportIn(worker.position, boundAt, "again");
+
+    // The new session never asked, so its wait runs from its binding, not from the earlier session's ask.
+    expect(boundAt + TELL_AFTER).toBeLessThan(movedOn);
+    expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: boundAt + TELL_AFTER }]);
+    expect(world.host.wake.asked.slice(asked)).toEqual([boundAt + TELL_AFTER]);
+    await alarm(boundAt + TELL_AFTER);
+    expect(await lapses()).toEqual([worker.position]);
+  });
+
+  it("keeps a mark due before a new binding's wait would end at its report-in", async () => {
+    await send("mail", worker.position);
+
+    await reportIn(worker.position, NOW + 60_000, "again");
+
+    expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE }]);
+  });
+
+  it("gives a send the earliest of its recipients' marks, whatever their order", async () => {
+    const early = made(instant(MAIL_DUE));
+    const late = made(instant(MAIL_DUE + 60_000));
+    const workerId = made(positionId(worker.position));
+    const leadId = made(positionId(lead.position));
+
+    const found = await world.core((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES ('unasked', ?, ?), ('unasked', ?, ?)", [
+          worker.position,
+          early,
+          lead.position,
+          late,
+        ]);
+        return {
+          earlyFirst: await earliestUnasked(tx, [workerId, leadId]),
+          lateFirst: await earliestUnasked(tx, [leadId, workerId]),
+        };
+      }),
+    );
+
+    expect(found).toEqual({ earlyFirst: MAIL_DUE, lateFirst: MAIL_DUE });
+  });
+
   it("leaves a mark a listener's ask finds, which the alarm then moves on to where the ask put the lapse", async () => {
     await send("mail", worker.position);
     await ask(worker, ASKED);
@@ -380,6 +432,46 @@ describe("the alarm at a position's mark", () => {
     const due = MAIL_DUE + LISTENER_WINDOW + 1 + TELL_AFTER;
     expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: due }]);
     expect(world.host.wake.asked.at(-1)).toEqual(due);
+  });
+
+  it("takes the mark away when the lapse is refused as told, recorded between its reading and its command", async () => {
+    await send("mail", worker.position);
+    const lapseBetween = (core: Core, storage: Storage): Storage =>
+      actingBefore(storage, 2, async (tx) => {
+        const stream = { kind: "position", id: worker.position } as const;
+        const appended = await core.appendEvents(tx, {
+          stream,
+          expectedVersion: (await core.readStream(tx, stream)).length,
+          recordedAt: made(instant(MAIL_DUE)),
+          events: [
+            {
+              type: "PositionAskLapsed",
+              v: 1,
+              stream,
+              assertedBy: { kind: "control_plane" },
+              occurredAt: made(instant(MAIL_DUE)),
+              commandId: command("lapse-between"),
+              payload: {
+                generation: 1,
+                present: false,
+                unread: 1,
+                unreadSince: NOW,
+                unattendedSince: MAIL_DUE - TELL_AFTER,
+                gap: UNREAD_GAP,
+                tellAfter: TELL_AFTER,
+              },
+            },
+          ],
+        });
+        if (!appended.ok) throw new Error(`The lapse did not append: ${appended.error.code}`);
+      });
+
+    world.host.wake.fire(made(instant(MAIL_DUE)));
+    await runAt(MAIL_DUE, lapseBetween);
+
+    // Only the lapse appended between: the run's own was refused.
+    expect(await lapses()).toEqual([worker.position]);
+    expect(await unaskedRows()).toEqual([]);
   });
 
   it("moves the mark a retry on when a session is bound between its reading and its command, and the next run waits from that binding", async () => {
