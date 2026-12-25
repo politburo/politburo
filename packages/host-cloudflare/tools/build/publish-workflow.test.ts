@@ -214,11 +214,17 @@ it("publishes the tag's tarball, a release as latest and a prerelease as next, s
   );
 });
 
-it("publishes the tarball npm pack names from the package's own name", () => {
+it("publishes the tarball npm pack names from the package's own name, whose manifest names the repository exactly, as provenance requires", () => {
   // npm pack names a scoped package's tarball <scope>-<name>-<version>.tgz,
   // without the @, so the name the publish step gives follows from this one.
+  // The build copies the name and the repository into the published manifest.
   const manifest: unknown = JSON.parse(readFileSync(join(ROOT, "packages", "host-cloudflare", "package.json"), "utf8"));
   expect(at(manifest, "name")).toBe("@politburo/host-cloudflare");
+  expect(at(manifest, "repository")).toEqual({
+    type: "git",
+    url: "git+https://github.com/politburo/politburo.git",
+    directory: "packages/host-cloudflare",
+  });
 });
 
 it("publishes only a commit main holds", () => {
