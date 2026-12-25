@@ -1,9 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  addDuration,
   type CallContext,
+  DUE_RETRY,
   type Host,
   instant,
   openWorkspace,
+  runDue,
   Secret,
   type Served,
   type Storage,
@@ -102,14 +105,31 @@ export class WorkspaceObject extends DurableObject {
 
   /**
    * The platform's alarm, set by wake from the earliest time the core asked
-   * for. It spends that time when it is due and does nothing else: nothing
-   * in the core asks to be woken until wake has work (package 12), so there
-   * is no core entry to call yet. It tolerates firing late or more than once:
-   * with no time waiting it does nothing, and before the time waiting, which
-   * the platform never fires, it sets the alarm for that time again.
+   * for. Once that time is due it spends it and calls the core's `runDue`,
+   * which does what has fallen due and asks wake for the next time (#297). It
+   * tolerates firing late or more than once: with no time waiting it does
+   * nothing, and before the time waiting, which the platform's own retry of a
+   * failed alarm, or an alarm left from before, can meet, it sets the alarm
+   * for that time again. Spending leaves a retry's time
+   * waiting, a minute on, with its alarm, so a call cut off by a throw or by a
+   * reset, which runs no `catch`, is called again; once `runDue` is done, the
+   * earliest time asked for since replaces the retry, and with none nothing
+   * is left waiting. A throw is logged as a fault and thrown again.
    */
   override async alarm(): Promise<void> {
-    await this.#wake.spend(callContext().now);
+    try {
+      const context = callContext();
+      const retry = addDuration(context.now, DUE_RETRY);
+      if ((await this.#wake.spend(context.now, retry)) !== "spent") return;
+      if (await this.#opened()) {
+        await openWorkspace(this.storage, { at: context.now });
+        await runDue({ storage: this.storage, wake: this.#wake, notify: this.holds }, { context });
+      }
+      await this.#wake.settle();
+    } catch (error) {
+      logFault("the workspace object's alarm", error);
+      throw error;
+    }
   }
 
   // Whether the workspace was ever opened: its database holds a table. The

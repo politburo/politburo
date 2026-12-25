@@ -34,11 +34,12 @@ export const HAND_OVER_OPTIONS: Options = OPTIONS;
 // listener again.
 
 // What a session meets here cannot tell whether that end returned the mail it left: a hand-over cut off
-// before its returns leaves the rest to an owner's `end-drain`. The sentence stands alone, so the text and
+// before its returns leaves the rest to the server's alarm (#297), and on a server without one, as the CLI
+// may meet, to an owner's `end-drain`. The sentence stands alone, so the text and
 // the line for an answer that could not be written both carry it; the JSON carries the fact instead, as the
 // CLI's other answers do, with `uncollected: "unknown"`, never a count or a flag a script would read as mail left.
 const UNCOLLECTED =
-  "If the hand-over or the owner's end of the drain was cut off before it returned the uncollected mail, that mail waits until an owner runs `end-drain` for the position: tell your person so.";
+  "If the hand-over or the owner's end of the drain was cut off before it returned the uncollected mail, a server that finishes such returns itself does so within minutes, and on one that does not, that mail waits until an owner runs `end-drain` for the position: tell your person so.";
 
 export async function handOver(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);

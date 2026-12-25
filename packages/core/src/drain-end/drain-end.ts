@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { returnUncollected } from "../delivery-return/delivery-return.ts";
+import { DUE_RETRY, markDue } from "../due/due.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
@@ -11,6 +12,8 @@ import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
+import { addDuration, type Instant } from "../time/time.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 
 // A drain ends in one of two ways (23 Dec 2026, #258): the draining session
@@ -24,8 +27,10 @@ import type { TopologyName } from "../topology-document/topology-names.ts";
 // already done finishes the returns too, since that is what a retry after a
 // lost answer, or a run cut off partway, meets. A session's retry over HTTP
 // never meets it: its token is refused by the position's state before the
-// operation, so a hand-over cut off partway is finished only by an owner's
-// end of the drain, whose refusal as `position_retired` runs the returns.
+// operation, so a hand-over cut off partway is finished by the alarm its mark
+// of work due asks for (#297), or by an owner's end of the drain, whose
+// refusal as `position_retired` runs the returns; on a host with no alarm,
+// only by the owner's end.
 
 /** The draining session `generation` of `position` declares its hand-over. Its token was checked before. */
 export type HandOver = Command & { readonly position: PositionId; readonly generation: number };
@@ -99,6 +104,7 @@ const handOverHandler: Handler<HandOver, StoredHandOverRefusal> = {
   name: "HandOver",
   error: handOverRefusal,
   streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
+  writeIndexes: (tx, command, context) => markReturnsDue(tx, { position: command.position, context }),
   async decide(models, command, context) {
     const { model } = await models.load(Position, command.position);
     const decided = model.declareHandOver(command, context);
@@ -131,6 +137,7 @@ const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
     reads: [RoleBindings.stream(command.topology), Position.stream(command.position)],
     writes: [Position.stream(command.position)],
   }),
+  writeIndexes: (tx, command, context) => markReturnsDue(tx, { position: command.position, context }),
   async decide(models, command, context) {
     const judged = { position: command.position, endedBy: command.endedBy.id };
     const { model: bindings } = await models.load(RoleBindings, command.topology);
@@ -158,10 +165,11 @@ const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
  * another session, which throws, is a bug.
  */
 export async function handOver(
-  host: Pick<Host, "storage" | "notify">,
+  host: Pick<Host, "storage" | "notify" | "wake">,
   call: { readonly command: HandOver; readonly context: CallContext },
 ): Promise<Result<HandedOver, HandOverRefusal>> {
   const { command, context } = call;
+  await host.wake.callAt(returnsDueAt(context));
   const handled = await handle(host.storage, { handler: handOverHandler, command, context });
   if (!handled.ok) {
     const { position, generation, ...error } = handled.error;
@@ -179,6 +187,7 @@ export async function handOver(
   ) {
     throw handledForAnother(command);
   }
+  await host.wake.callAt(returnsDueAt(context));
   await returnUncollected(host, { position: command.position, context });
   return ok({ retiredIn: retired.payload.topologyVersion });
 }
@@ -192,10 +201,11 @@ export async function handOver(
  * position, so at the boundary such a retry is a bug.
  */
 export async function endDrain(
-  host: Pick<Host, "storage" | "notify">,
+  host: Pick<Host, "storage" | "notify" | "wake">,
   call: { readonly command: EndDrainAs; readonly context: CallContext },
 ): Promise<Result<DrainEnded, EndDrainRefusal>> {
   const { command, context } = call;
+  await host.wake.callAt(returnsDueAt(context));
   const handled = await handle(host.storage, { handler: endDrainHandler, command, context });
   if (!handled.ok) {
     const { position, endedBy, ...error } = handled.error;
@@ -215,6 +225,7 @@ export async function endDrain(
   ) {
     throw handledForAnother(command);
   }
+  await host.wake.callAt(returnsDueAt(context));
   await returnUncollected(host, { position: command.position, context });
   return ok({ position: command.position, retiredIn: retired.payload.topologyVersion });
 }
@@ -228,4 +239,29 @@ function parsedPositionEvent(stored: StoredEvent): StoredEvent & PositionEvent {
 
 function handledForAnother(command: HandOver | EndDrainAs): Error {
   return new Error(`Command id ${command.commandId} was handled for another caller or position than this one`);
+}
+
+// A drain's end marks its position's returns due, in its own transaction, a
+// retry's time after its own (`DUE_RETRY`): the operation runs the returns
+// at once after the command, and the mark is for a run cut off before it took
+// the mark away. The time is asked of wake before the command, so a command cut
+// off between its commit and any later ask has still asked; a command refused,
+// or cut off before it commits, costs one alarm that finds nothing due. It is
+// asked again once the command is stored, since wake keeps one time: an
+// earlier time waiting absorbs the first ask, and its alarm, coming before the
+// command commits, finds no mark and asks for nothing. The second ask costs a
+// read where the first still stands. What is left takes both: that alarm
+// spends the first ask before the commit, and the run is then cut off before
+// the second ask; either alone leaves a time waiting. Such a mark waits for an
+// owner's end of the drain, or for the next time wake is asked for in the
+// workspace, whose alarm finds it due.
+function returnsDueAt(context: CallContext): Instant {
+  return addDuration(context.now, DUE_RETRY);
+}
+
+function markReturnsDue(
+  tx: StorageTransaction,
+  marked: { readonly position: PositionId; readonly context: CallContext },
+): Promise<void> {
+  return markDue(tx, { kind: "returns", position: marked.position, at: returnsDueAt(marked.context) });
 }

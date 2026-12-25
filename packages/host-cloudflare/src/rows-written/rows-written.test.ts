@@ -1,4 +1,4 @@
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
   ASK_GRANULARITY,
@@ -12,6 +12,7 @@ import {
   sentAnswer,
 } from "@politburo/core";
 import { describe, expect, it } from "vitest";
+import { WAKE_AT_KEY } from "../object-wake/object-wake.ts";
 
 // The rows each kind of call writes, as the platform counts them for its daily
 // allowance: the sum of `rowsWritten` over every cursor the object's SQL
@@ -59,6 +60,42 @@ async function countRows(workspace: string): Promise<RowCount> {
     });
   });
   return { written: () => cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0) };
+}
+
+/** The rows the object's SQL wrote on `due`, and the writes wake made to the object's key-value storage and alarm. */
+type WakeCount = { readonly due: () => number; readonly wake: () => number };
+
+/**
+ * As {@link countRows}, but keeps only the cursors of statements on `due`, and
+ * counts each put, delete, alarm set and alarm deleted on the object's
+ * storage. Wake holds the same storage object, so it meets the wrappers.
+ */
+async function countWake(workspace: string): Promise<WakeCount> {
+  const cursors: Cursor[] = [];
+  let wake = 0;
+  await runInDurableObject(env.WORKSPACE.getByName(workspace), async (_instance, state) => {
+    const sql = state.storage.sql;
+    const exec = sql.exec.bind(sql);
+    Object.defineProperty(sql, "exec", {
+      configurable: true,
+      value: (statement: string, ...bindings: unknown[]): Cursor => {
+        const cursor = exec(statement, ...bindings);
+        if (/\bdue\b/.test(statement)) cursors.push(cursor);
+        return cursor;
+      },
+    });
+    for (const name of ["put", "delete", "setAlarm", "deleteAlarm"] as const) {
+      const method = state.storage[name];
+      Object.defineProperty(state.storage, name, {
+        configurable: true,
+        value: (...args: unknown[]): unknown => {
+          wake += 1;
+          return Reflect.apply(method, state.storage, args);
+        },
+      });
+    }
+  });
+  return { due: () => cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0), wake: () => wake };
 }
 
 type Answer = { readonly status: number; readonly body: unknown };
@@ -244,6 +281,100 @@ describe("the rows a call writes", () => {
       "a heartbeat a minute after the time kept": 1,
       "an empty held receive a minute after the time kept": 1,
       "an empty held receive five minutes after the ask kept, the contact recent": 1,
+    });
+  });
+
+  // What wake costs (#297), on a real drain: the worker's position drains by
+  // an apply, and its session hands over with one delivery its listener never
+  // collected. The mark a drain's end writes in its command's transaction
+  // counts three rows (the row, its primary key's index and `due_by_time`),
+  // and the run of the returns takes it away, one row more; they are summed
+  // from the statements on `due` alone, apart from the end's events and
+  // returns. Wake's own writes go to the object's key-value storage and its
+  // alarm, which the platform bills as rows written too: each put or delete
+  // of a key and each alarm set or deleted is counted here as one, though a
+  // delete of several keys at once may bill one per key. The alarm comes a
+  // minute after the hand-over; the test sets the time waiting back rather
+  // than wait.
+  it("is, for the mark of work due and the alarm, as the design's measurement says", async () => {
+    const workspace = "rows-wake";
+    const post = poster(workspace);
+    const applied = appliedTopologyAnswer.parse(
+      resultOf(
+        await post(AS_OWNER, "apply_topology", {
+          commandId: "apply",
+          topology: "build",
+          baseVersion: 0,
+          document: TEAM,
+        }),
+      ),
+    );
+    const reportIn = async (
+      key: string,
+      name: string,
+    ): Promise<{ readonly position: string; readonly token: string }> => {
+      const position = applied.positions.find((each) => each.key === key)?.id;
+      if (position === undefined) throw new Error(`No position ${key}`);
+      const code = issuedEnrolmentCodeAnswer.parse(
+        resultOf(
+          await post(AS_OWNER, "issue_enrolment_code", { commandId: `issue-${name}`, topology: "build", position }),
+        ),
+      ).code;
+      return reportedInAnswer.parse(
+        resultOf(await post(undefined, "report_in", { commandId: `report-${name}`, code })),
+      );
+    };
+    const lead = await reportIn("payments/lead", "lead");
+    const worker = await reportIn("payments/worker", "worker");
+    resultOf(
+      await post(`Bearer ${lead.token}`, "send", {
+        commandId: "send",
+        topology: "build",
+        to: { kind: "position", position: worker.position },
+        kind: "direct",
+        body: "Ship the release notes by noon.",
+      }),
+    );
+    resultOf(
+      await post(AS_OWNER, "apply_topology", {
+        commandId: "drain",
+        topology: "build",
+        baseVersion: 1,
+        document: { topology: "build", teams: { payments: { lead: TEAM.teams.payments.lead } } },
+      }),
+    );
+    const stub = env.WORKSPACE.getByName(workspace);
+    const count = await countWake(workspace);
+    const measured: Record<string, { readonly due: number; readonly wake: number }> = {};
+    const measure = async (name: string, call: () => Promise<unknown>): Promise<void> => {
+      const before = { due: count.due(), wake: count.wake() };
+      await call();
+      measured[name] = { due: count.due() - before.due, wake: count.wake() - before.wake };
+    };
+
+    await measure("a hand-over that returns one delivery", async () =>
+      resultOf(await post(`Bearer ${worker.token}`, "hand_over", { commandId: "hand-over" })),
+    );
+    await runInDurableObject(stub, (_instance, state) => state.storage.put(WAKE_AT_KEY, 1));
+    await measure("the alarm it asked for, a minute on", () => runDurableObjectAlarm(stub));
+    // The settle above deleted the alarm, so the platform's alarm is set again, with no time waiting, for the
+    // handler to run at all.
+    await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(Date.now()));
+    let ran = false;
+    await measure("an alarm with nothing waiting", async () => {
+      ran = await runDurableObjectAlarm(stub);
+    });
+    expect(ran).toBe(true);
+
+    expect(measured).toEqual({
+      // The ask before the command puts the time and sets the alarm; the ask after it finds that time waiting.
+      "a hand-over that returns one delivery": { due: 4, wake: 2 },
+      // Spending puts the retry's time and its key and sets its alarm; settling deletes both keys, the time and the
+      // alarm. The seventh is the test pool's own delete of the alarm before it runs the handler, which a deployed
+      // alarm's firing does not make.
+      "the alarm it asked for, a minute on": { due: 0, wake: 7 },
+      // Only the test pool's own delete of the alarm: the handler finds no time waiting and writes nothing.
+      "an alarm with nothing waiting": { due: 0, wake: 1 },
     });
   });
 });

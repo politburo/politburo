@@ -59,6 +59,7 @@ export {
   type HandOverRefusal,
   handOver,
 } from "./drain-end/drain-end.ts";
+export { DUE_RETRY } from "./due/due.ts";
 export {
   ENROLMENT_CODE_LIFETIME_DEFAULT,
   ENROLMENT_CODE_LIFETIME_MAX,
@@ -432,6 +433,7 @@ export {
   type RoleInviteHost,
 } from "./role-invite/role-invite-handlers.ts";
 export type { RoleInviteId } from "./role-invite-id/role-invite-id.ts";
+export { runDue } from "./run-due/run-due.ts";
 export {
   type Runner,
   type RunnerError,
@@ -518,5 +520,5 @@ export {
   type TopologyPlanError,
 } from "./topology-plan/plan-topology.ts";
 export { unreachable } from "./unreachable/unreachable.ts";
-export type { Wake } from "./wake/wake.ts";
+export { noWake, type Wake } from "./wake/wake.ts";
 export { openWorkspace } from "./workspace/workspace.ts";

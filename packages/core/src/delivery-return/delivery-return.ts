@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Delivery, type ReturnDelivery, type ReturnError } from "../delivery/delivery.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
+import { clearDue } from "../due/due.ts";
 import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
@@ -56,10 +57,13 @@ const returnHandler: Handler<ReturnUncollected, ReturnError> = {
  *
  * It is safe to run again: a delivery returned is no longer read as the
  * mailbox's, and one another run returned between the read and its command
- * is passed over. A run cut off partway leaves the rest for the next run: an
- * owner's end of the drain, run again or refused as already done, makes one,
- * and so does the apply that retired it, sent again; a session's hand-over
- * over HTTP does not, since its token stops first.
+ * is passed over. A run that gets through every delivery takes away the
+ * position's mark that its returns are due (`due`, kind `returns`), in a
+ * transaction of its own, so a run cut off partway leaves the mark and the
+ * rest for the next run: the alarm's `runDue` makes one, and so does an
+ * owner's end of the drain, run again or refused as already done, and the
+ * apply that retired it, sent again; a session's hand-over over HTTP does
+ * not, since its token stops first.
  * Once each return has committed, it tells the host's notify that the
  * sender's position has mail, a person being never notified, as a send does
  * for its recipient; a run again tells them again, a notice being a hint.
@@ -88,6 +92,7 @@ export async function returnUncollected(
     const sender = senderOf(handled.value);
     if (sender.kind === "position") await host.notify.mailWaiting(sender.position);
   }
+  await host.storage.transaction((tx) => clearDue(tx, { kind: "returns", stream: position }));
   return returned;
 }
 

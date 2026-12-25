@@ -319,4 +319,21 @@ END`,
       "ALTER TABLE last_heard ADD COLUMN link TEXT",
     ],
   },
+  {
+    step: 17,
+    name: "due",
+    statements: [
+      // Work that falls due at a time, one row for each piece, written in the
+      // transaction of the command that makes it due and taken away once it is
+      // done (#297). It only says where to look: what is due is decided from
+      // the streams it names.
+      `CREATE TABLE due (
+  kind TEXT NOT NULL,
+  stream_id TEXT NOT NULL,
+  due_at INTEGER NOT NULL,
+  PRIMARY KEY (kind, stream_id)
+)`,
+      "CREATE INDEX due_by_time ON due (due_at)",
+    ],
+  },
 ];

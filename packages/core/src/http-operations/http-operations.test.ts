@@ -121,6 +121,8 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "readPositionList",
   // Presence, computed from a last contact when asked: listing positions computes it, as wake will.
   "presenceOf",
+  // What the host runs when the time it was asked for falls due: no client calls it.
+  "runDue",
 ];
 
 /**
