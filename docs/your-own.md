@@ -314,7 +314,12 @@ politburo positions --as-person --waiting
 app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  generation 1  not present  last heard 16m ago at 2026-12-25T12:34:54.831Z  1 unread, oldest 17m ago  never asked for mail  not listening  mail waiting, no listener: its session is not present, open it again
 ```
 
-When nothing waits, it prints `No position has mail waiting with nobody listening.`
+When nothing waits, it says so, and how long mail must wait before a position is listed:
+
+```text
+No position has mail waiting with nobody listening.
+A position is listed once its mail has waited about 16 minutes and no listener has asked for about 20.
+```
 
 **What goes wrong.** Sessions that joined with invites of their own may share a state folder, as the three here do. Only sessions that joined with the same role invite must not: in one folder they act as one session, under the same tokens, and the server cannot tell them apart. A folder of your own, named by `POLITBURO_HOME`, is needed for a second workspace on one machine. A session that sees calls fail for minutes on end, with `server failing:` from its listener, may have met your plan's daily limit: [when every call fails](../README.md#when-every-call-fails) says where to look.
 

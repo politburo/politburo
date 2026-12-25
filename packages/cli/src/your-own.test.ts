@@ -1,0 +1,395 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Io } from "./io/io.ts";
+import { thisMachine } from "./machine/machine.ts";
+import { run } from "./run/run.ts";
+
+// docs/your-own.md, run (issue #378). The page takes a stranger from nothing to
+// a team of three sessions. This test reads the page's fenced blocks in order,
+// runs each owner's command it shows against the core over real HTTP on the
+// loopback, does between them what the page says a session does (join from
+// its invite, arm its listener, read its mail, inform the owners), and compares
+// each text block the page shows with what the run printed. Only what differs
+// from run to run is made neutral on both sides: ids, times, ages, cursors, the
+// version, the server's address, the repository's folder, binding claims and
+// invites. So a line of the page that changes, or a message of the code that
+// does, fails this test.
+
+const PAGE_FILE = new URL("../../../docs/your-own.md", import.meta.url);
+/** The version of the CLI the page was checked with, which this run reports as its own; set from the page. */
+let version = "";
+const OWNER_TOKEN = "owner-token-for-the-your-own-page-7c2e9a4b1d";
+const MINUTE = 60_000;
+/** 25 Dec 2026, 12:00 UTC: when the page's run was made, near enough. */
+const START = Date.UTC(2026, 11, 25, 12, 0, 0);
+/** How long the server holds a waiting receive at most, in real time. */
+const HOLD_LIMIT = 2_000;
+
+/**
+ * Lines of the page's shell blocks that the test does not run, each with why.
+ * A line in neither this list nor a form the test runs fails the test, so a
+ * command added to the page is either run or given a reason here.
+ */
+const NOT_RUN: readonly { readonly starts: string; readonly why: string }[] = [
+  { starts: "mkdir -m 700 ~/politburo-deploy", why: "the deploy folder is the test's own temporary folder" },
+  { starts: "cp packages/host-cloudflare/", why: "deploying is the host's, which its own tests and smoke run cover" },
+  { starts: "# edit ", why: "a comment, for the person who deploys" },
+  { starts: "pnpm --dir packages/host-cloudflare run deploy-worker", why: "deploying needs Cloudflare; the loopback server stands in for the Worker" },
+  { starts: "npm install -g @politburo/cli@", why: "the test runs the CLI from source, at the version it reports" },
+  { starts: "cd ~/politburo-deploy", why: "the test writes the prompts to its deploy folder by name" },
+];
+
+type Block = { readonly lang: string; readonly text: string; readonly line: number };
+
+/** The page's fenced blocks, in order. */
+function blocksOf(page: string): readonly Block[] {
+  const blocks: Block[] = [];
+  const lines = page.split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const open = /^```(\w*)$/.exec(lines[i] ?? "");
+    if (open === null) continue;
+    const start = i;
+    const body: string[] = [];
+    for (i += 1; i < lines.length && lines[i] !== "```"; i += 1) body.push(lines[i] ?? "");
+    blocks.push({ lang: open[1] ?? "", text: body.join("\n"), line: start + 1 });
+  }
+  return blocks;
+}
+
+/** What may differ between the page's run and this one, made neutral, ids numbered by their first appearance. */
+function neutral(text: string, swaps: readonly (readonly [string, string])[]): string {
+  let out = text;
+  for (const [from, to] of swaps) out = out.split(from).join(to);
+  // An invite holds a code, whose subject is an id, so it goes first.
+  out = out.replace(/pb1\.\S+/g, "pb1.…");
+  const ids = new Map<string, string>();
+  // The page's ids are a deployed server's UUIDs; the loopback server's world numbers its own, `id-1` and on.
+  out = out.replace(ID, (id) => {
+    const named = ids.get(id) ?? `<id ${ids.size + 1}>`;
+    ids.set(id, named);
+    return named;
+  });
+  return out
+    .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, "<time>")
+    .replace(/\b\d+[smhd] ago\b/g, "<age> ago")
+    .replace(/binding claim [0-9a-f]{32}/g, "binding claim <claim>")
+    .replace(/(<id \d+> <id \d+>) \d+$/gm, "$1 <cursor>")
+    .replace(/next cursor \d+: run (.*) --after \d+ /g, "next cursor <cursor>: run $1 --after <cursor> ");
+}
+
+const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\bid-\d+\b/g;
+
+/** The distinct ids in a text, in order of first appearance, leaving out those an invite holds. */
+function idsIn(text: string): readonly string[] {
+  return [...new Set(text.replace(/pb1\.\S+/g, "").match(ID) ?? [])];
+}
+
+type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
+
+let server: LoopbackServer;
+let root: string;
+let now: number;
+let commands: number;
+/** How many receives the server has held. */
+let holds: number;
+
+beforeEach(async () => {
+  now = START;
+  commands = 0;
+  holds = 0;
+  server = await loopbackServer({
+    hold: { limit: (longest) => setTimeout(Math.min(longest, HOLD_LIMIT)), held: () => {
+        holds += 1;
+      },
+    },
+    now: () => now,
+  });
+  server.world("my-team").host.identity.signIn(OWNER_TOKEN, "owner");
+  root = mkdtempSync(join(tmpdir(), "politburo-your-own-"));
+});
+afterEach(async () => {
+  await server.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+type Given = {
+  readonly env: Readonly<Record<string, string>>;
+  readonly cwd: string;
+  readonly stdin?: string;
+  readonly interrupt?: AbortSignal;
+  /** Told each piece of standard output as it is printed, for a listener that is still running. */
+  readonly printing?: (text: string) => void;
+};
+
+/** Runs the CLI in-process, as `politburo` on the PATH, as step 2's install puts it. */
+async function cli(argv: readonly string[], given: Given): Promise<Ran> {
+  let stdout = "";
+  let stderr = "";
+  const io: Io = {
+    argv,
+    env: given.env,
+    stdinIsTerminal: false,
+    stdin: () => Promise.resolve(new TextEncoder().encode(given.stdin ?? "")),
+    stdout: (text) => {
+      stdout += text;
+    },
+    print: (text) => {
+      stdout += text;
+      given.printing?.(text);
+      return Promise.resolve("written");
+    },
+    stdoutIsTerminal: false,
+    stderr: (text) => {
+      stderr += text;
+    },
+    home: join(root, "home"),
+    cwd: given.cwd,
+    sleep: () => Promise.resolve(),
+    now: () => now,
+    interrupt: given.interrupt ?? new AbortController().signal,
+    cli: "politburo",
+    machine: thisMachine(),
+    startDetached: () => "not_started",
+    newCommandId: () => {
+      commands += 1;
+      return `00000000-0000-4000-8000-${String(commands).padStart(12, "0")}`;
+    },
+  };
+  const exit = await run(io, version);
+  return { exit, stdout, stderr };
+}
+
+const state = (folder: string): boolean => existsSync(folder);
+
+/** The words of a shell line, for the simple lines the page's commands are: quotes, no expansion but `~`. */
+function wordsOf(line: string): readonly string[] {
+  const words: string[] = [];
+  for (const match of line.matchAll(/"([^"]*)"|(\S+)/g)) words.push(match[1] ?? match[2] ?? "");
+  return words;
+}
+
+describe("docs/your-own.md", () => {
+  it("runs as the page says, and prints what the page shows", { timeout: 120_000 }, async () => {
+    const page = readFileSync(PAGE_FILE, "utf8");
+    const blocks = blocksOf(page).filter((block) => block.lang !== "mermaid");
+    const named = /@politburo\/cli@(\d+\.\d+\.\d+)/.exec(page)?.[1];
+    if (named === undefined) throw new Error("The page names no version of the CLI");
+    version = named;
+    const pageUrl = /export POLITBURO_URL=(\S+)/.exec(page)?.[1];
+    if (pageUrl === undefined) throw new Error("The page exports no POLITBURO_URL");
+    const repo = join(root, "my-app");
+    const deploy = join(root, "politburo-deploy");
+    const team = join(root, "team");
+    const stateFolder = join(root, "home", ".politburo");
+    for (const folder of [join(repo, ".git"), deploy, team]) mkdirSync(folder, { recursive: true });
+    const pageRepo = /wrote the session kit's hooks to (\S+)\/\.claude\/settings\.json/.exec(page)?.[1];
+    if (pageRepo === undefined) throw new Error("The page shows no repository folder");
+
+    const swapsOfRun: readonly (readonly [string, string])[] = [
+      [server.url, pageUrl],
+      [repo, pageRepo],
+    ];
+    const swapsOfPage: readonly (readonly [string, string])[] = [];
+
+    /** The run's ids, by the page's, paired as each block compares. */
+    const runIds = new Map<string, string>();
+    let next = 0;
+    const take = (lang: string): Block => {
+      const block = blocks[next];
+      if (block === undefined) throw new Error(`The page has no more blocks; the test wanted ${lang}`);
+      if (block.lang !== lang) throw new Error(`Line ${block.line} of the page is a ${block.lang} block; the test wanted ${lang}`);
+      next += 1;
+      return block;
+    };
+    /** Compares the next text block with what a run printed, whole or only its beginning. */
+    const shows = (printed: string, how: "whole" | "begins" | "line" = "whole"): void => {
+      const block = take("text");
+      const expected = neutral(block.text, swapsOfPage);
+      const actual = neutral(printed.replace(/\n$/, ""), swapsOfRun);
+      const where = `the text block at line ${block.line} of docs/your-own.md`;
+      // Once a block compares, its ids and the run's pair in order of first appearance, so a later command of the page that names one runs with the run's.
+      const pageIds = idsIn(block.text);
+      const ranIds = idsIn(printed);
+      for (const [index, pageId] of pageIds.entries()) {
+        const ranId = ranIds[index];
+        if (ranId !== undefined && !runIds.has(pageId)) runIds.set(pageId, ranId);
+      }
+      if (how === "whole") expect(actual, where).toBe(expected);
+      else if (how === "line") expect(actual.split("\n"), where).toContain(expected);
+      else {
+        expect(actual.slice(0, expected.length), where).toBe(expected);
+      }
+    };
+
+    // The owner's shell, as step 2 sets it: its exports, and the token `read` takes.
+    const owner: Record<string, string> = { HOME: join(root, "home") };
+    const files = new Map<string, string>();
+    /** Runs one shell block of the page as the owner, and gives what each command printed. */
+    const runs = async (cwd: string): Promise<readonly { readonly line: string; readonly ran: Ran }[]> => {
+      const block = take("bash");
+      const ran: { line: string; ran: Ran }[] = [];
+      for (const line of block.text.split("\n")) {
+        if (NOT_RUN.some((skipped) => line.startsWith(skipped.starts))) continue;
+        const exported = /^export (\w+)=(\S+)$/.exec(line);
+        if (exported !== null) {
+          const [, name = "", value = ""] = exported;
+          owner[name] = name === "POLITBURO_URL" ? server.url : value;
+          continue;
+        }
+        if (line === "read -rs POLITBURO_OWNER_TOKEN && export POLITBURO_OWNER_TOKEN") {
+          owner.POLITBURO_OWNER_TOKEN = OWNER_TOKEN;
+          continue;
+        }
+        // The page's commands name its own run's positions; this run names its own.
+        let ours = line;
+        for (const [pageId, runId] of runIds) ours = ours.split(pageId).join(runId);
+        const words = wordsOf(ours).map((word) => (existsSync(join(cwd, word)) ? join(cwd, word) : word));
+        if (words[0] !== "politburo") throw new Error(`Line ${block.line} of the page: the test cannot run \`${line}\``);
+        const redirect = words.indexOf(">");
+        const argv = redirect === -1 ? words.slice(1) : words.slice(1, redirect);
+        const result = await cli(argv, { env: owner, cwd });
+        expect(result.exit, `\`${line}\`: ${result.stderr}`).toBe(0);
+        if (redirect !== -1) files.set(words[redirect + 1] ?? "", result.stdout);
+        ran.push({ line, ran: result });
+      }
+      return ran;
+    };
+    const only = (ran: readonly { readonly ran: Ran }[]): Ran => {
+      const [first, ...rest] = ran;
+      if (first === undefined || rest.length > 0) throw new Error(`Expected one command, ran ${ran.length}`);
+      return first.ran;
+    };
+
+    // 1. Deploy: the loopback server stands in for the Worker, so the block is not run and its output not compared.
+    await runs(deploy);
+    take("text");
+
+    // 2. Point the CLI at the server.
+    expect(await runs(team)).toEqual([]);
+
+    // 3. Apply a first topology.
+    writeFileSync(join(team, "team.yaml"), `${take("yaml").text}\n`);
+    const applied = only(await runs(team));
+    shows(applied.stdout);
+    const ids = [...applied.stdout.matchAll(/^(\S+) (app\/\S+)$/gm)].map(([, id = "", key = ""]) => ({ id, key }));
+    const idOf = (key: string): string => {
+      const found = ids.find((position) => position.key === key);
+      if (found === undefined) throw new Error(`No position ${key}`);
+      return found.id;
+    };
+    for (const [, pageId = "", key = ""] of (blocks[next - 1]?.text ?? "").matchAll(/^(\S+) (app\/\S+)$/gm)) {
+      runIds.set(pageId, idOf(key));
+    }
+    shows(only(await runs(team)).stdout);
+
+    // 4. The session kit.
+    const kit = only(await runs(repo));
+    shows(kit.stderr + kit.stdout);
+
+    // 5. An invite for each position, each written to its file.
+    const issued = await runs(deploy);
+    expect(issued.length).toBe(3);
+    shows(issued[0]?.ran.stderr ?? "");
+    const prompt = (file: string): string => {
+      const text = files.get(file);
+      if (text === undefined) throw new Error(`No ${file} was written`);
+      return text;
+    };
+    shows(prompt("lead-prompt.txt"), "begins");
+    const inviteOf = (file: string): string => {
+      const invite = /^(pb1\.\S+)$/m.exec(prompt(file))?.[1];
+      if (invite === undefined) throw new Error(`${file} holds no invite`);
+      return invite;
+    };
+
+    // 6. The three sessions join from a shell with none of step 2's variables, sharing one state folder.
+    const session = { HOME: join(root, "home") };
+    const joins = async (file: string): Promise<Ran> => {
+      const joined = await cli(["join", "-"], { env: session, cwd: repo, stdin: inviteOf(file) });
+      expect(joined.exit, joined.stderr).toBe(0);
+      return joined;
+    };
+    const lead = idOf("app/lead");
+    const workers1 = idOf("app/workers-1");
+    const workers2 = idOf("app/workers-2");
+    shows((await joins("lead-prompt.txt")).stdout, "begins");
+    await joins("workers-1-prompt.txt");
+    now += 8 * 1000;
+    await joins("workers-2-prompt.txt");
+    // The lead and workers-1 arm their listeners; workers-2 has not yet.
+    type Listener = { readonly stop: AbortController; readonly ran: Promise<Ran>; readonly printed: () => string };
+    const listens = (position: string): Listener => {
+      const stop = new AbortController();
+      let printed = "";
+      const ran = cli(["listen", "--position", position], {
+        env: session,
+        cwd: repo,
+        interrupt: stop.signal,
+        printing: (text) => {
+          printed += text;
+        },
+      });
+      return { stop, ran, printed: () => printed };
+    };
+    /** What a listener prints next, once it has printed a whole line. */
+    const noticeOf = async (listener: Listener, after: number): Promise<string> => {
+      while (!listener.printed().slice(after).includes("\n")) await setTimeout(10);
+      return listener.printed().slice(after).split("\n")[0] ?? "";
+    };
+    const asSession = async (position: string, argv: readonly string[]): Promise<Ran> => {
+      const ran = await cli([...argv, "--position", position], { env: session, cwd: repo });
+      expect(ran.exit, `${argv.join(" ")}: ${ran.stderr}`).toBe(0);
+      return ran;
+    };
+    const heldBefore = holds;
+    const leadListens = listens(lead);
+    const workersListens = listens(workers1);
+    while (holds < heldBefore + 2) await setTimeout(10);
+    now += 15 * 1000;
+    shows(only(await runs(team)).stdout);
+    expect(state(stateFolder)).toBe(true);
+
+    // 7. The first message: the owner directs the lead, whose listener prints a notice, and the lead reads it with --ack.
+    const leadPrinted = leadListens.printed().length;
+    shows(only(await runs(team)).stdout);
+    const notice = await noticeOf(leadListens, leadPrinted);
+    shows(notice);
+    const [delivery = ""] = notice.split(" ");
+    shows((await asSession(lead, ["read", delivery, "--ack"])).stdout);
+    // The lead tells the owners the work is under way, as the page says; its command is the lead's, which the page does not show.
+    await asSession(lead, ["send", "--to-owners", "--kind", "inform", "--body", "Issue 1 is under way: workers-1 has the first half."]);
+    // The inbox's note of the next cursor goes to standard error, which a terminal shows after the list.
+    const inbox = only(await runs(team));
+    shows(inbox.stdout + inbox.stderr);
+    shows(only(await runs(team)).stdout);
+    shows(only(await runs(team)).stdout);
+
+    // 8. A session that has no hooks prints its session again.
+    shows(only(await runs(repo)).stdout, "begins");
+    // A session gone for good: a new invite for workers-1, joined by a new session, which replaces the old one and ends its listener.
+    const again = await cli(["issue-code", workers1], { env: owner, cwd: deploy });
+    expect(again.exit, again.stderr).toBe(0);
+    const rejoined = await cli(["join", "-"], { env: session, cwd: repo, stdin: /^(pb1\.\S+)$/m.exec(again.stdout)?.[1] ?? "" });
+    expect(rejoined.exit, rejoined.stderr).toBe(0);
+    shows(rejoined.stdout, "line");
+    const replaced = await workersListens.ran;
+    expect([replaced.exit, replaced.stderr]).toEqual([3, expect.stringContaining("session_replaced")]);
+    // Mail nobody reads: none yet, then a message to workers-2, which has never listened, once it has waited seventeen minutes.
+    const none = await cli(["positions", "--as-person", "--waiting"], { env: owner, cwd: team });
+    expect(none.exit, none.stderr).toBe(0);
+    const waits = await cli(["send", "--as-person", "--to", workers2, "--body", "Please pick up the second half of issue 1."], { env: owner, cwd: team });
+    expect(waits.exit, waits.stderr).toBe(0);
+    now += 17 * MINUTE;
+    shows(only(await runs(team)).stdout);
+    // The page shows the empty list after the one that lists, as its words come after.
+    shows(none.stdout);
+
+    leadListens.stop.abort();
+    expect((await leadListens.ran).exit).toBe(0);
+    expect(blocks.slice(next)).toEqual([]);
+  });
+});
