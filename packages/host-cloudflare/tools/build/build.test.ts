@@ -12,6 +12,7 @@ import {
   BUILT_WORKER,
   buildHostPackage,
   bundledNotices,
+  unpublishable,
   workerSettings,
 } from "./build.ts";
 
@@ -155,10 +156,20 @@ describe("the host's package", () => {
     const strayed = join(PACKAGE, name);
     if (existsSync(strayed)) throw new Error(`${strayed} is there already: take it away before running this test`);
     try {
-      await run(process.execPath, [join(import.meta.dirname, "build.ts"), "--version", VERSION, "--out", name], {
-        cwd: elsewhere,
-        env: { PATH: process.env.PATH ?? "", HOME: home },
-      });
+      // The package has no command and no shrinkwrap until step 4, so the script builds it and then refuses it.
+      const refused = await run(
+        process.execPath,
+        [join(import.meta.dirname, "build.ts"), "--version", VERSION, "--out", name],
+        { cwd: elsewhere, env: { PATH: process.env.PATH ?? "", HOME: home } },
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(Reflect.get(Object(refused), "code")).toBe(1);
+      expect(Reflect.get(Object(refused), "stdout")).toBe("");
+      expect(Reflect.get(Object(refused), "stderr")).toContain(
+        `Built @politburo/host-cloudflare ${VERSION} in ${name}, but not to publish: it lacks a command and a shrinkwrap the manifest names`,
+      );
 
       for (const file of ["package.json", BUILT_NOTICES, BUILT_SETTINGS, BUILT_WORKER]) {
         expect(existsSync(join(elsewhere, name, file)), file).toBe(true);
@@ -168,6 +179,31 @@ describe("the host's package", () => {
       rmSync(strayed, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it("is not one to publish until it has a command and a shrinkwrap the manifest names", () => {
+    expect(unpublishable(out)).toEqual(["a command", "a shrinkwrap the manifest names"]);
+
+    // A package that has both is one to publish, and one that lacks either part is not.
+    const manifest: unknown = JSON.parse(readFileSync(join(out, "package.json"), "utf8"));
+    const given = (name: string, edit: Readonly<Record<string, unknown>>, shrinkwrap: "kept" | "absent"): string => {
+      const folder = join(scratch, `publishable-${name}`);
+      mkdirSync(folder);
+      writeFileSync(join(folder, "package.json"), JSON.stringify({ ...Object(manifest), ...edit }));
+      if (shrinkwrap === "kept") writeFileSync(join(folder, "npm-shrinkwrap.json"), "{}");
+      return folder;
+    };
+    const whole = { bin: { "politburo-host": "dist/deploy.js" }, files: ["dist", "npm-shrinkwrap.json"] };
+    expect(unpublishable(given("whole", whole, "kept"))).toEqual([]);
+    expect(unpublishable(given("bin-path", { ...whole, bin: "dist/deploy.js" }, "kept"))).toEqual([]);
+    expect(unpublishable(given("no-bin", { files: whole.files }, "kept"))).toEqual(["a command"]);
+    expect(unpublishable(given("empty-bin", { ...whole, bin: {} }, "kept"))).toEqual(["a command"]);
+    expect(unpublishable(given("blank-bin", { ...whole, bin: "" }, "kept"))).toEqual(["a command"]);
+    expect(unpublishable(given("no-file", whole, "absent"))).toEqual(["a shrinkwrap the manifest names"]);
+    // npm pack leaves a shrinkwrap out of the tarball unless the manifest's files name it.
+    expect(unpublishable(given("unnamed", { ...whole, files: ["dist"] }, "kept"))).toEqual([
+      "a shrinkwrap the manifest names",
+    ]);
+  });
 
   it("refuses a version that is not one to publish", async () => {
     for (const version of [

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "esbuild";
@@ -85,6 +85,31 @@ export async function buildHostPackage(given: { readonly version: string; readon
 }
 
 /**
+ * What the package built in `out` lacks that a published one must hold: a
+ * command, which a deployment runs (`deploy --dry-run` from the registry
+ * first), and a shrinkwrap the manifest names, which locks the tree the
+ * owners ran, Wrangler's included. Step 4 brings both. The script the publish
+ * workflow runs refuses a package that lacks either, so a `host-v` tag pushed
+ * before step 4 publishes nothing under a version npm never takes again; the
+ * refusal sits in this build, beside the workflow, since a tag builds the
+ * commit it names, and a refusal that came only with step 4 would not stop
+ * a tag on an earlier commit (#393, second review). The function that builds
+ * stays free of it, so the Worker's tests can build the package as it is.
+ */
+export function unpublishable(out: string): readonly string[] {
+  const folder = resolve(out);
+  const manifest = readManifest(join(folder, "package.json"));
+  const bin = manifest.bin;
+  const command = (typeof bin === "string" && bin !== "") || (isRecord(bin) && Object.keys(bin).length > 0);
+  const files = manifest.files;
+  const named = Array.isArray(files) && files.includes("npm-shrinkwrap.json");
+  return [
+    ...(command ? [] : ["a command"]),
+    ...(named && existsSync(join(folder, "npm-shrinkwrap.json")) ? [] : ["a shrinkwrap the manifest names"]),
+  ];
+}
+
+/**
  * The Worker's own settings for `version`: every key of wrangler.jsonc,
  * which the tests run, but the Worker's name and entry point, which belong
  * to a deployment, and `HOST_VERSION`, so the deployment tells its owner
@@ -160,7 +185,8 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// Run as a script: node tools/build/build.ts --version 1.2.3 --out <folder>
+// Run as a script, as the publish workflow runs it: node tools/build/build.ts --version 1.2.3 --out <folder>.
+// It builds, then refuses, ending with 1, a package that is not one to publish.
 if (process.argv[1] === import.meta.filename) {
   const { values } = parseArgs({
     options: { version: { type: "string" }, out: { type: "string" } },
@@ -171,6 +197,14 @@ if (process.argv[1] === import.meta.filename) {
     process.exitCode = 2;
   } else {
     await buildHostPackage({ version: values.version, out: values.out });
-    process.stdout.write(`Built @politburo/host-cloudflare ${values.version} in ${values.out}.\n`);
+    const missing = unpublishable(values.out);
+    if (missing.length > 0) {
+      process.stderr.write(
+        `Built @politburo/host-cloudflare ${values.version} in ${values.out}, but not to publish: it lacks ${missing.join(" and ")}, which step 4 of #375 brings.\n`,
+      );
+      process.exitCode = 1;
+    } else {
+      process.stdout.write(`Built @politburo/host-cloudflare ${values.version} in ${values.out}.\n`);
+    }
   }
 }
