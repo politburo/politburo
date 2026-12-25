@@ -170,7 +170,9 @@ export type TopologyPlanError =
  * change is marked taken, while nothing changes between: the marks judge the
  * changes alone, and an apply judges its caller an owner before them. One
  * given a limit is also refused as `topology_drain_limit_unused` where it
- * drains no key, which the marks do not judge, and so is a plan given one.
+ * drains no key, which the marks do not judge, and so is a plan given one
+ * whose changes are all marked taken: the apply judges the changes first, so
+ * a plan with one marked refused shows that mark instead.
  *
  * The consequences are read in the same transaction as the version: whether
  * a session was ever bound to each position of the version applied, from its
@@ -215,12 +217,18 @@ export function planTopology(
     }
     const held = heldKeys(applied.removedBy({ document: given }), terminating.value, (id) => removedPositions.get(id));
     if (held === undefined) throw new Error(`The plan of topology ${topology} read no position for a key it removes`);
-    // A key held and not terminated drains, as the apply decides it, so a plan gives no hash for a limit the apply refuses.
-    if (drainLimit !== undefined && !held.some((key) => key.generation === undefined)) {
-      return err({ code: "topology_drain_limit_unused" });
-    }
     // A key added back is refused while its earlier position drains, as the apply refuses it.
     const holds = addedBackHolds(await readDrains(tx, applied.addedBackBy({ document: given })));
+    const changes = topologyDiff(before.document, document.value).map((change) => ({
+      ...change,
+      mark: reapplyRefusal(change, holds) === undefined ? ("taken" as const) : ("refused" as const),
+    }));
+    // A key held and not terminated drains, as the apply decides it, so a plan gives no hash for a limit the apply
+    // refuses. The apply judges the changes first, so a change marked refused is the refusal a plan shows.
+    const drains = held.some((key) => key.generation === undefined);
+    if (drainLimit !== undefined && !drains && changes.every(({ mark }) => mark === "taken")) {
+      return err({ code: "topology_drain_limit_unused" });
+    }
     const positions: PlannedPosition[] = [];
     const standingDirectives: StandingDirective[] = [];
     const olderCharters: OlderCharter[] = [];
@@ -255,10 +263,7 @@ export function planTopology(
         held,
         ...(drainLimit === undefined ? {} : { drainLimit }),
       }),
-      changes: topologyDiff(before.document, document.value).map((change) => ({
-        ...change,
-        mark: reapplyRefusal(change, holds) === undefined ? "taken" : "refused",
-      })),
+      changes,
       consequences: { positions, olderCharters, standingDirectives, draining: await readDraining(tx, topology) },
     });
   });

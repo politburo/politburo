@@ -132,8 +132,9 @@ export async function applyTopology(
   // A limit's drains are due at the call's time plus the limit, so wake is
   // asked before the command, as a drain's end asks for its returns: an apply
   // cut off between its commit and the ask after it has still asked. One
-  // refused, or that drains with no session to hold the key, costs an alarm
-  // that finds nothing.
+  // refused, a person's who owns nothing included since the ask comes before
+  // anything is judged, or that drains with no session to hold the key, costs
+  // an alarm that finds no mark and asks for nothing more.
   const { drainLimit } = call.command;
   if (drainLimit !== undefined) await host.wake.callAt(drainDueAt(addDuration(call.context.now, drainLimit)));
   const looked = await storage.transaction((tx) => look(tx, call.command));

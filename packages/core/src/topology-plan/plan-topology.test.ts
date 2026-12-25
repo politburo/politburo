@@ -123,6 +123,24 @@ describe("an owner plans an apply", () => {
     ]);
   });
 
+  it("shows a change marked refused, not an unused drain limit, as the apply judges the changes first (#297)", async () => {
+    await applied();
+    const changed = {
+      topology: "build",
+      teams: {
+        payments: { lead: { role: "lead" }, worker: { role: "lead", count: 1 }, assistant: { role: "worker" } },
+      },
+    };
+
+    const result = topologyPlanAnswer.parse(resultOf(await plan(ADA, { document: changed, drainLimit: 900_000 })));
+
+    expect(result.changes).toContainEqual({
+      change: "position_role_changed",
+      key: "payments/worker-1",
+      mark: "refused",
+    });
+  });
+
   it("lists the teams, memberships and roles after the keys, each that differs", async () => {
     await applied();
     const changed = {
