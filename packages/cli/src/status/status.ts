@@ -61,9 +61,10 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
         // A home that joined elsewhere is told what the session commands tell it, not to join here (#226).
         const shown = positionNamed(position);
         const elsewhere = json ? undefined : await joinedElsewhere({ home, server, joined, position: shown });
-        // A key no state holds names a position, not a workspace with none kept, so the line says so and does not send the session to join again over a typo.
+        // A key no state holds, where the workspace keeps states, names a position, so the line says so and does not send
+        // the session to join again over a typo; where it keeps none, joining or enrolling is the way on, as `inbox` says.
         const none =
-          shown?.kind === "key"
+          found.error.code === "state_key_unknown"
             ? `No session is kept here for a position with that key in workspace ${workspace} at ${base}: name the position by its id, or report in as it first.`
             : `No session is kept here for workspace ${workspace} at ${base}: run ${io.cli} join with an invite, or ${io.cli} enrol with a code, first.`;
         io.stdout(json ? `${visibleJson({ kept: false, server: base, workspace })}\n` : `${elsewhere ?? none}\n`);

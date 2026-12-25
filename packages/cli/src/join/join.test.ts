@@ -869,6 +869,29 @@ describe("join", () => {
     }
   });
 
+  it("tells a home that keeps no session to join or enrol, whether a key or an id names the position, as inbox does (#383)", async () => {
+    // Nothing has reported in here: no state folder at all, with the server and workspace named.
+    const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme" };
+    const join = "run politburo join with an invite, or politburo enrol with a code, first.";
+
+    const byKey = await cli(["status", "--position", "payments/lead"], { env });
+    const byId = await cli(["status", "--position", "lead-1"], { env });
+    const inbox = await cli(["inbox", "--position", "payments/lead"], { env });
+
+    expect([byKey.exit, byKey.stdout, byKey.stderr]).toEqual([
+      EXIT.refused,
+      `No session is kept here for workspace acme at ${server.url}: ${join}\n`,
+      "",
+    ]);
+    expect([byId.exit, byId.stdout]).toEqual([byKey.exit, byKey.stdout]);
+    expect([inbox.exit, inbox.stdout, inbox.stderr]).toEqual([
+      EXIT.usage,
+      "",
+      `politburo: No session has reported in here in workspace acme: ${join}\n`,
+    ]);
+    for (const ran of [byKey, inbox]) expect(ran.stdout + ran.stderr).not.toContain("payments/lead");
+  });
+
   it("gives a key no session staffs in a workspace other than the one joined the advice an id gets, without the key (#374)", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     expect((await cli(["join", await invite("payments/lead")])).exit).toBe(EXIT.ok);
