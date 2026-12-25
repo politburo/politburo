@@ -464,8 +464,8 @@ export async function redeem(
       io.sleep,
     );
   let result = await reportIn(command.commandId);
-  // A session whose position is retired, by a hand-over or an owner's end of
-  // its drain, is given back to every report-in under the id that kept it, so
+  // A session whose position is retired, by a hand-over, an owner's end of
+  // its drain or its limit running out, is given back to every report-in under the id that kept it, so
   // a role invite would never take the position its topology now has for the
   // role. Such a replay is sent once more under a new id, kept first with the
   // mark that it follows a retired one, which a role invite answers with a

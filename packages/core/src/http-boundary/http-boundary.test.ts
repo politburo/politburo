@@ -614,6 +614,7 @@ describe("refusals", () => {
       | "topology_plan_stale"
       | "topology_plan_not_owner"
       | "topology_terminate_not_removed"
+      | "topology_drain_limit_unused"
       | "enrolment_code_not_owner"
       | "position_unknown"
       | "position_retired"

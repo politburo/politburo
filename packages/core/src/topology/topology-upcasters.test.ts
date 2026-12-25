@@ -2,13 +2,20 @@ import { describe, expect, it } from "vitest";
 import { grantSet } from "../grant-set/grant-set.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
-import { upcastTopologyAppliedV1, upcastTopologyAppliedV2, upcastTopologyAppliedV3 } from "./topology-upcasters.ts";
+import {
+  upcastTopologyAppliedV1,
+  upcastTopologyAppliedV2,
+  upcastTopologyAppliedV3,
+  upcastTopologyAppliedV4,
+} from "./topology-upcasters.ts";
 
 // A version 1 apply read as version 2: a first apply, the only kind version 1
 // recorded, so every key of its map is added and none is kept. A version 2
 // apply read as version 3: no apply that wrote it could take a key away, so
 // it retired none. A version 3 apply read as version 4: no apply that wrote
-// it could terminate a position, so it terminated none.
+// it could terminate a position, so it terminated none. A version 4 apply read
+// as version 5: no apply that wrote it could give a limit, so it records no
+// drain's end, as an absent key.
 
 function made<T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false }): T {
   if (!result.ok) throw new Error("The given value does not parse");
@@ -93,5 +100,39 @@ describe("upcasting TopologyApplied version 3", () => {
       retired: [],
       terminated: [],
     });
+  });
+});
+
+describe("upcasting TopologyApplied version 4", () => {
+  it("records no drain's end, the key absent, leaving the rest as it was", () => {
+    const first = v1({ payments: { lead: { role: "lead" }, workers: { role: "worker", count: 2 } } });
+    const [lead, ...workers] = first.positions;
+    if (lead === undefined) throw new Error("The document has no positions");
+    const old = {
+      ...first,
+      version: 2,
+      positions: [lead],
+      added: [],
+      kept: [lead.key],
+      retired: workers,
+      terminated: workers.map(({ key }) => key),
+    };
+
+    const upcast = upcastTopologyAppliedV4(old);
+
+    expect(upcast).toEqual(old);
+    expect(Object.keys(upcast).sort()).toEqual(Object.keys(old).sort());
+    expect(Object.hasOwn(upcast, "drainEndsBy")).toBe(false);
+  });
+
+  it("drops a key version 4 never held, so a drain's end cannot be carried into version 5 unchecked", () => {
+    const old = {
+      ...upcastTopologyAppliedV3(
+        upcastTopologyAppliedV2(upcastTopologyAppliedV1(v1({ payments: { lead: { role: "lead" } } }))),
+      ),
+      drainEndsBy: 9_000,
+    };
+
+    expect(Object.hasOwn(upcastTopologyAppliedV4(old), "drainEndsBy")).toBe(false);
   });
 });

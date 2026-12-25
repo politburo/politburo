@@ -28,6 +28,7 @@ import {
   type PositionCreated,
   type PositionCreatedPayload,
   type PositionDrainApplied,
+  type PositionDrainExpired,
   type PositionEvent,
   type PositionHandOverDeclared,
   type PositionRetired,
@@ -2127,17 +2128,26 @@ describe("deciding a removal by an apply (#259)", () => {
     expect(Object.keys(decided.value[1]?.assertedBy ?? {})).toEqual(["kind", "id"]);
   });
 
-  it("drains field by field, so a limit the command happened to carry never reaches the drain's event", () => {
+  it("gives a drain the limit the command carries, and a termination none, field by field (#297)", () => {
     const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
     for (const ending of ENDINGS) {
-      const carrying = { ...remove(2, ending), limit: made(duration(3_600_000)) };
+      const carrying = { ...remove(2, ending), limit: made(duration(3_600_000)), carried: "never" };
 
       const decided = position.remove(carrying, at(9_000));
 
       if (!decided.ok) throw new Error(decided.error.code);
       expect(decided.value[0]?.type).toBe("PositionDrainApplied");
-      expect(decided.value[0]?.payload).toEqual({ topologyVersion: 2, generation: 1 });
-      expect(Object.hasOwn(decided.value[0]?.payload ?? {}, "drainEndsBy")).toBe(false);
+      if (ending === "drain") {
+        expect(decided.value[0]?.payload).toEqual({
+          topologyVersion: 2,
+          generation: 1,
+          drainEndsBy: 9_000 + 3_600_000,
+        });
+      } else {
+        // A termination ends the drain in the same command, so no limit is put on it.
+        expect(decided.value[0]?.payload).toEqual({ topologyVersion: 2, generation: 1 });
+        expect(Object.hasOwn(decided.value[0]?.payload ?? {}, "drainEndsBy")).toBe(false);
+      }
     }
   });
 
@@ -2290,7 +2300,7 @@ describe("replaying a drain's end", () => {
     expect(() =>
       Position.fromEvents(stored([...draining3, declared("position-1", 1), declared("position-1", 1)])),
     ).toThrow(
-      "PositionHandOverDeclared cannot follow a hand-over already declared, in position/position-1 at stream version 5",
+      "PositionHandOverDeclared cannot follow a drain already ending, in position/position-1 at stream version 5",
     );
   });
 
@@ -2327,5 +2337,242 @@ describe("replaying a drain's end", () => {
     expect(
       Position.events.safeParse({ type: "PositionHandOverDeclared", v: 2, payload: { generation: 1 } }).success,
     ).toBe(false);
+  });
+});
+
+/** A PositionDrainApplied whose apply gave the drain a limit, ending by `endsBy`. */
+function drainedBy(
+  position: string,
+  topologyVersion: number,
+  generation: number,
+  endsBy: number,
+): PositionDrainApplied {
+  const event = drained(position, topologyVersion, generation);
+  return { ...event, payload: { ...event.payload, drainEndsBy: made(instant(endsBy)) } };
+}
+
+/** A PositionDrainExpired as an earlier expiry would have recorded it. */
+function expired(position: string, generation: number): PositionDrainExpired {
+  return {
+    type: "PositionDrainExpired",
+    v: 1,
+    stream: { kind: "position", id: position },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(70_001)),
+    commandId: command("expire"),
+    payload: { generation },
+  };
+}
+
+const expire = { commandId: command("expire"), position: id("position-1") };
+
+/** A position created at version 2, bound twice and drained by version 3 for its second session, until 70 000. */
+const drainingUntil = (): Position =>
+  Position.fromEvents(
+    stored([
+      created("position-1", { topologyVersion: 2 }),
+      bound("position-1", 1),
+      bound("position-1", 2),
+      drainedBy("position-1", 3, 2, 70_000),
+    ]),
+  );
+
+describe("deciding a drain's expiry (#297)", () => {
+  it("records the expiry for the draining session, then the retirement at the version that began the drain, both asserted by the control plane", () => {
+    expect(drainingUntil().expireDrain(expire, at(70_001))).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "PositionDrainExpired",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: 70_001,
+          commandId: "expire",
+          payload: { generation: 2 },
+        },
+        {
+          type: "PositionRetired",
+          v: 1,
+          stream: { kind: "position", id: "position-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: 70_001,
+          commandId: "expire",
+          payload: { topologyVersion: 3 },
+        },
+      ],
+    });
+  });
+
+  it("refuses a drain at its limit and before it, and expires it one millisecond past", () => {
+    for (const now of [69_999, 70_000]) {
+      expect(drainingUntil().expireDrain(expire, at(now))).toEqual({ ok: false, error: { code: "drain_not_expired" } });
+    }
+    expect(drainingUntil().expireDrain(expire, at(70_001)).ok).toBe(true);
+  });
+
+  it("refuses a drain its apply gave no limit, however late the call", () => {
+    for (const now of [70_001, Number.MAX_SAFE_INTEGER]) {
+      expect(draining().expireDrain(expire, at(now))).toEqual({ ok: false, error: { code: "drain_not_expired" } });
+    }
+  });
+
+  it("expires a drain whose limit is the latest instant only past it, which no call reaches", () => {
+    const latest = Position.fromEvents(
+      stored([created("position-1"), bound("position-1", 1), drainedBy("position-1", 2, 1, Number.MAX_SAFE_INTEGER)]),
+    );
+    expect(latest.expireDrain(expire, at(Number.MAX_SAFE_INTEGER))).toEqual({
+      ok: false,
+      error: { code: "drain_not_expired" },
+    });
+  });
+
+  it("refuses a position that is not draining, and one whose drain has ended as retired", () => {
+    const positions: readonly (readonly [readonly PositionEvent[], string])[] = [
+      [[], "position_not_draining"],
+      [[created("position-1")], "position_not_draining"],
+      [[created("position-1"), bound("position-1", 1)], "position_not_draining"],
+      [[created("position-1"), retired("position-1", 2)], "position_retired"],
+      [
+        [
+          created("position-1"),
+          bound("position-1", 1),
+          drainedBy("position-1", 2, 1, 70_000),
+          declared("position-1", 1),
+          retired("position-1", 2),
+        ],
+        "position_retired",
+      ],
+      [
+        [
+          created("position-1"),
+          bound("position-1", 1),
+          drainedBy("position-1", 2, 1, 70_000),
+          expired("position-1", 1),
+          retired("position-1", 2),
+        ],
+        "position_retired",
+      ],
+    ];
+    for (const [events, code] of positions) {
+      expect(Position.fromEvents(stored(events)).expireDrain(expire, at(70_001))).toEqual({
+        ok: false,
+        error: { code },
+      });
+    }
+  });
+
+  it("copies nothing of the command into the events but its id and position, so a key it happened to carry never reaches them", () => {
+    // A wider object than the command, as a caller's might be: only a literal is checked for unknown keys.
+    const wider = { ...expire, generation: 7, topologyVersion: 9 };
+    const decided = drainingUntil().expireDrain(wider, at(70_001));
+    expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([
+      { generation: 2 },
+      { topologyVersion: 3 },
+    ]);
+  });
+});
+
+describe("a position whose drain expired (#297)", () => {
+  const ended = (): Position =>
+    Position.fromEvents(
+      stored([
+        created("position-1", { topologyVersion: 2 }),
+        bound("position-1", 1),
+        bound("position-1", 2),
+        drainedBy("position-1", 3, 2, 70_000),
+        expired("position-1", 2),
+        retired("position-1", 3),
+      ]),
+    );
+
+  it("is retired by the drain's end, at the version that began it, with its last session's generation and the drain ended by its expiry", () => {
+    expect(ended().state).toMatchObject({
+      status: "retired",
+      topologyVersion: 2,
+      retiredBy: "drain_end",
+      retiredIn: 3,
+      lastGeneration: 2,
+      drainEndedBy: "expired",
+    });
+    expect(Object.hasOwn(ended().state, "session")).toBe(false);
+    expect(Object.hasOwn(ended().state, "drainEndsBy")).toBe(false);
+    expect(ended().admits(2)).toBe(false);
+    expect([1, 2, 3].map((generation) => ended().standing(generation))).toEqual(["replaced", "retired", "unbound"]);
+  });
+
+  it("gives drain_expired as the reason its uncollected mail goes back", () => {
+    expect(ended().returnReason()).toBe("drain_expired");
+  });
+
+  it("is still draining between the expiry and the retirement, as between a declaration and its retirement", () => {
+    const between = Position.fromEvents(
+      stored([
+        created("position-1"),
+        bound("position-1", 1),
+        drainedBy("position-1", 2, 1, 70_000),
+        expired("position-1", 1),
+      ]),
+    );
+    expect(between.state).toMatchObject({ status: "draining", drainExpired: true });
+    expect(between.returnReason()).toBeUndefined();
+  });
+});
+
+describe("replaying a drain's expiry (#297)", () => {
+  const limited = [created("position-1"), bound("position-1", 1), drainedBy("position-1", 2, 1, 70_000)] as const;
+
+  it("throws on an expiry that follows a position that is not draining", () => {
+    const histories: readonly (readonly [readonly PositionEvent[], string])[] = [
+      [[], "absent"],
+      [[created("position-1")], "created"],
+      [[created("position-1"), bound("position-1", 1)], "bound"],
+      [[created("position-1"), retired("position-1", 2)], "retired"],
+    ];
+    for (const [events, status] of histories) {
+      expect(() => Position.fromEvents(stored([...events, expired("position-1", 1)]))).toThrow(
+        `PositionDrainExpired cannot follow a position that is ${status}, in position/position-1 at stream version ${events.length + 1}`,
+      );
+    }
+  });
+
+  it("throws on an expiry of a drain its apply gave no limit", () => {
+    expect(() =>
+      Position.fromEvents(
+        stored([created("position-1"), bound("position-1", 1), drained("position-1", 2, 1), expired("position-1", 1)]),
+      ),
+    ).toThrow("PositionDrainExpired cannot follow a drain given no limit, in position/position-1 at stream version 4");
+  });
+
+  it("throws on an expiry after a hand-over or an expiry, and on a hand-over after an expiry", () => {
+    expect(() =>
+      Position.fromEvents(stored([...limited, declared("position-1", 1), expired("position-1", 1)])),
+    ).toThrow("PositionDrainExpired cannot follow a drain already ending, in position/position-1 at stream version 5");
+    expect(() => Position.fromEvents(stored([...limited, expired("position-1", 1), expired("position-1", 1)]))).toThrow(
+      "PositionDrainExpired cannot follow a drain already ending, in position/position-1 at stream version 5",
+    );
+    expect(() =>
+      Position.fromEvents(stored([...limited, expired("position-1", 1), declared("position-1", 1)])),
+    ).toThrow(
+      "PositionHandOverDeclared cannot follow a drain already ending, in position/position-1 at stream version 5",
+    );
+  });
+
+  it("throws on an expiry for any generation but the draining session's", () => {
+    expect(() => Position.fromEvents(stored([...limited, expired("position-1", 2)]))).toThrow(
+      "PositionDrainExpired gives generation 2 to a session of generation 1",
+    );
+  });
+
+  it("refuses an expiry whose payload is not a whole generation from 1, or carries another key, or names another version", () => {
+    for (const payload of [{ generation: 0 }, { generation: 1.5 }, {}, { generation: 1, drainEndsBy: 70_000 }]) {
+      expect(Position.events.safeParse({ type: "PositionDrainExpired", v: 1, payload }).success).toBe(false);
+    }
+    expect(Position.events.safeParse({ type: "PositionDrainExpired", v: 2, payload: { generation: 1 } }).success).toBe(
+      false,
+    );
+    expect(Position.events.safeParse({ type: "PositionDrainExpired", v: 1, payload: { generation: 1 } }).success).toBe(
+      true,
+    );
   });
 });

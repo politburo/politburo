@@ -156,7 +156,7 @@ describe("this project's topology, topology/build.yaml", () => {
     expect(result.ok).toBe(true);
     const appended = (await world.log()).slice(before.length);
     expect(appended.map((event) => [event.type, event.v, event.stream.id])).toEqual([
-      ["TopologyApplied", 4, "build"],
+      ["TopologyApplied", 5, "build"],
       ["PositionCreated", 1, "added-1"],
       ...FOUR_IDS.map((entry) => ["PositionVersionApplied", 1, entry.id]),
     ]);

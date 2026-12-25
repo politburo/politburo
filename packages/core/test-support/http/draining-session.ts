@@ -1,3 +1,4 @@
+import { markDue } from "../../src/due/due.ts";
 import type { NewEvent } from "../../src/event/event.ts";
 import { grantSet } from "../../src/grant-set/grant-set.ts";
 import {
@@ -49,7 +50,7 @@ const TEAMS = { payments: { lead: { role: "lead" }, worker: { role: "worker" } }
  */
 export async function drainingWorker(
   world: HttpWorld,
-  options: { readonly workerSessions: 1 | 2 } = { workerSessions: 1 },
+  options: { readonly workerSessions: 1 | 2; readonly drainEndsBy?: number } = { workerSessions: 1 },
 ): Promise<{ readonly lead: ReportedSession; readonly worker: ReportedSession; readonly replaced?: ReportedSession }> {
   const applied = appliedTopologyAnswer.parse(
     resultOf(
@@ -68,7 +69,12 @@ export async function drainingWorker(
   const lead = await reportIn(world, idOf("payments/lead"));
   const first = await reportIn(world, idOf("payments/worker"));
   const worker = options.workerSessions === 2 ? await reportIn(world, first.position, "again") : first;
-  await giveDrain(world, { lead: lead.position, worker: worker.position, generation: options.workerSessions });
+  await giveDrain(world, {
+    lead: lead.position,
+    worker: worker.position,
+    generation: options.workerSessions,
+    ...(options.drainEndsBy === undefined ? {} : { drainEndsBy: options.drainEndsBy }),
+  });
   return options.workerSessions === 2 ? { lead, worker, replaced: first } : { lead, worker };
 }
 
@@ -95,8 +101,18 @@ export async function giveDrain(world: HttpWorld, ids: DrainIds, at: number = DR
         });
         if (!appended.ok) throw new Error(`Given events did not append: ${appended.error.code}`);
       }
+      // The mark an apply that gives a limit writes with its drain: the drain expires the millisecond after its limit.
+      if (ids.drainEndsBy !== undefined) {
+        await markDue(tx, {
+          kind: "drain",
+          position: made(positionId(ids.worker)),
+          at: made(instant(ids.drainEndsBy + 1)),
+        });
+      }
     }),
   );
+  // And the call it asks of wake for that mark.
+  if (ids.drainEndsBy !== undefined) await world.host.wake.callAt(made(instant(ids.drainEndsBy + 1)));
   const loaded = await world.core((core, host) =>
     host.storage.transaction((tx) => core.load(tx, core.Topology, "build")),
   );
@@ -126,6 +142,8 @@ export type DrainIds = {
   readonly lead: string;
   readonly worker: string;
   readonly generation: number;
+  /** The drain's limit, its last instant, as an apply that gives one records it, with its mark; none when absent. */
+  readonly drainEndsBy?: number;
   readonly kept?: readonly { readonly name: string; readonly role: string; readonly id: string }[];
 };
 
@@ -150,7 +168,7 @@ function drainEvents(ids: DrainIds, when: number): readonly NewEvent[] {
   const control = { kind: "control_plane" } as const;
   const applied: TopologyApplied = {
     type: "TopologyApplied",
-    v: 4,
+    v: 5,
     stream: { kind: "topology", id: "build" },
     assertedBy: control,
     occurredAt: at,
@@ -196,7 +214,11 @@ function drainEvents(ids: DrainIds, when: number): readonly NewEvent[] {
       assertedBy: control,
       occurredAt: at,
       commandId: command("reapply"),
-      payload: { topologyVersion: 2, generation: ids.generation },
+      payload: {
+        topologyVersion: 2,
+        generation: ids.generation,
+        ...(ids.drainEndsBy === undefined ? {} : { drainEndsBy: ids.drainEndsBy }),
+      },
     },
   ];
 }
