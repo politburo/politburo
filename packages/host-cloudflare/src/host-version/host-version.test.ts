@@ -114,6 +114,27 @@ describe("the host's version", () => {
       ),
     ).toEqual(Array(10).fill("refused"));
   });
+
+  it("takes each number up to the largest safe integer and a version of 256 characters, and refuses one past either, as npm does", async () => {
+    const as = async (version: string) =>
+      hostVersionFor({
+        request: request("/w/a/v1/receive", `Owner ${ownerToken()}`),
+        env: { ...env, HOST_VERSION: version },
+      }).then(
+        (told) => told,
+        () => "refused",
+      );
+    const safe = String(Number.MAX_SAFE_INTEGER);
+    const past = "9007199254740992";
+    const longest = `1.0.0-${"a".repeat(250)}`;
+    expect(longest).toHaveLength(256);
+    const atBounds = [`${safe}.0.0`, `0.${safe}.0`, `0.0.${safe}`, longest];
+
+    expect(await Promise.all(atBounds.map(as))).toEqual(atBounds);
+    expect(await Promise.all([`${past}.0.0`, `0.${past}.0`, `0.0.${past}`, `${longest}a`].map(as))).toEqual(
+      Array(4).fill("refused"),
+    );
+  });
 });
 
 describe("a fault in telling it", () => {
