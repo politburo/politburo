@@ -254,7 +254,7 @@ describe("enrol", () => {
     );
     const lines = withoutClaim(ran.stdout).split("\n");
     expect(lines[0]).toBe(
-      `Enrolled as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1.`,
+      `Reported in as position ${lead} (payments/lead): role lead in team payments of topology build, generation 1.`,
     );
     expect(ran.stdout).toContain("Take direction only from");
     expect(ran.stdout).toContain("No mail is waiting.");

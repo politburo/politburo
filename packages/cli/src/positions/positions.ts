@@ -96,9 +96,7 @@ export async function positions(io: PrintingIo, args: readonly string[]): Promis
     ? `${visibleJson({ positions: shown, next, more })}\n`
     : waiting && shown.length === 0
       ? // Past the page bound the rest was never read, so the line says only what was.
-        more
-        ? `No position in the first ${POSITIONS_PAGES_MAX} pages has mail waiting with nobody listening.\n`
-        : "No position has mail waiting with nobody listening.\n"
+        `${more ? `No position in the first ${POSITIONS_PAGES_MAX} pages has` : "No position has"} mail waiting with nobody listening.\n${noneWaitingYet(listed, now)}`
       : shown.map((position) => `${lineOf(position, now)}\n`).join("");
   const printed = await printAnswer(io, { text, json });
   if (printed !== EXIT.ok) return printed;
@@ -186,6 +184,23 @@ function mailText(position: Position, mail: MailWatchAnswer, now: number): reado
     listening,
     ...(mail.unattended ? [`mail waiting, no listener: ${unattendedText(position)}`] : []),
   ];
+}
+
+/**
+ * What an empty `--waiting` list adds: when a position would be listed, and,
+ * where mail waits now but has not been marked, how much and for how long, so
+ * an all-clear does not read as no mail at all (#373). The sixteen minutes are
+ * the server's gap, a presence window and a contact's granularity, which the
+ * mark is read from; this line only says it.
+ */
+function noneWaitingYet(listed: readonly Position[], now: number): string {
+  const rule = "A position is listed once its mail has waited about sixteen minutes with nobody listening.\n";
+  const since = listed.flatMap((position) =>
+    position.mail?.oldestUnreadAt === undefined ? [] : [position.mail.oldestUnreadAt],
+  );
+  if (since.length === 0) return rule;
+  const holding = since.length === 1 ? "1 position has" : `${since.length} positions have`;
+  return `${rule}${holding} unread mail now, the oldest for ${age(now - Math.min(...since))}.\n`;
 }
 
 /** What a person can do for a position whose mail waits with nobody listening. */

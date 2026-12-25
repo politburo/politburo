@@ -146,7 +146,7 @@ describe("the first run from the tarball, with no registry for the CLI", () => {
 
     const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_HOME: join(scratch, "state") };
     const enrolled = await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code });
-    expect(enrolled).toContain(`Enrolled as position ${position} (payments/lead)`);
+    expect(enrolled).toContain(`Reported in as position ${position} (payments/lead)`);
     expect(await politburo(["status"], env)).toContain(position);
     // Run from the folder it is installed in, the CLI names that copy in the commands it prints for an agent, which
     // the allow rules `init` writes match (#288); run from any other folder, it names its published version.

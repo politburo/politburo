@@ -87,7 +87,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
   // A stop is kept per position, so in a home of several it is told for its own position alone.
   const stop = await readStop(home, state);
   const enrolled = visibleLine(
-    `Enrolled as position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}, at ${base} in workspace ${workspace}.`,
+    `Reported in as position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}, at ${base} in workspace ${workspace}.`,
   );
   if (stop !== undefined) {
     io.stdout(

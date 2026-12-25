@@ -1756,7 +1756,7 @@ describe("issue-code", () => {
     expect(ran.stderr).not.toContain(code);
     const enrolled = await cli(["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } });
     expect(enrolled.exit).toBe(EXIT.ok);
-    expect(enrolled.stdout).toContain(`Enrolled as position ${lead} (payments/lead)`);
+    expect(enrolled.stdout).toContain(`Reported in as position ${lead} (payments/lead)`);
   });
 
   it("prints no prompt, and ends with the fault code, for a code no invite carries, whose line break would end the heredoc (#335)", async () => {
