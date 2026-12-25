@@ -336,4 +336,15 @@ END`,
       "CREATE INDEX due_by_time ON due (due_at)",
     ],
   },
+  {
+    step: 18,
+    name: "position_list_drain_limit",
+    statements: [
+      // The last instant of a draining position's drain, where the apply
+      // gave it a limit: NULL for a drain with none and for every row
+      // written before the step. The position list's version 4 rebuilds the
+      // table on the open that runs this step (#297).
+      "ALTER TABLE position_list ADD COLUMN drain_ends_by INTEGER",
+    ],
+  },
 ];

@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Brand } from "../brand/brand.ts";
 import type { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
+import type { Duration } from "../time/time.ts";
 import type { NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { PositionKey } from "../topology-document/topology-names.ts";
 
@@ -50,6 +51,8 @@ export type PlanHashed = {
   readonly terminated: readonly PositionKey[];
   /** The keys removed whose position a session holds, in the topology's order of keys (see {@link heldKeys}). */
   readonly held: readonly HeldKey[];
+  /** The apply's drain limit; absent for none, which leaves the hash as it was before limits (#297). */
+  readonly drainLimit?: Duration;
 };
 
 /** A key removed whose position a session holds; for a key terminated, with that session's generation. */
@@ -85,13 +88,21 @@ export function heldKeys(
  * its JSON text is one text for one topology, whatever order or spelling the
  * file had.
  */
-export async function planHash({ baseVersion, applied, document, terminated, held }: PlanHashed): Promise<PlanHash> {
+export async function planHash({
+  baseVersion,
+  applied,
+  document,
+  terminated,
+  held,
+  drainLimit,
+}: PlanHashed): Promise<PlanHash> {
   const text = JSON.stringify({
     baseVersion,
     ...(applied === undefined ? {} : { applied }),
     document,
     ...(terminated.length === 0 ? {} : { terminated }),
     ...(held.length === 0 ? {} : { held }),
+    ...(drainLimit === undefined ? {} : { drainLimit }),
   });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   // Two lowercase hex digits for each of the digest's 32 bytes: the form the parser checks.

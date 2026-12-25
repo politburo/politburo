@@ -61,6 +61,8 @@ export type ListedPosition = {
   readonly generation?: number;
   /** When the position began to drain; absent while it does not (see `PositionDrainApplied`). */
   readonly drainingSince?: Instant;
+  /** The last instant of its drain, where the apply gave the drain a limit; absent otherwise (#297). */
+  readonly drainEndsBy?: Instant;
   /**
    * For a position whose drain ended, the version it retired in; absent for one not retired. Given to an owner
    * alone, until a later position of its topology and key has a row (see `readPositionList`).
@@ -300,6 +302,7 @@ export function listPositions(
         role: entry.role,
         ...(generation === undefined ? {} : { generation }),
         ...(entry.drainingSince === undefined ? {} : { drainingSince: entry.drainingSince }),
+        ...(entry.drainEndsBy === undefined ? {} : { drainEndsBy: entry.drainEndsBy }),
         ...(entry.retiredIn === undefined ? {} : { retiredIn: entry.retiredIn }),
         ...presence,
         ...(addressing === undefined ? {} : { addressing }),

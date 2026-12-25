@@ -83,7 +83,7 @@ export function roleInviteWorld(...given: readonly [] | readonly [ReadonlyMap<st
   function call<T>(
     run: (
       loaded: Loaded_,
-      host: Parameters<Loaded_["invites"]["issueRoleInvite"]>[0] & Pick<Host, "notify">,
+      host: Parameters<Loaded_["invites"]["issueRoleInvite"]>[0] & Pick<Host, "notify" | "wake">,
     ) => Promise<T>,
   ): Promise<T> {
     return harness.call(modules, async (loaded, host) => {
@@ -111,10 +111,10 @@ export function roleInviteWorld(...given: readonly [] | readonly [ReadonlyMap<st
 
   return {
     apply: (document = TEAM) =>
-      call(({ core }, { storage, notify }) =>
+      call(({ core }, { storage, notify, wake }) =>
         core
           .applyTopology(
-            { storage, notify },
+            { storage, notify, wake },
             {
               command: {
                 commandId: command("apply"),

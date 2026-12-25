@@ -23,6 +23,8 @@ import { ISSUE_CODE_SENTENCES, PERSON_SENTENCES, REFUSAL_SENTENCES } from "../re
 import { run } from "../run/run.ts";
 import {
   contentCommandId,
+  drainLimitFrom,
+  drainWithinText,
   TERMINATE_NEEDS_PLAN_HASH,
   TOPOLOGY_FILE_MAX_BYTES,
   YAML_ALIAS_APPEARANCES_MAX,
@@ -711,6 +713,197 @@ describe("apply", () => {
         `politburo: refused: request_invalid {"path":["terminate"]}\n${REFUSAL_SENTENCES.request_invalid}\n`,
       );
       expect(JSON.parse(json.stderr)).toEqual({ error: { code: "request_invalid", path: ["terminate"] } });
+    },
+  );
+
+  it("sends --drain-within as a limit in milliseconds to plan and apply, which the plan's hash covers and the log keeps as the drain's end (#297)", async () => {
+    const positions = await applied();
+    await reportedIn(positions["payments/worker"] ?? "");
+    const removed = file("removed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
+
+    const planned = await cli(["plan", removed, "--drain-within", "1d12h"]);
+    const unlimited = await cli(["plan", removed]);
+    const ran = await cli([
+      "apply",
+      removed,
+      "--base-version",
+      "1",
+      "--drain-within",
+      "1d12h",
+      "--plan-hash",
+      hashIn(planned.stdout),
+    ]);
+
+    expect([planned.exit, planned.stderr]).toEqual([EXIT.ok, ""]);
+    expect(bodyOf(callsTo("plan_topology")[0]).drainLimit).toBe(129_600_000);
+    expect(bodyOf(callsTo("plan_topology")[1])).not.toHaveProperty("drainLimit");
+    expect(planned.stdout).toContain(
+      "\nEach session left to drain has 1d12h from the apply to hand over, then its drain expires and it is cut off. The hash covers the limit: apply with the same --drain-within.\n",
+    );
+    expect(unlimited.stdout).not.toContain("--drain-within");
+    expect(hashIn(unlimited.stdout)).not.toBe(hashIn(planned.stdout));
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(bodyOf(callsTo("apply_topology")[1]).drainLimit).toBe(129_600_000);
+    expect(ran.stdout).toContain(
+      "\nEach session left to drain has 1d12h from this apply to hand over: once that has passed, its drain expires, it is cut off and the mail it has not collected goes back to its senders. politburo positions --as-person shows when each drain ends.\n",
+    );
+    const log = await server.world("acme").log();
+    const drained = log.find(({ type }) => type === "PositionDrainApplied");
+    expect(drained?.payload).toHaveProperty("drainEndsBy");
+  });
+
+  it("says nothing of a limit for a plan that leaves no session to drain, as one whose only change is refused (#297)", async () => {
+    await applied();
+    const changed = file(
+      "changed.yaml",
+      "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n    worker: { role: lead }\n",
+    );
+
+    const planned = await cli(["plan", changed, "--drain-within", "1h"]);
+
+    expect([planned.exit, planned.stderr]).toEqual([EXIT.ok, ""]);
+    expect(planned.stdout).toContain(": refused");
+    expect(planned.stdout).not.toContain("left to drain");
+  });
+
+  it("says nothing of a limit for a plan whose drain ends a key no session holds, beside a refused change (#297)", async () => {
+    await applied();
+    const changed = file("changed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: worker }\n");
+
+    const planned = await cli(["plan", changed, "--drain-within", "1h"]);
+
+    expect([planned.exit, planned.stderr]).toEqual([EXIT.ok, ""]);
+    expect(planned.stdout).toContain(": refused");
+    expect(planned.stdout).toMatch(/payments\/worker removed, no session bound/);
+    expect(planned.stdout).not.toContain("left to drain");
+  });
+
+  it.each([
+    ["apply", ["--base-version", "1", "--plan-hash", "a".repeat(64)], "nothing was applied"],
+    ["plan", [], "nothing was planned"],
+  ])(
+    "tells a %s with --terminate and --drain-within that a server from before #259 takes neither (#297)",
+    async (command, options, what) => {
+      interceptions.push(() => ({
+        kind: "answer",
+        status: 400,
+        body: JSON.stringify({ error: { code: "request_invalid", path: ["terminate"] } }),
+      }));
+      const path = file("team.yaml", YAML_TEAM);
+
+      const ran = await cli([command, path, ...options, "--terminate-removed", "--drain-within", "1h"]);
+
+      expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+        EXIT.refused,
+        "",
+        `politburo: refused: request_invalid {"path":["terminate"]}\nThe server is older than this CLI and takes no --terminate, --terminate-removed or --drain-within, so ${what}: on that server, leave them all out, and every key the file removes that a session holds is left to drain until its session hands over or an owner runs politburo end-drain.\n`,
+      ]);
+    },
+  );
+
+  it("makes an apply with --drain-within a command of its own, and one without keeps the id it had (#297)", () => {
+    const request = { topology: "build", baseVersion: 1, document: TEAM, planHash: "a".repeat(64) };
+
+    expect(contentCommandId({ ...request, drainLimit: 900_000 })).not.toBe(contentCommandId(request));
+    expect(contentCommandId({ ...request, drainLimit: 900_000 })).not.toBe(
+      contentCommandId({ ...request, drainLimit: 960_000 }),
+    );
+    expect(contentCommandId({ ...request, drainLimit: 900_000 })).toBe(
+      contentCommandId({ ...request, drainLimit: 900_000 }),
+    );
+  });
+
+  it.each([
+    ["the least", "15m", 900_000],
+    ["the most", "30d", 2_592_000_000],
+    ["hours and minutes", "2h30m", 9_000_000],
+    ["days and hours", "1d12h", 129_600_000],
+    ["minutes alone past an hour", "90m", 5_400_000],
+  ])("takes %s, %s, for --drain-within (#297)", (_name, given, limit) => {
+    expect(drainLimitFrom(given)).toEqual({ ok: true, value: limit });
+    expect(drainWithinText(limit)).toBe(given === "90m" ? "1h30m" : given);
+  });
+
+  it.each([
+    ["a minute short of the least", "14m"],
+    ["a minute past the most", "30d1m"],
+    ["no unit", "90"],
+    ["a trailing number", "1h30"],
+    ["units out of order", "30m1h"],
+    ["a unit twice", "1h1h"],
+    ["seconds", "900s"],
+    ["a unit alone", "m"],
+    ["nothing", ""],
+    ["a fraction", "1.5h"],
+    ["a sign", "+15m"],
+    ["a space", "1h 30m"],
+  ])(
+    "refuses %s for --drain-within as a usage error, in plan and apply, before calling the server (#297)",
+    async (_name, given) => {
+      const path = file("team.yaml", YAML_TEAM);
+
+      const ran = [
+        await cli(["apply", path, "--base-version", "1", "--drain-within", given]),
+        await cli(["plan", path, "--drain-within", given]),
+      ];
+
+      expect(drainLimitFrom(given).ok).toBe(false);
+      for (const each of ran) {
+        expect([each.exit, each.stdout]).toEqual([EXIT.usage, ""]);
+        expect(each.stderr).toBe(
+          "politburo: --drain-within is how long each session the apply leaves to drain has to hand over, in whole minutes, hours or days, such as 90m, 12h, 1d12h or 7d: at least 15m and at most 30d.\n",
+        );
+      }
+      expect(server.seen).toEqual([]);
+    },
+  );
+
+  it("refuses --drain-within where the file drains no position, in plan and apply, with a sentence (#297)", async () => {
+    await applied();
+    const path = file("team.yaml", YAML_TEAM);
+
+    const planned = await cli(["plan", path, "--drain-within", "1h"]);
+    const ran = await cli(["apply", path, "--base-version", "1", "--drain-within", "1h"]);
+
+    const refusal = `politburo: refused: topology_drain_limit_unused\n${REFUSAL_SENTENCES.topology_drain_limit_unused}\n`;
+    expect([planned.exit, planned.stdout, planned.stderr]).toEqual([EXIT.refused, "", refusal]);
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([EXIT.refused, "", refusal]);
+  });
+
+  it.each([
+    ["apply", ["--base-version", "1"], "nothing was applied"],
+    ["plan", [], "nothing was planned"],
+  ])(
+    "tells a %s with --drain-within that a server from before #297 is older, which refuses the limit itself",
+    async (command, options, what) => {
+      const sentence = `The server is older than this CLI and keeps no limit on a drain, so ${what}: on that server, leave --drain-within out, and every drain lasts until its session hands over or an owner runs politburo end-drain.`;
+      interceptions.push(() => ({
+        kind: "answer",
+        status: 400,
+        body: JSON.stringify({ error: { code: "request_invalid", path: ["drainLimit"] } }),
+      }));
+      const path = file("team.yaml", YAML_TEAM);
+
+      const ran = await cli([command, path, ...options, "--drain-within", "1h"]);
+      const without = await cli([command, path, ...options]);
+      const terminating = await cli([
+        command,
+        path,
+        ...options,
+        "--terminate-removed",
+        ...(command === "apply" ? ["--plan-hash", "a".repeat(64)] : []),
+      ]);
+
+      expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+        EXIT.refused,
+        "",
+        `politburo: refused: request_invalid {"path":["drainLimit"]}\n${sentence}\n`,
+      ]);
+      // Without the option, the same refusal is the server's own, said as ever, and --terminate's sentence is not given for it.
+      for (const each of [without, terminating])
+        expect(each.stderr).toBe(
+          `politburo: refused: request_invalid {"path":["drainLimit"]}\n${REFUSAL_SENTENCES.request_invalid}\n`,
+        );
     },
   );
 

@@ -334,7 +334,7 @@ describe("the topology moving between the apply's look and its command", () => {
         },
       };
       const answer = await core.applyTopology(
-        { storage, notify: host.notify },
+        { storage, notify: host.notify, wake: host.wake },
         {
           command: applying(core, { ...raced, commandId: "raced" }),
           context,

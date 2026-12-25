@@ -14,7 +14,7 @@ import { type DrainingEntry, readDraining } from "../position-list/position-list
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import type { Instant } from "../time/time.ts";
+import type { Duration, Instant } from "../time/time.ts";
 import { heldKeys, type PlanHash, planHash } from "../topology/plan-hash.ts";
 import {
   addedBackHolds,
@@ -47,6 +47,8 @@ export type PlanTopology = {
   readonly document: unknown;
   /** The keys removed that the apply would terminate, as the apply takes them: absent for none. */
   readonly terminate?: Termination;
+  /** The drain limit the apply would give, which the hash covers: absent for none (#297). */
+  readonly drainLimit?: Duration;
 };
 
 /**
@@ -148,7 +150,9 @@ export type TopologyPlanError =
   /** The document names another topology than the one planned. */
   | { readonly code: "topology_name_mismatch" }
   /** The plan names a key to terminate that the document does not remove, as the apply refuses it. */
-  | Extract<TopologyError, { readonly code: "topology_terminate_not_removed" }>;
+  | Extract<TopologyError, { readonly code: "topology_terminate_not_removed" }>
+  /** The plan gives a drain limit and drains no key a session holds, as the apply refuses it (#297). */
+  | Extract<TopologyError, { readonly code: "topology_drain_limit_unused" }>;
 
 /**
  * A plan of applying the request's document over its topology's current
@@ -166,7 +170,9 @@ export type TopologyPlanError =
  * change is marked taken, while nothing changes between: the marks judge the
  * changes alone, and an apply judges its caller an owner before them. One
  * given a limit is also refused as `topology_drain_limit_unused` where it
- * drains no key, which the marks do not judge.
+ * drains no key, which the marks do not judge, and so is a plan given one
+ * whose changes are all marked taken: the apply judges the changes first, so
+ * a plan with one marked refused shows that mark instead.
  *
  * The consequences are read in the same transaction as the version: whether
  * a session was ever bound to each position of the version applied, from its
@@ -186,7 +192,7 @@ export function planTopology(
   host: Pick<Host, "storage">,
   call: { readonly request: PlanTopology },
 ): Promise<Result<TopologyPlan, TopologyPlanError>> {
-  const { topology, caller, document: given, terminate } = call.request;
+  const { topology, caller, document: given, terminate, drainLimit } = call.request;
   return host.storage.transaction(async (tx) => {
     const { model: bindings } = await load(tx, RoleBindings, topology);
     if (!bindings.holds(caller.id, "owner")) return err({ code: "topology_plan_not_owner" });
@@ -213,6 +219,16 @@ export function planTopology(
     if (held === undefined) throw new Error(`The plan of topology ${topology} read no position for a key it removes`);
     // A key added back is refused while its earlier position drains, as the apply refuses it.
     const holds = addedBackHolds(await readDrains(tx, applied.addedBackBy({ document: given })));
+    const changes = topologyDiff(before.document, document.value).map((change) => ({
+      ...change,
+      mark: reapplyRefusal(change, holds) === undefined ? ("taken" as const) : ("refused" as const),
+    }));
+    // A key held and not terminated drains, as the apply decides it, so a plan gives no hash for a limit the apply
+    // refuses. The apply judges the changes first, so a change marked refused is the refusal a plan shows.
+    const drains = held.some((key) => key.generation === undefined);
+    if (drainLimit !== undefined && !drains && changes.every(({ mark }) => mark === "taken")) {
+      return err({ code: "topology_drain_limit_unused" });
+    }
     const positions: PlannedPosition[] = [];
     const standingDirectives: StandingDirective[] = [];
     const olderCharters: OlderCharter[] = [];
@@ -245,11 +261,9 @@ export function planTopology(
         document: document.value,
         terminated: terminating.value,
         held,
+        ...(drainLimit === undefined ? {} : { drainLimit }),
       }),
-      changes: topologyDiff(before.document, document.value).map((change) => ({
-        ...change,
-        mark: reapplyRefusal(change, holds) === undefined ? "taken" : "refused",
-      })),
+      changes,
       consequences: { positions, olderCharters, standingDirectives, draining: await readDraining(tx, topology) },
     });
   });

@@ -127,7 +127,10 @@ function lineOf(position: Position, now: number): string {
       ? [`retired at topology version ${position.retiredIn}`]
       : position.drainingSince === undefined
         ? []
-        : [`draining for ${age(now - position.drainingSince)}, since ${when(position.drainingSince)}`];
+        : [
+            `draining for ${age(now - position.drainingSince)}, since ${when(position.drainingSince)}`,
+            ...drainEndText(position.drainEndsBy, now),
+          ];
   const present = position.present ? "present" : "not present";
   // An owner is told how to end a drain whose session is not there to hand over: it is waited for until one is.
   const endable =
@@ -146,6 +149,18 @@ function lineOf(position: Position, now: number): string {
   // The session's own web address, which only an owner is given: a session's text, so shown escaped (#309).
   const link = position.link === undefined ? [] : [`link ${visibleLine(position.link)}`];
   return [...named, bound, ...draining, present, heard, ...addressed, ...mail, ...endable, ...link].join("  ");
+}
+
+/**
+ * When a drain the apply gave a limit expires, as the server gives it to a
+ * session and an owner alike (#297). Past its end, the server expires it at its next alarm or call, so
+ * the line says the limit passed rather than a time that has gone.
+ */
+function drainEndText(drainEndsBy: number | undefined, now: number): readonly string[] {
+  if (drainEndsBy === undefined) return [];
+  return drainEndsBy < now
+    ? [`its limit passed ${age(now - drainEndsBy)} ago at ${when(drainEndsBy)}, so it expires`]
+    : [`expiring in ${age(drainEndsBy - now)}, at ${when(drainEndsBy)}`];
 }
 
 /**

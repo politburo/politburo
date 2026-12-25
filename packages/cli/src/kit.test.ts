@@ -1554,6 +1554,56 @@ describe("positions --as-person", () => {
     );
   });
 
+  it("tells an owner when a drain given a limit expires, and that its limit passed once it has (#297)", async () => {
+    const position = (id: string, given: object) => ({
+      id,
+      key: `a/${id}`,
+      team: "a",
+      role: "b",
+      generation: 1,
+      drainingSince: now - 5 * MINUTE,
+      present: false,
+      ...given,
+      mail: { unread: 0, listening: false, unattended: false },
+    });
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                positions: [
+                  position("later", { drainEndsBy: now + 60 * MINUTE }),
+                  position("now", { drainEndsBy: now }),
+                  position("passed", { drainEndsBy: now - 2 * MINUTE }),
+                  position("open", {}),
+                ],
+                next: 4,
+                more: false,
+              },
+            }),
+          }
+        : undefined,
+    );
+
+    const ran = await asAda(["positions", "--as-person"]);
+
+    const since = `draining for 5m, since ${new Date(now - 5 * MINUTE).toISOString()}`;
+    const rest =
+      "not present  never heard from  no unread mail  never asked for mail  not listening  no session present to hand over: an owner may end its drain with `end-drain`";
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(
+      [
+        `a/later  team a  role b  id later  generation 1  ${since}  expiring in 60m, at ${new Date(now + 60 * MINUTE).toISOString()}  ${rest}`,
+        `a/now  team a  role b  id now  generation 1  ${since}  expiring in 0s, at ${new Date(now).toISOString()}  ${rest}`,
+        `a/passed  team a  role b  id passed  generation 1  ${since}  its limit passed 2m ago at ${new Date(now - 2 * MINUTE).toISOString()}, so it expires  ${rest}`,
+        `a/open  team a  role b  id open  generation 1  ${since}  ${rest}`,
+        "",
+      ].join("\n"),
+    );
+  });
+
   it("tells an age in seconds, minutes, hours and days, each up to its bound and the next past it", () => {
     const second = 1_000;
     const hour = 60 * MINUTE;

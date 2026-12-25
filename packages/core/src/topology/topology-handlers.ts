@@ -1,15 +1,17 @@
 import { returnUncollected, uncollectedAt } from "../delivery-return/delivery-return.ts";
+import { type Due, drainDueAt, markDue } from "../due/due.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
-import { load } from "../model/model.ts";
+import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
+import { addDuration, type Instant } from "../time/time.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
 import { heldKeys, type PlanHash, planHash } from "./plan-hash.ts";
 import { type ApplyTopology, Topology, type TopologyError, topologyError } from "./topology.ts";
@@ -55,7 +57,38 @@ const applyTopologyHandler: Handler<ApplyTopology, TopologyError> = {
     });
   },
   policies: [createPositions, bindFirstOwner, applyPositionVersions, retirePositions],
+  // A drain given a limit is marked due at its expiry in the apply's own
+  // transaction, so no drain is left unmarked and the alarm ends it (#297).
+  writeIndexes: async (tx, { events }) => {
+    // One after another: calls on one storage transaction are never made together.
+    for (const due of drainsDue(events)) await markDue(tx, due);
+  },
 };
+
+/**
+ * The drain marks an apply's outcome makes due: one for each position its
+ * policy drained with a limit, at the millisecond after its `drainEndsBy`.
+ * A termination drains with no limit, so it makes none.
+ */
+function drainsDue(outcome: readonly StoredEvent[]): readonly Due[] {
+  const due: Due[] = [];
+  for (const stored of outcome) {
+    if (stored.stream.kind !== Position.streamKind) continue;
+    const event = parseEvent(Position, stored);
+    if (event.type !== "PositionDrainApplied" || event.payload.drainEndsBy === undefined) continue;
+    const position = positionId(event.stream.id);
+    if (!position.ok) throw new Error(`An apply drained a position whose id does not parse: ${event.stream.id}`);
+    due.push({ kind: "drain", position: position.value, at: drainDueAt(event.payload.drainEndsBy) });
+  }
+  return due;
+}
+
+/** The earliest of the drain marks an apply's outcome makes due, or undefined for none. */
+function earliestDrainDue(outcome: readonly StoredEvent[]): Instant | undefined {
+  let earliest: Instant | undefined;
+  for (const { at } of drainsDue(outcome)) if (earliest === undefined || at < earliest) earliest = at;
+  return earliest;
+}
 
 /** What an apply did: its stored events, and how many deliveries its retired positions still hold uncollected. */
 export type AppliedTopology = {
@@ -89,13 +122,21 @@ export type AppliedTopology = {
  * replay tells it again, a notice being a hint.
  */
 export async function applyTopology(
-  host: Pick<Host, "storage" | "notify">,
+  host: Pick<Host, "storage" | "notify" | "wake">,
   call: {
     readonly command: Omit<ApplyTopology, "removing" | "addingBack">;
     readonly context: CallContext;
   },
 ): Promise<Result<AppliedTopology, TopologyError>> {
   const { storage } = host;
+  // A limit's drains are due at the call's time plus the limit, so wake is
+  // asked before the command, as a drain's end asks for its returns: an apply
+  // cut off between its commit and the ask after it has still asked. One
+  // refused, a person's who owns nothing included since the ask comes before
+  // anything is judged, or that drains with no session to hold the key, costs
+  // an alarm that finds no mark and asks for nothing more.
+  const { drainLimit } = call.command;
+  if (drainLimit !== undefined) await host.wake.callAt(drainDueAt(addDuration(call.context.now, drainLimit)));
   const looked = await storage.transaction((tx) => look(tx, call.command));
   const handled = await handle(storage, {
     handler: applyTopologyHandler,
@@ -103,6 +144,11 @@ export async function applyTopology(
     context: call.context,
   });
   if (!handled.ok) return handled;
+  // Asked again for the earliest drain marked, after the commit, since wake
+  // keeps one time and an earlier one waiting absorbed the first ask; a
+  // replay, whose call time is not the apply's, asks for the stored time.
+  const drainDue = earliestDrainDue(handled.value);
+  if (drainDue !== undefined) await host.wake.callAt(drainDue);
   // After the commit, and before the returns, which can take long: the
   // session of a position terminated is told at once, so its held receive
   // ends and its next answer is the stop (#259). A drained position's session
@@ -182,5 +228,6 @@ async function currentPlanHash(
     document: document.value,
     terminated: terminated.value,
     held,
+    ...(command.drainLimit === undefined ? {} : { drainLimit: command.drainLimit }),
   });
 }
