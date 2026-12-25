@@ -395,8 +395,9 @@ export type PositionError =
   /**
    * A session is bound to the position, which an apply retires only once it
    * has none: a bound position drains instead, and its drain ends by its
-   * session's hand-over, an owner's command or its limit running out, or by
-   * an apply that terminates it, never by an apply's plain retirement. Only a
+   * session's hand-over, an owner's command or its limit running out. An apply
+   * that terminates the position drains it and ends that drain in the same
+   * apply; no apply ends a drain already under way. Only a
    * re-apply's policy retires a position in an apply, so this is a bug where
    * it is seen.
    */
@@ -411,9 +412,10 @@ export type PositionError =
    * The position is draining: an apply no longer holds its key while a session
    * is bound to it. A binding is refused, so no session takes its place, and so
    * are a later version, a second drain and an apply's retirement: a drain
-   * ends only by the session's hand-over, an owner's command or its limit
-   * running out, or by an apply that terminates it, never by an apply's plain
-   * retirement. Only policies
+   * already under way ends only by the session's hand-over, an owner's
+   * command or its limit running out, never by an apply: an apply that
+   * terminates a bound position drains it and ends that drain in the same
+   * apply, and one that removes a draining position hands it here. Only policies
    * decide these, so it is a bug where it is seen.
    */
   | { readonly code: "position_draining" }
@@ -735,8 +737,9 @@ export class Position {
         return err({ code: "position_retired" });
       case "bound":
         return err({ code: "position_session_bound" });
-      // A drain ends by its session's hand-over, an owner's command, its limit running out or an apply that
-      // terminates it, never by an apply's plain retirement.
+      // A drain already under way ends only by its session's hand-over, an owner's command or its limit running
+      // out: an apply that terminates a bound position ends the drain it begins in the same apply, and one that
+      // removes a draining position comes here.
       case "draining":
         return err({ code: "position_draining" });
       case "created":

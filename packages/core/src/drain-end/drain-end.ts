@@ -280,9 +280,13 @@ const expireDrainHandler: Handler<ExpireDrain, StoredExpireDrainRefusal> = {
  * returned, giving `drain_expired`. A drain that ended first, refused as
  * `position_retired`, tells its session through notify and finishes its
  * returns, as an owner's end refused does the returns: an expiry cut off after
- * its commit told no session, and the notice ends a receive still held only
- * where the host holds one longer than the alarm's retry, `DUE_RETRY`, after
- * it; otherwise the session's next receive meets the stop;
+ * its commit told no session, and a drain a hand-over or an owner ended told
+ * none either. The notice ends a receive only if it is still held when the run
+ * comes: so a run of the alarm's retry, `DUE_RETRY` after an expiry it cut off,
+ * ends one only where the host holds a receive longer than that, while the
+ * drain's own mark, falling due soon after an expiry a late call began and
+ * was cut off in, or soon after a hand-over or an owner's end, may come well
+ * within the hold; otherwise the session's next receive meets the stop;
  * every other refusal leaves the log as it is. Either way the position's
  * mark that its drain is due (`due`, kind `drain`) is taken away last, in a
  * transaction of its own, so a run cut off is run again by the alarm; a mark
@@ -310,9 +314,10 @@ export async function expireDrain(
     const { position: judged, ...error } = handled.error;
     if (judged !== position) throw new Error(`A new command id ${made.value} was handled for another position`);
     if (error.code === "position_retired") {
-      // An expiry cut off after its commit told no session, so the run that finds it retired tells it, which ends a
-      // receive held since before the commit only where the host's hold outlasts the alarm's retry; a notice is a
-      // hint that may come twice, and a drain a hand-over or an owner ended, which tell no session, is told here first.
+      // An expiry cut off after its commit told no session, nor did a hand-over or an owner's end, so the run that
+      // finds the position retired tells it; that ends a receive still held when the run comes, as when the drain's
+      // own mark falls due soon after such an end, but not, past the host's hold, at the retry a minute after one
+      // the alarm ran. A notice is a hint that may come twice.
       await host.notify.mailWaiting(position);
       await returnUncollected(host, { position, context });
     }
