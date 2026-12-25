@@ -484,7 +484,10 @@ A session's calls carry its web address, for an owner's list: from
 POLITBURO_SESSION_LINK, an https:// address of visible ASCII, at most
 2048 characters, with no user name, password or backslash, else, in a Claude Code cloud session, the address its
 id gives. Set it to a value that does not check, such as none, to send
-none; enrol and join then say so in one line.
+none; enrol and join then say so in one line. Set it in the environment
+the session's harness starts with: where a repository has the session
+kit's hooks, they and the heartbeat they start call too, and a setting
+on one command covers that command alone.
 
 Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
