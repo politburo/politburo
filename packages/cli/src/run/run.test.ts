@@ -196,6 +196,18 @@ describe("help", () => {
     expect(join).not.toContain("Options for a command a session runs:");
   });
 
+  // The invite's prompt says the command it gives, join, tells how to send no link (#335).
+  it.each(["join", "enrol"])("tells in %s's help how to send no link", async (command) => {
+    const help = (await cli([command, "--help"])).stdout;
+
+    expect(help).toContain("POLITBURO_SESSION_LINK");
+    expect(help).toContain("Set it to a value that does not check, such as none, to send\nnone");
+  });
+
+  it("leaves the link's paragraph out of a command that does not report in", async () => {
+    expect((await cli(["send", "--help"])).stdout).not.toContain("POLITBURO_SESSION_LINK");
+  });
+
   it("reads a section as describing --position only by an option line of its own, never by prose", () => {
     expect(describesPosition("  join --again\n              --position <id>    With --again, the position.\n")).toBe(
       true,

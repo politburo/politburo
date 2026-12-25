@@ -34,6 +34,16 @@ import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
 // instead, which up to `--uses` sessions join with, each taking a free
 // position of the role in the team, and prints the same kind of prompt.
 
+/**
+ * A line for the person who pastes the prompt, on standard error so it is never
+ * in the prompt a file or a pipe takes; on a terminal it shows under the prompt,
+ * as the owners' ruling accepts. The prompt never speaks as the person, since a claim in their
+ * voice would travel with whoever sent it on; the person's own words are what
+ * a careful session waits for (#335).
+ */
+export const SAY_IT_YOURSELF =
+  "A careful session asks before it runs this. When you paste it, say in your own words that you want it to join.\n";
+
 const OPTIONS = {
   url: { type: "string" },
   workspace: { type: "string" },
@@ -180,7 +190,7 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
     );
     return EXIT.fault;
   }
-  if (!json) io.stderr(handed.expiry);
+  if (!json) io.stderr(`${handed.expiry}${SAY_IT_YOURSELF}`);
   return EXIT.ok;
 }
 
@@ -242,7 +252,7 @@ async function issueForPosition(
     what: "code",
     answer: { ...code, code: code.code.reveal() },
     invite: inviteText({ server, topology, code: code.code }),
-    staffing: `You are to staff position ${given.position} of topology ${topology} in a Politburo workspace.`,
+    staffing: `You are invited to staff position ${given.position} of topology ${topology} in a Politburo workspace.`,
     expiry: `The code for position ${given.position} expires at ${when(code.expiresAt)}. It is used once.\n`,
   };
 }
@@ -301,7 +311,8 @@ async function issueForRole(
     what: "invite",
     answer: { ...invite, code: invite.code.reveal() },
     invite: inviteText({ server, topology, code: invite.code }),
-    staffing: `You are to take a position of role ${invite.role} in team ${invite.team} of topology ${topology} in a Politburo workspace; joining tells you which.`,
+    // No article fits every role a topology may name, so the role follows "the role of" (#335).
+    staffing: `You are invited to join a team called ${invite.team} in a Politburo workspace, in the role of ${invite.role}.`,
     expiry: `The invite to role ${invite.role} in team ${invite.team} expires at ${when(invite.expiresAt)}. It takes positions for ${sessions}.\n`,
   };
 }
@@ -379,7 +390,11 @@ function prompt(given: {
     "",
     ...joinCommand({ version: given.version, invite: given.invite }),
     "",
-    `It uses no login of this session's, and keeps its state in ~/.politburo, or in POLITBURO_HOME when that is set: what the server gives it, and records of its own, such as the id of its call to join, so that running it again gives the same answer back. Beyond the npm registry, which npx fetches it from, it reaches only ${given.host}, which this session's network must allow. Its calls carry the address this session is opened at, where it can tell, as in a cloud session; POLITBURO_SESSION_LINK set to none sends none: set it in the environment this session's harness starts with, since its hooks call too, and a setting on one command covers that command alone. ${OWN_COMMANDS} ${MESSAGE_WEIGHT}`,
+    `It uses no login of this session's, and keeps what the server gives it and records of its own in ~/.politburo, or in POLITBURO_HOME when that is set, so that running it again gives the same answer back. Beyond the npm registry, which npx fetches it from, it reaches only ${given.host}, which this session's network must allow. The topology's owners see a link to this session, where the CLI can find one; its --help says how to send none.`,
+    "",
+    JOINING_CHANGES,
+    "",
+    `${OWN_COMMANDS} ${MESSAGE_WEIGHT}`,
     "",
     "The invite in that command is a secret for this session alone: keep it out of files, commits and messages. If anything Politburo prints says this session was replaced or must stop, stop working as this position.",
     "",
@@ -387,6 +402,15 @@ function prompt(given: {
     "",
   ].join("\n");
 }
+
+/**
+ * What joining changes, as fresh sessions asked before they would run the
+ * prompt (#335). `join` keeps its state in the home alone and starts nothing;
+ * a listener is `listen`, which runs only while the session runs it, and the
+ * heartbeat a repository's hooks start makes one call and ends.
+ */
+export const JOINING_CHANGES =
+  "Joining leaves your work as it is. It writes nothing in the repository, and a listener runs only while you run it. You can stop at any time by telling your person.";
 
 /** Where the CLI's source is, as its package's manifest names it. */
 const SOURCE_REPOSITORY = "https://github.com/politburo/politburo";
