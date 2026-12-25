@@ -16,6 +16,7 @@ import { INBOX_OPTIONS, inbox } from "../mail/inbox.ts";
 import { LISTEN_OPTIONS, LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN, listen } from "../mail/listen.ts";
 import { READ_OPTIONS, read } from "../mail/read.ts";
 import { SEND_OPTIONS, send } from "../mail/send.ts";
+import { SENT_OPTIONS, sent } from "../mail/sent.ts";
 import { APPLY_OPTIONS, apply } from "../person/apply.ts";
 import { END_DRAIN_OPTIONS, endDrain } from "../person/end-drain.ts";
 import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
@@ -107,6 +108,19 @@ const SESSION_SECTIONS: readonly Section[] = [
             its recipient's position said it had it. Kind, recipient,
             reference, when it was sent and returned and why, then the body.
             Needs no ack.
+`,
+  },
+  {
+    commands: ["sent"],
+    text: `  sent [<delivery>]
+            List the mail this session sent, newest first, at most 20,
+            one line each: delivery, message, cursor, kind, recipient,
+            state, and for a return why it came back, then the
+            reference. With a delivery id, that delivery alone. When
+            more follow, standard error says how to list them.
+              --not-acked         Only those whose receipt no session
+                                  acked and which did not come back.
+              --before <cursor>   List those before it.
 `,
   },
   {
@@ -660,6 +674,7 @@ const COMMANDS: { readonly [command: string]: Command } = {
   inbox: { calls: "server", run: inbox, options: INBOX_OPTIONS, caller: "session" },
   read: { calls: "server", run: read, options: READ_OPTIONS, caller: "session" },
   "fetch-return": { calls: "server", run: fetchReturn, options: FETCH_RETURN_OPTIONS, caller: "session" },
+  sent: { calls: "server", run: sent, options: SENT_OPTIONS, caller: "session" },
   ack: { calls: "server", run: ack, options: ACK_OPTIONS, caller: "session" },
   listen: { calls: "server", run: listen, options: LISTEN_OPTIONS, caller: "session" },
   apply: { calls: "server", run: apply, options: APPLY_OPTIONS, caller: "person" },
