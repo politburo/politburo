@@ -495,6 +495,12 @@ export type RemovePosition = Command & {
   readonly topologyVersion: number;
   readonly ending: RemovalEnding;
   readonly appliedBy: { readonly kind: "person"; readonly id: string };
+  /**
+   * How long the drain may run from the apply's time, for an ending of
+   * `drain` whose apply gave a limit; a terminated position's drain ends at
+   * once, so it takes none.
+   */
+  readonly limit?: Duration;
 };
 
 /**
@@ -738,8 +744,8 @@ export class Position {
       case "bound":
         return err({ code: "position_session_bound" });
       // A drain already under way ends only by its session's hand-over, an owner's command or its limit running
-      // out: an apply that terminates a bound position ends the drain it begins in the same apply, and one that
-      // removes a draining position comes here.
+      // out: an apply that terminates a bound position ends the drain it begins in the same apply. Reaching here
+      // from an apply is a bug, and the refusal throws in its policy and rolls the apply back.
       case "draining":
         return err({ code: "position_draining" });
       case "created":
@@ -834,12 +840,13 @@ export class Position {
    */
   remove(command: RemovePosition, context: CallContext): Decision {
     if (this.state.status !== "bound") return this.retire(command, context);
-    // Field by field, so a key the command happened to carry, such as a limit
-    // no removal names, cannot reach the drain's event.
-    const drain = {
+    // Field by field, so a key the command happened to carry cannot reach
+    // the drain's event, and a limit reaches it only for a drain that runs.
+    const drain: DrainPosition = {
       commandId: command.commandId,
       position: command.position,
       topologyVersion: command.topologyVersion,
+      ...(command.ending === "drain" && command.limit !== undefined ? { limit: command.limit } : {}),
     };
     const drained = this.drain(drain, context);
     if (!drained.ok || command.ending === "drain") return drained;

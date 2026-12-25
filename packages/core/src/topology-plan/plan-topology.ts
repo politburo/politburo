@@ -162,9 +162,11 @@ export type TopologyPlanError =
  * key added is refused only while the position it had before drains. Each is marked taken or refused by the same function the
  * apply and its operation's look refuse by, from the holdings read by the
  * function the look reads by, so an apply on the plan's base by an owner,
- * with the plan's hash, goes through exactly when every change is marked
- * taken, while nothing changes between: the marks judge the changes alone,
- * and an apply judges its caller an owner before them.
+ * with the plan's hash and no drain limit, goes through exactly when every
+ * change is marked taken, while nothing changes between: the marks judge the
+ * changes alone, and an apply judges its caller an owner before them. One
+ * given a limit is also refused as `topology_drain_limit_unused` where it
+ * drains no key, which the marks do not judge.
  *
  * The consequences are read in the same transaction as the version: whether
  * a session was ever bound to each position of the version applied, from its

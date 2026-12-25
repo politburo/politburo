@@ -103,7 +103,7 @@ async function givenApplied(world: HttpWorld, document: object): Promise<void> {
   const keys = normalised.value.positions.map((position) => position.key);
   const applied: TopologyApplied = {
     type: "TopologyApplied",
-    v: 4,
+    v: 5,
     stream: { kind: "topology", id: "build" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(30_000)),

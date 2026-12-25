@@ -34,7 +34,7 @@ function appliedWith(order: readonly number[], version = 1): StoredEvent<Topolog
   });
   return {
     type: "TopologyApplied",
-    v: 4,
+    v: 5,
     stream: { kind: "topology", id: "build" },
     streamVersion: 1,
     sequence: 1,
@@ -105,5 +105,21 @@ describe("the RetirePositions policy", () => {
       writes: [{ kind: "position", id: "position-1" }],
     });
     expect(retirePositions.streams(appliedWith([0, 1]))).toEqual({ reads: [], writes: [] });
+  });
+
+  it("throws, loading nothing, for an apply whose drain's end comes before the call, and loads the position at it", async () => {
+    // The apply records its drain's end from its own time and the policy runs
+    // in that call, so an end even a millisecond before it is a bug; at the
+    // call the drain has no time left, which a limit of zero still is.
+    const limited = (drainEndsBy: number): StoredEvent<TopologyApplied> => {
+      const event = retiring();
+      return { ...event, payload: { ...event.payload, drainEndsBy: made(instant(drainEndsBy)) } };
+    };
+    await expect(retirePositions.decide(NO_LOADS, limited(4_999), at(5_000))).rejects.toThrow(
+      "TopologyApplied records a drain's end, 4999, before its call, 5000",
+    );
+    await expect(retirePositions.decide(NO_LOADS, limited(5_000), at(5_000))).rejects.toThrow(
+      "The policy loaded a model before checking the event",
+    );
   });
 });
