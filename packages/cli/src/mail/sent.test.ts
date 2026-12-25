@@ -194,7 +194,7 @@ describe("sent", () => {
       stdout: [
         `${third} ${message(third)} to the owners · not yet handed over`,
         `${second} ${message(second)} to payments/worker · done with the message`,
-        `${first} ${message(first)} to payments/worker · receipt acked https://example.org/issues/7`,
+        `${first} ${message(first)} to payments/worker · receipt acked · https://example.org/issues/7`,
         "",
       ].join("\n"),
       stderr: "",
@@ -530,7 +530,7 @@ describe("sent", () => {
 
     expect(plain).toEqual({
       exit: EXIT.ok,
-      stdout: `d-1 m-1 to position ${worker.position} · returned: hand\\x1b[31mover https://example.org/\\u009b2J\\x7f\n`,
+      stdout: `d-1 m-1 to position ${worker.position} · returned: hand\\x1b[31mover · https://example.org/\\u009b2J\\x7f\n`,
       stderr: "",
     });
     expect(json.exit).toBe(EXIT.ok);

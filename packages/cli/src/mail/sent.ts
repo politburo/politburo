@@ -129,7 +129,7 @@ function selection(given: {
   const cursor = /^[1-9][0-9]*$/.test(before) ? Number(before) : Number.NaN;
   if (!Number.isSafeInteger(cursor)) {
     return usage(
-      "--before takes a cursor: the number sent names when more follow, or sent --json gives under each delivery.",
+      "--before takes a cursor: the number in the hint sent gives when more follow, or a delivery's cursor in sent --json.",
     );
   }
   return ok({ kind: "page", page: { before: cursor, filter } });
@@ -139,9 +139,11 @@ function selection(given: {
 // form approved on #348: `<delivery> <message> to politburo/builders-3 ·
 // receipt acked`. The cursor is for paging, so the hint and --json give it;
 // the kind is in --json too. The message's reference comes last, since it may
-// be long. Every value the server's, so the line is made visible.
+// be long, set off by ` · ` as the state is, so a state or reason the CLI has
+// no words for cannot run into it. Every value the server's, so the line is
+// made visible.
 function line(delivery: Sent): string {
-  const reference = delivery.reference === undefined ? "" : ` ${delivery.reference}`;
+  const reference = delivery.reference === undefined ? "" : ` · ${delivery.reference}`;
   return visibleLine(
     `${delivery.delivery} ${delivery.message} to ${recipient(delivery.recipient)} · ${state(delivery)}${reference}`,
   );

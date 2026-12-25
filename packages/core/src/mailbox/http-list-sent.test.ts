@@ -310,6 +310,36 @@ describe("the recipient's name in a list of sent mail", () => {
     ]);
   });
 
+  it("is each position's own key on a page that went to several", async () => {
+    const added = { topology: "build", teams: { payments: { ...TEAMS.payments, helper: { role: "worker" } } } };
+    const applied = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          { commandId: "add-helper", topology: "build", baseVersion: 1, document: added },
+          ADA,
+        ),
+      ),
+    );
+    const helper = applied.positions.find((each) => each.key === "payments/helper");
+    if (helper === undefined) throw new Error("The apply made no helper");
+    for (const [id, position] of [
+      ["to-worker", earlier.position],
+      ["to-helper", helper.id],
+      ["to-worker-again", earlier.position],
+    ] as const) {
+      await inform(lead, id, { kind: "position", position });
+    }
+
+    const answer = await list(lead, {}, READS_NAMES);
+
+    expect(answer.sent.map((each) => each.recipient)).toEqual([
+      { kind: "position", position: earlier.position, key: "payments/worker" },
+      { kind: "position", position: helper.id, key: "payments/helper" },
+      { kind: "position", position: earlier.position, key: "payments/worker" },
+    ]);
+  });
+
   it("is left out for a request that does not read names, or names another value", async () => {
     const toLead = await inform(earlier, "to-lead");
 
