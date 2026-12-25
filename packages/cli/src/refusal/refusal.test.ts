@@ -60,11 +60,16 @@ describe("the commands a sentence names, in the form the CLI was run (#373)", ()
 
   it("names no command to run without politburo before it, so the CLI's form reaches every one", () => {
     const commands = [...commandNames()].sort((a, b) => b.length - a.length).join("|");
-    // A command a sentence tells the reader to run follows one of these words, or a backtick.
-    const bare = new RegExp(`(?:\\b(?:run|with|by|then)|\`) (?:${commands})(?![a-z-])`, "g");
-    const found = every.flatMap(({ at, sentence }) =>
-      [...sentence.matchAll(bare)].map((match) => ({ at, named: match[0] })),
-    );
+    // A command a sentence tells the reader to run follows one of these words and a space, or a backtick.
+    const bare = new RegExp(`(?:\\b(?:run|with|by|then) |\`)(?:${commands})(?![a-z-])`, "g");
+    const bareIn = (sentence: string): readonly string[] => [...sentence.matchAll(bare)].map((match) => match[0]);
+    // The check sees each way a command is named, and passes over one named after politburo.
+    expect(bareIn("Run `positions`, or run charter, then ack: `politburo inbox` lists it.")).toEqual([
+      "`positions",
+      "run charter",
+      "then ack",
+    ]);
+    const found = every.flatMap(({ at, sentence }) => bareIn(sentence).map((named) => ({ at, named })));
     expect(found).toEqual([]);
   });
 
