@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { commandNames } from "../run/run.ts";
 import {
-  inCommandForm,
   ISSUE_CODE_SENTENCES,
+  inCommandForm,
   PERSON_SENTENCES,
   REFUSAL_SENTENCES,
   REPORT_IN_AGAIN,

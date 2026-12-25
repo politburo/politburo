@@ -86,7 +86,9 @@ describe("onPath", () => {
     const here = globalInstall("global");
     const path = [join(folder, "empty"), here.bin, stranger("later")].join(":");
 
-    expect(await onPath({ path, main: here.main, version: VERSION, startedBy: "a shell" })).toEqual({ onPath: "this version" });
+    expect(await onPath({ path, main: here.main, version: VERSION, startedBy: "a shell" })).toEqual({
+      onPath: "this version",
+    });
   });
 
   it("names none when another tool's politburo comes first, or another install of this one", async () => {
@@ -94,9 +96,16 @@ describe("onPath", () => {
     const other = globalInstall("other");
 
     expect(
-      await onPath({ path: [stranger("first"), here.bin].join(":"), main: here.main, version: VERSION, startedBy: "a shell" }),
+      await onPath({
+        path: [stranger("first"), here.bin].join(":"),
+        main: here.main,
+        version: VERSION,
+        startedBy: "a shell",
+      }),
     ).toEqual({});
-    expect(await onPath({ path: [other.bin, here.bin].join(":"), main: here.main, version: VERSION, startedBy: "a shell" })).toEqual({});
+    expect(
+      await onPath({ path: [other.bin, here.bin].join(":"), main: here.main, version: VERSION, startedBy: "a shell" }),
+    ).toEqual({});
   });
 
   it("passes over a folder, a file it may not run and a missing folder named politburo, as a shell does", async () => {
@@ -108,7 +117,9 @@ describe("onPath", () => {
     const path = [join(folder, "dir"), join(folder, "plain"), join(folder, "gone"), here.bin].join(":");
 
     // Even root may not run a file with no execute bit, so the check holds whoever runs the tests.
-    expect(await onPath({ path, main: here.main, version: VERSION, startedBy: "a shell" })).toEqual({ onPath: "this version" });
+    expect(await onPath({ path, main: here.main, version: VERSION, startedBy: "a shell" })).toEqual({
+      onPath: "this version",
+    });
   });
 
   it("reads a node_modules/.bin on a shell's own PATH, since the shell runs what it finds there", async () => {
@@ -119,8 +130,17 @@ describe("onPath", () => {
     symlinkSync(project.main, join(projectBin, "politburo"));
 
     // Another version first: the shell runs it, so this copy is not what a printed `politburo` reaches.
-    expect(await onPath({ path: [projectBin, here.bin].join(":"), main: here.main, version: VERSION, startedBy: "a shell" })).toEqual({});
-    expect(await onPath({ path: [projectBin, here.bin].join(":"), main: project.main, version: VERSION, startedBy: "a shell" })).toEqual({
+    expect(
+      await onPath({ path: [projectBin, here.bin].join(":"), main: here.main, version: VERSION, startedBy: "a shell" }),
+    ).toEqual({});
+    expect(
+      await onPath({
+        path: [projectBin, here.bin].join(":"),
+        main: project.main,
+        version: VERSION,
+        startedBy: "a shell",
+      }),
+    ).toEqual({
       onPath: "this version",
     });
   });
@@ -193,27 +213,35 @@ describe("onPath", () => {
       expect(
         await onPath({
           path: [...npxAdds(here.bin), join(folder, "empty")].join(":"),
-          main: here.main, version: VERSION,
+          main: here.main,
+          version: VERSION,
           startedBy: runner,
         }),
       ).toEqual({});
       expect(
         await onPath({
           path: [...npxAdds(here.bin), stranger("first"), here.bin].join(":"),
-          main: here.main, version: VERSION,
+          main: here.main,
+          version: VERSION,
           startedBy: runner,
         }),
       ).toEqual({});
       // The shell's own PATH has this copy first, after npx's additions: it is found.
       expect(
-        await onPath({ path: [...npxAdds(here.bin), here.bin].join(":"), main: here.main, version: VERSION, startedBy: runner }),
+        await onPath({
+          path: [...npxAdds(here.bin), here.bin].join(":"),
+          main: here.main,
+          version: VERSION,
+          startedBy: runner,
+        }),
       ).toEqual({
         onPath: "this version",
       });
       expect(
         await onPath({
           path: [...npxAdds(here.bin).slice(0, -1), `${nodeGypBin()}/`, here.bin].join(":"),
-          main: here.main, version: VERSION,
+          main: here.main,
+          version: VERSION,
           startedBy: runner,
         }),
       ).toEqual({
@@ -245,7 +273,8 @@ describe("onPath", () => {
       expect(
         await onPath({
           path: [...npxAdds(here.bin), ...harness(stranger("repository"))].join(":"),
-          main: here.main, version: VERSION,
+          main: here.main,
+          version: VERSION,
           startedBy: runner,
         }),
       ).toEqual({});
@@ -253,7 +282,8 @@ describe("onPath", () => {
       expect(
         await onPath({
           path: [...npxAdds(here.bin), ...harness(join(folder, "empty"))].join(":"),
-          main: here.main, version: VERSION,
+          main: here.main,
+          version: VERSION,
           startedBy: runner,
         }),
       ).toEqual({ onPath: "this version" });
@@ -266,14 +296,16 @@ describe("onPath", () => {
       expect(
         await onPath({
           path: [stranger("repository"), nodeGypBin(), here.bin].join(":"),
-          main: here.main, version: VERSION,
+          main: here.main,
+          version: VERSION,
           startedBy: runner,
         }),
       ).toEqual({});
       expect(
         await onPath({
           path: [join(folder, "empty"), nodeGypBin(), here.bin].join(":"),
-          main: here.main, version: VERSION,
+          main: here.main,
+          version: VERSION,
           startedBy: runner,
         }),
       ).toEqual({ onPath: "this version" });
@@ -282,8 +314,12 @@ describe("onPath", () => {
     it("names none when the runner left no node-gyp-bin, whatever comes first", async () => {
       const here = globalInstall("global");
 
-      expect(await onPath({ path: here.bin, main: here.main, version: VERSION, startedBy: "a package runner" })).toEqual({});
-      expect(await onPath({ path: here.bin, main: here.main, version: VERSION, startedBy: "a shell" })).toEqual({ onPath: "this version" });
+      expect(
+        await onPath({ path: here.bin, main: here.main, version: VERSION, startedBy: "a package runner" }),
+      ).toEqual({});
+      expect(await onPath({ path: here.bin, main: here.main, version: VERSION, startedBy: "a shell" })).toEqual({
+        onPath: "this version",
+      });
     });
   });
 
@@ -299,7 +335,12 @@ describe("onPath", () => {
     process.chdir(folder);
     try {
       expect(
-        await onPath({ path: [join("global", "bin"), here.bin].join(":"), main: here.main, version: VERSION, startedBy: "a shell" }),
+        await onPath({
+          path: [join("global", "bin"), here.bin].join(":"),
+          main: here.main,
+          version: VERSION,
+          startedBy: "a shell",
+        }),
       ).toEqual({});
     } finally {
       process.chdir(cwd);
@@ -314,15 +355,27 @@ describe("onPath", () => {
     process.chdir(folder);
     try {
       expect(
-        await onPath({ path: ["no-such-folder", here.bin].join(":"), main: here.main, version: VERSION, startedBy: "a shell" }),
+        await onPath({
+          path: ["no-such-folder", here.bin].join(":"),
+          main: here.main,
+          version: VERSION,
+          startedBy: "a shell",
+        }),
       ).toEqual({});
-      expect(await onPath({ path: [":", here.bin].join(""), main: here.main, version: VERSION, startedBy: "a shell" })).toEqual({});
+      expect(
+        await onPath({ path: [":", here.bin].join(""), main: here.main, version: VERSION, startedBy: "a shell" }),
+      ).toEqual({});
     } finally {
       process.chdir(cwd);
     }
     // A relative folder after the copy found does not count, since the shell never reaches it.
     expect(
-      await onPath({ path: [here.bin, "no-such-folder"].join(":"), main: here.main, version: VERSION, startedBy: "a shell" }),
+      await onPath({
+        path: [here.bin, "no-such-folder"].join(":"),
+        main: here.main,
+        version: VERSION,
+        startedBy: "a shell",
+      }),
     ).toEqual({
       onPath: "this version",
     });
@@ -342,6 +395,8 @@ describe("onPath", () => {
     expect(await onPath({ path, main: here.main, version: VERSION, startedBy: "a shell" })).toEqual({});
     rmSync(otherBin, { recursive: true });
     symlinkSync(here.bin, otherBin);
-    expect(await onPath({ path, main: here.main, version: VERSION, startedBy: "a shell" })).toEqual({ onPath: "this version" });
+    expect(await onPath({ path, main: here.main, version: VERSION, startedBy: "a shell" })).toEqual({
+      onPath: "this version",
+    });
   });
 });

@@ -337,7 +337,9 @@ describe("apply", () => {
     const again = await cli(["apply", path, "--fresh"], { cli: npx });
 
     expect(lost.exit).toBe(EXIT.fault);
-    expect(lost.stderr).toContain(`Such a conflict can mean the first was applied, or that another apply moved the version: run ${npx} plan, which says`);
+    expect(lost.stderr).toContain(
+      `Such a conflict can mean the first was applied, or that another apply moved the version: run ${npx} plan, which says`,
+    );
     expect(again.exit).toBe(EXIT.refused);
     expect(again.stderr).toContain(`so run ${npx} plan and apply with the version shown only if it lists a change.`);
     for (const printed of [lost.stderr, again.stderr]) {
