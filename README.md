@@ -20,7 +20,7 @@ Experimental. The numbers below are the work packages of [docs/plan.md](docs/pla
 **In progress.**
 
 - **Wake** ([12](https://github.com/politburo/politburo/issues/14)): a time limit on collecting a message ([#297](https://github.com/politburo/politburo/issues/297)).
-- **Fewer steps for each message** ([#348](https://github.com/politburo/politburo/issues/348)): the sender's name, read and ack in one, and a listener that stays up.
+- **Fewer steps for each message** ([#348](https://github.com/politburo/politburo/issues/348)): the sender's name, read and ack in one, a listener that stays up, and a session's list of what it sent, whose route is in and whose command, `sent`, comes next.
 - **The invite's prompt and `init`'s allow rules**: answering what a careful session asks before it runs the invite ([#335](https://github.com/politburo/politburo/issues/335)), and the rest of the allow rules ([#288](https://github.com/politburo/politburo/issues/288)).
 
 **Next.** Changing a position's role in a running topology ([#329](https://github.com/politburo/politburo/issues/329)), tools over MCP ([10](https://github.com/politburo/politburo/issues/12)), a web view with sign-in ([14](https://github.com/politburo/politburo/issues/16)), a directory of sessions ([15](https://github.com/politburo/politburo/issues/17)), and search, timed delivery and bridges ([16](https://github.com/politburo/politburo/issues/18)). Assignments and claims ([11](https://github.com/politburo/politburo/issues/13)) were dropped on 23 Dec 2026 ([#295](https://github.com/politburo/politburo/issues/295)).
