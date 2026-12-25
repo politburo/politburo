@@ -291,6 +291,41 @@ describe("the workspace object's alarm", () => {
     }
   });
 
+  // A host part that fails a mark's work ends the run with an error that
+  // names the mark and wraps the host's fault (#330); the platform's log
+  // keeps no cause, so the line must carry the fault's own stack, which shows
+  // the statement that failed.
+  it("logs the host's fault under the error that names its mark, with the fault's own stack", async () => {
+    const workspace = "alarm-host-fault";
+    await open(workspace);
+    await runInDurableObject(env.WORKSPACE.getByName(workspace), (instance) =>
+      instance.storage.transaction((tx) =>
+        tx.exec(
+          "CREATE TRIGGER refuse_clear BEFORE DELETE ON due BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+          [],
+        ),
+      ),
+    );
+    await markDue(workspace, { at: 1, waiting: 1 });
+    const faults = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      await expect(runDurableObjectAlarm(env.WORKSPACE.getByName(workspace))).rejects.toThrow(
+        "A host part failed the work due of kind returns for marked",
+      );
+
+      expect(faults).toHaveBeenCalledTimes(1);
+      expect(faults.mock.calls[0]?.[0]).toBe("Politburo: a fault in the workspace object's alarm");
+      const logged: unknown = JSON.parse(String(faults.mock.calls[0]?.[1]));
+      expect(logged).toMatchObject({
+        message: expect.stringContaining("A host part failed the work due of kind returns for marked"),
+        cause: { message: expect.stringContaining("refused by the test"), stack: expect.stringContaining("clearDue") },
+      });
+    } finally {
+      faults.mockRestore();
+    }
+  });
+
   // A reset just after the spend runs neither `runDue` nor a `catch`: staged
   // here by spending inside the object and doing nothing more, as the reset
   // leaves it, with the retry's time already past so its alarm runs now.

@@ -39,7 +39,8 @@ export const FAULT_POINTER =
  * Logs a fault for the deployment's operator: where it was met, and the
  * error's name, message and stack, or only the type of a thrown value that
  * is not an `Error`, with the marks the platform documents on an error a
- * stub throws, when it has them, and then `FAULT_POINTER`. Never the
+ * stub throws, when it has them, and the same of its `cause`, when it has
+ * one, up to `CAUSES_LOGGED` deep, and then `FAULT_POINTER`. Never the
  * request: its headers carry credentials. No message the host or the core
  * throws holds a secret's value, and a `Secret` prints as "redacted" if one
  * ever were passed.
@@ -71,7 +72,15 @@ export function logNotice(notice: {
 // The marks the platform documents on an error a Durable Object's stub throws.
 const MARKS = ["retryable", "overloaded", "remote"] as const;
 
-function detailOf(error: unknown, stack: "with_stack" | "without_stack"): Readonly<Record<string, unknown>> {
+// How many causes deep a line follows an error's `cause`, which can name the
+// error itself or form a longer cycle.
+const CAUSES_LOGGED = 4;
+
+function detailOf(
+  error: unknown,
+  stack: "with_stack" | "without_stack",
+  causes: number = CAUSES_LOGGED,
+): Readonly<Record<string, unknown>> {
   if (!(error instanceof Error)) return { thrown: typeof error };
   const marks = Object.fromEntries(
     MARKS.flatMap((mark) => {
@@ -84,6 +93,10 @@ function detailOf(error: unknown, stack: "with_stack" | "without_stack"): Readon
     message: error.message,
     ...(stack === "with_stack" ? { stack: error.stack } : {}),
     ...marks,
+    // The platform's log records no cause, and an error that wraps another,
+    // as the core's due-work runner does for a host part's fault (#330), would
+    // otherwise hide the stack and marks of the error it wraps.
+    ...(error.cause === undefined || causes === 0 ? {} : { cause: detailOf(error.cause, stack, causes - 1) }),
   };
 }
 

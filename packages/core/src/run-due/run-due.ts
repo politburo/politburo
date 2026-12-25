@@ -87,9 +87,10 @@ function postpone(
 
 // A host part failed the work: the mark is moved a retry on all the same, so
 // a fault that comes back each time, such as a statement of the work that a
-// constraint refuses, holds back no mark after it at the next call. The
-// host's fault is the run's error whatever the move does: a store that
-// refused the work may refuse the move too, and its first error says why.
+// constraint refuses, holds back no mark after it at the next call. Whatever
+// the move does, the run ends with the error `hostFault` makes, whose cause is
+// the host's fault: a store that refused the work may refuse the move too,
+// and its first error says why.
 async function postponeAfterHostFault(
   host: Pick<Host, "storage">,
   task: { readonly work: Due; readonly context: CallContext },
@@ -98,8 +99,8 @@ async function postponeAfterHostFault(
     await postpone(host, task);
     return "moved";
   } catch {
-    // The host's fault, thrown by the caller, is the error the run ends with;
-    // that the move failed too is said in its message.
+    // The move's own error is let go: the run ends with the error `hostFault`
+    // makes from the host's fault, whose message says the move failed too.
     return "not_moved";
   }
 }
