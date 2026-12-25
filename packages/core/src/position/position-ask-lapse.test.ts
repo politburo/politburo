@@ -361,6 +361,62 @@ describe("a position whose asks lapsed", () => {
   });
 });
 
+describe("whether the alarm watches a position's unread mail", () => {
+  const drained: PositionEvent = {
+    type: "PositionDrainApplied",
+    v: 2,
+    stream: Position.stream(POSITION),
+    assertedBy: { kind: "control_plane" },
+    occurredAt: instant_(800),
+    commandId: command("drain"),
+    payload: { topologyVersion: 2, generation: 1 },
+  };
+  const retired: PositionEvent = {
+    type: "PositionRetired",
+    v: 1,
+    stream: Position.stream(POSITION),
+    assertedBy: { kind: "control_plane" },
+    occurredAt: instant_(900),
+    commandId: command("retire"),
+    payload: { topologyVersion: 2 },
+  };
+  const now = instant_(LAPSED);
+
+  it("watches a bound session's mail, naming its generation and when it was bound", () => {
+    expect(position(created(), bound(1), bound(2, 650)).unaskedWatch({ now })).toEqual({
+      generation: 2,
+      boundAt: 650,
+    });
+  });
+
+  it("watches a draining session's mail as a bound one's", () => {
+    expect(position(created(), bound(1), drained).unaskedWatch({ now })).toEqual({ generation: 1, boundAt: 600 });
+  });
+
+  it.each([
+    ["never created", []],
+    ["created with no session bound", [created()]],
+    ["retired", [created(), retired]],
+  ] as const)("watches nothing for a position %s", (_name, events) => {
+    expect(position(...events).unaskedWatch({ now })).toBeUndefined();
+  });
+
+  it("watches nothing for a session told of its lapse until it asks again, and watches it once it has", () => {
+    const told = position(created(), bound(1), lapsedAt(position(created(), bound(1)), lapse(), LAPSED));
+    const later = instant_(LAPSED + 60_000);
+
+    expect(
+      told.unaskedWatch({ heard: heard({ generation: 1, heardAt: LAPSED + 60_000 }), now: later }),
+    ).toBeUndefined();
+    expect(
+      told.unaskedWatch({
+        heard: heard({ generation: 1, heardAt: LAPSED + 60_000, askedAt: LAPSED + 60_000 }),
+        now: later,
+      }),
+    ).toEqual({ generation: 1, boundAt: 600 });
+  });
+});
+
 describe("the stored PositionAskLapsed's schema", () => {
   const payload = {
     generation: 1,

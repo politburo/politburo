@@ -1,3 +1,4 @@
+import { lapseUnasked } from "../ask-lapse/ask-lapse.ts";
 import { returnUncollected } from "../delivery-return/delivery-return.ts";
 import { expireDrain } from "../drain-end/drain-end.ts";
 import { DUE_PAGE, DUE_RETRY, type Due, type DueKind, earliestDue, postponeDue, readDue } from "../due/due.ts";
@@ -136,6 +137,9 @@ async function run(
       return;
     case "drain":
       await expireDrain(host, { command: { position: work.position }, context });
+      return;
+    case "unasked":
+      await lapseUnasked(host, { position: work.position, context });
       return;
     default:
       unreachable(work.kind);

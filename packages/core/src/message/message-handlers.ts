@@ -1,3 +1,4 @@
+import { earliestUnasked, markUnasked } from "../ask-lapse/ask-lapse.ts";
 import { Delivery } from "../delivery/delivery.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../event/event.ts";
@@ -26,10 +27,16 @@ import { createDeliveries } from "./message-policies.ts";
 
 // Sending is a command through `handle`, then a notice to each position the
 // message reached, once the transaction has committed. The handler writes the
-// body beside the events, in the same transaction; the log keeps its size.
+// body beside the events, in the same transaction; the log keeps its size,
+// and marks each position it reached for the alarm to judge whether that
+// position's asks lapsed while the mail waits (#14, step 2, change 3).
 
-/** What a send needs of the host: its storage, and the notify that tells a waiting listener it has mail. */
-export type SendHost = Pick<Host, "storage" | "notify">;
+/**
+ * What a send needs of the host: its storage, the notify that tells a waiting
+ * listener it has mail, and the wake that runs the judging of a position's
+ * unread mail once it falls due.
+ */
+export type SendHost = Pick<Host, "storage" | "notify" | "wake">;
 
 /**
  * A message stored: its id, and the id of each of its deliveries, one per
@@ -70,7 +77,23 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
   policies: [createDeliveries],
   storeContent: (tx, command, context) =>
     storeMessageBody(tx, { message: command.message, body: command.body, recordedAt: context.now }),
+  // One after another: calls on one storage transaction are never made together.
+  async writeIndexes(tx, { context, events }) {
+    for (const position of recipientPositions(events)) await markUnasked(tx, { position, now: context.now });
+  },
 };
+
+/** The positions a send's events created deliveries for, each once, in their order; a person's mailbox is never marked. */
+function recipientPositions(events: readonly StoredEvent[]): readonly PositionId[] {
+  const positions = new Set<PositionId>();
+  for (const each of events) {
+    if (each.stream.kind !== Delivery.streamKind) continue;
+    const event = parseEvent(Delivery, each);
+    if (event.type === "DeliveryCreated" && event.payload.recipient.kind === "position")
+      positions.add(event.payload.recipient.position);
+  }
+  return [...positions];
+}
 
 /**
  * Sends a message, and tells the host's notify that each position it reached
@@ -91,6 +114,11 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
  * Notify's contract is to resolve. A host whose notify throws anyway fails
  * the call after the send has committed: the message is stored, and a retry
  * under the same command id returns it and notifies again.
+ *
+ * The command marks each recipient position's unread mail to be judged, when
+ * none is marked (#14, step 2, change 3), and before notifying the send asks
+ * wake for the earliest such mark among its recipients, a retry included, so a
+ * call cut off before it asked still has the alarm called for.
  */
 export async function sendMessage(
   host: SendHost,
@@ -111,6 +139,16 @@ export async function sendMessage(
   }
   const sent = outcome(handled.value);
   if (!sameSender(sent.sender, command.sender)) throw sentByAnother(command);
+  // Read in a transaction of its own, after the commit, so a retry asks again
+  // for the mark its first call wrote, which a lost first ask would otherwise
+  // leave to the next call to meet it; asked before notifying, so a notify
+  // that throws leaves no mark without the alarm called for.
+  const positions = sent.deliveries.flatMap(({ recipient }) =>
+    recipient.kind === "position" ? [recipient.position] : [],
+  );
+  const due =
+    positions.length === 0 ? undefined : await host.storage.transaction((tx) => earliestUnasked(tx, positions));
+  if (due !== undefined) await host.wake.callAt(due);
   // One after another, after the commit, so a listener that acts on a notice finds the mail.
   for (const { recipient } of sent.deliveries) {
     if (recipient.kind === "position") await host.notify.mailWaiting(recipient.position);

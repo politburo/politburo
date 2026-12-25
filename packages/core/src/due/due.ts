@@ -22,9 +22,15 @@ import { addDuration, type Duration, duration, type Instant, storedInstant } fro
  * is to go back to its senders, which the command's operation does at once and
  * the alarm finishes if that run was cut off. `drain`: a position drains with a limit, and its drain
  * expires the millisecond after the last instant it may run, `drainEndsBy`,
- * unless a hand-over or an owner's end comes first (#297).
+ * unless a hand-over or an owner's end comes first (#297). `unasked`: a
+ * position has mail waiting, and whether its asks lapsed is to be judged once
+ * the mail could have been unattended for `TELL_AFTER`, as
+ * `lapseUnasked` does (#14, step 2); a send writes it, and so do an ask
+ * that finds mail waiting and a report-in whose binding holds mail, each only
+ * where none is marked, but for a report-in, which moves a mark due later
+ * than its binding's wait to the end of that wait.
  */
-export type DueKind = "returns" | "drain";
+export type DueKind = "returns" | "drain" | "unasked";
 
 /** One piece of work, and the first instant it is due. */
 export type Due = { readonly kind: DueKind; readonly position: PositionId; readonly at: Instant };
@@ -67,7 +73,7 @@ function constantDuration(milliseconds: number): Duration {
 }
 
 // Every kind, so the compiler asks for a new one here and the reader takes it.
-const DUE_KINDS: { readonly [Kind in DueKind]: Kind } = { returns: "returns", drain: "drain" };
+const DUE_KINDS: { readonly [Kind in DueKind]: Kind } = { returns: "returns", drain: "drain", unasked: "unasked" };
 
 const dueRow = z
   .strictObject({
@@ -89,13 +95,33 @@ function rowOf(due: Due): { readonly kind: DueKind; readonly stream_id: string; 
 /**
  * Marks `due` in the caller's transaction. A row for the same kind and stream
  * throws: each piece of work is marked once, by the one command that makes it
- * due, and a retry of that command replays its outcome without marking again.
+ * due, and a retry of that command replays its outcome without marking again,
+ * or, for work more than one call can make due, by whichever finds none
+ * marked, as `dueAt` says.
  */
 export async function markDue(tx: StorageTransaction, due: Due): Promise<void> {
   const row = rowOf(due);
   // The row is read back as the reader reads it before it is written, so no row is stored that a read would refuse.
   dueRow.parse(row);
   await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", [row.kind, row.stream_id, row.due_at]);
+}
+
+/**
+ * When the row for `kind` about `stream` falls due, or nothing when none is
+ * marked. Work that more than one command can make due, such as judging a
+ * position's unread mail, is marked by whichever finds none marked, and the
+ * run that judges it moves it on.
+ */
+export async function dueAt(
+  tx: StorageTransaction,
+  work: { readonly kind: DueKind; readonly stream: string },
+): Promise<Instant | undefined> {
+  const [row, ...rest] = await tx.query("SELECT kind, stream_id, due_at FROM due WHERE kind = ? AND stream_id = ?", [
+    work.kind,
+    work.stream,
+  ]);
+  if (rest.length > 0) throw new Error(`More than one ${work.kind} row is marked for ${work.stream}`);
+  return row === undefined ? undefined : dueRow.parse(row).at;
 }
 
 /** Takes away the row for `kind` about `stream`, once its work is done. Nothing marked changes nothing. */

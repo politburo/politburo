@@ -571,12 +571,15 @@ const reportInRoute: Route<ReportInError> = route({
     // Not an ask for mail, though its answer lists the mail waiting: only a
     // listener's receive says the session goes on asking.
     // The link the request carries is the session's that reported in, kept
-    // for the generation it bound.
+    // for the generation it bound. It marks the mail its binding holds for the
+    // alarm (#14, step 2, change 3), since a session that never listens is
+    // the one a person would want told of.
     if (reported.ok) {
       await heardFrom(host, {
         session: reported.value,
         now: context.now,
         kind: "other",
+        marks: "unread_mail",
         ...(sessionLink === undefined ? {} : { link: sessionLink }),
       });
     }

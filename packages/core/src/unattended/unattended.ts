@@ -23,9 +23,11 @@ import { addDuration, type Duration, duration, type Instant } from "../time/time
  * - `unattended`: since `since`, the first instant both held.
  *
  * The owner's list reads only the kind. `from` and `since` are for wake's
- * alarm, the next change of step 2: it wakes at `from` and tells a person how
- * long mail has been unattended from `since`, so it never works either out
- * again and drifts from the list.
+ * alarm (step 2, change 3): `unaskedDueAt` marks the mail to be judged
+ * {@link TELL_AFTER} after `from`, or after `since`, or after the binding
+ * where that is later, so the alarm never works either out again and drifts
+ * from the list; the change after it tells a person how long mail has been
+ * unattended from `since`.
  */
 export type Attendance =
   | { readonly kind: "nothing_unread" }
@@ -74,10 +76,10 @@ export const UNREAD_GAP: Duration = constant(PRESENCE_WINDOW + CONTACT_GRANULARI
  * turn, which waits behind a tool call of up to ten minutes, so fifteen leaves
  * such a listener untold. A person hears this long after the mail became
  * unattended, the later of the mail passing {@link UNREAD_GAP} and the
- * listener's window ending after its last ask, or after the binding, when that
- * is later, since a session just bound has had no time to ask: about 35 minutes after the last
+ * listener's window ending after its last ask: about 35 minutes after the last
  * ask when mail was already waiting, and about 31 after the mail when it came
- * to a position no listener asked for.
+ * to a position no listener asked for. The wait runs from the binding instead
+ * when that is later, since a session just bound has had no time to ask.
  */
 export const TELL_AFTER: Duration = constant(15 * 60_000);
 

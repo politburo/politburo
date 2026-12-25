@@ -110,9 +110,12 @@ async function statusOf(delivery: string): Promise<string> {
   );
 }
 
+/** The apply's own marks: an `unasked` mark, which a report-in writes for mail sent before it, is change 3's, tested in `http-ask-lapse.test.ts`. */
 async function dueRows(): Promise<readonly unknown[]> {
   return world.core((_core, host) =>
-    host.storage.transaction((tx) => tx.query("SELECT kind, stream_id, due_at FROM due ORDER BY stream_id", [])),
+    host.storage.transaction((tx) =>
+      tx.query("SELECT kind, stream_id, due_at FROM due WHERE kind <> 'unasked' ORDER BY stream_id", []),
+    ),
   );
 }
 

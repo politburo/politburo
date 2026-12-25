@@ -8,13 +8,23 @@ import type { Notify } from "../src/notify/notify.ts";
 export class FakeNotify implements Notify {
   readonly #sent: string[] = [];
   readonly #waiting = new Map<string, (() => void)[]>();
+  #failNext = false;
 
   mailWaiting(position: string): Promise<void> {
+    if (this.#failNext) {
+      this.#failNext = false;
+      return Promise.reject(new Error(`The fake notify was told to fail its notice for ${position}`));
+    }
     this.#sent.push(position);
     const waiting = this.#waiting.get(position) ?? [];
     this.#waiting.delete(position);
     for (const wake of waiting) wake();
     return Promise.resolve();
+  }
+
+  /** Makes the next notice fail, as a host's notify may, and records nothing for it. */
+  failNext(): void {
+    this.#failNext = true;
   }
 
   /** The position of every notice, in the order sent. */
