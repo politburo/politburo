@@ -31,8 +31,8 @@ export type Due = { readonly kind: DueKind; readonly position: PositionId; reado
 
 /**
  * How long after the work's own time a row for returns falls due: one minute.
- * The drain's end runs the returns itself straight after its command, so the
- * row is only for a run cut off, and an alarm at the same instant would run
+ * The command that retires the position, a drain's end or an apply, runs the
+ * returns itself straight after it, so the row is only for a run cut off, and an alarm at the same instant would run
  * them twice, the second for nothing. It is also how long `runDue` gives a run
  * before its next call finds what that run left.
  */

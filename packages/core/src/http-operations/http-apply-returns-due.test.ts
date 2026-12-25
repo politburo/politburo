@@ -192,6 +192,12 @@ describe("an apply that retires a position", () => {
     ]);
     expect(await statusOf(mail)).toBe("created");
 
+    // A run a millisecond before the mark's time, as an earlier time waiting would give, finds nothing due.
+    await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), RETURNS_DUE - 1);
+
+    expect(await dueRows()).toHaveLength(1);
+    expect(await statusOf(mail)).toBe("created");
+
     await alarm(RETURNS_DUE);
 
     expect(await dueRows()).toEqual([]);
