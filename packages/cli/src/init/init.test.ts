@@ -2000,6 +2000,7 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
     "inbox",
     "read",
     "fetch-return",
+    "sent",
     "ack",
     "listen",
     "heartbeat",

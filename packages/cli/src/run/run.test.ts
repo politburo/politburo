@@ -17,6 +17,7 @@ import { INBOX_OPTIONS } from "../mail/inbox.ts";
 import { LISTEN_OPTIONS } from "../mail/listen.ts";
 import { READ_OPTIONS } from "../mail/read.ts";
 import { SEND_OPTIONS } from "../mail/send.ts";
+import { SENT_OPTIONS } from "../mail/sent.ts";
 import { APPLY_OPTIONS } from "../person/apply.ts";
 import { END_DRAIN_OPTIONS } from "../person/end-drain.ts";
 import { ISSUE_CODE_OPTIONS } from "../person/issue-code.ts";
@@ -79,6 +80,7 @@ const COMMANDS = [
   "inbox",
   "read",
   "fetch-return",
+  "sent",
   "ack",
   "listen",
   "heartbeat",
@@ -131,6 +133,7 @@ describe("help", () => {
     inbox: INBOX_OPTIONS,
     read: READ_OPTIONS,
     "fetch-return": FETCH_RETURN_OPTIONS,
+    sent: SENT_OPTIONS,
     ack: ACK_OPTIONS,
     listen: LISTEN_OPTIONS,
     heartbeat: HEARTBEAT_OPTIONS,
@@ -164,6 +167,7 @@ describe("help", () => {
       "inbox",
       "read",
       "fetch-return",
+      "sent",
       "ack",
       "listen",
       "heartbeat",
