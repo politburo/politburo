@@ -192,10 +192,12 @@ export type PositionAskLapsedPayload = {
   /** When the oldest of them was created. */
   readonly unreadSince: Instant;
   /**
-   * The first instant the mail was unattended, as `attendanceOf` gave it: the
-   * later of the mail passing its gap and the binding's listener window ending
-   * after its ask kept. Recorded so no reader works it out again from the
-   * windows of the code it runs.
+   * The first instant the mail was unattended for this binding: as
+   * `attendanceOf` gave it, the later of the mail passing its gap and the
+   * binding's listener window ending after its ask kept, or the binding, when
+   * that is later: an earlier session may have attended the mail until then.
+   * The wait before telling ran from it. Recorded so no reader works it out
+   * again from the windows of the code it runs.
    */
   readonly unattendedSince: Instant;
   /** The gap unread mail waited before it could be unattended, {@link UNREAD_GAP} when the event was decided. */
@@ -510,7 +512,11 @@ export type PositionError =
    * of the binding still asks.
    */
   | { readonly code: "position_attended" }
-  /** The mail is unattended, but has not yet been for {@link TELL_AFTER}. */
+  /**
+   * The mail is unattended, but not yet for {@link TELL_AFTER} since it became
+   * so or since the binding, whichever is later: after a new binding, mail an
+   * earlier session left may have been unattended for hours.
+   */
   | { readonly code: "position_ask_lapse_recent" }
   /**
    * The binding's asks already lapsed, recorded by a {@link PositionAskLapsed}
