@@ -423,11 +423,12 @@ describe("a mailbox's mail that goes back when its position ends", () => {
     expect(await counted(WORKERS)).toBe(2);
   });
 
-  it("is a mailbox's own: a person's and another position's are apart", async () => {
+  it("holds only its own mailbox's mail, none of a person's or another position's", async () => {
     await sent(leadInformsOwners("owners"), "o");
     await sent(send({ commandId: command("w") }), "w");
 
     expect(ids(await goingBack(WORKERS))).toEqual(["w-2"]);
+    expect(await counted(WORKERS)).toBe(1);
     expect(await goingBack(LEADS)).toEqual({ entries: [], next: 0 });
     expect(await counted(LEADS)).toBe(0);
   });

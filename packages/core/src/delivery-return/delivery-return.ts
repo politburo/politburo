@@ -6,7 +6,7 @@ import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
-import { INBOX_PAGE_MAX, readGoingBack } from "../inbox/inbox.ts";
+import { countGoingBack, INBOX_PAGE_MAX, readGoingBack } from "../inbox/inbox.ts";
 import type { MessageSender } from "../message-party/message-party.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
@@ -112,7 +112,8 @@ function senderOf(stored: readonly StoredEvent[]): MessageSender {
  * whose mail is not returned.
  */
 export async function uncollectedAt(tx: StorageTransaction, position: PositionId): Promise<number> {
-  return (await readUncollected(tx, position)).length;
+  if ((await load(tx, Position, position)).model.returnReason() === undefined) return 0;
+  return countGoingBack(tx, { kind: "position", position });
 }
 
 /** The deliveries of a retired position that go back, by the inbox's one rule: none for a position not retired. */

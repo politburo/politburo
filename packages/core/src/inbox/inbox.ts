@@ -290,8 +290,12 @@ const countRow = z.strictObject({ open: z.int().min(0) });
 // recipient is done with or that went back already has nothing to give. It
 // is the one rule a return, a plan's count and an apply's count of what it
 // left all read, so the three cannot disagree; a state added to the inbox is
-// a key the compiler asks for here.
-const GOES_BACK: { readonly [State in StoredState]: boolean } = {
+// a key the compiler asks for here. The decision that returns one,
+// `Delivery.returnToSender`, holds the same rule over the delivery's own
+// states and throws for any other, so a change here changes it too.
+// `done` is held false by the type: the reads keep the partial index's own
+// condition beside the list, so a done row could never be read back.
+const GOES_BACK: { readonly [State in StoredState]: State extends "done" ? false : boolean } = {
   created: true,
   handed_over: true,
   receipt_acked: false,
