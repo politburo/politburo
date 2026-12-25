@@ -8,6 +8,7 @@ import type { EventBody } from "../model/model.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
+import { addDuration, type Duration, type Instant, instant } from "../time/time.ts";
 import {
   storedPositionKey,
   storedRoleName,
@@ -16,7 +17,7 @@ import {
 } from "../topology-document/topology-document.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
-import { upcastSessionBoundV1, upcastSessionBoundV2 } from "./position-upcasters.ts";
+import { upcastPositionDrainAppliedV1, upcastSessionBoundV1, upcastSessionBoundV2 } from "./position-upcasters.ts";
 
 // A seat in a topology, in a stream of its own whose id is the position's id.
 // The apply that first names its key opens the stream, through a policy, and
@@ -119,6 +120,12 @@ export type PositionDrainAppliedPayload = {
   readonly topologyVersion: number;
   /** The generation of the session bound when the drain began: the one whose token is narrowed. */
   readonly generation: number;
+  /**
+   * The last instant the drain may run: the apply's time plus the limit it
+   * gave, computed once so replay never computes it again. Absent when the
+   * apply gave no limit, and from a version 1 drain, which could hold none.
+   */
+  readonly drainEndsBy?: Instant;
 };
 
 /**
@@ -131,7 +138,7 @@ export type PositionDrainAppliedPayload = {
  * event's `recordedAt`, and its supervisors come from the grants of that last
  * version, so neither is repeated here.
  */
-export type PositionDrainApplied = NewEvent<"PositionDrainApplied", 1, PositionDrainAppliedPayload>;
+export type PositionDrainApplied = NewEvent<"PositionDrainApplied", 2, PositionDrainAppliedPayload>;
 export type PositionHandOverDeclaredPayload = {
   /** The generation of the draining session that declares it has handed over: the one the drain was recorded for. */
   readonly generation: number;
@@ -153,6 +160,13 @@ export type PositionEvent =
   | PositionRetired
   | PositionDrainApplied
   | PositionHandOverDeclared;
+
+const storedInstant = z.int().transform((input, context) => {
+  const made = instant(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
 
 const storedEnrolmentCodeId = z.string().transform((input, context) => {
   const made = enrolmentCodeId(input);
@@ -235,11 +249,26 @@ const positionEvents = z.discriminatedUnion("type", [
     v: z.literal(1),
     payload: z.strictObject({ topologyVersion: z.int().min(1) }),
   }),
-  z.strictObject({
-    type: z.literal("PositionDrainApplied"),
-    v: z.literal(1),
-    payload: z.strictObject({ topologyVersion: z.int().min(1), generation: z.int().min(1) }),
-  }),
+  // Each released version of PositionDrainApplied is read, and version 1 is
+  // upcast, so the fold and every reader see version 2 alone.
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({
+        type: z.literal("PositionDrainApplied"),
+        v: z.literal(1),
+        payload: z.strictObject({ topologyVersion: z.int().min(1), generation: z.int().min(1) }),
+      })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastPositionDrainAppliedV1(body.payload) })),
+    z.strictObject({
+      type: z.literal("PositionDrainApplied"),
+      v: z.literal(2),
+      payload: z.strictObject({
+        topologyVersion: z.int().min(1),
+        generation: z.int().min(1),
+        drainEndsBy: storedInstant.exactOptional(),
+      }),
+    }),
+  ]),
   z.strictObject({
     type: z.literal("PositionHandOverDeclared"),
     v: z.literal(1),
@@ -276,6 +305,8 @@ export type PositionState =
   | ({ readonly status: "draining" } & PositionCreatedPayload & {
         readonly session: BoundSession;
         readonly drainAppliedIn: number;
+        /** The last instant the drain may run, when its apply gave a limit. */
+        readonly drainEndsBy?: Instant;
         readonly handOverDeclared?: true;
       })
   | ({ readonly status: "retired" } & PositionCreatedPayload & PositionRetirement);
@@ -407,7 +438,12 @@ export type RetirePosition = Command & { readonly position: PositionId } & Posit
  * The drain is recorded for the session bound now. An apply's policy issues
  * {@link RemovePosition}, which drains through the same decision.
  */
-export type DrainPosition = Command & { readonly position: PositionId; readonly topologyVersion: number };
+export type DrainPosition = Command & {
+  readonly position: PositionId;
+  readonly topologyVersion: number;
+  /** How long the drain may run from the apply's time; absent for a drain with no limit. */
+  readonly limit?: Duration;
+};
 
 /** How an apply ends a position whose key it removes: see {@link Position.remove}. */
 export type RemovalEnding = "drain" | "terminate";
@@ -714,20 +750,25 @@ export class Position {
     // Copied field by field, as the creation's payload is: the event's schema
     // is strict, and a key the command happened to carry would make the stream
     // unloadable.
-    const payload: PositionDrainAppliedPayload = {
-      topologyVersion: command.topologyVersion,
-      generation: this.state.session.generation,
-    };
+    const generation = this.state.session.generation;
+    const payload: PositionDrainAppliedPayload =
+      command.limit === undefined
+        ? { topologyVersion: command.topologyVersion, generation }
+        : {
+            topologyVersion: command.topologyVersion,
+            generation,
+            drainEndsBy: addDuration(context.now, command.limit),
+          };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Position.events.safeParse({ type: "PositionDrainApplied", v: 1, payload });
+    const readBack = Position.events.safeParse({ type: "PositionDrainApplied", v: 2, payload });
     if (!readBack.success) {
       throw new Error(`DrainPosition decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "PositionDrainApplied",
-        v: 1,
+        v: 2,
         stream: Position.stream(command.position),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,
@@ -1021,7 +1062,7 @@ export class Position {
         if (this.state.status !== "bound") {
           throw new Error(`PositionDrainApplied cannot follow a position that is ${this.state.status}, ${at}`);
         }
-        const { topologyVersion, generation } = event.payload;
+        const { topologyVersion, generation, drainEndsBy } = event.payload;
         if (topologyVersion <= this.state.topologyVersion) {
           throw new Error(
             `PositionDrainApplied gives version ${topologyVersion} to a position at version ${this.state.topologyVersion}, ${at}`,
@@ -1032,7 +1073,8 @@ export class Position {
             `PositionDrainApplied gives generation ${generation} to a session of generation ${this.state.session.generation}, ${at}`,
           );
         }
-        return new Position({ ...this.state, status: "draining", drainAppliedIn: topologyVersion });
+        const draining = { ...this.state, status: "draining", drainAppliedIn: topologyVersion } as const;
+        return new Position(drainEndsBy === undefined ? draining : { ...draining, drainEndsBy });
       }
       case "PositionHandOverDeclared": {
         // Only the draining session declares a hand-over, once, and the

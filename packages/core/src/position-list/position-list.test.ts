@@ -122,7 +122,7 @@ function retired(id: string, topologyVersion: number): PositionRetired {
 function drained(id: string, topologyVersion: number, generation: number): PositionDrainApplied {
   return {
     type: "PositionDrainApplied",
-    v: 1,
+    v: 2,
     stream: { kind: "position", id },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(900 + topologyVersion)),

@@ -364,7 +364,7 @@ describe("who may receive", () => {
         },
         {
           type: "PositionDrainApplied",
-          v: 1,
+          v: 2,
           stream: { kind: "position", id: WORKER },
           assertedBy: control,
           occurredAt: at,

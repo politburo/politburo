@@ -541,7 +541,7 @@ describe("an invite one of whose positions drains", () => {
       boundByCode(position),
       {
         type: "PositionDrainApplied",
-        v: 1,
+        v: 2,
         stream: { kind: "position", id: position },
         assertedBy: { kind: "control_plane" },
         occurredAt: made(instant(5_500)),

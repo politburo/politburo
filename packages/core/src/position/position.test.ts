@@ -14,7 +14,7 @@ import type { CallContext } from "../handler/call-context.ts";
 import { ID_MAX_LENGTH } from "../id/id.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
-import { instant } from "../time/time.ts";
+import { duration, instant } from "../time/time.ts";
 import type { ApplyTopology } from "../topology/topology.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
 import {
@@ -41,6 +41,7 @@ import {
   type SessionBoundV1Payload,
   type SessionBoundV2,
   type SessionBoundV2Payload,
+  upcastPositionDrainAppliedV1,
   upcastSessionBoundV1,
   upcastSessionBoundV2,
 } from "./position-upcasters.ts";
@@ -1471,7 +1472,7 @@ describe("replaying a retirement", () => {
 function drained(position: string, topologyVersion: number, generation: number): PositionDrainApplied {
   return {
     type: "PositionDrainApplied",
-    v: 1,
+    v: 2,
     stream: { kind: "position", id: position },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(950)),
@@ -1493,7 +1494,7 @@ describe("deciding a drain", () => {
       value: [
         {
           type: "PositionDrainApplied",
-          v: 1,
+          v: 2,
           stream: { kind: "position", id: "position-1" },
           assertedBy: { kind: "control_plane" },
           occurredAt: 9_000,
@@ -1519,11 +1520,34 @@ describe("deciding a drain", () => {
 
     // Keys beyond the command's type, as a caller's object may carry: the event's schema is strict, and the
     // generation is the bound session's, never one the command names.
-    const command_ = { ...drain(2), generation: 7, key: "payments/lead" };
+    const command_ = { ...drain(2), generation: 7, key: "payments/lead", drainEndsBy: 5 };
 
     const decided = position.drain(command_, at(9_000));
 
     expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([{ topologyVersion: 2, generation: 1 }]);
+  });
+
+  it("records the last instant the drain may run, the call's time plus the limit, when the command gives one", () => {
+    const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
+
+    const decided = position.drain({ ...drain(2), limit: made(duration(60_000)) }, at(9_000));
+
+    expect(decided.ok && decided.value.map((event) => [event.v, event.payload])).toEqual([
+      [2, { topologyVersion: 2, generation: 1, drainEndsBy: 69_000 }],
+    ]);
+  });
+
+  it("records a limit of none as a drain that may run only at the call's time, and no limit as no key at all", () => {
+    const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
+
+    const none = position.drain({ ...drain(2), limit: made(duration(0)) }, at(9_000));
+    const unlimited = position.drain(drain(2), at(9_000));
+
+    expect(none.ok && none.value.map((event) => event.payload)).toEqual([
+      { topologyVersion: 2, generation: 1, drainEndsBy: 9_000 },
+    ]);
+    const [event] = unlimited.ok ? unlimited.value : [];
+    expect(event !== undefined && Object.hasOwn(event.payload, "drainEndsBy")).toBe(false);
   });
 
   it("refuses a version at or below the position's own with position_version_not_later, and takes the next one", () => {
@@ -1594,6 +1618,46 @@ describe("a draining position", () => {
       session: bound("position-1", 2).payload,
       drainAppliedIn: 3,
     });
+  });
+
+  it("holds the last instant the drain may run beside it, when its apply gave a limit, and none when it gave none", () => {
+    const limited = drained("position-1", 3, 2);
+    const withLimit = Position.fromEvents(
+      stored([
+        created("position-1", { topologyVersion: 2 }),
+        bound("position-1", 1),
+        bound("position-1", 2),
+        { ...limited, payload: { ...limited.payload, drainEndsBy: made(instant(70_000)) } },
+      ]),
+    );
+
+    expect(withLimit.state).toEqual({ ...position().state, drainEndsBy: 70_000 });
+    expect(Object.hasOwn(position().state, "drainEndsBy")).toBe(false);
+  });
+
+  it("upcasts a version 1 drain alone, inventing no limit", () => {
+    const upcast = upcastPositionDrainAppliedV1({ topologyVersion: 3, generation: 2 });
+
+    expect(upcast).toEqual({ topologyVersion: 3, generation: 2 });
+    expect(Object.hasOwn(upcast, "drainEndsBy")).toBe(false);
+  });
+
+  it("is the same when its drain was recorded by version 1, which could hold no limit", async () => {
+    const world = topologyWorld();
+    try {
+      const { v: _v, ...earlier } = drained("position-1", 3, 2);
+      await world.given(created("position-1", { topologyVersion: 2 }), bound("position-1", 1), bound("position-1", 2), {
+        ...earlier,
+        v: 1,
+      });
+
+      const { state } = (await world.loadPosition(id("position-1"))).model;
+
+      expect(state).toEqual(position().state);
+      expect(Object.hasOwn(state, "drainEndsBy")).toBe(false);
+    } finally {
+      world.dispose();
+    }
   });
 
   it("refuses a binding, a later version and a retirement with position_draining", () => {
@@ -1776,14 +1840,21 @@ describe("replaying a drain", () => {
       { ...event, payload: { topologyVersion: 2 } },
       { ...event, payload: { generation: 1 } },
       { ...event, payload: { topologyVersion: 2, generation: 1, key: "payments/lead" } },
-      { ...event, v: 2 },
+      { ...event, payload: { topologyVersion: 2, generation: 1, drainEndsBy: 1.5 } },
+      { ...event, payload: { topologyVersion: 2, generation: 1, drainEndsBy: "70000" } },
+      { ...event, payload: { topologyVersion: 2, generation: 1, drainEndsBy: null } },
+      { ...event, payload: { topologyVersion: 2, generation: 1, drainEndsBy: Number.MAX_SAFE_INTEGER + 2 } },
+      // Version 1 could hold no limit, so a version 1 drain that carries one is refused, not upcast.
+      { ...event, v: 1, payload: { topologyVersion: 2, generation: 1, drainEndsBy: 70_000 } },
+      { ...event, v: 1, payload: { topologyVersion: 0, generation: 1 } },
+      { ...event, v: 3 },
     ];
     for (const raw of refused) {
       const each = topologyWorld();
       try {
         await each.given(created("position-1"), bound("position-1", 1), raw);
         await expect(each.loadPosition(id("position-1"))).rejects.toThrow(
-          /Event PositionDrainApplied v[12] in position\/position-1 at stream version 3 does not parse/,
+          /Event PositionDrainApplied v[123] in position\/position-1 at stream version 3 does not parse/,
         );
       } finally {
         each.dispose();
@@ -1991,7 +2062,7 @@ describe("deciding a removal by an apply (#259)", () => {
       value: [
         {
           type: "PositionDrainApplied",
-          v: 1,
+          v: 2,
           stream: { kind: "position", id: "position-1" },
           assertedBy: { kind: "control_plane" },
           occurredAt: 9_000,
@@ -2010,7 +2081,7 @@ describe("deciding a removal by an apply (#259)", () => {
       value: [
         {
           type: "PositionDrainApplied",
-          v: 1,
+          v: 2,
           stream: { kind: "position", id: "position-1" },
           assertedBy: { kind: "control_plane" },
           occurredAt: 9_000,

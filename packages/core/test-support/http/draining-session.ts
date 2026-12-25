@@ -191,7 +191,7 @@ function drainEvents(ids: DrainIds, when: number): readonly NewEvent[] {
     ),
     {
       type: "PositionDrainApplied",
-      v: 1,
+      v: 2,
       stream: { kind: "position", id: ids.worker },
       assertedBy: control,
       occurredAt: at,

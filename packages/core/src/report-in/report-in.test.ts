@@ -629,7 +629,7 @@ describe("retrying a report-in", () => {
     // The fold reads only the drain's version number, so no later topology needs to apply for the position to drain.
     await world.given({
       type: "PositionDrainApplied",
-      v: 1,
+      v: 2,
       stream: { kind: "position", id: "position-1" },
       assertedBy: { kind: "control_plane" },
       occurredAt: made(instant(6_500)),
