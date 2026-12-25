@@ -52,13 +52,16 @@ import {
   type FetchedMessage,
   fetchMessage,
   fetchReturn,
+  type ListSentError,
   listReturns,
+  listSent,
   type ReceivedMail,
   type ReceiveError,
   type ReturnedMessage,
   type ReturnsPage,
   type ReturnsRead,
   receiveMail,
+  type SentList,
 } from "../mailbox/mailbox.ts";
 import type { MailboxCaller, ReceiveCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { type MailboxToken, mailboxTokenFor } from "../mailbox-token/mailbox-token.ts";
@@ -1057,6 +1060,121 @@ const listReturnsRoute: Route<CallerRefusal | ReceiveError> = route({
   answer: (page: ReturnsPage): ListedReturnsAnswer => page,
 });
 
+// --- list_sent ------------------------------------------------------------------
+
+/**
+ * List the mail the calling session sent and where each delivery stands
+ * (#348): a page, newest first, from before a cursor or from the newest,
+ * optionally only the deliveries whose receipt no session acked; or one
+ * delivery by its id. The caller is a position's session; a person keeps no
+ * list of its own.
+ */
+export type ListSentRequest =
+  | { readonly topology: TopologyName; readonly delivery: DeliveryId }
+  | {
+      readonly topology: TopologyName;
+      readonly before?: number;
+      readonly filter?: "all" | "receipt_not_acked";
+    };
+
+export const listSentRequest: z.ZodType<ListSentRequest> = z.union([
+  z.strictObject({ topology: idOf(topologyName), delivery: idOf(deliveryId) }),
+  z.strictObject({
+    topology: idOf(topologyName),
+    // A cursor a number holds exactly, which `listSent` requires.
+    before: z.int().min(1).max(Number.MAX_SAFE_INTEGER).exactOptional(),
+    filter: z.enum(["all", "receipt_not_acked"]).exactOptional(),
+  }),
+]);
+
+/**
+ * A recipient as its sender's list names it: a position by its id, a person
+ * by the role the send named alone, as a charter names people (#348).
+ */
+export type SentRecipientAnswer =
+  | { readonly kind: "position"; readonly position: string }
+  | { readonly kind: "person"; readonly role: string };
+
+/** One delivery as its sender's list gives it, with the reason it came back when it did. */
+export type SentDeliveryAnswer = {
+  readonly delivery: string;
+  readonly message: string;
+  readonly cursor: number;
+  readonly kind: string;
+  readonly recipient: SentRecipientAnswer;
+  readonly reference?: string;
+  readonly state: string;
+  readonly reason?: string;
+};
+
+/**
+ * A page of a session's sent mail, at most 20 deliveries, newest first; the
+ * cursor of the last, to pass as `before` for the next page, when any is
+ * given; and whether one more follows.
+ */
+export type ListedSentAnswer = {
+  readonly sent: readonly SentDeliveryAnswer[];
+  readonly next?: number;
+  readonly more: boolean;
+};
+
+export const listedSentAnswer: z.ZodType<ListedSentAnswer> = answerObject({
+  sent: z.array(
+    answerObject({
+      delivery: z.string(),
+      message: z.string(),
+      cursor: z.int(),
+      kind: z.string(),
+      recipient: z.discriminatedUnion("kind", [
+        answerObject({ kind: z.literal("position"), position: z.string() }),
+        answerObject({ kind: z.literal("person"), role: z.string() }),
+      ]),
+      reference: z.string().exactOptional(),
+      state: z.string(),
+      reason: z.string().exactOptional(),
+    }),
+  ),
+  next: z.int().exactOptional(),
+  more: z.boolean(),
+});
+
+const listSentRoute: Route<CallerRefusal | ListSentError> = route({
+  caller: SESSION,
+  input: listSentRequest,
+  run: (host, { caller, input }) =>
+    listSent(host, {
+      request: {
+        topology: input.topology,
+        caller,
+        select:
+          "delivery" in input
+            ? { kind: "delivery", delivery: input.delivery }
+            : {
+                kind: "page",
+                ...(input.before === undefined ? {} : { before: input.before }),
+                filter: input.filter ?? "all",
+              },
+      },
+    }),
+  answer: (list: SentList): ListedSentAnswer => ({
+    sent: list.sent.map((entry) => ({
+      delivery: entry.delivery,
+      message: entry.message,
+      cursor: entry.cursor,
+      kind: entry.kind,
+      recipient:
+        entry.recipient.kind === "position"
+          ? { kind: "position", position: entry.recipient.position }
+          : { kind: "person", role: entry.recipient.role },
+      ...(entry.reference === undefined ? {} : { reference: entry.reference }),
+      state: entry.state,
+      ...(entry.state === "returned" ? { reason: entry.reason } : {}),
+    })),
+    ...(list.next === undefined ? {} : { next: list.next }),
+    more: list.more,
+  }),
+});
+
 function mailboxCallerOf(caller: PersonCaller | SessionCaller): MailboxCaller {
   switch (caller.kind) {
     case "person":
@@ -1654,6 +1772,7 @@ export type Operations = {
   readonly fetch: Route<CallerRefusal | HandOverError>;
   readonly fetch_return: Route<CallerRefusal | HandOverError>;
   readonly list_returns: Route<CallerRefusal | ReceiveError>;
+  readonly list_sent: Route<CallerRefusal | ListSentError>;
   readonly ack_receipt: Route<CallerRefusal | ReceiptAckError>;
   readonly ack_processing: Route<CallerRefusal | ProcessingAckError>;
   readonly issue_mailbox_token: Route<CallerRefusal>;
@@ -1679,6 +1798,7 @@ export const OPERATIONS: Operations = {
   fetch: fetchRoute,
   fetch_return: fetchReturnRoute,
   list_returns: listReturnsRoute,
+  list_sent: listSentRoute,
   ack_receipt: ackReceiptRoute,
   ack_processing: ackProcessingRoute,
   issue_mailbox_token: issueMailboxTokenRoute,
@@ -1693,7 +1813,8 @@ export const OPERATIONS: Operations = {
  * What each route does with the token of a session whose position drains (23
  * Dec 2026, #257). A draining session may only do what lets it hand over:
  * receive its own mail, under its session token or its listener's; read
- * and ack it, and fetch its returns, under its session token; renew the
+ * and ack it, fetch its returns and list the mail it sent, under its session
+ * token; renew the
  * listener's token, since receiving is all that token is good for; send its
  * heartbeat; fetch its charter, at the version it keeps; list the positions
  * it may inform; send, which the send itself judges, an inform to a
@@ -1717,6 +1838,7 @@ export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: Drainin
   fetch: "allowed",
   fetch_return: "allowed",
   list_returns: "allowed",
+  list_sent: "allowed",
   ack_receipt: "allowed",
   ack_processing: "allowed",
   issue_mailbox_token: "allowed",

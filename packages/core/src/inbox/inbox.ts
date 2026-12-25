@@ -141,10 +141,14 @@ export type ReturnPage = { readonly entries: readonly ReturnEntry[]; readonly ne
  * processing ack leaves `done`, where it was `processing_acked`, so a
  * workspace written before it rebuilds the table on the open that runs
  * schema step 15, which moves the partial index to the new word (#296).
+ * Version 6 keeps the mailbox and the session generation of each delivery's
+ * sender in columns of their own, which schema step 19 adds and indexes, so a
+ * session can list the mail it sent (#348); a workspace written before it
+ * rebuilds the table on the open that runs that step.
  */
 export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
   name: "inbox",
-  version: 5,
+  version: 6,
   source: Delivery,
   tables: ["inbox", "inbox_returns"],
   async project(tx, event) {
@@ -415,6 +419,119 @@ export async function readReturn(
   return { ...entry, sentAt, ...(reference === null ? {} : { reference }) };
 }
 
+/** The most deliveries one read of a session's sent mail returns (#348). */
+export const SENT_PAGE_MAX = 20;
+
+/** The session whose sent mail is read: a position and its generation. */
+export type SentBy = { readonly position: PositionId; readonly generation: number };
+
+/** Which of a session's sent deliveries a read gives: all, or those whose receipt no session acked. */
+export type SentFilter = "all" | "receipt_not_acked";
+
+/**
+ * A delivery as its sender reads it: what the send recorded and the state the
+ * delivery stands in, with the reason it came back when it did. No time a
+ * state was reached is kept here, only the state (the lead's ruling on #348).
+ */
+export type SentEntry = {
+  readonly cursor: number;
+  readonly delivery: DeliveryId;
+  readonly message: MessageId;
+  readonly recipient: MessageRecipient;
+  readonly kind: MessageKind;
+  readonly reference?: string;
+} & ({ readonly state: InboxState } | { readonly state: "returned"; readonly reason: ReturnReason });
+
+/** A page of sent mail, newest first, and whether one more delivery follows it. */
+export type SentPage = { readonly entries: readonly SentEntry[]; readonly more: boolean };
+
+/**
+ * The deliveries `read.by` sent, newest first: those before the cursor
+ * `before`, or the newest when it is absent, at most `limit`, and only those
+ * the filter gives. Only that session's: an earlier session's of the same
+ * position are not its own. The filter is in the query, so a page is full
+ * whenever enough deliveries the filter gives follow, and `more` says one
+ * more of them does.
+ *
+ * Throws when `before` is not a positive integer or `limit` is not an integer
+ * from 1 to {@link SENT_PAGE_MAX}, and on a row that does not parse.
+ */
+export async function readSent(
+  tx: StorageTransaction,
+  read: {
+    readonly by: SentBy;
+    readonly before: number | undefined;
+    readonly limit: number;
+    readonly filter: SentFilter;
+  },
+): Promise<SentPage> {
+  const { by, before, limit, filter } = read;
+  if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) {
+    throw new RangeError(`Sent cursor out of range: before ${before}`);
+  }
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > SENT_PAGE_MAX) {
+    throw new RangeError(`Sent limit out of range: ${limit}, not 1 to ${SENT_PAGE_MAX}`);
+  }
+  // Created and handed over are the states with no receipt acked; returned is
+  // left out, since a return is no longer the sender's to wait on.
+  const waiting =
+    filter === "receipt_not_acked"
+      ? ` AND inbox.state IN ('${INBOX_STATES.created}', '${INBOX_STATES.handed_over}')`
+      : "";
+  const rows = await tx.query(
+    `${SENT_SELECT} WHERE inbox.sender_mailbox = ? AND inbox.sender_generation = ? AND inbox.sequence < ?${waiting} ORDER BY inbox.sequence DESC LIMIT ?`,
+    [senderKey(by), by.generation, before ?? Number.MAX_SAFE_INTEGER, limit + 1],
+  );
+  const entries = rows.map(parseSentRow);
+  return { entries: entries.slice(0, limit), more: entries.length > limit };
+}
+
+/**
+ * One delivery `by` sent, or `undefined` when it did not send it: one that
+ * does not exist, another position's and an earlier session's of the same
+ * position read alike, so a session learns nothing of mail not its own.
+ *
+ * Throws on a row that does not parse.
+ */
+export async function readSentDelivery(
+  tx: StorageTransaction,
+  read: { readonly by: SentBy; readonly delivery: DeliveryId },
+): Promise<SentEntry | undefined> {
+  const { by, delivery } = read;
+  const rows = await tx.query(
+    `${SENT_SELECT} WHERE inbox.delivery_id = ? AND inbox.sender_mailbox = ? AND inbox.sender_generation = ?`,
+    [delivery, senderKey(by), by.generation],
+  );
+  return rows.map(parseSentRow).at(0);
+}
+
+function senderKey(by: SentBy): string {
+  return mailboxKey({ kind: "position", position: by.position });
+}
+
+const returnReasonColumn = z.union([z.null(), z.enum(RETURN_REASONS)]);
+
+function parseSentRow(row: StorageRow): SentEntry {
+  const { return_reason: reasonColumn, ...inboxColumns } = row;
+  const columns = parseColumns(inboxColumns);
+  const reason = returnReasonColumn.parse(reasonColumn ?? null);
+  const sent = {
+    cursor: columns.sequence,
+    delivery: columns.delivery_id,
+    message: columns.message_id,
+    recipient: columns.recipient,
+    kind: columns.kind,
+    ...(columns.reference === null ? {} : { reference: columns.reference }),
+  };
+  // A returned row has its return, which the projector writes with the state; any other has none.
+  if (columns.state === "returned") {
+    if (reason === null) throw new Error(`The returned delivery ${columns.delivery_id} has no return row`);
+    return { ...sent, state: "returned", reason };
+  }
+  if (reason !== null) throw new Error(`The delivery ${columns.delivery_id} has a return and is ${columns.state}`);
+  return { ...sent, state: columns.state };
+}
+
 /** One read of a mailbox: from the cursor `after`, at most `limit` deliveries. */
 export type InboxRead = { readonly mailbox: Mailbox; readonly after: number; readonly limit: number };
 
@@ -453,9 +570,14 @@ const COLUMNS = [
   "state",
   "relied",
   "receipt_generation",
+  "sender_mailbox",
+  "sender_generation",
 ] as const;
 
 type Column = (typeof COLUMNS)[number];
+
+// Each column named as the inbox's own, so a row parses as an inbox row does.
+const SENT_SELECT = `SELECT ${COLUMNS.map((column) => `inbox.${column} AS ${column}`).join(", ")}, inbox_returns.reason AS return_reason FROM inbox LEFT JOIN inbox_returns ON inbox_returns.delivery_id = inbox.delivery_id`;
 
 // JSON, so no choice of separator can make two mailboxes share a key, a
 // position and a person of the same id never do, and a person's id holding a
@@ -483,6 +605,18 @@ function mailboxOf(party: MessageRecipient | MessageSender): Mailbox {
   }
 }
 
+/** The generation of the session that sent, or none for a person, who has no sessions. */
+function senderGeneration(sender: MessageSender): number | null {
+  switch (sender.kind) {
+    case "position":
+      return sender.generation;
+    case "person":
+      return null;
+    default:
+      return unreachable(sender);
+  }
+}
+
 async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBody<DeliveryCreated>): Promise<void> {
   const { payload } = event;
   const row: Readonly<Record<Column, SqlValue>> = {
@@ -499,6 +633,8 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
     state: "created",
     relied: JSON.stringify(reliedGrant(payload.stamp)),
     receipt_generation: null,
+    sender_mailbox: mailboxKey(mailboxOf(payload.sender)),
+    sender_generation: senderGeneration(payload.sender),
   };
   // Through the reader's parser first, so no row is written that could not be read.
   parseRow(row);
@@ -624,13 +760,17 @@ const inboxRow = z.object({
   state: storedState,
   relied: jsonText.pipe(storedReliedGrant),
   receipt_generation: storedReceiptGeneration,
+  sender_mailbox: z.string(),
+  sender_generation: z.union([z.null(), z.int().min(1)]),
 });
+
+type InboxColumns = z.output<typeof inboxRow>;
 
 function parseRow(row: StorageRow): InboxEntry {
   return parseStoredRow(row).entry;
 }
 
-function parseStoredRow(row: StorageRow): { readonly entry: InboxEntry; readonly relied: ReliedGrant } {
+function parseColumns(row: StorageRow): InboxColumns {
   const parsed = inboxRow.safeParse(row);
   if (!parsed.success) throw new Error(`An inbox row does not parse:\n${z.prettifyError(parsed.error)}`);
   const columns = parsed.data;
@@ -640,6 +780,18 @@ function parseStoredRow(row: StorageRow): { readonly entry: InboxEntry; readonly
       `The inbox row of delivery ${columns.delivery_id} is keyed to another mailbox than its recipient's`,
     );
   }
+  // The sender's columns are derived from the sender, as the key is from the recipient.
+  if (
+    columns.sender_mailbox !== mailboxKey(mailboxOf(columns.sender)) ||
+    columns.sender_generation !== senderGeneration(columns.sender)
+  ) {
+    throw new Error(`The inbox row of delivery ${columns.delivery_id} names another sender than its own`);
+  }
+  return columns;
+}
+
+function parseStoredRow(row: StorageRow): { readonly entry: InboxEntry; readonly relied: ReliedGrant } {
+  const columns = parseColumns(row);
   // Every read of a mailbox passes over a returned row, so reading one is a bug in the read.
   const { state } = columns;
   if (state === "returned") throw new Error(`The inbox read the returned delivery ${columns.delivery_id}`);

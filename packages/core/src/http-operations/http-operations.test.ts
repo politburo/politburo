@@ -48,6 +48,7 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   fetch: "fetchMessage",
   fetch_return: "fetchReturn",
   list_returns: "listReturns",
+  list_sent: "listSent",
   ack_receipt: "ackReceipt",
   ack_processing: "ackProcessing",
   issue_mailbox_token: "issueMailboxToken",

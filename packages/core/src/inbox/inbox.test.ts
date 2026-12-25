@@ -36,7 +36,9 @@ import {
   type ReturnPage,
   readOpenDirectives,
   readReturns,
+  readSent,
   readUnread,
+  type SentPage,
   type Unread,
 } from "./inbox.ts";
 
@@ -889,6 +891,7 @@ describe("the inbox's projector", () => {
         readonly directives: readonly OpenDirective[][];
         readonly unread: readonly Unread[];
         readonly returns: readonly ReturnPage[];
+        readonly sent: readonly SendersList[];
       }> {
         await tx.exec("DELETE FROM inbox", []);
         await tx.exec("DELETE FROM inbox_returns", []);
@@ -907,7 +910,9 @@ describe("the inbox's projector", () => {
         }
         const returns: ReturnPage[] = [];
         for (const mailbox of MAILBOXES) returns.push(await readReturns(tx, { mailbox, after: 0, limit: 100 }));
-        return { pages, directives, unread, returns };
+        // The sender's columns are in no inbox answer, so each sender's list is compared too.
+        const sent = await everySendersList(tx);
+        return { pages, directives, unread, returns, sent };
       }
       await fc.assert(
         fc.asyncProperty(
@@ -922,6 +927,37 @@ describe("the inbox's projector", () => {
             const inbox = expected(events);
             expect(first.pages).toEqual([...inbox, ...inbox.map(openOf)]);
             expect(first.returns).toEqual(expectedReturns(events));
+            // Each session's list holds what it sent, newest first, and nothing another sent.
+            // A returned delivery is in no inbox, so the sender's list is read from the inbox and the returns,
+            // in the order of each delivery's creation in the log.
+            const createdAt = new Map(
+              events
+                .filter((event) => event.type === "DeliveryCreated")
+                .map((event) => [event.stream.id, event.sequence]),
+            );
+            const sentBy = [
+              ...inbox
+                .flatMap((page) => page.entries)
+                .map(({ delivery, sender, state }) => ({ delivery, sender, state })),
+              ...expectedReturns(events).flatMap((page) =>
+                page.entries.map(({ delivery, sender }) => ({ delivery, sender, state: "returned" })),
+              ),
+            ].toSorted((a, b) => (createdAt.get(b.delivery) ?? fail()) - (createdAt.get(a.delivery) ?? fail()));
+            expect(
+              first.sent.map((list) => list.pages.flatMap((page) => page.entries.map((entry) => entry.delivery))),
+            ).toEqual(
+              first.sent.map(({ position, generation, filter }) =>
+                sentBy
+                  .filter(
+                    ({ sender, state }) =>
+                      sender.kind === "position" &&
+                      sender.position === position &&
+                      sender.generation === generation &&
+                      (filter === "all" || state === "created" || state === "handed_over"),
+                  )
+                  .map(({ delivery }) => delivery),
+              ),
+            );
             expect(first.unread).toEqual(
               [LEAD, WORKER].flatMap((position) =>
                 [undefined, 1, 2].map((generation) => expectedUnread(events, { position, generation })),
@@ -947,6 +983,38 @@ describe("the inbox's projector", () => {
     });
   }, 30_000);
 });
+
+/**
+ * What each sender's list gives: every session of the two positions, both
+ * filters, in pages of two so a page's bound and `more` are compared too.
+ */
+async function everySendersList(tx: StorageTransaction): Promise<readonly SendersList[]> {
+  const lists: SendersList[] = [];
+  for (const position of [LEAD, WORKER]) {
+    for (const generation of [1, 2]) {
+      for (const filter of ["all", "receipt_not_acked"] as const) {
+        const pages: SentPage[] = [];
+        let before: number | undefined;
+        for (;;) {
+          const page = await readSent(tx, { by: { position, generation }, before, limit: 2, filter });
+          pages.push(page);
+          const last = page.entries.at(-1);
+          if (!page.more || last === undefined) break;
+          before = last.cursor;
+        }
+        lists.push({ position, generation, filter, pages });
+      }
+    }
+  }
+  return lists;
+}
+
+type SendersList = {
+  readonly position: PositionId;
+  readonly generation: number;
+  readonly filter: "all" | "receipt_not_acked";
+  readonly pages: readonly SentPage[];
+};
 
 /** Deletes the inbox's recorded version, so the next call's opening of the workspace rebuilds it. */
 async function rebuildOnNextOpen(): Promise<void> {
@@ -1002,6 +1070,10 @@ describe("rebuilding the inbox", () => {
     expect(directivesBefore.map((listed) => listed.length)).toEqual([0, 2]);
     const unreadBefore = await workersUnread();
     expect(unreadBefore.map((unread) => (unread.kind === "waiting" ? unread.count : 0))).toEqual([1, 2]);
+    const sentBefore = await world.inTransaction((_core, tx) => everySendersList(tx));
+    expect(sentBefore.map((list) => list.pages.flatMap((page) => page.entries).length)).toEqual([
+      3, 2, 0, 0, 1, 1, 0, 0,
+    ]);
 
     await world.inTransaction((core, tx) =>
       core.rebuildProjector(tx, { projector: core.inboxProjector, at: made(instant(9_000)) }),
@@ -1009,6 +1081,7 @@ describe("rebuilding the inbox", () => {
     expect(await everyMailbox()).toEqual(before);
     expect(await everyPositionsDirectives()).toEqual(directivesBefore);
     expect(await workersUnread()).toEqual(unreadBefore);
+    expect(await world.inTransaction((_core, tx) => everySendersList(tx))).toEqual(sentBefore);
 
     await world.exec("DELETE FROM inbox", []);
     expect((await everyMailbox()).every((page) => page.entries.length === 0)).toBe(true);
@@ -1021,6 +1094,7 @@ describe("rebuilding the inbox", () => {
     expect(await everyMailbox()).toEqual(before);
     expect(await everyPositionsDirectives()).toEqual(directivesBefore);
     expect(await workersUnread()).toEqual(unreadBefore);
+    expect(await world.inTransaction((_core, tx) => everySendersList(tx))).toEqual(sentBefore);
   });
 
   it("is done when the workspace is opened and no version is recorded, from deliveries appended without a projection", async () => {
@@ -1036,7 +1110,7 @@ describe("rebuilding the inbox", () => {
     expect(rest).toEqual(before.slice(1));
     expect(
       await world.query("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 5, rebuilt_at: GIVEN_AT }]);
+    ).toEqual([{ projector: "inbox", version: 6, rebuilt_at: GIVEN_AT }]);
   });
 
   // A rebuild reads the log 500 events at a time.
@@ -1107,7 +1181,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 5, rebuilt_at: GIVEN_AT },
+      { projector: "inbox", version: 6, rebuilt_at: GIVEN_AT },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
   });
@@ -1117,7 +1191,7 @@ describe("a projector's version", () => {
     await exec("DELETE FROM inbox");
     await exec("DELETE FROM tally");
 
-    await world.openProjections((core) => [{ ...core.inboxProjector, version: 6 }, tally(core)], T2);
+    await world.openProjections((core) => [{ ...core.inboxProjector, version: 7 }, tally(core)], T2);
 
     expect(await rows("SELECT delivery_id FROM inbox ORDER BY sequence")).toEqual([
       { delivery_id: "a-2" },
@@ -1125,7 +1199,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM tally")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 6, rebuilt_at: T2 },
+      { projector: "inbox", version: 7, rebuilt_at: T2 },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
 
@@ -1135,7 +1209,7 @@ describe("a projector's version", () => {
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 2 }]);
     expect(
       await rows("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 5, rebuilt_at: T3 }]);
+    ).toEqual([{ projector: "inbox", version: 6, rebuilt_at: T3 }]);
   });
 
   it("forgets the version of a projector the code no longer holds, so it is rebuilt when it comes back", async () => {
@@ -1264,6 +1338,10 @@ describe("the directives a plan reads", () => {
         await tx.exec("DROP TABLE due", []);
         // Step 18's column too, the drain's last instant.
         await tx.exec("ALTER TABLE position_list DROP COLUMN drain_ends_by", []);
+        // Step 19's index and columns too, the sender's.
+        await tx.exec("DROP INDEX inbox_by_sender", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN sender_mailbox", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN sender_generation", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 11", []);
         await tx.exec("UPDATE projector_versions SET version = 2 WHERE projector = 'inbox'", []);
       }),
@@ -1273,7 +1351,7 @@ describe("the directives a plan reads", () => {
       { delivery_id: "a-2", state: "receipt_acked", receipt_generation: 1 },
     ]);
     expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
-      { projector: "inbox", version: 5 },
+      { projector: "inbox", version: 6 },
     ]);
   });
 
@@ -1292,6 +1370,10 @@ describe("the directives a plan reads", () => {
         await tx.exec("DROP TABLE due", []);
         // Step 18's column too, the drain's last instant.
         await tx.exec("ALTER TABLE position_list DROP COLUMN drain_ends_by", []);
+        // Step 19's index and columns too, the sender's.
+        await tx.exec("DROP INDEX inbox_by_sender", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN sender_mailbox", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN sender_generation", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 15", []);
         await tx.exec("UPDATE projector_versions SET version = 4 WHERE projector = 'inbox'", []);
       }),
@@ -1330,6 +1412,10 @@ describe("the directives a plan reads", () => {
         await tx.exec("DROP TABLE due", []);
         // Step 18's column too, the drain's last instant.
         await tx.exec("ALTER TABLE position_list DROP COLUMN drain_ends_by", []);
+        // Step 19's index and columns too, the sender's.
+        await tx.exec("DROP INDEX inbox_by_sender", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN sender_mailbox", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN sender_generation", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 9", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'inbox'", []);
       }),
@@ -1339,7 +1425,7 @@ describe("the directives a plan reads", () => {
       ["a-2", "direct"],
     ]);
     expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
-      { projector: "inbox", version: 5 },
+      { projector: "inbox", version: 6 },
     ]);
   });
 });

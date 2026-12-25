@@ -272,7 +272,7 @@ describe("the rows a call writes", () => {
       "an empty receive with no wait": 1,
       "an empty held receive": 0,
       "a heartbeat": 0,
-      "a send to one position": 12,
+      "a send to one position": 13,
       "a receive that hands over a notice": 6,
       "a fetch": 4,
       "an ack of receipt": 6,

@@ -347,4 +347,21 @@ END`,
       "ALTER TABLE position_list ADD COLUMN drain_ends_by INTEGER",
     ],
   },
+  {
+    step: 19,
+    name: "inbox_by_sender",
+    statements: [
+      // The mailbox and session that sent each delivery, so a session finds
+      // the mail it sent without reading every mailbox (#348). Both are set
+      // once, when the delivery is created, so the index costs a row per
+      // delivery and nothing at a handover or an ack. The inbox's version 6
+      // rebuilds the table on the open that runs this step, which fills them
+      // for every delivery already made. A person's send has no generation,
+      // and no read lists a person's sends, so the index leaves its rows out;
+      // `sender_generation = ?` implies the index's condition, so SQLite uses it.
+      "ALTER TABLE inbox ADD COLUMN sender_mailbox TEXT",
+      "ALTER TABLE inbox ADD COLUMN sender_generation INTEGER",
+      "CREATE INDEX inbox_by_sender ON inbox (sender_mailbox, sender_generation, sequence) WHERE sender_generation IS NOT NULL",
+    ],
+  },
 ];

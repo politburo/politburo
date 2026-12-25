@@ -506,6 +506,10 @@ describe("rebuilding the position list", () => {
         await tx.exec("DROP TABLE due", []);
         // Step 18's column too, the drain's last instant.
         await tx.exec("ALTER TABLE position_list DROP COLUMN drain_ends_by", []);
+        // Step 19's index and columns too, the sender's.
+        await tx.exec("DROP INDEX inbox_by_sender", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN sender_mailbox", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN sender_generation", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),
