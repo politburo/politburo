@@ -1534,7 +1534,7 @@ describe("issue-code", () => {
     expect(ran.stderr).toBe(
       `The code for position ${lead} expires at ${new Date(10_000 + 3_600_000).toISOString()}. It is used once.\n${SAY_IT_YOURSELF}`,
     );
-    // Said to the person alone: it is never part of what they copy.
+    // Said to the person on standard error: never in the prompt a file or a pipe takes, though a terminal shows it under the prompt.
     expect(ran.stdout).not.toContain(SAY_IT_YOURSELF.trim());
     expect(ran.stderr).not.toContain(code);
     const enrolled = await cli(["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } });
