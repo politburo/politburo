@@ -853,7 +853,7 @@ describe("join", () => {
       `No session is kept here for a position with that key in workspace acme at ${server.url}: name the position by its id, or report in as it first.\n`,
     );
     expect(byId.stdout).toBe(
-      `No session is kept here for workspace acme at ${server.url}: run politburo join with an invite, or politburo enrol with a code, first.\n`,
+      `No session is kept here for workspace acme at ${server.url}: run ${CLI} join with an invite, or ${CLI} enrol with a code, first.\n`,
     );
     expect([keyJson.exit, keyJson.stdout]).toEqual([idJson.exit, idJson.stdout]);
     expect(JSON.parse(keyJson.stdout)).toEqual({ kept: false, server: server.url, workspace: "acme" });
@@ -872,7 +872,7 @@ describe("join", () => {
   it("tells a home that keeps no session to join or enrol, whether a key or an id names the position, as inbox does (#383)", async () => {
     // Nothing has reported in here: no state folder at all, with the server and workspace named.
     const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme" };
-    const join = "run politburo join with an invite, or politburo enrol with a code, first.";
+    const join = `run ${CLI} join with an invite, or ${CLI} enrol with a code, first.`;
 
     const byKey = await cli(["status", "--position", "payments/lead"], { env });
     const byId = await cli(["status", "--position", "lead-1"], { env });

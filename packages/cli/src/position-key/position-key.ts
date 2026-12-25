@@ -122,7 +122,8 @@ export async function lookUpKeys(
       };
     }
     // The key is not repeated: no row holds it, so it may be a secret pasted in the wrong place.
-    const listing = caller === "person" ? "positions --as-person lists them" : "positions lists those you may";
+    const listing =
+      caller === "person" ? `${io.cli} positions --as-person lists them` : `${io.cli} positions lists those you may`;
     const among = caller === "person" ? "of the topology" : "you may address";
     return {
       kind: "refused",

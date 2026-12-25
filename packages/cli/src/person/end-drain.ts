@@ -51,8 +51,7 @@ export async function endDrain(io: PrintingIo, args: readonly string[]): Promise
   if (key === undefined && !position.ok) {
     return failUsage(io, {
       json,
-      message:
-        "Name the position with --position <key or id>: positions --as-person prints each position's key and id.",
+      message: `Name the position with --position <key or id>: ${io.cli} positions --as-person prints each position's key and id.`,
     });
   }
   const owner = await openOwner(io, values);
@@ -68,7 +67,7 @@ export async function endDrain(io: PrintingIo, args: readonly string[]): Promise
       const message =
         looked.retired === undefined
           ? looked.message
-          : `${looked.message} To return any of its mail a cut-off end of its drain left, run end-drain --topology ${visibleLine(topology.value)} --position ${looked.retired}.`;
+          : `${looked.message} To return any of its mail a cut-off end of its drain left, run ${io.cli} end-drain --topology ${visibleLine(topology.value)} --position ${looked.retired}.`;
       return failKey(io, { json, code: looked.code, message });
     }
     const found = looked.ids.get(key);

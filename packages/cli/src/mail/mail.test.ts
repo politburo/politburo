@@ -537,7 +537,7 @@ describe("send --to a key (#374)", () => {
     expect([unknown.exit, unknown.stdout]).toEqual([EXIT.refused, ""]);
     expect([unaddressable.exit, unaddressable.stdout]).toEqual([EXIT.refused, ""]);
     expect(unknown.stderr).toBe(
-      "politburo: No position you may address has that key: positions lists those you may.\n",
+      "politburo: No position you may address has that key: politburo positions lists those you may.\n",
     );
     expect(unaddressable.stderr).toBe(unknown.stderr);
     expect(callsTo("send")).toEqual([]);
