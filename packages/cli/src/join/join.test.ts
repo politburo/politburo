@@ -850,6 +850,9 @@ describe("join", () => {
     rmSync(join(home, "sessions", "acme", `${lead}.charter.json`));
 
     const charter = await cli(["charter"]);
+    // A form that ends in `politburo` is named once, not twice: the advice already holds it.
+    const installed = "./node_modules/.bin/politburo";
+    const charterInstalled = await cli(["charter"], { cli: installed });
     const state = join(home, "sessions", "acme", `${lead}.json`);
     writeFileSync(state, "not json");
     const inbox = await cli(["inbox"]);
@@ -858,6 +861,9 @@ describe("join", () => {
     // The charter's advice names each command as the CLI is run, the fetch first.
     expect(charter.stderr).toBe(
       `politburo: No charter is kept for this session, which reported in before the CLI kept one or lost the one kept: run \`${CLI} fetch-charter --position ${lead}\`, which asks the server for it and keeps it, or run \`${CLI} join - <<'INVITE'\` (the invite on the line after it, and \`INVITE\` on the next) again with the invite this session joined with, or \`POLITBURO_ENROLMENT_CODE=<the code> ${CLI} enrol\` again with the code it enrolled with, whichever way it reported in, which gives the same session back and keeps its charter.\n`,
+    );
+    expect(charterInstalled.stderr).toBe(
+      `politburo: No charter is kept for this session, which reported in before the CLI kept one or lost the one kept: run \`${installed} fetch-charter --position ${lead}\`, which asks the server for it and keeps it, or run \`${installed} join - <<'INVITE'\` (the invite on the line after it, and \`INVITE\` on the next) again with the invite this session joined with, or \`${installed} enrol <<'CODE'\` (the code on the line after it, and \`CODE\` on the next) again with the code it enrolled with, whichever way it reported in, which gives the same session back and keeps its charter.\n`,
     );
     expect([inbox.exit, inbox.stdout]).toEqual([EXIT.usage, ""]);
     expect(inbox.stderr).toBe(`politburo: The session's state in ${state} cannot be read: ${again}.\n`);

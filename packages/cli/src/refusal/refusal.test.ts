@@ -73,6 +73,16 @@ describe("the commands a sentence names, in the form the CLI was run (#373)", ()
     expect(inCommandForm(sentence, NPX)).toBe(
       `run ${NPX} plan; see Politburo's README and @politburo/cli, then politburo: done.`,
     );
+    // Only a bare word is a command: the end of a path, a folder in one or a form given already is left.
+    expect(inCommandForm("run ./node_modules/.bin/politburo join", "./node_modules/.bin/politburo")).toBe(
+      "run ./node_modules/.bin/politburo join",
+    );
+    expect(inCommandForm("kept in /home/u/politburo work/state.json", NPX)).toBe(
+      "kept in /home/u/politburo work/state.json",
+    );
+    expect(inCommandForm("`politburo ack` or 'politburo read' (politburo send)", "pb")).toBe(
+      "`pb ack` or 'pb read' (pb send)",
+    );
     // A form holding a replacement pattern is given as it is.
     expect(inCommandForm("run politburo plan", "node '$&' main.ts")).toBe("run node '$&' main.ts plan");
   });

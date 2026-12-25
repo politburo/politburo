@@ -81,10 +81,14 @@ export function reportInAgainAs(cli: string): string {
  * one that ran through npx has no `politburo` on its PATH (#373). Every table
  * of sentences is written with bare `politburo`, which the CLI's own name
  * never is elsewhere in them, as a test of every table shows; text another
- * party wrote, such as a message's body, never goes through it.
+ * party wrote, such as a message's body, never goes through it. Only a bare
+ * word is a command: one that ends a path, such as an installed form
+ * `./node_modules/.bin/politburo`, follows a `/` and is left as it is, so
+ * text given in this form already, or a usage error that names a file whose
+ * folder is called `politburo`, comes out unchanged.
  */
 export function inCommandForm(text: string, cli: string): string {
-  return cli === "politburo" ? text : text.replaceAll(/\bpolitburo (?=[a-z])/g, () => `${cli} `);
+  return cli === "politburo" ? text : text.replaceAll(/(?<=^|[\s`'"(])politburo (?=[a-z])/g, () => `${cli} `);
 }
 
 /** One sentence for each code, without its code, ending with a full stop. */
