@@ -3872,8 +3872,13 @@ describe("telling a session its listener is gone (#255)", () => {
       expect(resumed.stdout).not.toMatch(/If this session held position/u);
       expect(started.exit).toBe(EXIT.ok);
       atWorkOnly(started.stdout, position, undefined);
-      expect(started.stdout).toContain("If no monitor of this session's runs for it, the session at work is another");
-      expect(started.stdout).not.toContain("resumed");
+      // Nothing tells a session at work that is another from this one's own before a resume, so it is told it may be
+      // either, and to tell its person (third review).
+      expect(started.stdout).toContain(
+        "If no monitor of this session's runs for it, the session at work may be another, or this session's own from before it was resumed, which nothing here tells apart: leave the position to it, and tell your person;",
+      );
+      expect(started.stdout).not.toContain("the session at work is another");
+      expect(started.stdout).not.toContain("This session was resumed");
     });
 
     it("keeps a session that a start told the paragraph as told the position, so it is told to stop once another session takes the position (#380 reopened)", async () => {

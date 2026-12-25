@@ -804,7 +804,10 @@ describe("join", () => {
         );
         expect(more[0]).not.toContain(`run \`${CLI} join --again --position ${lead}\``);
       } else {
-        expect(more[0]).toMatch(/^It is bound to no session, so every session that shares this home can act as it/u);
+        // The paragraph just said this session must not act as the position, so the line says nothing that
+        // disagrees (third review).
+        expect(more[0]).toMatch(/^It is bound to no session\. A tool-use hook takes away a binding claim/u);
+        expect(text.stdout).not.toContain("can act as it");
       }
     }
   });

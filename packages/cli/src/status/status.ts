@@ -190,7 +190,9 @@ function bindingLine(
       return `It is not bound to a session: the binding claim enrol or join printed has lapsed with no hook binding it, kept more than ${BINDING_CLAIM_LIFETIME_MS / 60_000} minutes ago or more than ${KEPT_AHEAD_TOLERANCE_MS / 60_000} minute ahead of this clock. ${causes}`;
     case "unbound":
       // The next tool-use hook takes a lapsed claim away, so a join or enrol a hook did not bind ends here too.
-      return `It is bound to no session, so every session that shares this home can act as it. A tool-use hook takes away a binding claim that lapsed, so this is also what a session sees whose enrol or join no hook bound: if this session's was not bound, ${sameAgain}, its output neither redirected nor cut, and run status again to see what is to happen.`;
+      // A session at work was just told that this one must not act as the position, so the line does not then say that
+      // every session sharing the home can (third review).
+      return `${given.rerun === "taking" ? "It is bound to no session." : "It is bound to no session, so every session that shares this home can act as it."} A tool-use hook takes away a binding claim that lapsed, so this is also what a session sees whose enrol or join no hook bound: if this session's was not bound, ${sameAgain}, its output neither redirected nor cut, and run status again to see what is to happen.`;
     default:
       return unreachable(binding);
   }
