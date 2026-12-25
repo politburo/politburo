@@ -2127,6 +2127,20 @@ describe("deciding a removal by an apply (#259)", () => {
     expect(Object.keys(decided.value[1]?.assertedBy ?? {})).toEqual(["kind", "id"]);
   });
 
+  it("drains field by field, so a limit the command happened to carry never reaches the drain's event", () => {
+    const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
+    for (const ending of ENDINGS) {
+      const carrying = { ...remove(2, ending), limit: made(duration(3_600_000)) };
+
+      const decided = position.remove(carrying, at(9_000));
+
+      if (!decided.ok) throw new Error(decided.error.code);
+      expect(decided.value[0]?.type).toBe("PositionDrainApplied");
+      expect(decided.value[0]?.payload).toEqual({ topologyVersion: 2, generation: 1 });
+      expect(Object.hasOwn(decided.value[0]?.payload ?? {}, "drainEndsBy")).toBe(false);
+    }
+  });
+
   it("refuses a version at or below the position's own with position_version_not_later, for every state it takes", () => {
     const states: readonly (readonly PositionEvent[])[] = [
       [created("position-1", { topologyVersion: 2 })],

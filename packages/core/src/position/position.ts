@@ -788,7 +788,14 @@ export class Position {
    */
   remove(command: RemovePosition, context: CallContext): Decision {
     if (this.state.status !== "bound") return this.retire(command, context);
-    const drained = this.drain(command, context);
+    // Field by field, so a key the command happened to carry, such as a limit
+    // no removal names, cannot reach the drain's event.
+    const drain = {
+      commandId: command.commandId,
+      position: command.position,
+      topologyVersion: command.topologyVersion,
+    };
+    const drained = this.drain(drain, context);
     if (!drained.ok || command.ending === "drain") return drained;
     // Field by field, so a key the command happened to carry cannot reach the event.
     const appliedBy = { kind: "person", id: command.appliedBy.id } as const;
