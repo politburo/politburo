@@ -766,6 +766,18 @@ describe("apply", () => {
     expect(planned.stdout).not.toContain("left to drain");
   });
 
+  it("says nothing of a limit for a plan whose drain ends a key no session holds, beside a refused change (#297)", async () => {
+    await applied();
+    const changed = file("changed.yaml", "topology: build\nteams:\n  payments:\n    lead: { role: worker }\n");
+
+    const planned = await cli(["plan", changed, "--drain-within", "1h"]);
+
+    expect([planned.exit, planned.stderr]).toEqual([EXIT.ok, ""]);
+    expect(planned.stdout).toContain(": refused");
+    expect(planned.stdout).toMatch(/payments\/worker removed, no session bound/);
+    expect(planned.stdout).not.toContain("left to drain");
+  });
+
   it.each([
     ["apply", ["--base-version", "1", "--plan-hash", "a".repeat(64)], "nothing was applied"],
     ["plan", [], "nothing was planned"],
