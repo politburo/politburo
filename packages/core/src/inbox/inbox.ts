@@ -284,20 +284,65 @@ export async function countOpenDeliveries(tx: StorageTransaction, mailbox: Mailb
 
 const countRow = z.strictObject({ open: z.int().min(0) });
 
+// What goes back to its senders when a position ends (#360, part 2): the
+// deliveries no session collected, acking its receipt, handed over or not.
+// A receipt ack keeps the delivery, its sender's to follow up, and one the
+// recipient is done with or that went back already has nothing to give. It
+// is the one rule a return, a plan's count and an apply's count of what it
+// left all read, so the three cannot disagree; a state added to the inbox is
+// a key the compiler asks for here. The decision that returns one,
+// `Delivery.returnToSender`, holds the same rule over the delivery's own
+// states and throws for any other, so a change here changes it too.
+// `done` and `returned` are held false by the type: the reads keep the
+// partial index's own condition beside the list, so a done row could never
+// be read back, and a mailbox's page refuses a returned row, which is its
+// sender's to read as a return.
+const GOES_BACK: {
+  readonly [State in StoredState]: State extends "done" | "returned" ? false : boolean;
+} = {
+  created: true,
+  handed_over: true,
+  receipt_acked: false,
+  done: false,
+  returned: false,
+};
+
+// The states are constants of the code written into the text, beside the
+// condition of the partial index `inbox_open`, so the index serves the read.
+// The list names the states that stay, not those that go back, so a row in a
+// state this code does not know, which a later server rolled back from may
+// have written, is read and refused rather than passed over: a return then
+// throws and keeps the mark that it is due for the server that knows the
+// state, as it did when it read every open row, and a count counts it.
+const GOING_BACK = ` AND state <> '${"done" satisfies StoredState}' AND state NOT IN (${Object.entries(GOES_BACK)
+  .filter(([state, back]) => !back && state !== "done")
+  .map(([state]) => `'${state}'`)
+  .join(", ")})`;
+
 /**
- * How many open deliveries in `mailbox` no session collected: those in
- * state `created` or `handed_over`, which a return of the mailbox's position
- * gives back to their senders, as `returnUncollected` reads them. A delivery
- * whose receipt a session acked is collected and stays (#326).
+ * The deliveries in `mailbox` after `after` that go back to their senders
+ * when its position ends, in the order of their `DeliveryCreated` sequence
+ * numbers, at most `limit`, read and paged as {@link readInbox} reads and
+ * pages: the page holds only such deliveries, so a full page may have more
+ * after it, and a short one is the last.
  *
- * Throws on a row that does not parse.
+ * Throws as {@link readInbox} does.
  */
-export async function countUncollectedDeliveries(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
-  // The open state is written into the text too, so the partial index serves the count.
-  const rows = await tx.query(
-    `SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}' AND state IN ('${INBOX_STATES.created}', '${INBOX_STATES.handed_over}')`,
-    [mailboxKey(mailbox)],
-  );
+export function readGoingBack(tx: StorageTransaction, read: InboxRead): Promise<InboxPage> {
+  return readPage(tx, { read, where: GOING_BACK });
+}
+
+/**
+ * How many deliveries in `mailbox` go back to their senders when its
+ * position ends: the rows {@link readGoingBack} reads, counted without
+ * reading them (#326). A row in a state this code does not know is counted,
+ * as it is still to go back: the read refuses it, and the return's mark
+ * stays for the server that knows the state.
+ */
+export async function countGoingBack(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
+  const rows = await tx.query(`SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ?${GOING_BACK}`, [
+    mailboxKey(mailbox),
+  ]);
   return countRow.parse(rows[0]).open;
 }
 

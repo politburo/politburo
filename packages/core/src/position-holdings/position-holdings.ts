@@ -1,4 +1,4 @@
-import { countOpenDeliveries, countUncollectedDeliveries } from "../inbox/inbox.ts";
+import { countGoingBack, countOpenDeliveries } from "../inbox/inbox.ts";
 import { lastHeardFrom } from "../last-heard/last-heard.ts";
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
@@ -52,7 +52,7 @@ export async function readHoldings(
     const bound = boundOf(model, key);
     const mailbox = { kind: "position", position: id } as const;
     const outstanding = await countOpenDeliveries(tx, mailbox);
-    const uncollected = await countUncollectedDeliveries(tx, mailbox);
+    const uncollected = await countGoingBack(tx, mailbox);
     const heard = model.state.status === "bound" ? await lastHeardFrom(tx, id) : undefined;
     const current = model.state.status === "bound" && heard?.generation === model.state.session.generation;
     holdings.set(key, {

@@ -27,6 +27,7 @@ import type { RoleBound } from "../role-bindings/role-bindings.ts";
 import type { SqlValue, StorageTransaction } from "../storage/storage.ts";
 import { type Instant, instant } from "../time/time.ts";
 import {
+  countGoingBack,
   type InboxEntry,
   type InboxPage,
   type InboxState,
@@ -34,6 +35,7 @@ import {
   type OpenDirective,
   type ReturnEntry,
   type ReturnPage,
+  readGoingBack,
   readOpenDirectives,
   readReturns,
   readSent,
@@ -399,6 +401,80 @@ describe("a mailbox's open mail", () => {
   });
 });
 
+describe("a mailbox's mail that goes back when its position ends", () => {
+  const goingBack = (mailbox: Mailbox, page: { after?: number; limit?: number } = {}) =>
+    world.inTransaction((_core, tx) =>
+      readGoingBack(tx, { mailbox, after: page.after ?? 0, limit: page.limit ?? 100 }),
+    );
+  const counted = (mailbox: Mailbox) => world.inTransaction((_core, tx) => countGoingBack(tx, mailbox));
+
+  it("is the mail no session collected, handed over or not, and the count is what the read gives (#360)", async () => {
+    for (const id of ["a", "b", "c", "d"]) await sent(send({ commandId: command(id) }), id);
+    await workedOn("b-2", "fetched");
+    await workedOn("c-2", "receipt");
+    await workedOn("d-2", "processed");
+
+    const page = await goingBack(WORKERS);
+    expect(page.entries.map((entry) => [entry.delivery, entry.state])).toEqual([
+      ["a-2", "created"],
+      ["b-2", "handed_over"],
+    ]);
+    expect(page.next).toBe(await cursorOf("b-2"));
+    expect(await counted(WORKERS)).toBe(2);
+  });
+
+  it("holds only its own mailbox's mail, none of a person's or another position's", async () => {
+    await sent(leadInformsOwners("owners"), "o");
+    await sent(send({ commandId: command("w") }), "w");
+
+    expect(ids(await goingBack(WORKERS))).toEqual(["w-2"]);
+    expect(await counted(WORKERS)).toBe(1);
+    expect(await goingBack(LEADS)).toEqual({ entries: [], next: 0 });
+    expect(await counted(LEADS)).toBe(0);
+  });
+
+  // A later server rolled back from may have written a state this one does
+  // not know: passed over, a return would end as if nothing were left and
+  // take its mark away, and that mail would never go back (#360).
+  it("refuses a row in a state this code does not know, and counts it as still to go back", async () => {
+    await sent(send({ commandId: command("a") }), "a");
+    await world.exec("UPDATE inbox SET state = 'a_later_state'", []);
+
+    await expect(goingBack(WORKERS)).rejects.toThrow("An inbox row does not parse");
+    expect(await counted(WORKERS)).toBe(1);
+  });
+
+  it("pages over what goes back, passing over mail collected between", async () => {
+    for (const id of ["a", "b", "c"]) await sent(send({ commandId: command(id) }), id);
+    await workedOn("b-2", "receipt");
+
+    const first = await goingBack(WORKERS, { limit: 1 });
+    expect(ids(first)).toEqual(["a-2"]);
+    expect(ids(await goingBack(WORKERS, { after: first.next, limit: 1 }))).toEqual(["c-2"]);
+  });
+
+  it.each([
+    ["the read", (tx: StorageTransaction) => readGoingBack(tx, { mailbox: WORKERS, after: 0, limit: 100 })],
+    ["the count", (tx: StorageTransaction) => countGoingBack(tx, WORKERS)],
+  ] as const)("serves %s through the partial index of deliveries not yet processed", async (_what, read) => {
+    const plan = await world.inTransaction(async (_core, tx) => {
+      const ran: { sql: string; params: readonly SqlValue[] }[] = [];
+      const watched: StorageTransaction = {
+        exec: (sql, params) => tx.exec(sql, params),
+        query: (sql, params) => {
+          ran.push({ sql, params });
+          return tx.query(sql, params);
+        },
+      };
+      await read(watched);
+      const [statement, ...rest] = ran;
+      if (statement === undefined || rest.length > 0) throw new Error("Expected one statement");
+      return tx.query(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params);
+    });
+    expect(plan.map((row) => row.detail)).toEqual([expect.stringContaining("USING INDEX inbox_open")]);
+  });
+});
+
 describe("a sender's list", () => {
   const LEADS_FIRST = { position: LEAD, generation: 1 } as const;
   const readLeads = (read: { readonly before?: number; readonly limit: number }) =>
@@ -559,6 +635,10 @@ describe("a returned delivery", () => {
     const workers = await world.inbox(WORKERS);
     expect(ids(workers)).toEqual([kept]);
     expect(ids(await openMail(WORKERS))).toEqual([kept]);
+    expect(
+      ids(await world.inTransaction((_core, tx) => readGoingBack(tx, { mailbox: WORKERS, after: 0, limit: 100 }))),
+    ).toEqual([kept]);
+    expect(await world.inTransaction((_core, tx) => countGoingBack(tx, WORKERS))).toBe(1);
     const directives = await world.inTransaction((_core, tx) => readOpenDirectives(tx, WORKER));
     expect(directives.map((directive) => directive.delivery)).toEqual([kept]);
     expect(await world.inTransaction((_core, tx) => readUnread(tx, { position: WORKER, generation: 1 }))).toEqual({
