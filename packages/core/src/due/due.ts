@@ -88,6 +88,9 @@ const dueRow = z
   })
   .transform((row): Due => ({ kind: row.kind, position: row.stream_id, at: row.due_at }));
 
+// A row of a kind this server does not know is read for its time alone.
+const otherKindRow = z.strictObject({ due_at: storedInstant }).transform((row) => ({ at: row.due_at }));
+
 function rowOf(due: Due): { readonly kind: DueKind; readonly stream_id: string; readonly due_at: number } {
   return { kind: due.kind, stream_id: due.position, due_at: due.at };
 }
@@ -150,8 +153,11 @@ export async function postponeDue(
 // Refused, it stopped the alarm for every kind: a server rolled back to, whose
 // reader knew fewer kinds, threw as it read its page or the earliest row, and
 // returns and drain expiry waited until the rows went (#387). Such a row is
-// left as it is, for the server that knows its kind, and nothing here asks
-// wake for it, so a call never wakes for work it cannot run.
+// left as it is, for the server that knows its kind, and wake is still asked
+// for it, but never sooner than a retry on: the call it makes runs nothing
+// for it, so asking for its time once past would call at once for ever, and
+// asking for nothing would leave it with no call when the server that knows
+// it comes back, until something else asks wake in the workspace.
 const KNOWN_KINDS: readonly DueKind[] = Object.values(DUE_KINDS);
 const KNOWN_KIND_PLACES = KNOWN_KINDS.map(() => "?").join(", ");
 
@@ -171,12 +177,29 @@ export async function readDue(
   return rows.map((row) => dueRow.parse(row));
 }
 
-/** The earliest time a row of a kind this server knows falls due, absent when none is marked. */
-export async function earliestDue(tx: StorageTransaction): Promise<Instant | undefined> {
+/**
+ * When the alarm should next be called, absent when nothing is marked: the
+ * earliest time a row of a kind this server knows falls due, or, for a row
+ * of another kind, its time but no sooner than `DUE_RETRY` after `now`.
+ */
+export async function earliestDue(
+  tx: StorageTransaction,
+  read: { readonly now: Instant },
+): Promise<Instant | undefined> {
   const [row, ...rest] = await tx.query(
     `SELECT kind, stream_id, due_at FROM due WHERE kind IN (${KNOWN_KIND_PLACES}) ORDER BY due_at, kind, stream_id LIMIT 1`,
     KNOWN_KINDS,
   );
   if (rest.length > 0) throw new Error("A read of one row gave more than one");
-  return row === undefined ? undefined : dueRow.parse(row).at;
+  const known = row === undefined ? undefined : dueRow.parse(row).at;
+  const [other, ...more] = await tx.query(
+    `SELECT due_at FROM due WHERE kind NOT IN (${KNOWN_KIND_PLACES}) ORDER BY due_at LIMIT 1`,
+    KNOWN_KINDS,
+  );
+  if (more.length > 0) throw new Error("A read of one row gave more than one");
+  if (other === undefined) return known;
+  const at = otherKindRow.parse(other).at;
+  const retry = addDuration(read.now, DUE_RETRY);
+  const unknown = at > retry ? at : retry;
+  return known === undefined || unknown < known ? unknown : known;
 }
