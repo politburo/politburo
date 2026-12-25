@@ -597,7 +597,7 @@ async function isFree(io: Pick<Io, "machine" | "now">, home: string, state: Sess
 }
 
 function takeBack(cli: string, position: string): string {
-  return `No listener for position ${position} runs on this machine: only if your person says this session is to take it, run \`${cli} join --again --position ${position}\`, which binds it to this session with no invite.`;
+  return `No listener for position ${position} runs on this machine: only if your person says this session is to take it, run \`${sessionCommand(cli, "join --again", position)}\`, which binds it to this session with no invite.`;
 }
 
 function reportInText(cli: string, server: Server, unreadable: string | undefined): string {

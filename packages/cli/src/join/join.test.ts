@@ -1635,6 +1635,32 @@ describe("join", () => {
     });
   });
 
+  it("--again takes the position's key in --position, as #383 made every session command do, and refuses it in POLITBURO_POSITION", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    expect((await cli(["join", await invite("payments/lead")])).exit).toBe(EXIT.ok);
+    // A second state in the home, so a --position the command did not read would not find the lead's.
+    expect((await cli(["join", await invite("payments/worker")])).exit).toBe(EXIT.ok);
+    const calls = server.seen.length;
+
+    const byId = await cli(["join", "--again", "--position", lead], { now: claimLapsed(1) });
+    const byKey = await cli(["join", "--again", "--position", "payments/lead"], { now: claimLapsed(2) });
+    const fromEnv = await cli(["join", "--again"], {
+      env: { POLITBURO_POSITION: "payments/lead" },
+      now: claimLapsed(3),
+    });
+
+    expect([byKey.exit, byKey.stderr]).toEqual([EXIT.ok, ""]);
+    expect(withoutClaim(byKey.stdout)).toBe(withoutClaim(byId.stdout));
+    expect(byKey.stdout).toContain(`position ${lead} (payments/lead)`);
+    expect([fromEnv.exit, fromEnv.stdout, fromEnv.stderr]).toEqual([
+      EXIT.usage,
+      "",
+      "politburo: POLITBURO_POSITION takes a position's id alone, not its key: set it to the id, or name the key with --position.\n",
+    ]);
+    expect(server.seen.length).toBe(calls);
+  });
+
   it("prints it all again with --again, from what was kept, without a call", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");
