@@ -1,5 +1,5 @@
 import { returnUncollected, uncollectedAt } from "../delivery-return/delivery-return.ts";
-import { type Due, drainDueAt, markDue } from "../due/due.ts";
+import { type Due, drainDueAt, markDue, returnsDueAt } from "../due/due.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
@@ -58,10 +58,15 @@ const applyTopologyHandler: Handler<ApplyTopology, TopologyError> = {
   },
   policies: [createPositions, bindFirstOwner, applyPositionVersions, retirePositions],
   // A drain given a limit is marked due at its expiry in the apply's own
-  // transaction, so no drain is left unmarked and the alarm ends it (#297).
-  writeIndexes: async (tx, { events }) => {
+  // transaction, so no drain is left unmarked and the alarm ends it (#297),
+  // and each position the apply retires has its returns marked due a retry
+  // after the apply, so the alarm finishes a run of them cut off (#330).
+  writeIndexes: async (tx, { events, context }) => {
     // One after another: calls on one storage transaction are never made together.
     for (const due of drainsDue(events)) await markDue(tx, due);
+    for (const position of retiredBy(events)) {
+      await markDue(tx, { kind: "returns", position, at: returnsDueAt(context.now) });
+    }
   },
 };
 
@@ -115,7 +120,11 @@ export type AppliedTopology = {
  * delivery streams (#259, 24 Dec 2026): a position retired with no session
  * gives its mail back as `no_session`, and one terminated as `owner_ended`,
  * each reading its reason from the position. They run after a replay too, so
- * the same apply sent again finishes a run cut off partway.
+ * the same apply sent again finishes a run cut off partway. The command marks
+ * each retired position's returns due a retry after it, as a drain's end
+ * does, so the alarm finishes a run cut off with no apply sent again (#330):
+ * wake is asked for that time before the command when the look names a key
+ * removed, and again once it is stored when it retired a position.
  *
  * Before the returns, the host's notify is told of each position terminated,
  * so its session's held receive ends and its next answer is the stop; a
@@ -138,6 +147,12 @@ export async function applyTopology(
   const { drainLimit } = call.command;
   if (drainLimit !== undefined) await host.wake.callAt(drainDueAt(addDuration(call.context.now, drainLimit)));
   const looked = await storage.transaction((tx) => look(tx, call.command));
+  // Before the command, as a drain's end asks, so an apply cut off between its
+  // commit and the ask after it has still asked. Only a key removed can
+  // retire, so an apply that removes none asks nothing; one refused, or that
+  // only drains, costs an alarm that finds no mark of its returns.
+  const returnsDue = returnsDueAt(call.context.now);
+  if (looked.removing.length > 0) await host.wake.callAt(returnsDue);
   const handled = await handle(storage, {
     handler: applyTopologyHandler,
     command: { ...call.command, ...looked },
@@ -149,6 +164,12 @@ export async function applyTopology(
   // replay, whose call time is not the apply's, asks for the stored time.
   const drainDue = earliestDrainDue(handled.value);
   if (drainDue !== undefined) await host.wake.callAt(drainDue);
+  // Asked again for the returns once the command is stored, for the same
+  // reason. A replay, which looked at nothing, asks only here, a retry after
+  // its own call: its returns take the mark away when they finish, and a
+  // mark one cut off leaves, at the first call's time, is due by that alarm.
+  const retired = retiredBy(handled.value);
+  if (retired.length > 0) await host.wake.callAt(returnsDue);
   // After the commit, and before the returns, which can take long: the
   // session of a position terminated is told at once, so its held receive
   // ends and its next answer is the stop (#259). A drained position's session
@@ -156,7 +177,7 @@ export async function applyTopology(
   for (const position of terminatedBy(handled.value)) await host.notify.mailWaiting(position);
   let unreturned = 0;
   // One after another: each return is a command of its own.
-  for (const position of retiredBy(handled.value)) {
+  for (const position of retired) {
     await returnUncollected(host, { position, context: call.context });
     unreturned += await storage.transaction(async (tx) => uncollectedAt(tx, position));
   }

@@ -344,6 +344,13 @@ describe("the rows a call writes", () => {
       }),
     );
     const stub = env.WORKSPACE.getByName(workspace);
+    // The apply above removes a key, so it asked wake for its returns' time before its command (#330, point 2);
+    // the test takes that time and the alarm away, so the hand-over measured meets no time waiting, as it would
+    // once that alarm had run.
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.delete(WAKE_AT_KEY);
+      await state.storage.deleteAlarm();
+    });
     const count = await countWake(workspace);
     const measured: Record<string, { readonly due: number; readonly wake: number }> = {};
     const measure = async (name: string, call: () => Promise<unknown>): Promise<void> => {

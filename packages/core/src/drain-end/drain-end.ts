@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { returnUncollected } from "../delivery-return/delivery-return.ts";
-import { clearDue, DUE_RETRY, drainDueAt, markDue } from "../due/due.ts";
+import { clearDue, drainDueAt, markDue, returnsDueAt } from "../due/due.ts";
 import { commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
@@ -13,7 +13,6 @@ import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import { addDuration, type Instant } from "../time/time.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 
 // A drain ends in one of three ways: the draining session declares that it
@@ -171,7 +170,7 @@ export async function handOver(
   call: { readonly command: HandOver; readonly context: CallContext },
 ): Promise<Result<HandedOver, HandOverRefusal>> {
   const { command, context } = call;
-  await host.wake.callAt(returnsDueAt(context));
+  await host.wake.callAt(returnsDueAt(context.now));
   const handled = await handle(host.storage, { handler: handOverHandler, command, context });
   if (!handled.ok) {
     const { position, generation, ...error } = handled.error;
@@ -189,7 +188,7 @@ export async function handOver(
   ) {
     throw handledForAnother(command);
   }
-  await host.wake.callAt(returnsDueAt(context));
+  await host.wake.callAt(returnsDueAt(context.now));
   await returnUncollected(host, { position: command.position, context });
   return ok({ retiredIn: retired.payload.topologyVersion });
 }
@@ -207,7 +206,7 @@ export async function endDrain(
   call: { readonly command: EndDrainAs; readonly context: CallContext },
 ): Promise<Result<DrainEnded, EndDrainRefusal>> {
   const { command, context } = call;
-  await host.wake.callAt(returnsDueAt(context));
+  await host.wake.callAt(returnsDueAt(context.now));
   const handled = await handle(host.storage, { handler: endDrainHandler, command, context });
   if (!handled.ok) {
     const { position, endedBy, ...error } = handled.error;
@@ -227,7 +226,7 @@ export async function endDrain(
   ) {
     throw handledForAnother(command);
   }
-  await host.wake.callAt(returnsDueAt(context));
+  await host.wake.callAt(returnsDueAt(context.now));
   await returnUncollected(host, { position: command.position, context });
   return ok({ position: command.position, retiredIn: retired.payload.topologyVersion });
 }
@@ -304,7 +303,7 @@ export async function expireDrain(
   const { position } = call.command;
   const made = commandId(context.newId());
   if (!made.ok) throw new Error(`The call context gave a new id that does not parse: ${made.error.code}`);
-  await host.wake.callAt(returnsDueAt(context));
+  await host.wake.callAt(returnsDueAt(context.now));
   const handled = await handle(host.storage, {
     handler: expireDrainHandler,
     command: { commandId: made.value, position },
@@ -344,7 +343,7 @@ export async function expireDrain(
   ) {
     throw new Error(`A new command id ${made.value} was handled for another command`);
   }
-  await host.wake.callAt(returnsDueAt(context));
+  await host.wake.callAt(returnsDueAt(context.now));
   // After the commit, as an apply that terminates tells its session: its held
   // receive ends, and its next ask meets the stop.
   await host.notify.mailWaiting(position);
@@ -378,13 +377,9 @@ function handledForAnother(command: HandOver | EndDrainAs): Error {
 // the second ask; either alone leaves a time waiting. Such a mark waits for an
 // owner's end of the drain, or for the next time wake is asked for in the
 // workspace, whose alarm finds it due.
-function returnsDueAt(context: CallContext): Instant {
-  return addDuration(context.now, DUE_RETRY);
-}
-
 function markReturnsDue(
   tx: StorageTransaction,
   marked: { readonly position: PositionId; readonly context: CallContext },
 ): Promise<void> {
-  return markDue(tx, { kind: "returns", position: marked.position, at: returnsDueAt(marked.context) });
+  return markDue(tx, { kind: "returns", position: marked.position, at: returnsDueAt(marked.context.now) });
 }
