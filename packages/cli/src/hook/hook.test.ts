@@ -3785,18 +3785,47 @@ describe("telling a session its listener is gone (#255)", () => {
       expect([refused.exit, refused.stderr, refused.calls]).toEqual([EXIT.ok, "", 0]);
       expect(refused.stdout).toMatch(
         new RegExp(
-          `^Politburo: position ${position} is bound to no session, but a listener for it runs on this machine, so a session is at work as it, one whose folder runs none of the kit's hooks, so this binds nothing\\.`,
+          `^Politburo: position ${position} is bound to no session, though a listener for it runs on this machine, so this binds nothing\\. If that listener is this session's own, `,
           "u",
         ),
       );
       expect(refused.stdout).toContain(`${CLI} join --again --take-from-session-at-work --position ${position}`);
-      expect(refused.stdout).not.toContain("binding claim");
+      expect(refused.stdout).not.toMatch(/binding claim [0-9a-f]{32}/u);
       expect(unbound.stdout).not.toContain("belongs to another session");
       expect(existsSync(join(home, "sessions", "acme", `${position}.binding.json`))).toBe(false);
       expect(taken.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
       expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
       expect(own.stdout).not.toContain("belongs to another session");
       expect(own.stdout).not.toContain("bound to no session");
+    });
+
+    it("tells a session whose claim lapsed unbound, with its own listener running, that the option binds the position to it", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "lead");
+      // Session A enrolled, and its claim lapsed before a tool-use hook took it, while its own listener runs.
+      const { position } = await enrol("payments/lead", home);
+      now += BINDING_CLAIM_LIFETIME_MS + 1;
+      keepListener(home, position, now + 60_000);
+      const command = `${CLI} join --again --take-from-session-at-work --position ${position}`;
+
+      const told = await cli(home, ["join", "--again", "--position", position]);
+      const taken = await cli(home, ["join", "--again", "--take-from-session-at-work", "--position", position]);
+      const bound = await toolUseAs(home, bashCall("session-a", taken.stdout));
+      const own = await sessionStartAs(home, { session_id: "session-a", source: "compact" });
+
+      expect([told.exit, told.stderr]).toEqual([EXIT.ok, ""]);
+      expect(told.stdout).toContain(
+        `If that listener is this session's own, as it is for a session whose binding claim lapsed before a hook took it, run \`${command}\`, which binds the position to this session.`,
+      );
+      const advice = told.stdout.split("\n\n")[0];
+      expect(advice).not.toContain("folder");
+      expect(advice).not.toContain("compaction");
+      expect(told.stdout).not.toMatch(/binding claim [0-9a-f]{32}/u);
+      expect(taken.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
+      expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
+      expect(existsSync(join(home, "sessions", "acme", `${position}.stop.json`))).toBe(false);
+      expect(own.stdout).not.toContain("bound to no session");
+      expect(own.stdout).not.toContain("belongs to another session");
     });
 
     it("offers a cleared session nothing while a claim for the position waits for its hook, and offers it once the claim has lapsed", async () => {
@@ -3876,7 +3905,7 @@ describe("telling a session its listener is gone (#255)", () => {
 
       for (const each of [ran, withPosition]) {
         expect([each.exit, each.stdout, each.calls]).toEqual([EXIT.usage, "", 0]);
-        expect(each.stderr).toContain("--take-from-session-at-work goes with --again alone");
+        expect(each.stderr).toContain("--take-from-session-at-work goes only with --again");
       }
     });
 

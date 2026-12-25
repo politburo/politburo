@@ -239,7 +239,7 @@ function parseJoin(args: readonly string[]): Parsed {
   if (values[TAKE] !== undefined) {
     return {
       kind: "usage",
-      message: `--${TAKE} goes with --again alone, which takes a position back from what this home keeps. ${GIVE_ONE}`,
+      message: `--${TAKE} goes only with --again, which takes a position back from what this home keeps. ${GIVE_ONE}`,
     };
   }
   if (values.position !== undefined) return { kind: "usage", message: GIVE_ONE };
@@ -306,14 +306,13 @@ async function printAgain(
   if (!given.take && (await listenerRuns(io, home, state))) {
     const bound = await readBinding(home, state);
     const command = sessionCommand(io.cli, `join --again --${TAKE}`, state.position);
-    const held =
+    // The CLI knows only that a listener runs and that no binding is kept, not whose the listener is: a kit session
+    // whose claim lapsed before a tool-use hook took it is unbound with its own listener running.
+    const advice =
       bound === undefined
-        ? `position ${state.position} is bound to no session, but a listener for it runs on this machine, so a session is at work as it, one whose folder runs none of the kit's hooks`
-        : `position ${state.position} is bound to session ${visibleLine(bound)}, whose listener runs on this machine`;
-    return printAnswer(io, {
-      text: `Politburo: ${held}, so this binds nothing. If that is this session, after a compaction, it holds the position already and has nothing to do. If it is another session at work, leave the position to it; only if your person says to take it from that session, run \`${command}\`.\n\n${text}`,
-      json: false,
-    });
+        ? `position ${state.position} is bound to no session, though a listener for it runs on this machine, so this binds nothing. If that listener is this session's own, as it is for a session whose binding claim lapsed before a hook took it, run \`${command}\`, which binds the position to this session. If it is another session's, leave the position to it; only if your person says to take it from that session, run the same command.`
+        : `position ${state.position} is bound to session ${visibleLine(bound)}, whose listener runs on this machine, so this binds nothing. If that is this session, after a compaction, it holds the position already and has nothing to do. If it is another session at work, leave the position to it; only if your person says to take it from that session, run \`${command}\`.`;
+    return printAnswer(io, { text: `Politburo: ${advice}\n\n${text}`, json: false });
   }
   // A claim that waits is another run's, a join's or enrol's that is binding its session or one of this command's
   // own whose output was cut: replacing it would leave that call's hook nothing to bind with.
