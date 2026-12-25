@@ -98,7 +98,12 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * due at a time, by its kind and stream, written with the command that makes
  * it due and taken away once the work is done (#297). See `due`.
  *
- * Step 18 adds to each inbox row the mailbox and the generation of the
+ * Step 18 adds to each `position_list` row the last instant of its drain,
+ * where the apply gave it a limit, NULL otherwise and for every row written
+ * before the step; the position list's version 4 rebuilds it (#297). See
+ * `position-list`.
+ *
+ * Step 19 adds to each inbox row the mailbox and the generation of the
  * session that sent it, and a partial index over them, so a session lists
  * the mail it sent. The inbox's projector moved to version 6 with this step,
  * so the open that runs it rebuilds the inbox and fills both for every
