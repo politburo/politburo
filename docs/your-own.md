@@ -291,7 +291,13 @@ It is position 49da4e17-4d26-4d86-8254-aa3739fa9b93 (app/workers-2): role worker
 Now arm the listener: run `politburo listen --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` under the Monitor tool.
 ```
 
-Without the kit's hooks nothing takes the binding claim the join kept, so it waits five minutes and then lapses. Run within those five minutes, the command binds nothing and says so before the lines above: the claim waits for the tool call that printed it. Run it again once five minutes have passed since the join. A session resumed later, as is usual, prints the lines above at once.
+Without the kit's hooks nothing takes the binding claim the join kept, so it waits five minutes and then lapses. Run within those five minutes, the command binds nothing, since the claim waits for the tool call that printed it, and prints this paragraph, a blank line and the lines above but the first, the binding claim's:
+
+```text
+Politburo: a binding claim for position 49da4e17-4d26-4d86-8254-aa3739fa9b93 waits for the tool call that printed it, made by a join, an enrol or this command less than 5 minutes ago, so this binds nothing. Once that call has ended, run `politburo status --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` to see whether it bound; if it did not, run this again after the claim has lapsed.
+```
+
+Run it again once five minutes have passed since the join. A session resumed later, as is usual, prints the lines above at once.
 
 While a listener for the position still runs on this machine, whether or not a session is bound to it, as after a compaction or a resume whose old listener is still listed, that command binds nothing and prints one paragraph instead, since it cannot tell the listener's own session from another. A compacted session whose own monitor still runs runs it with `--take-from-session-at-work`, as the paragraph says: `politburo join --again --take-from-session-at-work --position <id>`, which prints the same and keeps a binding claim that the kit's tool-use hook takes to bind the position to it; without the kit's hooks the claim lapses and the position keeps the binding it had, or stays unbound if it had none. A resumed session has no monitor of its own left to tell by, and another session may have taken the position since, so it runs that command only when its person says it holds the position.
 

@@ -290,11 +290,20 @@ describe("docs/your-own.md", () => {
         // The page's commands name its own run's positions; this run names its own.
         let ours = line;
         for (const [pageId, runId] of runIds) ours = ours.split(pageId).join(runId);
-        // apply reads its file from the process's own folder, not from Io's; only that word names a file, so a message
-        // or another argument that happens to name one runs as the page wrote it.
-        const words = wordsOf(ours).map((word, index, all) =>
-          all[1] === "apply" && index === 2 ? join(cwd, word) : word,
-        );
+        // apply and send --body-file read a file from the process's own folder, not from Io's; the page names only
+        // apply's. Only that word names a file, so a message or another argument that happens to name one runs as the
+        // page wrote it, and an apply line of another shape fails here, saying so, rather than reading the wrong place.
+        let words = wordsOf(ours);
+        if (words.includes("--body-file"))
+          throw new Error(`Line ${block.line} of the page: the test maps no --body-file`);
+        if (words[1] === "apply") {
+          const file = words[2];
+          if (words.length !== 3 || file === undefined || file.startsWith("-"))
+            throw new Error(
+              `Line ${block.line} of the page: the test maps only \`politburo apply <file>\`, not \`${line}\``,
+            );
+          words = [...words.slice(0, 2), join(cwd, file)];
+        }
         if (words[0] !== "politburo")
           throw new Error(`Line ${block.line} of the page: the test cannot run \`${line}\``);
         const redirect = words.indexOf(">");
@@ -451,12 +460,18 @@ describe("docs/your-own.md", () => {
     shows(only(await runs(team)).stdout);
     shows(only(await runs(team)).stdout);
 
-    // 8. A session that has no hooks prints its session again. It is resumed later than its join's binding claim lasts,
-    // five minutes, which no hook took, since the page's session has none; while the claim waits, join --again binds
-    // nothing and says so, as the page's paragraph after the block tells. The ten minutes are the test's clock, which
-    // the CLI reads through Io, so nothing waits.
+    // 8. A session that has no hooks prints its session again. Run while its join's binding claim waits, which no hook
+    // took, since the page's session has none, join --again binds nothing and prints the page's second block of the step
+    // before the lines of the first but the claim's. It is resumed later than the claim lasts, five minutes, for the
+    // first block. The ten minutes are the test's clock, which the CLI reads through Io, so nothing waits.
+    const early = await cli(["join", "--again", "--position", workers2], { env: session, cwd: repo });
+    expect(early.exit, early.stderr).toBe(0);
     now += 10 * MINUTE;
-    shows(only(await runs(repo)).stdout, "begins");
+    const late = only(await runs(repo)).stdout;
+    shows(late, "begins");
+    const [refusal = "", ...joined] = early.stdout.split("\n\n");
+    shows(refusal);
+    expect(joined.join("\n\n")).toBe(late.slice(late.indexOf("\n") + 1));
     // A session gone for good: a new invite for workers-1, joined by a new session, which replaces the old one and ends its listener.
     const again = await cli(["issue-code", workers1], { env: owner, cwd: deploy });
     expect(again.exit, again.stderr).toBe(0);
