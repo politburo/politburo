@@ -19,7 +19,6 @@ import {
   Secret,
   topologyName,
 } from "@politburo/core";
-import { giveDrain } from "@politburo/core/test-support/draining-session";
 import {
   type Interception,
   type LoopbackServer,
@@ -1330,11 +1329,7 @@ describe("join", () => {
     const mailPrinted = (stdout: string): readonly string[] => {
       const lines = stdout.split("\n");
       const first = lines.findIndex((line) => line.includes("waiting. Report-in handed"));
-      const last = lines.findIndex(
-        (line) =>
-          line.startsWith("Read and ack receipt of each of those deliveries") ||
-          line.startsWith("Read each of those deliveries with a plain"),
-      );
+      const last = lines.findIndex((line) => line.startsWith("Read and ack receipt of each of those deliveries"));
       return first === -1 || last === -1 ? [] : lines.slice(first, last + 1);
     };
     const NOTICE = /^([\w-]+) ([\w-]+) (\d+)$/;
@@ -1382,41 +1377,7 @@ describe("join", () => {
       expect([second.exit, second.stderr]).toEqual([EXIT.ok, ""]);
       expect(stateOf(lead).generation).toBe(1);
       expect(mailPrinted(second.stdout)).toHaveLength(3);
-      expect(mailPrinted(second.stdout).slice(0, -1)).toEqual(mailPrinted(first.stdout).slice(0, -1));
-      // A session given back may be draining, so it is told to read and then ack, never to ack all on reading.
-      expect(mailPrinted(second.stdout).at(-1)).toBe(
-        `Read each of those deliveries with a plain \`${CLI} read <delivery> --position ${lead}\`, and not as the standing instructions say for a notice: this session may have reported in before, and its position may have begun to drain since. Then ack receipt with \`${CLI} ack <delivery> --position ${lead}\` only of those you will deal with; one refused as already acked needs nothing more. \`${CLI} inbox --all --position ${lead}\` lists them again, among every delivery from the start.`,
-      );
-    });
-
-    it("never tells a session given back to a drained position to ack receipt of every delivery as it reads it (#348)", async () => {
-      const { world, positionOf, invite } = await workspaceWithTopology();
-      const worker = positionOf("payments/worker");
-      await sendTo(world, worker, "Before the first join.");
-      const text = await invite("payments/worker");
-      const first = await cli(["join", text]);
-      expect(first.exit).toBe(EXIT.ok);
-      // Mail that comes after the first join is handed over by the second as well.
-      await sendTo(world, worker, "After the first join.");
-      // The drain begins after the first join, before its mail is dealt with: report-in refuses a new session for
-      // a draining position, so only a join that gives the same session back can meet it.
-      await giveDrain(world, { lead: positionOf("payments/lead"), worker, generation: 1 });
-
-      const again = await cli(["join", text]);
-
-      expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-      expect(mailPrinted(again.stdout)).toHaveLength(4);
-      // The whole output is read: the one --ack it may hold is the standing instructions' own line for a notice,
-      // printed whole and unchanged, which the mail line after it sets aside for mail join listed. A read with
-      // --ack would ack mail the draining session will not deal with, which then goes back to no one.
-      const instructions = standingInstructions(CLI, worker);
-      expect(again.stdout).toContain(instructions);
-      expect(again.stdout.replace(instructions, "")).not.toContain("--ack");
-      expect(mailPrinted(again.stdout).at(-1)).toContain("not as the standing instructions say for a notice");
-      expect(mailPrinted(again.stdout).at(-1)).toContain(`\`${CLI} read <delivery> --position ${worker}\`, and not as`);
-      expect(mailPrinted(again.stdout).at(-1)).toContain(
-        `Then ack receipt with \`${CLI} ack <delivery> --position ${worker}\` only of those you will deal with`,
-      );
+      expect(mailPrinted(second.stdout)).toEqual(mailPrinted(first.stdout));
     });
 
     it("says the listener may print it too when join gives back a session whose listener had not reached it", async () => {

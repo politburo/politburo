@@ -95,6 +95,9 @@ const SESSION_SECTIONS: readonly Section[] = [
   --ack     Then ack receipt, once the message is printed; a message that
             could not be printed is not acked, and one acked as done
             already is said to be so on standard error, but for --json.
+            While the position drains it acks nothing, and says so on
+            standard error: ack <delivery> acks receipt of mail you will
+            deal with.
 `,
   },
   {
@@ -189,8 +192,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             what you are doing, tell whoever directs you, and inform
             the positions that positions lists, or the owners when it
             lists none, of what is unfinished and where it stands.
-            Read mail from then on without --ack, and ack receipt, with
-            ack <delivery>, only of what you will deal with. Mail no
+            From then on read --ack acks no receipt, and says so: ack
+            receipt, with ack <delivery>, only of what you will deal
+            with. Mail no
             session of the position acked receipt of goes back to its
             sender at the hand-over; mail an earlier session acked
             does not, even if this one never did: deal with it, or

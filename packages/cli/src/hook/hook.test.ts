@@ -1128,9 +1128,6 @@ describe("the standing instructions", () => {
       "stop working as the position it names: send and ack nothing more as it, and do not arm its listener again",
       "`listen --once` ends after the first receive that brings notices or returns, and may print several lines",
       "deal with every line it printed, as below, then arm it again",
-      // A draining session that read with --ack would ack mail it then could not take, which then goes back to no one.
-      // A draining session that read with --ack, mail waiting or mail that came later, would ack mail it then could not take.
-      "reading mail from then on without `--ack` and acking receipt only of mail you will deal with",
       `hand over as \`${CLI} hand-over --help\` says`,
       "Mail enrol or join listed is read the same way, once",
       `read it once with \`${CLI} fetch-return <delivery>\`, never ack it`,
@@ -1139,6 +1136,8 @@ describe("the standing instructions", () => {
     ]) {
       expect(text).toContain(said);
     }
+    // read --ack acks nothing while the position drains, so the instructions name it alone, with no exception (#348).
+    expect(text).not.toContain("without `--ack`");
   });
 });
 

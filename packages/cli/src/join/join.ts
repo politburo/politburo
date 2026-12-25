@@ -136,7 +136,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
     server: invite.value.server,
     home,
     state,
-    opening: { kind: "joined", mail: answer.mail, session: redeemed.earlier ? "given back" : "new" },
+    opening: { kind: "joined", mail: answer.mail },
   });
   const printed = await printAnswer(io, {
     text: output,
@@ -338,30 +338,14 @@ function mailLines(command: (text: string) => string, state: SessionState, openi
     ...waitingLines(opening.mail, state.cursor),
     ...(delivered
       ? [
-          opening.session === "new"
-            ? `Read and ack receipt of each of those deliveries with \`${command("read <delivery> --ack")}\`, as the standing instructions say; \`${command("inbox --all")}\` lists them again, among every delivery from the start.`
-            : `Read each of those deliveries with a plain \`${command("read <delivery>")}\`, and not as the standing instructions say for a notice: this session may have reported in before, and its position may have begun to drain since. Then ack receipt with \`${command("ack <delivery>")}\` only of those you will deal with; one refused as already acked needs nothing more. \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
+          `Read and ack receipt of each of those deliveries with \`${command("read <delivery> --ack")}\`, as the standing instructions say; \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
         ]
       : []),
   ];
 }
 
 /** How a join, or the session-start hook, tells a session of mail report-in handed over, once only the state is kept. */
-type Opening =
-  | {
-      readonly kind: "joined";
-      readonly mail: SessionAnswer["mail"];
-      /**
-       * Whether report-in made the session or gave back one it made before. Only a session given back can be
-       * draining, since report-in refuses a new session for a draining position, and join cannot tell from the
-       * answer replayed whether a drain began since; so a session given back is told the form that holds in a
-       * drain, in place of what the standing instructions printed above it say for mail join listed, and never to
-       * ack receipt of every delivery. "Given back" says only that this home sent the credential before, not that
-       * the call arrived, so the line says the session may have reported in before (25 Dec 2026, #348).
-       */
-      readonly session: "new" | "given back";
-    }
-  | { readonly kind: "again" };
+type Opening = { readonly kind: "joined"; readonly mail: SessionAnswer["mail"] } | { readonly kind: "again" };
 
 // One home keeps where one session joined, and a command with nothing set
 // reads it to find its session. A second session joining another server or

@@ -18,7 +18,8 @@ export const READ_OPTIONS: Options = OPTIONS;
 // session's mailbox, or with `--as-person` the person's, and prints a short header, then the body as the sender
 // sent it. Fetching hands the delivery over; it acks nothing, but with `--ack`
 // it then acks receipt, once the message is printed: a message whose printing
-// failed is not acked, so the next read prints it again (25 Dec 2026, #348).
+// failed is not acked, so the next read prints it again, and one fetched while
+// the position drains is not acked either (25 Dec 2026, #348).
 
 export async function read(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptionsAndOne({ args, options: OPTIONS, what: "a delivery id" });
@@ -48,6 +49,17 @@ export async function read(io: PrintingIo, args: readonly string[]): Promise<Exi
     : describe(result.value, io.stdoutIsTerminal ? "terminal" : "pipe_or_file");
   const printed = await printAnswer(io, { text, json });
   if (printed !== EXIT.ok || options.value.values.ack !== true) return printed;
+  // A draining position's mail that no session acked receipt of goes back to its sender at the hand-over, so
+  // receipt is acked only of mail the session will deal with, which only it can tell. A drain that begins after
+  // this fetch is not seen, as a plain ack after a read does not see it (25 Dec 2026, #348).
+  if (result.drainTold === true) {
+    io.stderr(
+      json
+        ? `${JSON.stringify({ receiptAcked: false, reason: "position_draining" })}\n`
+        : `${parted(text)}politburo: ${DRAINING_NOT_ACKED}\n`,
+    );
+    return EXIT.ok;
+  }
 
   // Printed: standard output holds the message alone, so the ack says nothing
   // there, and its exit code says whether it was made.
@@ -78,6 +90,9 @@ export async function read(io: PrintingIo, args: readonly string[]): Promise<Exi
 function parted(printed: string): string {
   return printed.endsWith("\n") ? "" : "\n";
 }
+
+const DRAINING_NOT_ACKED =
+  "this position is being removed, so its receipt was not acked: mail no session acked receipt of goes back to its sender at the hand-over. Ack receipt with ack <delivery> only of mail this session will deal with.";
 
 const DONE_BEFORE: RefusalCode = "delivery_processing_already_acked";
 
