@@ -162,7 +162,7 @@ describe("onPath", () => {
       });
     });
 
-    it("reads after the last node-gyp-bin, when one runner starts another", async () => {
+    it("names none when another tool's comes first after a later mark", async () => {
       const here = globalInstall("global");
       const path = [
         ...npxAdds(here.bin),
@@ -200,6 +200,26 @@ describe("onPath", () => {
       ).toEqual({ onPath: "this copy" });
     });
 
+    it("reads the whole PATH too, since a harness started by a runner may run this copy by its path with the runner's variables", async () => {
+      const here = globalInstall("global");
+      const runner = "a package runner";
+      // No npx: the harness's own shell, which npm run started, with the repository's node_modules/.bin first.
+      expect(
+        await onPath({
+          path: [stranger("repository"), nodeGypBin(), here.bin].join(":"),
+          main: here.main,
+          startedBy: runner,
+        }),
+      ).toEqual({});
+      expect(
+        await onPath({
+          path: [join(folder, "empty"), nodeGypBin(), here.bin].join(":"),
+          main: here.main,
+          startedBy: runner,
+        }),
+      ).toEqual({ onPath: "this copy" });
+    });
+
     it("names none when the runner left no node-gyp-bin, whatever comes first", async () => {
       const here = globalInstall("global");
 
@@ -227,5 +247,42 @@ describe("onPath", () => {
     }
     expect(await onPath({ path: undefined, main: here.main, startedBy: "a shell" })).toEqual({});
     expect(await onPath({ path: "", main: here.main, startedBy: "a shell" })).toEqual({});
+  });
+
+  it("ends at a folder the PATH names relatively before reading it, since after a cd it may hold a politburo", async () => {
+    const here = globalInstall("global");
+    const cwd = process.cwd();
+    process.chdir(folder);
+    try {
+      expect(
+        await onPath({ path: ["no-such-folder", here.bin].join(":"), main: here.main, startedBy: "a shell" }),
+      ).toEqual({});
+      expect(await onPath({ path: [":", here.bin].join(""), main: here.main, startedBy: "a shell" })).toEqual({});
+    } finally {
+      process.chdir(cwd);
+    }
+    // A relative folder after the copy found does not count, since the shell never reaches it.
+    expect(
+      await onPath({ path: [here.bin, "no-such-folder"].join(":"), main: here.main, startedBy: "a shell" }),
+    ).toEqual({
+      onPath: "this copy",
+    });
+  });
+
+  it("reads a folder as the shell names it, following a link before a .. as the shell does", async () => {
+    const here = globalInstall("base");
+    // base/link leads to other/deep, so base/link/../bin is other/bin to the shell, and base/bin only once the .. is taken first.
+    mkdirSync(join(folder, "other", "deep"), { recursive: true });
+    symlinkSync(join(folder, "other", "deep"), join(folder, "base", "link"));
+    const otherBin = join(folder, "other", "bin");
+    mkdirSync(otherBin);
+    writeFileSync(join(otherBin, "politburo"), "#!/bin/sh\n");
+    chmodSync(join(otherBin, "politburo"), 0o755);
+    const path = `${folder}/base/link/../bin`;
+
+    expect(await onPath({ path, main: here.main, startedBy: "a shell" })).toEqual({});
+    rmSync(otherBin, { recursive: true });
+    symlinkSync(here.bin, otherBin);
+    expect(await onPath({ path, main: here.main, startedBy: "a shell" })).toEqual({ onPath: "this copy" });
   });
 });

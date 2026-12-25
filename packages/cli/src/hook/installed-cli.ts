@@ -50,10 +50,15 @@ export async function installedHere(cwd: string): Promise<{ readonly installedHe
  * the `node-gyp-bin` folders, but not always the last: a shell that a package
  * runner started, as `npm run` starts a harness, holds that runner's folders
  * and mark too. The CLI cannot tell which mark is the shell's, so under a
- * runner it reads what follows each mark, and names this copy only when it
- * comes first after every one; a runner that leaves no mark gives no `PATH` to
- * read, which names none. A shell's own `PATH` is read whole, a
- * `node_modules/.bin` on it included, since the shell runs what it finds there.
+ * runner it reads what follows each mark, and the whole `PATH` too, since a
+ * harness's shell passes on the variables that say a runner started it, and
+ * names this copy only when it comes first in every reading; a runner that
+ * leaves no mark gives no `PATH` to read, which names none. A shell's own
+ * `PATH` is read whole, a `node_modules/.bin` on it included, since the shell
+ * runs what it finds there. A relative folder ends the search where it stands,
+ * before what it holds is read, and a folder is searched as the shell names
+ * it, `..` included, never normalised first, since the shell follows a link
+ * before it takes a `..`.
  */
 export async function onPath(given: {
   readonly path: string | undefined;
@@ -71,7 +76,10 @@ export async function onPath(given: {
 /** Whether the first `politburo` a shell would find in `folders` is this very copy. */
 async function firstIsThisCopy(folders: readonly string[], main: string): Promise<boolean> {
   for (const folder of folders) {
-    const candidate = join(folder, BARE_CLI);
+    // A folder the PATH names relatively means another folder after a cd, whatever it holds now, so it ends the search before it is read.
+    if (!isAbsolute(folder)) return false;
+    // Not path.join, which removes `..` before the shell would follow a link the folder passes through.
+    const candidate = folder.endsWith("/") ? `${folder}${BARE_CLI}` : `${folder}/${BARE_CLI}`;
     let found: string;
     try {
       if (!(await stat(candidate)).isFile()) continue;
@@ -81,7 +89,6 @@ async function firstIsThisCopy(folders: readonly string[], main: string): Promis
       if (isFileSystemError(error)) continue;
       throw error;
     }
-    if (!isAbsolute(folder)) return false;
     let self: string;
     try {
       self = await realpath(main);
@@ -97,16 +104,21 @@ async function firstIsThisCopy(folders: readonly string[], main: string): Promis
 /** What started the CLI: a person's or an agent's shell, or a package runner such as npx, which changes the `PATH` it hands on. */
 export type StartedBy = "a shell" | "a package runner";
 
-/** What started the CLI, from what npm, pnpm and yarn set for each process they start. */
+/**
+ * What started the CLI, from what npm, pnpm and yarn set for each process they
+ * start. Every process below one inherits them, so a CLI a harness's shell
+ * runs by its path counts as started by a runner when a runner started that
+ * harness, which is why `onPath` reads the whole `PATH` under a runner too.
+ */
 export function startedBy(env: Readonly<Record<string, string | undefined>>): StartedBy {
   return env.npm_command !== undefined || env.npm_config_user_agent !== undefined ? "a package runner" : "a shell";
 }
 
 /**
  * Each reading of the shell's own `PATH`: the whole of it from a shell, and
- * under a package runner what follows each `node-gyp-bin` folder, any of which
- * may be where the shell's begins; none when there is no `PATH`, or a runner
- * left no mark.
+ * under a package runner the whole of it and what follows each `node-gyp-bin`
+ * folder, any of which may be the shell's; none when there is no `PATH`, or a
+ * runner left no mark.
  */
 function shellPaths(given: {
   readonly path: string | undefined;
@@ -115,5 +127,9 @@ function shellPaths(given: {
   if (given.path === undefined) return [];
   const folders = given.path.split(delimiter);
   if (given.startedBy === "a shell") return [folders];
-  return folders.flatMap((folder, index) => (basename(folder) === "node-gyp-bin" ? [folders.slice(index + 1)] : []));
+  const afterMarks = folders.flatMap((folder, index) =>
+    basename(folder) === "node-gyp-bin" ? [folders.slice(index + 1)] : [],
+  );
+  // A shell a runner started passes on the runner's variables, so a harness started by npm run that calls this copy by its path reads as a runner here, while its PATH is the shell's own: the whole PATH is one more reading.
+  return afterMarks.length === 0 ? [] : [folders, ...afterMarks];
 }
