@@ -156,18 +156,20 @@ function watched(
 ): Pick<Host, "storage" | "notify" | "wake"> {
   const storage: Storage = {
     transaction: async (work) => {
-      let workThrew = false;
+      // The work's own error, kept to tell it by identity: a store that fails
+      // as it undoes the work rejects with an error of its own, its fault.
+      let thrown: { readonly error: unknown } | undefined;
       try {
         return await host.storage.transaction(async (tx) => {
           try {
             return await work(watchedTransaction(tx, seen));
           } catch (error) {
-            workThrew = true;
+            thrown = { error };
             throw error;
           }
         });
       } catch (error) {
-        if (!workThrew) seen.met = true;
+        if (thrown === undefined || thrown.error !== error) seen.met = true;
         throw error;
       }
     },

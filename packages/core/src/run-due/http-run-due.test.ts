@@ -527,7 +527,7 @@ describe("the alarm's call over a mark whose work throws", () => {
   });
 
   it("ends the run when a transaction of the work is not committed, and moves the mark a retry on first", async () => {
-    await send("mail");
+    const mail = await send("mail");
     await handOverCutOff();
     world.host.wake.fire(made(instant(DUE_AT)));
 
@@ -540,6 +540,24 @@ describe("the alarm's call over a mark whose work throws", () => {
       ),
     ).rejects.toThrow("Not committed");
     expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
+    // The return's command was undone with its commit, so its delivery is still open.
+    expect(await statusOf(mail)).toBe("created");
+  });
+
+  it("ends the run when the store fails with an error of its own as it undoes the work that threw", async () => {
+    await broken("broken");
+
+    // The second transaction is the expiry's command, whose load throws; the store then fails as it undoes it.
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue({ ...host, storage: failingUndoAt(host.storage, 1) }, { context, passedOver: unexpected }),
+        DUE_AT,
+      ),
+    ).rejects.toMatchObject({
+      message: "A host part failed the work due of kind drain for broken, moved a retry on: Not undone",
+    });
+    expect(await dueRows()).toEqual([{ kind: "drain", stream_id: "broken", due_at: DUE_AT + DUE_RETRY }]);
   });
 
   it("gives a mark it passed over before a later fault ends the run", async () => {
@@ -650,16 +668,39 @@ describe("the alarm's call over a mark whose work throws", () => {
   });
 });
 
-/** A storage whose transaction at `index`, counted from 0, runs its work and then fails to commit. */
+/**
+ * A storage whose transaction at `index`, counted from 0, runs its work and
+ * then fails to commit: it throws inside the store's own transaction, after
+ * the work, so what the work wrote is undone.
+ */
 function uncommittedAt(storage: Storage, index: number): Storage {
   let count = 0;
   return {
-    transaction: async (work) => {
+    transaction: (work) => {
       const at = count;
       count += 1;
-      const result = await storage.transaction(work);
-      if (at === index) throw new Error("Not committed");
-      return result;
+      return storage.transaction(async (tx) => {
+        const result = await work(tx);
+        if (at === index) throw new Error("Not committed");
+        return result;
+      });
+    },
+  };
+}
+
+/**
+ * A storage whose transaction at `index`, counted from 0, fails with an error
+ * of its own when it fails, as a store whose undoing of a transaction fails
+ * would: its work's own error does not reach the caller.
+ */
+function failingUndoAt(storage: Storage, index: number): Storage {
+  let count = 0;
+  return {
+    transaction: (work) => {
+      const at = count;
+      count += 1;
+      const done = storage.transaction(work);
+      return at === index ? done.catch(() => Promise.reject(new Error("Not undone"))) : done;
     },
   };
 }
