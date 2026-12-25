@@ -8,7 +8,7 @@ import type { EventBody } from "../model/model.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
-import { addDuration, type Duration, type Instant, instant } from "../time/time.ts";
+import { addDuration, type Duration, type Instant, storedInstant } from "../time/time.ts";
 import {
   storedPositionKey,
   storedRoleName,
@@ -176,13 +176,6 @@ export type PositionEvent =
   | PositionDrainApplied
   | PositionHandOverDeclared
   | PositionDrainExpired;
-
-const storedInstant = z.int().transform((input, context) => {
-  const made = instant(input);
-  if (made.ok) return made.value;
-  context.issues.push({ code: "custom", input, message: made.error.code });
-  return z.NEVER;
-});
 
 const storedEnrolmentCodeId = z.string().transform((input, context) => {
   const made = enrolmentCodeId(input);

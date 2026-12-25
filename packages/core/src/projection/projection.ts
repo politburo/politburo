@@ -3,7 +3,7 @@ import type { StoredEvent } from "../event/event.ts";
 import { readLog } from "../event-store/event-store.ts";
 import { type EventBody, type ModelClass, parseEvent } from "../model/model.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
-import { type Instant, instant } from "../time/time.ts";
+import { type Instant, storedInstant } from "../time/time.ts";
 
 /**
  * A query model's projector: it keeps tables of its own up to date from the
@@ -143,7 +143,7 @@ function namesOf(projectors: readonly Projector[]): ReadonlySet<string> {
 const versionRow = z.object({
   projector: z.string().min(1),
   version: z.int().min(1),
-  rebuilt_at: z.number().refine((milliseconds) => instant(milliseconds).ok, "not an instant"),
+  rebuilt_at: storedInstant,
 });
 
 /** The version recorded for a projector, or nothing when it was never built. */

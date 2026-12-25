@@ -27,7 +27,7 @@ import type { PositionId } from "../position-id/position-id.ts";
 import type { Projector } from "../projection/projection.ts";
 import type { Result } from "../result/result.ts";
 import type { SqlValue, StorageRow, StorageTransaction } from "../storage/storage.ts";
-import { type Instant, instant } from "../time/time.ts";
+import { type Instant, storedInstant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // The inbox: every mailbox's deliveries, in the order they were created. A
@@ -342,12 +342,7 @@ const unreadRow = z
     z.strictObject({ unread: z.literal(0), oldest: z.null() }),
     z.strictObject({
       unread: z.int().min(1),
-      oldest: z.int().transform((input, context) => {
-        const made = instant(input);
-        if (made.ok) return made.value;
-        context.issues.push({ code: "custom", input, message: made.error.code });
-        return z.NEVER;
-      }),
+      oldest: storedInstant,
     }),
   ])
   .transform(
@@ -742,13 +737,6 @@ const STORED_STATES: { readonly [State in StoredState]: State } = { ...INBOX_STA
 const storedState: z.ZodType<StoredState> = z.enum(STORED_STATES);
 
 const storedReceiptGeneration = z.union([z.null(), z.int().min(1)]);
-
-const storedInstant = z.number().transform((milliseconds, context) => {
-  const made = instant(milliseconds);
-  if (made.ok) return made.value;
-  context.issues.push({ code: "custom", input: milliseconds, message: made.error.code });
-  return z.NEVER;
-});
 
 const inboxRow = z.object({
   sequence: z.int().min(1),

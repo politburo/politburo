@@ -2,7 +2,7 @@ import { z } from "zod";
 import { commandId, type StoredEvent } from "../event/event.ts";
 import { jsonText, plainJsonObjectText } from "../json/json-text.ts";
 import type { SqlValue, StorageRow } from "../storage/storage.ts";
-import { instant } from "../time/time.ts";
+import { storedInstant } from "../time/time.ts";
 
 /** The columns of the events table, in the order {@link eventRowValues} gives them. */
 export const EVENT_COLUMNS: string =
@@ -39,13 +39,6 @@ export function eventRowValues(row: EventRow): readonly SqlValue[] {
   ];
 }
 
-const time = z.number().transform((milliseconds, ctx) => {
-  const parsed = instant(milliseconds);
-  if (parsed.ok) return parsed.value;
-  ctx.issues.push({ code: "custom", message: parsed.error.code, input: milliseconds });
-  return z.NEVER;
-});
-
 // SQLite stores a lone surrogate as U+FFFD, so two different names would
 // address one stream and a read would return a name the append never had.
 const wellFormed = (text: string): boolean => text.isWellFormed();
@@ -66,8 +59,8 @@ const eventRow = z.object({
   type: z.string().min(1).refine(wellFormed, NOT_WELL_FORMED),
   v: z.int().min(1),
   asserted_by: jsonText.pipe(assertedBy),
-  occurred_at: time,
-  recorded_at: time,
+  occurred_at: storedInstant,
+  recorded_at: storedInstant,
   command_id: z.string().transform((text, ctx) => {
     const parsed = commandId(text);
     if (parsed.ok) return parsed.value;

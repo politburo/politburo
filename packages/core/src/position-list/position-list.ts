@@ -5,7 +5,7 @@ import { Position, type PositionCreated, type PositionEvent } from "../position/
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import type { Projector } from "../projection/projection.ts";
 import type { SqlValue, StorageRow, StorageTransaction } from "../storage/storage.ts";
-import { type Instant, instant } from "../time/time.ts";
+import { type Instant, storedInstant } from "../time/time.ts";
 import {
   storedPositionKey,
   storedRoleName,
@@ -243,13 +243,6 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
 const storedGeneration = z.int().min(1).max(Number.MAX_SAFE_INTEGER);
 
 const storedVersion = z.int().min(1).max(Number.MAX_SAFE_INTEGER);
-
-const storedInstant = z.int().transform((input, context) => {
-  const made = instant(input);
-  if (made.ok) return made.value;
-  context.issues.push({ code: "custom", input, message: made.error.code });
-  return z.NEVER;
-});
 
 const positionListRow = z.strictObject({
   sequence: z.int().min(1),

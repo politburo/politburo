@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { DomainError, Result } from "../result/result.ts";
-import { addDuration, type Duration, duration, type Instant, instant } from "./time.ts";
+import { addDuration, type Duration, duration, type Instant, instant, storedInstant } from "./time.ts";
 
 const MAX = Number.MAX_SAFE_INTEGER;
 const MIN = Number.MIN_SAFE_INTEGER;
@@ -35,6 +35,46 @@ describe("instant", () => {
 
   it("stores negative zero as zero", () => {
     expect(Object.is(made(instant(-0)), 0)).toBe(true);
+  });
+});
+
+describe("storedInstant", () => {
+  it.each([
+    ["zero, the epoch", 0],
+    ["a time in 2026", 1_797_033_600_000],
+    ["a time before 1970", -1],
+    ["the largest safe integer", MAX],
+    ["the smallest safe integer", MIN],
+  ])("reads %s", (_name, milliseconds) => {
+    expect(storedInstant.safeParse(milliseconds)).toEqual({ success: true, data: milliseconds });
+  });
+
+  it.each([
+    ["a fraction", 0.5],
+    ["one past the largest safe integer", MAX + 1],
+    ["one before the smallest safe integer", MIN - 1],
+    ["NaN", Number.NaN],
+    ["infinity", Number.POSITIVE_INFINITY],
+    ["a number as text", "1"],
+    ["nothing", null],
+  ])("refuses %s", (_name, stored) => {
+    expect(storedInstant.safeParse(stored).success).toBe(false);
+  });
+
+  // `instant` is the reader's one check of a finite number (Zod's `z.number()` refuses NaN and an infinity), so a
+  // number it refuses is refused with its code.
+  it.each([
+    ["a fraction", 0.5],
+    ["one past the largest safe integer", MAX + 1],
+    ["one before the smallest safe integer", MIN - 1],
+  ])("refuses %s as instant_not_integer", (_name, stored) => {
+    const read = storedInstant.safeParse(stored);
+    expect(read.success).toBe(false);
+    expect(read.error?.issues.map((issue) => issue.message)).toEqual(["instant_not_integer"]);
+  });
+
+  it("reads negative zero as zero", () => {
+    expect(Object.is(storedInstant.parse(-0), 0)).toBe(true);
   });
 });
 
