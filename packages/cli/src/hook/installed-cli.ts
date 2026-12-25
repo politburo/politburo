@@ -46,19 +46,30 @@ export async function installedHere(cwd: string): Promise<{ readonly installedHe
  * A package runner hands the process it starts a `PATH` the shell never sees:
  * npx puts npm's global bin first when it runs a global copy, then each
  * `node_modules/.bin` up from the folder, then npm's own `node-gyp-bin`, and
- * only then the `PATH` it was given. So under a runner only what follows the
- * last `node-gyp-bin` folder is the shell's, and a runner that leaves no such
- * folder gives no `PATH` to read, which names none. A shell's own `PATH` is
- * read whole, a `node_modules/.bin` on it included, since the shell runs
- * what it finds there.
+ * only then the `PATH` it was given. The shell's `PATH` is what follows one of
+ * the `node-gyp-bin` folders, but not always the last: a shell that a package
+ * runner started, as `npm run` starts a harness, holds that runner's folders
+ * and mark too. The CLI cannot tell which mark is the shell's, so under a
+ * runner it reads what follows each mark, and names this copy only when it
+ * comes first after every one; a runner that leaves no mark gives no `PATH` to
+ * read, which names none. A shell's own `PATH` is read whole, a
+ * `node_modules/.bin` on it included, since the shell runs what it finds there.
  */
 export async function onPath(given: {
   readonly path: string | undefined;
   readonly main: string;
   readonly startedBy: StartedBy;
 }): Promise<{ readonly onPath?: "this copy" }> {
-  const folders = shellPath(given);
-  if (folders === undefined) return {};
+  const readings = shellPaths(given);
+  if (readings.length === 0) return {};
+  for (const folders of readings) {
+    if (!(await firstIsThisCopy(folders, given.main))) return {};
+  }
+  return { onPath: "this copy" };
+}
+
+/** Whether the first `politburo` a shell would find in `folders` is this very copy. */
+async function firstIsThisCopy(folders: readonly string[], main: string): Promise<boolean> {
   for (const folder of folders) {
     const candidate = join(folder, BARE_CLI);
     let found: string;
@@ -70,17 +81,17 @@ export async function onPath(given: {
       if (isFileSystemError(error)) continue;
       throw error;
     }
-    if (!isAbsolute(folder)) return {};
+    if (!isAbsolute(folder)) return false;
     let self: string;
     try {
-      self = await realpath(given.main);
+      self = await realpath(main);
     } catch (error) {
-      if (isFileSystemError(error)) return {};
+      if (isFileSystemError(error)) return false;
       throw error;
     }
-    return found === self ? { onPath: "this copy" } : {};
+    return found === self;
   }
-  return {};
+  return false;
 }
 
 /** What started the CLI: a person's or an agent's shell, or a package runner such as npx, which changes the `PATH` it hands on. */
@@ -91,14 +102,18 @@ export function startedBy(env: Readonly<Record<string, string | undefined>>): St
   return env.npm_command !== undefined || env.npm_config_user_agent !== undefined ? "a package runner" : "a shell";
 }
 
-/** The folders of the shell's own `PATH`, or none to read when a runner left no mark of where its own additions end. */
-function shellPath(given: {
+/**
+ * Each reading of the shell's own `PATH`: the whole of it from a shell, and
+ * under a package runner what follows each `node-gyp-bin` folder, any of which
+ * may be where the shell's begins; none when there is no `PATH`, or a runner
+ * left no mark.
+ */
+function shellPaths(given: {
   readonly path: string | undefined;
   readonly startedBy: StartedBy;
-}): readonly string[] | undefined {
-  if (given.path === undefined) return undefined;
+}): readonly (readonly string[])[] {
+  if (given.path === undefined) return [];
   const folders = given.path.split(delimiter);
-  if (given.startedBy === "a shell") return folders;
-  const last = folders.findLastIndex((folder) => basename(folder) === "node-gyp-bin");
-  return last === -1 ? undefined : folders.slice(last + 1);
+  if (given.startedBy === "a shell") return [folders];
+  return folders.flatMap((folder, index) => (basename(folder) === "node-gyp-bin" ? [folders.slice(index + 1)] : []));
 }

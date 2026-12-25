@@ -176,6 +176,30 @@ describe("onPath", () => {
       expect(await onPath({ path, main: here.main, startedBy: "a package runner" })).toEqual({});
     });
 
+    it("names this copy only when it comes first after every node-gyp-bin, since the shell's own PATH may hold a runner's mark", async () => {
+      const here = globalInstall("global");
+      const runner = "a package runner";
+      // A harness started by npm run: its shell's PATH holds the repository's node_modules/.bin and npm's mark, then the shell's own folders.
+      const harness = (repositoryBin: string): readonly string[] => [repositoryBin, nodeGypBin(), here.bin];
+
+      // The repository holds another tool's politburo, which the harness's shell runs first: plain politburo would run it.
+      expect(
+        await onPath({
+          path: [...npxAdds(here.bin), ...harness(stranger("repository"))].join(":"),
+          main: here.main,
+          startedBy: runner,
+        }),
+      ).toEqual({});
+      // The repository holds none: this copy is first after either mark.
+      expect(
+        await onPath({
+          path: [...npxAdds(here.bin), ...harness(join(folder, "empty"))].join(":"),
+          main: here.main,
+          startedBy: runner,
+        }),
+      ).toEqual({ onPath: "this copy" });
+    });
+
     it("names none when the runner left no node-gyp-bin, whatever comes first", async () => {
       const here = globalInstall("global");
 
