@@ -106,7 +106,7 @@ export type MailWatch = {
   /** Whether the binding asked for mail within `PRESENCE_WINDOW` and an `ASK_GRANULARITY` more (see `listeningOf`). */
   readonly listening: boolean;
   /**
-   * Whether mail has waited unread longer than a listener's gap, `PRESENCE_WINDOW` and a `CONTACT_GRANULARITY` more,
+   * Whether mail has waited unread longer than the unread mail's gap, `PRESENCE_WINDOW` and a `CONTACT_GRANULARITY` more,
    * while no listener asks: what an owner should look at, as `attendanceOf` judges it. A position no session holds
    * is marked as well.
    */
@@ -326,7 +326,7 @@ async function mailWatchOf(
   const { position, generation, heard, now } = seen;
   const unread = await readUnread(tx, { position, generation });
   const listening = listeningOf({ generation, heard, now });
-  const unattended = attendanceOf({ unread, listening, now }).kind === "unattended";
+  const unattended = attendanceOf({ unread, lastAskedAt: listening.lastAskedAt, now }).kind === "unattended";
   if (unread.kind === "none") return { unread: 0, ...listening, unattended };
   return { unread: unread.count, oldestUnreadAt: unread.oldestAt, ...listening, unattended };
 }

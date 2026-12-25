@@ -38,7 +38,9 @@ const NEVER_ASKED: Listening = { listening: false };
 describe("attendanceOf", () => {
   it("has nothing to attend when no mail waits unread, whatever the listener does", () => {
     for (const listening of [NEVER_ASKED, askedAt(SENT_AT, SENT_AT + 10 * LISTENER_GAP)]) {
-      expect(attendanceOf({ unread: { kind: "none" }, listening, now: at(SENT_AT + 10 * GAP) })).toEqual({
+      expect(
+        attendanceOf({ unread: { kind: "none" }, lastAskedAt: listening.lastAskedAt, now: at(SENT_AT + 10 * GAP) }),
+      ).toEqual({
         kind: "nothing_unread",
       });
     }
@@ -47,16 +49,20 @@ describe("attendanceOf", () => {
   it("marks mail no listener asks for once it has waited a millisecond past the gap, and not at the gap", () => {
     const from = at(SENT_AT + GAP + 1);
 
-    expect(attendanceOf({ unread: waiting(SENT_AT), listening: NEVER_ASKED, now: at(SENT_AT + GAP) })).toEqual({
+    expect(
+      attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: NEVER_ASKED.lastAskedAt, now: at(SENT_AT + GAP) }),
+    ).toEqual({
       kind: "attended",
       from,
     });
-    expect(attendanceOf({ unread: waiting(SENT_AT), listening: NEVER_ASKED, now: from })).toEqual({
+    expect(attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: NEVER_ASKED.lastAskedAt, now: from })).toEqual({
       kind: "unattended",
       since: from,
     });
     // Later still, it has been unattended since the same instant.
-    expect(attendanceOf({ unread: waiting(SENT_AT), listening: NEVER_ASKED, now: at(SENT_AT + 5 * GAP) })).toEqual({
+    expect(
+      attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: NEVER_ASKED.lastAskedAt, now: at(SENT_AT + 5 * GAP) }),
+    ).toEqual({
       kind: "unattended",
       since: from,
     });
@@ -67,11 +73,15 @@ describe("attendanceOf", () => {
     const from = at(asked + LISTENER_GAP + 1);
     const now = asked + LISTENER_GAP;
 
-    expect(attendanceOf({ unread: waiting(SENT_AT), listening: askedAt(asked, now), now: at(now) })).toEqual({
+    expect(
+      attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: askedAt(asked, now).lastAskedAt, now: at(now) }),
+    ).toEqual({
       kind: "attended",
       from,
     });
-    expect(attendanceOf({ unread: waiting(SENT_AT), listening: askedAt(asked, now + 1), now: from })).toEqual({
+    expect(
+      attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: askedAt(asked, now + 1).lastAskedAt, now: from }),
+    ).toEqual({
       kind: "unattended",
       since: from,
     });
@@ -84,7 +94,7 @@ describe("attendanceOf", () => {
     for (const offset of [0, 1, LISTENER_GAP - 1, LISTENER_GAP, LISTENER_GAP + 1, LISTENER_GAP + 2, 2 * LISTENER_GAP]) {
       const now = asked + offset;
       const listening = askedAt(asked, now);
-      const attendance = attendanceOf({ unread: waiting(SENT_AT), listening, now: at(now) });
+      const attendance = attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: listening.lastAskedAt, now: at(now) });
       expect(attendance.kind).toBe(listening.listening ? "attended" : "unattended");
     }
   });
@@ -95,10 +105,14 @@ describe("attendanceOf", () => {
     const from = at(SENT_AT + GAP + 1);
 
     expect(
-      attendanceOf({ unread: waiting(SENT_AT), listening: askedAt(asked, SENT_AT + GAP), now: at(SENT_AT + GAP) }),
+      attendanceOf({
+        unread: waiting(SENT_AT),
+        lastAskedAt: askedAt(asked, SENT_AT + GAP).lastAskedAt,
+        now: at(SENT_AT + GAP),
+      }),
     ).toEqual({ kind: "attended", from });
-    expect(attendanceOf({ unread: waiting(SENT_AT), listening: askedAt(asked, SENT_AT + GAP + 1), now: from })).toEqual(
-      { kind: "unattended", since: from },
-    );
+    expect(
+      attendanceOf({ unread: waiting(SENT_AT), lastAskedAt: askedAt(asked, SENT_AT + GAP + 1).lastAskedAt, now: from }),
+    ).toEqual({ kind: "unattended", since: from });
   });
 });

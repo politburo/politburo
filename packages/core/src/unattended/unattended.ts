@@ -1,5 +1,5 @@
 import type { Unread } from "../inbox/inbox.ts";
-import { CONTACT_GRANULARITY, LISTENER_WINDOW, type Listening, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
+import { CONTACT_GRANULARITY, LISTENER_WINDOW, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
 import { addDuration, type Duration, duration, type Instant } from "../time/time.ts";
 
 /**
@@ -7,7 +7,9 @@ import { addDuration, type Duration, duration, type Instant } from "../time/time
  * as wake's alarm will tell a person of it (#14, step 2): one function, so the
  * two never disagree. Mail is unattended once it has waited unread past the
  * gap, {@link PRESENCE_WINDOW} and a {@link CONTACT_GRANULARITY} more, and no
- * listener asks for it, as {@link Listening} says. A session that works on
+ * listener asks for it: its ask kept is more than {@link LISTENER_WINDOW} old,
+ * as `listeningOf` reads it. It takes the ask kept, not a `Listening`, so no
+ * flag judged at another time can disagree with its answer. A session that works on
  * with its listener gone is heard from at every call, so presence says
  * nothing here; only its asks do (issue #256).
  *
@@ -16,6 +18,11 @@ import { addDuration, type Duration, duration, type Instant } from "../time/time
  *   still asks; `from` is the first instant it would be unattended if no mail
  *   is read and no listener asks again.
  * - `unattended`: since `since`, the first instant both held.
+ *
+ * The owner's list reads only the kind. `from` and `since` are for wake's
+ * alarm, the next change of step 2: it wakes at `from` and tells a person how
+ * long mail has been unattended from `since`, so it never works either out
+ * again and drifts from the list.
  */
 export type Attendance =
   | { readonly kind: "nothing_unread" }
@@ -33,14 +40,14 @@ export type Attendance =
  */
 export function attendanceOf(seen: {
   readonly unread: Unread;
-  readonly listening: Listening;
+  /** The current binding's ask kept, as `Listening.lastAskedAt` gives it; `undefined` when it never asked. */
+  readonly lastAskedAt: Instant | undefined;
   readonly now: Instant;
 }): Attendance {
-  const { unread, listening, now } = seen;
+  const { unread, lastAskedAt, now } = seen;
   if (unread.kind === "none") return { kind: "nothing_unread" };
   const pastGap = addDuration(unread.oldestAt, PAST_UNREAD_GAP);
-  const from =
-    listening.lastAskedAt === undefined ? pastGap : later(pastGap, addDuration(listening.lastAskedAt, PAST_ASK_GAP));
+  const from = lastAskedAt === undefined ? pastGap : later(pastGap, addDuration(lastAskedAt, PAST_ASK_GAP));
   return now < from ? { kind: "attended", from } : { kind: "unattended", since: from };
 }
 
