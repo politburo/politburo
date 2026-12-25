@@ -246,9 +246,6 @@ describe("the workspace object's alarm", () => {
     expect(waiting).toBeGreaterThanOrEqual(before + DUE_RETRY);
   });
 
-  // A reset just after the spend runs neither `runDue` nor a `catch`: staged
-  // here by spending inside the object and doing nothing more, as the reset
-  // leaves it, with the retry's time already past so its alarm runs now.
   it("logs a mark whose work throws, passes over it and runs the marks after it", async () => {
     const workspace = "alarm-passed-over";
     await open(workspace);
@@ -287,13 +284,16 @@ describe("the workspace object's alarm", () => {
       expect(await marks(workspace)).toEqual([{ kind: "drain", stream_id: "broken" }]);
       expect(faults).toHaveBeenCalledTimes(1);
       expect(faults.mock.calls[0]?.[0]).toBe(
-        "Politburo: a fault in the workspace object's alarm, work due of kind drain",
+        "Politburo: a fault in the workspace object's alarm, work due of kind drain for broken",
       );
     } finally {
       faults.mockRestore();
     }
   });
 
+  // A reset just after the spend runs neither `runDue` nor a `catch`: staged
+  // here by spending inside the object and doing nothing more, as the reset
+  // leaves it, with the retry's time already past so its alarm runs now.
   it("cut off once the time is spent runs what is due when its retry fires", async () => {
     const workspace = "alarm-reset";
     await open(workspace);

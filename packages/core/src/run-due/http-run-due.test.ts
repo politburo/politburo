@@ -6,6 +6,7 @@ import { deliveryId } from "../delivery-id/delivery-id.ts";
 import { DUE_PAGE, DUE_RETRY } from "../due/due.ts";
 import { sentAnswer } from "../http-operations/http-operations.ts";
 import { positionId } from "../position-id/position-id.ts";
+import type { PassedOver } from "../run-due/run-due.ts";
 import type { Storage } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
 import { noWake } from "../wake/wake.ts";
@@ -96,7 +97,7 @@ async function handOverCutOff(): Promise<void> {
 /** The alarm's call: fires the fake wake at `at` and runs `runDue` at that time, as the host does. */
 async function alarm(at: number): Promise<void> {
   world.host.wake.fire(made(instant(at)));
-  await world.core((core, host, context) => core.runDue(host, { context }), at);
+  await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), at);
 }
 
 describe("a drain's end", () => {
@@ -269,7 +270,7 @@ describe("the alarm's call", () => {
     const log = await world.log();
 
     world.host.wake.fireAgain(made(instant(DUE_AT)));
-    await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT);
+    await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), DUE_AT);
 
     expect(await world.log()).toEqual(log);
     expect(log.filter((event) => event.type === "DeliveryReturned").map((event) => event.stream.id)).toEqual([mail]);
@@ -279,7 +280,7 @@ describe("the alarm's call", () => {
     const mail = await send("mail");
     await handOverCutOff();
 
-    await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT - 1);
+    await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), DUE_AT - 1);
 
     expect(await statusOf(mail)).toBe("created");
     expect(await dueRows()).toHaveLength(1);
@@ -320,7 +321,8 @@ describe("the alarm's call", () => {
     // `runDue` reads the marks in the first transaction, and the returns read the mailbox in the second.
     await expect(
       world.core(
-        (core, host, context) => core.runDue({ ...host, storage: failingAt(host.storage, 1) }, { context }),
+        (core, host, context) =>
+          core.runDue({ ...host, storage: failingAt(host.storage, 1) }, { context, passedOver: unexpected }),
         DUE_AT,
       ),
     ).rejects.toThrow("Cut off");
@@ -336,7 +338,7 @@ describe("the alarm's call", () => {
   it("in a workspace where nothing is due writes nothing and asks nothing", async () => {
     const before = await world.everyValue();
 
-    await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT);
+    await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), DUE_AT);
 
     expect(await world.everyValue()).toEqual(before);
     expect(world.host.wake.asked).toEqual([]);
@@ -425,14 +427,24 @@ describe("the alarm's call over a mark whose work throws", () => {
     await world.host.wake.callAt(made(instant(DUE_AT)));
   }
 
-  it("passes over it, runs the marks after it, gives it back and moves it a retry on", async () => {
+  // The marks a call at `at` passes over, each as it is given.
+  async function passingOver(at: number): Promise<readonly PassedOver[]> {
+    const given: PassedOver[] = [];
+    await world.core(
+      (core, host, context) => core.runDue(host, { context, passedOver: (mark) => given.push(mark) }),
+      at,
+    );
+    return given;
+  }
+
+  it("passes over it, runs the marks after it, gives it at once and moves it a retry on", async () => {
     // A drain sorts before a return at the same time, so the broken mark is read first.
     await broken("broken");
     const mail = await send("mail");
     await handOverCutOff();
 
     world.host.wake.fire(made(instant(DUE_AT)));
-    const passedOver = await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT);
+    const passedOver = await passingOver(DUE_AT);
 
     expect(passedOver.map(({ kind, position }) => ({ kind, position }))).toEqual([
       { kind: "drain", position: "broken" },
@@ -457,9 +469,10 @@ describe("the alarm's call over a mark whose work throws", () => {
       }),
     );
 
-    await alarm(DUE_AT);
+    world.host.wake.fire(made(instant(DUE_AT)));
+    expect((await passingOver(DUE_AT)).map(({ position }) => position)).toEqual(["broken"]);
     expect(world.host.wake.waiting).toBe(DUE_AT);
-    const again = await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT);
+    const again = await passingOver(DUE_AT);
 
     expect(again).toEqual([]);
     expect(await dueRows()).toEqual([{ kind: "drain", stream_id: "broken", due_at: DUE_AT + DUE_RETRY }]);
@@ -468,9 +481,10 @@ describe("the alarm's call over a mark whose work throws", () => {
   it("is tried again at the retry, and passed over again while it still throws", async () => {
     await broken("broken");
 
-    await alarm(DUE_AT);
+    world.host.wake.fire(made(instant(DUE_AT)));
+    await passingOver(DUE_AT);
     world.host.wake.fire(made(instant(DUE_AT + DUE_RETRY)));
-    const again = await world.core((core, host, context) => core.runDue(host, { context }), DUE_AT + DUE_RETRY);
+    const again = await passingOver(DUE_AT + DUE_RETRY);
 
     expect(again.map(({ position }) => position)).toEqual(["broken"]);
     expect(await dueRows()).toEqual([{ kind: "drain", stream_id: "broken", due_at: DUE_AT + 2 * DUE_RETRY }]);
@@ -484,7 +498,8 @@ describe("the alarm's call over a mark whose work throws", () => {
     // The returns' first statement is the read of the mailbox, in the second transaction.
     await expect(
       world.core(
-        (core, host, context) => core.runDue({ ...host, storage: refusingStatementsIn(host.storage, 1) }, { context }),
+        (core, host, context) =>
+          core.runDue({ ...host, storage: refusingStatementsIn(host.storage, 1) }, { context, passedOver: unexpected }),
         DUE_AT,
       ),
     ).rejects.toThrow("Refused");
@@ -501,11 +516,50 @@ describe("the alarm's call over a mark whose work throws", () => {
     await expect(
       world.core(
         (core, host, context) =>
-          core.runDue({ ...host, storage: refusingStatementsIn(host.storage, 2, "writes") }, { context }),
+          core.runDue(
+            { ...host, storage: refusingStatementsIn(host.storage, 2, "writes") },
+            { context, passedOver: unexpected },
+          ),
         DUE_AT,
       ),
     ).rejects.toThrow("Refused");
     expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
+  });
+
+  it("ends the run when a transaction of the work is not committed, and moves no mark", async () => {
+    await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    // The third transaction is the return's command: its work runs whole, and its commit fails.
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue({ ...host, storage: uncommittedAt(host.storage, 2) }, { context, passedOver: unexpected }),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Not committed");
+    expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
+  });
+
+  it("gives a mark it passed over before a later fault ends the run", async () => {
+    await broken("broken");
+    await send("mail");
+    await handOverCutOff();
+    world.host.wake.fire(made(instant(DUE_AT)));
+
+    const given: PassedOver[] = [];
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            { ...host, notify: { mailWaiting: () => Promise.reject(new Error("Notify failed")) } },
+            { context, passedOver: (mark) => given.push(mark) },
+          ),
+        DUE_AT,
+      ),
+    ).rejects.toThrow("Notify failed");
+    expect(given.map(({ position }) => position)).toEqual(["broken"]);
   });
 
   it("ends the run when notify fails, and moves no mark", async () => {
@@ -518,7 +572,7 @@ describe("the alarm's call over a mark whose work throws", () => {
         (core, host, context) =>
           core.runDue(
             { ...host, notify: { mailWaiting: () => Promise.reject(new Error("Notify failed")) } },
-            { context },
+            { context, passedOver: unexpected },
           ),
         DUE_AT,
       ),
@@ -526,6 +580,20 @@ describe("the alarm's call over a mark whose work throws", () => {
     expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT }]);
   });
 });
+
+/** A storage whose transaction at `index`, counted from 0, runs its work and then fails to commit. */
+function uncommittedAt(storage: Storage, index: number): Storage {
+  let count = 0;
+  return {
+    transaction: async (work) => {
+      const at = count;
+      count += 1;
+      const result = await storage.transaction(work);
+      if (at === index) throw new Error("Not committed");
+      return result;
+    },
+  };
+}
 
 /**
  * A storage whose transaction at `index`, counted from 0, refuses its
@@ -547,4 +615,9 @@ function refusingStatementsIn(storage: Storage, index: number, refused: "all" | 
       );
     },
   };
+}
+
+// A run that passes over no mark: one passed over is a fault the test did not stage.
+function unexpected(mark: { readonly error: unknown }): never {
+  throw new Error("A mark was passed over", { cause: mark.error });
 }

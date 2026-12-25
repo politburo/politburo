@@ -114,9 +114,9 @@ export class WorkspaceObject extends DurableObject {
    * waiting, a minute on, with its alarm, so a call cut off by a throw or by a
    * reset, which runs no `catch`, is called again; once `runDue` is done, the
    * earliest time asked for since replaces the retry, and with none nothing
-   * is left waiting. A throw is logged as a fault and thrown again, and so is
-   * each mark whose work threw, which `runDue` passed over and gives back
-   * (#330), but not thrown: the marks after it ran.
+   * is left waiting. A throw is logged as a fault and thrown again; a mark
+   * whose work threw, which `runDue` passes over and gives it (#330), is
+   * logged with its position and not thrown, since the marks after it ran.
    */
   override async alarm(): Promise<void> {
     try {
@@ -125,9 +125,14 @@ export class WorkspaceObject extends DurableObject {
       if ((await this.#wake.spend(context.now, retry)) !== "spent") return;
       if (await this.#opened()) {
         await openWorkspace(this.storage, { at: context.now });
-        const passedOver = await runDue({ storage: this.storage, wake: this.#wake, notify: this.holds }, { context });
-        for (const mark of passedOver)
-          logFault(`the workspace object's alarm, work due of kind ${mark.kind}`, mark.error);
+        await runDue(
+          { storage: this.storage, wake: this.#wake, notify: this.holds },
+          {
+            context,
+            passedOver: (mark) =>
+              logFault(`the workspace object's alarm, work due of kind ${mark.kind} for ${mark.position}`, mark.error),
+          },
+        );
       }
       await this.#wake.settle();
     } catch (error) {

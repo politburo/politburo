@@ -32,25 +32,25 @@ import type { Wake } from "../wake/wake.ts";
  * A mark whose work throws is passed over, so it holds back none after it
  * (25 Dec 2026, the owners' ruling on #330): it is moved a retry's time on,
  * in a transaction of its own, so neither the call it asks for at once after
- * a full page nor any other before then meets it again, and the call gives
- * it back, with what was thrown, for the host to log, since the core does not
- * log. A throw from a host part the work was given, storage refusing a
+ * a full page nor any other before then meets it again, and it is given to
+ * `passedOver`, with what was thrown, for the host to log, since the core does
+ * not log. It is given at once, so a later throw that ends the run loses
+ * none. A throw from a host part the work was given, storage refusing a
  * transaction or a statement, or notify or wake failing, is not the mark's
  * own and still ends the run, as a throw reading or moving the marks does:
  * the mark is left as it was, for the retry this call asked for first.
  */
 export async function runDue(
   host: Pick<Host, "storage" | "notify" | "wake">,
-  call: { readonly context: CallContext },
-): Promise<readonly PassedOver[]> {
-  const { context } = call;
+  call: { readonly context: CallContext; readonly passedOver: (mark: PassedOver) => void },
+): Promise<void> {
+  const { context, passedOver } = call;
   const due = await host.storage.transaction((tx) => readDue(tx, { now: context.now, limit: DUE_PAGE }));
   if (due.length === 0) {
     await askForEarliest(host);
-    return [];
+    return;
   }
   await host.wake.callAt(addDuration(context.now, DUE_RETRY));
-  const passedOver: PassedOver[] = [];
   for (const work of due) {
     const seen: HostFaults = { met: false };
     try {
@@ -60,15 +60,14 @@ export async function runDue(
       await host.storage.transaction((tx) =>
         postponeDue(tx, { due: work, until: addDuration(context.now, DUE_RETRY) }),
       );
-      passedOver.push({ kind: work.kind, position: work.position, error });
+      passedOver({ kind: work.kind, position: work.position, error });
     }
   }
   if (due.length === DUE_PAGE) {
     await host.wake.callAt(context.now);
-    return passedOver;
+    return;
   }
   await askForEarliest(host);
-  return passedOver;
 }
 
 /** A mark whose work threw, passed over by a call of {@link runDue}, and what its work threw. */
