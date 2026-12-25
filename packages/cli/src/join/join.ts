@@ -9,6 +9,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { charterText, HOOK_OUTPUT_MAX, listenerRuns } from "../hook/hook.ts";
 import {
+  atWorkParagraph,
   charterAgain,
   claimedHomeLine,
   listenerCommand,
@@ -91,26 +92,28 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
     json: false,
     topology: invite.value.topology,
     again: "join",
+    take: parsed.take,
+    // Kept before the run can end at the paragraph, so a session that joined and is at work elsewhere still has its
+    // record, which its later commands read to tell which server it is with (second review).
+    keepBeside: async ({ state, home }) => {
+      try {
+        await writeJoined(home, {
+          format: JOINED_FORMAT,
+          server: state.server,
+          workspace: state.workspace,
+          topology: state.topology,
+        });
+        return true;
+      } catch (error) {
+        io.stderr(
+          `politburo: the session reported in, but where it joined could not be kept in ${home} (${errorCode(error)}). Make the folder writable and run join again with the same invite: it gives the same session back.\n`,
+        );
+        return false;
+      }
+    },
   });
   if (redeemed.kind === "ended") return redeemed.exit;
   const { state, home } = redeemed;
-  try {
-    await writeJoined(home, {
-      format: JOINED_FORMAT,
-      server: state.server,
-      workspace: state.workspace,
-      topology: state.topology,
-    });
-  } catch (error) {
-    io.stderr(
-      `politburo: the session reported in, but where it joined could not be kept in ${home} (${errorCode(error)}). Make the folder writable and run join again with the same invite: it gives the same session back.\n`,
-    );
-    // Its line is not printed, so nothing could bind with it; kept, it would start the CLI on every tool call until it lapsed.
-    // Already ending with a fault: a claim that cannot be taken away lapses on its own.
-    // A claim this run did not keep is not its own to take away, whoever kept it.
-    if (redeemed.claim !== undefined) await dropClaim(home, state, redeemed.claim);
-    return EXIT.fault;
-  }
   // Read once where it joined is kept, so a session cut off in the read can still tell which server it is with.
   const read = await readEveryReturn(io, { enrolled: redeemed, json: false });
   if (read.kind === "ended") return read.exit;
@@ -214,7 +217,7 @@ function named(io: PrintingIo): boolean {
 }
 
 type Parsed =
-  | { readonly kind: "join"; readonly invite: string }
+  | { readonly kind: "join"; readonly invite: string; readonly take: boolean }
   | { readonly kind: "again"; readonly position?: string; readonly take: boolean }
   | { readonly kind: "usage"; readonly message: string };
 
@@ -236,14 +239,18 @@ function parseJoin(args: readonly string[]): Parsed {
     const take = values[TAKE] === true;
     return values.position === undefined ? { kind: "again", take } : { kind: "again", position: values.position, take };
   }
-  if (values[TAKE] !== undefined) {
+  if (values[TAKE] !== undefined && invite === undefined) {
     return {
       kind: "usage",
-      message: `--${TAKE} goes only with --again, which takes a position back from what this home keeps. ${GIVE_ONE}`,
+      message: `--${TAKE} goes with --again, which takes a position back from what this home keeps, or with an invite given again. ${GIVE_ONE}`,
     };
   }
   if (values.position !== undefined) return { kind: "usage", message: GIVE_ONE };
-  return invite === undefined || more.length > 0 ? { kind: "usage", message: GIVE_ONE } : { kind: "join", invite };
+  // With an invite, the option lets a session at work that runs its own join again, to read what only a report-in
+  // reads, past the paragraph that run would otherwise end at (25 Dec 2026, #380 reopened).
+  return invite === undefined || more.length > 0
+    ? { kind: "usage", message: GIVE_ONE }
+    : { kind: "join", invite, take: values[TAKE] === true };
 }
 
 /**
@@ -284,13 +291,15 @@ function differs(name: string, what: string): string {
  * takes its position back without a new invite (25 Dec 2026, #380). It takes
  * nothing from a session at work: a binding whose listener runs on this
  * machine is left as it is, unless the long option says to take it, whether
- * the position is bound or not. A bound session may be this one after a
- * compaction, and is told it has nothing to do; with none bound, the listener
- * may be this session's own, after its binding claim lapsed before a hook took
- * it, which the CLI cannot tell from another's, so it is told the option binds
- * the position to it. A stop kept for the state still
+ * the position is bound or not, and the run prints `atWorkParagraph` alone and
+ * ends as a refusal, since the texts it prints otherwise would have the reader
+ * arm a listener in the place of the one at work (25 Dec 2026, #380 reopened).
+ * The session at work may be this one, after a compaction or a binding claim
+ * that lapsed before a hook took it, which the CLI cannot tell from another,
+ * so the paragraph says how the reader can, and that the option prints its
+ * texts again. A stop kept for the state still
  * wins, and nothing is claimed; so does a claim that still waits for its hook,
- * which is left as it is. Each case that binds nothing ends with 0, as a bind
+ * which is left as it is. Those two end with 0, as a bind
  * does: nothing failed, and its text says what to do. Two runs for one
  * position at the same moment can both find no claim waiting, and the later
  * claim is the one kept, so the earlier's hook binds nothing, which its claim
@@ -306,15 +315,10 @@ async function printAgain(
   const text = await joinedText(io.cli, { server, home, state, opening: { kind: "again" } });
   if ((await readStop(home, state)) !== undefined) return printAnswer(io, { text, json: false });
   if (!given.take && (await listenerRuns(io, home, state))) {
-    const bound = await readBinding(home, state);
-    const command = sessionCommand(io.cli, `join --again --${TAKE}`, state.position);
-    // The CLI knows only that a listener runs and that no binding is kept, not whose the listener is: a kit session
-    // whose claim lapsed before a tool-use hook took it is unbound with its own listener running.
-    const advice =
-      bound === undefined
-        ? `position ${state.position} is bound to no session, though a listener for it runs on this machine, so this binds nothing. If that listener is this session's own, as it is for a session whose binding claim lapsed before a hook took it, run \`${command}\`, which binds the position to this session. If it is another session's, leave the position to it; only if your person says to take it from that session, run the same command.`
-        : `position ${state.position} is bound to session ${visibleLine(bound)}, whose listener runs on this machine, so this binds nothing. If that is this session, after a compaction, it holds the position already and has nothing to do. If it is another session at work, leave the position to it; only if your person says to take it from that session, run \`${command}\`.`;
-    return printAnswer(io, { text: `Politburo: ${advice}\n\n${text}`, json: false });
+    // The paragraph alone, as a refusal: the CLI knows only that a listener runs for the state and whether a
+    // binding is kept, not whose the listener is, and the texts would have the reader arm one in its place.
+    io.stderr(`${atWorkParagraph(io.cli, { position: state.position, bound: await readBinding(home, state) })}\n`);
+    return EXIT.refused;
   }
   // A claim that waits is another run's, a join's or enrol's that is binding its session or one of this command's
   // own whose output was cut: replacing it would leave that call's hook nothing to bind with.
@@ -360,7 +364,9 @@ async function joinedText(
   const { server, home, state, opening } = given;
   const origin = new URL(server.base).origin;
   const command = (text: string): string => sessionCommand(cli, text, state.position);
-  const again = `After a compaction or a restart, run \`${command("join --again")}\` to print all of this again.\n`;
+  // After a compaction this session's own listener usually still runs, and join --again then ends at the paragraph,
+  // which names the option; the line names it too, so the session is told before it needs it (#380 reopened).
+  const again = `After a compaction or a restart, run \`${command("join --again")}\` to print all of this again, or \`${command(`join --again --${TAKE}`)}\` while a monitor this session armed for the position still runs.\n`;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
     return [...replacedLines(stop.code, state.position), ""].join("\n");

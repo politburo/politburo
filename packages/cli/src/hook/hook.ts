@@ -57,6 +57,7 @@ import {
 } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 import {
+  atWorkParagraph,
   boundHomeLine,
   charterAgain,
   enrolStep,
@@ -457,6 +458,46 @@ async function chooseAmong(given: {
 }
 
 /**
+ * Keeps a start's session as told its position, so that a later join that
+ * binds the position to another session tells this one to stop, and says so
+ * when it cannot be kept. Printed after the start's own text, so a bug in
+ * keeping it costs the session no more than the told list.
+ */
+async function keepToldAtStart(
+  io: Io,
+  found: { readonly home: string; readonly state: SessionState; readonly input: HookInput },
+): Promise<void> {
+  const { session } = found.input;
+  // Kept so that, if a later join binds the state to another session, this one is told to stop.
+  const noted =
+    session === undefined
+      ? undefined
+      : await tryKeeping(() =>
+          noteTold({
+            home: found.home,
+            session: found.state,
+            harnessSession: session,
+            sleep: io.sleep,
+            clock: io.now,
+            limit: NOTE_TOLD_SESSION_START_LIMIT_MS,
+          }),
+        );
+  // Refused by the file system, or the list's claim held past the wait: either way this session was not kept,
+  // unless an earlier hook of the same session kept it, which a refused write never looked for. A list the file
+  // system will not read either is taken as not holding it.
+  const notKept = noted?.kind === "not_kept" ? noted.reason : noted?.value;
+  const toldBefore =
+    noted?.kind === "not_kept" && session !== undefined
+      ? await tryKeeping(() => wasTold(found.home, found.state, session))
+      : undefined;
+  if (notKept !== undefined && !(toldBefore?.kind === "kept" && toldBefore.value)) {
+    io.stdout(
+      `politburo: that this session was told its position could not be kept (${kindText(notKept)}), so it would not be told to stop if a later join bound the position to another session. ${notKept === TOLD_CLAIM_HELD ? "Another session's hook held the list of sessions told it" : "Make the home's sessions folder writable"}; the session's next start tries again.\n`,
+    );
+  }
+}
+
+/**
  * `politburo hook session-start`: run at every start, resume, clear and
  * compaction, and printing the same each time, since a restart ends every
  * process and a compaction drops the conversation's copy of the charter, but
@@ -482,6 +523,29 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
       const other = await otherSessionLine({ ...found, io, bound });
       if (other !== undefined) {
         io.stdout(`${lostLines(found.lost)}${other.line}`);
+        return EXIT.ok;
+      }
+      // A listener for the position runs on this machine, and this start is not of the session bound to it: the texts
+      // would have this one arm a listener in the place of the one at work, which then goes deaf, so the paragraph is
+      // printed alone. A start with no id to tell it by is told so too. It ends with 0, as a start does, since
+      // Claude Code shows the agent a start's output only then (25 Dec 2026, #380 reopened). A stop kept for the
+      // position wins, as it does for join --again: the texts below tell it, and nothing of it is to be armed. The start's
+      // session is kept as told the position, as below, since the session at work may be this one: if another then
+      // takes the position, this one is told to stop where its agent sees it (second review). A position bound to
+      // another session reaches here only from a start that names none, which keeps nothing.
+      if (
+        !(bound !== undefined && bound === found.input.session) &&
+        (await readStop(found.home, found.state)) === undefined &&
+        (await listenerRuns(io, found.home, found.state))
+      ) {
+        io.stdout(
+          `${lostLines(found.lost)}${atWorkParagraph(io.cli, {
+            position: found.state.position,
+            bound,
+            resumed: found.input.source === "resume",
+          })}\n`,
+        );
+        await keepToldAtStart(io, found);
         return EXIT.ok;
       }
       // The home's one position is every sharing session's only while no session is bound to it; once one is,
@@ -511,34 +575,7 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
             (await listenerRuns(io, found.home, found.state)),
         }),
       );
-      const { session } = found.input;
-      // Kept so that, if a later join binds the state to another session, this one is told to stop.
-      const noted =
-        session === undefined
-          ? undefined
-          : await tryKeeping(() =>
-              noteTold({
-                home: found.home,
-                session: found.state,
-                harnessSession: session,
-                sleep: io.sleep,
-                clock: io.now,
-                limit: NOTE_TOLD_SESSION_START_LIMIT_MS,
-              }),
-            );
-      // Refused by the file system, or the list's claim held past the wait: either way this session was not kept,
-      // unless an earlier hook of the same session kept it, which a refused write never looked for. A list the file
-      // system will not read either is taken as not holding it.
-      const notKept = noted?.kind === "not_kept" ? noted.reason : noted?.value;
-      const toldBefore =
-        noted?.kind === "not_kept" && session !== undefined
-          ? await tryKeeping(() => wasTold(found.home, found.state, session))
-          : undefined;
-      if (notKept !== undefined && !(toldBefore?.kind === "kept" && toldBefore.value)) {
-        io.stdout(
-          `politburo: that this session was told its position could not be kept (${kindText(notKept)}), so it would not be told to stop if a later join bound the position to another session. ${notKept === TOLD_CLAIM_HELD ? "Another session's hook held the list of sessions told it" : "Make the home's sessions folder writable"}; the session's next start tries again.\n`,
-        );
-      }
+      await keepToldAtStart(io, found);
       return EXIT.ok;
     }
     default:
@@ -890,15 +927,23 @@ async function promptSubmit(io: Io, args: readonly string[]): Promise<ExitCode> 
 }
 
 /**
- * Whether this session's listener still runs on this machine with its promise
- * holding, which a session start after a compaction tells instead of saying to
- * arm one (25 Dec 2026, #348): two listeners of one home, each under its own
- * monitor, both print every notice, and a compaction is the one start a
- * monitor was seen to live through. Its caller asks only for the session
- * bound to the position. After a resume or any other start the
- * process may still be listed with nobody reading what it prints, so those
- * are told to arm it as before, and so is a listener that ended, lapsed, ran
- * elsewhere or whose process is gone.
+ * Whether a listener for the position's session runs on this machine with its
+ * promise holding: its file says it listens, it ran on this machine, its time
+ * has not passed and the operating system lists its process. Running here
+ * means listed, not read: a listener whose session's process ended, after a
+ * resume or a restart, is listed still, with nobody reading what it prints,
+ * until its own process ends. Its callers read it two ways. The session
+ * start of the session bound to the position, after a compaction, the one
+ * start a monitor was seen to live through, is told its listener is armed
+ * already instead of to arm a second (25 Dec 2026, #348); every other start
+ * of that session is told to arm it as before. Everywhere else it means a
+ * session at work, whose place a new listener would take, which may be the
+ * caller's own or another's: a report-in run again by `enrol` or `join`, or
+ * `join --again`, binds nothing without `--take-from-session-at-work`;
+ * `status`, and a start, for a position not bound to the session asking,
+ * print the at-work paragraph; and a cleared start is offered no position
+ * back (25 Dec 2026, #380 reopened). A listener that ended, lapsed, ran
+ * elsewhere or whose process is gone runs for none of them.
  */
 export async function listenerRuns(
   io: Pick<Io, "machine" | "now">,

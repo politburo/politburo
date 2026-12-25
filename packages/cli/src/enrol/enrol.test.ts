@@ -636,6 +636,69 @@ describe("enrol's endings", () => {
     );
   });
 
+  it("ends as a refusal, printing the paragraph alone and keeping no claim, when the same code gives back a session whose listener runs here, in text and JSON (#380 reopened)", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const code = await issue("payments/lead");
+    expect((await enrolWith(code)).exit).toBe(EXIT.ok);
+    const folder = join(home, "sessions", "acme");
+    for (const name of readdirSync(folder)) if (name.endsWith(".binding-claim.json")) rmSync(join(folder, name));
+    const kept = stateOf("acme", lead);
+    writeFileSync(
+      join(folder, `${lead}.listener.json`),
+      `${JSON.stringify({ format: 1, server: kept.server, workspace: "acme", position: lead, generation: kept.generation, id: "run", until: 10_000 + 60_000, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
+    );
+
+    const again = await enrolWith(code);
+    const json = await enrolWith(code, "--json");
+
+    expect([again.exit, again.stdout]).toEqual([EXIT.refused, ""]);
+    expect(again.stderr.trimEnd().split("\n")).toHaveLength(1);
+    expect(again.stderr).toMatch(
+      new RegExp(`^Politburo: This enrol gave back the session this home keeps for position ${lead}, `, "u"),
+    );
+    expect(again.stderr).not.toContain("listen");
+    // A code takes one session, so the line for a role invite's second session is join's alone.
+    expect(again.stderr).not.toContain("home of its own");
+    expect(again.stderr).toContain(
+      "run the same enrol again, its code given as before, adding `--take-from-session-at-work`, which binds",
+    );
+    expect([json.exit, json.stdout]).toEqual([EXIT.refused, ""]);
+    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "session_at_work", position: lead } });
+    expect(readdirSync(folder).filter((name) => name.endsWith(".binding-claim.json"))).toEqual([]);
+
+    // The session at work runs its own enrol again to read what only a report-in reads, and is given its texts.
+    const taken = await enrolWith(code, "--take-from-session-at-work");
+    expect([taken.exit, taken.stderr]).toEqual([EXIT.ok, ""]);
+    expect(taken.stdout).toContain(`binding claim`);
+    expect(readdirSync(folder).filter((name) => name.endsWith(".binding-claim.json"))).toEqual([
+      `${lead}.binding-claim.json`,
+    ]);
+  });
+
+  it("prints no paragraph when the same code gives back a session whose stop is kept, though its listener runs here (#380 reopened, second review)", async () => {
+    const { positionOf, issue } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+    const code = await issue("payments/lead");
+    expect((await enrolWith(code)).exit).toBe(EXIT.ok);
+    const folder = join(home, "sessions", "acme");
+    const kept = stateOf("acme", lead);
+    writeFileSync(
+      join(folder, `${lead}.listener.json`),
+      `${JSON.stringify({ format: 1, server: kept.server, workspace: "acme", position: lead, generation: kept.generation, id: "run", until: 10_000 + 60_000, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
+    );
+    // A stop the session's own heartbeat kept for this generation, which a report-in run again leaves where it is.
+    const stop = `${JSON.stringify({ format: 1, server: kept.server, workspace: "acme", position: lead, generation: kept.generation, code: "session_replaced" })}\n`;
+    writeFileSync(join(folder, `${lead}.stop.json`), stop);
+
+    const again = await enrolWith(code);
+
+    // The stop is the session's to read at its next tool call; the paragraph would send it to take a position it lost.
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`Reported in as position ${lead}`);
+    expect(readFileSync(join(folder, `${lead}.stop.json`), "utf8")).toBe(stop);
+  });
+
   it("gives the same session back for a code it already redeemed, and keeps the newer state over an older code's", async () => {
     const { positionOf, issue } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");

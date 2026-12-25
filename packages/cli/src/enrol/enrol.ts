@@ -15,7 +15,8 @@ import { callRetrying } from "../client/client.ts";
 import { ENV, type Server, serverFrom, sessionLinkUnread, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
-import { POSITION_RETIRED, sessionCommand } from "../hook/standing-instructions.ts";
+import { listenerRuns } from "../hook/hook.ts";
+import { atWorkParagraph, POSITION_RETIRED, sessionCommand } from "../hook/standing-instructions.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { noticeLine, returnedLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
@@ -36,7 +37,7 @@ import {
 } from "../state/state.ts";
 import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
 
-const OPTIONS = SERVER_OPTIONS;
+const OPTIONS = { ...SERVER_OPTIONS, "take-from-session-at-work": { type: "boolean" } } as const;
 
 /** The options the command parses, which its help is made from. */
 export const ENROL_OPTIONS: Options = OPTIONS;
@@ -140,7 +141,12 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
   const code = new Secret(text.trim());
   if (code.reveal() === "") return failUsage(io, { json, message: missing });
 
-  const redeemed = await redeem(io, { server: server.value, code, json });
+  const redeemed = await redeem(io, {
+    server: server.value,
+    code,
+    json,
+    take: options.value["take-from-session-at-work"] === true,
+  });
   if (redeemed.kind === "ended") return redeemed.exit;
   const read = await readEveryReturn(io, { enrolled: redeemed, json });
   if (read.kind === "ended") return read.exit;
@@ -435,9 +441,16 @@ export async function redeem(
     readonly json: boolean;
     readonly topology?: TopologyName;
     readonly again?: "enrol" | "join";
+    readonly take?: boolean;
+    /**
+     * What the caller keeps beside the state, run once the state is kept and
+     * before the run can end at the paragraph or keep a claim, so a run that
+     * ends at either has kept it; false ends the run with a fault it told.
+     */
+    readonly keepBeside?: (kept: { readonly state: SessionState; readonly home: string }) => Promise<boolean>;
   },
 ): Promise<Redeemed> {
-  const { server, code, json, topology: expected, again = "enrol" } = given;
+  const { server, code, json, topology: expected, again = "enrol", take = false } = given;
   const home = stateHome({ env: io.env, home: io.home });
   const sameAgain = `run ${again} again with the same ${again === "enrol" ? "code" : "invite"}`;
   let command: ReportInCommand;
@@ -687,6 +700,21 @@ export async function redeem(
         continue;
       if (!(await dropRetired(io, { home, server, position, json }))) break;
     }
+  }
+  if (given.keepBeside !== undefined && !(await given.keepBeside({ state: keeping, home }))) return ended(EXIT.fault);
+  // A report-in run again gives back the session kept, which may be at work: its listener runs on this machine.
+  // Keeping a claim would bind it to the session that ran this, and printing its texts would have that session arm a
+  // listener in the place of the one at work, so the paragraph alone is printed, and the run ends as a refusal, with
+  // its state kept as the answer gave it (25 Dec 2026, #380 reopened). A stop kept for the session wins, as it does
+  // for join --again, and `take` is the session at work running its own report-in again, which the paragraph names.
+  if (!take && (await readStop(home, keeping)) === undefined && (await listenerRuns(io, home, keeping))) {
+    const bound = await readBinding(home, keeping);
+    io.stderr(
+      json
+        ? `${JSON.stringify({ error: { code: "session_at_work", position: keeping.position } })}\n`
+        : `${atWorkParagraph(io.cli, { position: keeping.position, bound, via: again })}\n`,
+    );
+    return ended(EXIT.refused);
   }
   // The claim the next tool-use hook binds the state with, when the session
   // that runs this command is an agent's and the kit's hooks run: they find

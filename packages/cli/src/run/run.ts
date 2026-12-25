@@ -47,19 +47,33 @@ const SESSION_SECTIONS: readonly Section[] = [
             must name what the invite does. Afterwards a session's
             commands use where it joined for what the environment leaves
             unset.
-              --again            Print it all again, without a call.
+              --again            Print it all again, without a call. While
+                                 a listener for the position runs on this
+                                 machine, it prints one paragraph instead,
+                                 binds nothing and ends with 1.
               --position <id>    With --again, the position whose session
                                  to print, when a home keeps several.
               --take-from-session-at-work
-                                 With --again, bind this session to the
-                                 position even while another session's
-                                 listener runs on this machine.
+                                 Print the position's texts and keep a
+                                 binding claim on it, which the kit's
+                                 tool-use hook takes to bind this session,
+                                 even while a listener for it runs on this
+                                 machine: for the session at work after a
+                                 compaction, whose own listener that is,
+                                 or when a person says to take the
+                                 position, as one may for a session
+                                 resumed.
 `,
   },
   {
     commands: ["enrol"],
     text: `  enrol     Report in with an enrolment code and keep the session's state.
             The code comes from POLITBURO_ENROLMENT_CODE or standard input.
+            When the code gives back a session whose listener runs on this
+            machine, it prints one paragraph, binds nothing and ends with 1.
+              --take-from-session-at-work
+                                 Bind and print all the same, as join's
+                                 option of that name does.
 `,
   },
   {
