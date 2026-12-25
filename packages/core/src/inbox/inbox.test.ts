@@ -481,7 +481,10 @@ describe("a sender's list", () => {
       });
       // The whole plan: a sort of the session's rows outside the index would add a step.
       expect(plan.map((row) => row.detail)).toEqual([
-        expect.stringContaining("SEARCH inbox USING INDEX inbox_by_sender"),
+        // The cursor bounds the search on the index, so a later page reads no row a page before it gave.
+        expect.stringContaining(
+          "SEARCH inbox USING INDEX inbox_by_sender (sender_mailbox=? AND sender_generation=? AND sequence<?)",
+        ),
         expect.stringMatching(/^SEARCH inbox_returns USING .*\(delivery_id=\?\)/),
       ]);
     },
