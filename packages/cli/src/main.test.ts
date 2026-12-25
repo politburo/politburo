@@ -723,7 +723,8 @@ async function startedBy(parent: ChildProcess): Promise<number> {
 
 /**
  * When the process of this pid began, or "" when no process holds the pid: in clock ticks since boot from
- * `/proc/<pid>/stat` where Linux gives one, and to the second from `ps` elsewhere, as on macOS.
+ * `/proc/<pid>/stat` where Linux gives one, and to the second from `ps` elsewhere, as on macOS. `read` reads
+ * `/proc/<pid>/stat`, and is not asked where there is no `/proc`.
  */
 function startTime(pid: string, read: (path: string) => string = (path) => readFileSync(path, "latin1")): string {
   if (existsSync("/proc/self/stat")) {
@@ -1034,8 +1035,13 @@ describe("the CLI started again for a proxy", () => {
 
 // The test's own helper, since a test that meets a process ending during its read fails in its clean-up (#341).
 describe("startTime", () => {
+  const words: Readonly<Record<string, string>> = {
+    ESRCH: "no such process",
+    ENOENT: "no such file or directory",
+    EACCES: "permission denied",
+  };
   const failing = (code: string) => (): string => {
-    throw Object.assign(new Error(`${code}: no such process, read`), { code, syscall: "read" });
+    throw Object.assign(new Error(`${code}: ${words[code] ?? "failed"}, read`), { code, syscall: "read" });
   };
 
   it.skipIf(!existsSync("/proc/self/stat"))(
