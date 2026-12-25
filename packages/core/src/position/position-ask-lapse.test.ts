@@ -196,7 +196,7 @@ describe("deciding that a position's asks lapsed", () => {
     expect(Object.hasOwn(event.payload, "askedAt")).toBe(false);
   });
 
-  it("counts the wait from the binding when it came after the mail was unattended: refused as recent a millisecond before, recorded at it", () => {
+  it("counts the wait from the binding when it came after the mail was unattended: refused as recent a millisecond before, recorded at it from the binding", () => {
     // A session bound well after its mail was unattended: mail an earlier session took is unread for it too.
     const boundAt = LAPSED + 60_000;
     const model = position(created(), bound(1), bound(2, boundAt));
@@ -206,7 +206,7 @@ describe("deciding that a position's asks lapsed", () => {
       error: { code: "position_ask_lapse_recent" },
     });
     const event = lapsedAt(model, lapse(), boundAt + TELL_AFTER);
-    expect(event.payload).toMatchObject({ generation: 2, unattendedSince: PAST_GAP });
+    expect(event.payload).toMatchObject({ generation: 2, unattendedSince: boundAt, unreadSince: MAIL_AT });
   });
 
   it("refuses as recent a session bound a second ago whose predecessor's listener asked a minute ago", () => {
@@ -222,6 +222,16 @@ describe("deciding that a position's asks lapsed", () => {
       ok: false,
       error: { code: "position_ask_lapse_recent" },
     });
+  });
+
+  it("records a session that replaced one whose listener asked until a minute before as unattended from its binding, not from the mail's age", () => {
+    // The reviewer's case on PR #382: the mail had waited 90 minutes, but generation 1 attended it until it was replaced.
+    const boundAt = MAIL_AT + 90 * 60_000;
+    const earlier = lapse({ heard: heard({ generation: 1, heardAt: boundAt - 60_000, askedAt: boundAt - 60_000 }) });
+
+    const event = lapsedAt(position(created(), bound(1), bound(2, boundAt)), earlier, boundAt + TELL_AFTER);
+
+    expect(event.payload).toMatchObject({ generation: 2, unreadSince: MAIL_AT, unattendedSince: boundAt });
   });
 
   it("records a session present by any contact as present, though its listener asks no more", () => {

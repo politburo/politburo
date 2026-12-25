@@ -1083,7 +1083,9 @@ export class Position {
     const attendance = attendanceOf({ unread, listening, now });
     if (unread.kind === "none" || attendance.kind !== "unattended") return err({ code: "position_attended" });
     // A session just bound has had no time to ask, whatever the mail's age: mail an earlier session took is
-    // unread for it too, so the wait runs from the later of the two, as a listener armed again waits.
+    // unread for it too, so the wait runs from the later of the two, as a listener armed again waits, and the
+    // event records that later time as when the mail was unattended, since an earlier session's asks, which
+    // `attendanceOf` is not given, may have attended it until the binding.
     const waitFrom = session.boundAt > attendance.since ? session.boundAt : attendance.since;
     if (now < addDuration(waitFrom, TELL_AFTER)) return err({ code: "position_ask_lapse_recent" });
     const { lastAskedAt } = listening;
@@ -1096,7 +1098,7 @@ export class Position {
       present: presenceOf(seen).present,
       unread: unread.count,
       unreadSince: unread.oldestAt,
-      unattendedSince: attendance.since,
+      unattendedSince: waitFrom,
       gap: UNREAD_GAP,
       tellAfter: TELL_AFTER,
     };
