@@ -37,7 +37,7 @@ import {
 } from "../state/state.ts";
 import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
 
-const OPTIONS = SERVER_OPTIONS;
+const OPTIONS = { ...SERVER_OPTIONS, "take-from-session-at-work": { type: "boolean" } } as const;
 
 /** The options the command parses, which its help is made from. */
 export const ENROL_OPTIONS: Options = OPTIONS;
@@ -141,7 +141,12 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
   const code = new Secret(text.trim());
   if (code.reveal() === "") return failUsage(io, { json, message: missing });
 
-  const redeemed = await redeem(io, { server: server.value, code, json });
+  const redeemed = await redeem(io, {
+    server: server.value,
+    code,
+    json,
+    take: options.value["take-from-session-at-work"] === true,
+  });
   if (redeemed.kind === "ended") return redeemed.exit;
   const read = await readEveryReturn(io, { enrolled: redeemed, json });
   if (read.kind === "ended") return read.exit;
@@ -436,9 +441,10 @@ export async function redeem(
     readonly json: boolean;
     readonly topology?: TopologyName;
     readonly again?: "enrol" | "join";
+    readonly take?: boolean;
   },
 ): Promise<Redeemed> {
-  const { server, code, json, topology: expected, again = "enrol" } = given;
+  const { server, code, json, topology: expected, again = "enrol", take = false } = given;
   const home = stateHome({ env: io.env, home: io.home });
   const sameAgain = `run ${again} again with the same ${again === "enrol" ? "code" : "invite"}`;
   let command: ReportInCommand;
@@ -692,8 +698,9 @@ export async function redeem(
   // A report-in run again gives back the session kept, which may be at work: its listener runs on this machine.
   // Keeping a claim would bind it to the session that ran this, and printing its texts would have that session arm a
   // listener in the place of the one at work, so the paragraph alone is printed, and the run ends as a refusal, with
-  // its state kept as the answer gave it (25 Dec 2026, #380 reopened).
-  if (await listenerRuns(io, home, keeping)) {
+  // its state kept as the answer gave it (25 Dec 2026, #380 reopened). A stop kept for the session wins, as it does
+  // for join --again, and `take` is the session at work running its own report-in again, which the paragraph names.
+  if (!take && (await readStop(home, keeping)) === undefined && (await listenerRuns(io, home, keeping))) {
     const bound = await readBinding(home, keeping);
     io.stderr(
       json

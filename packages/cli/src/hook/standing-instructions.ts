@@ -118,14 +118,20 @@ export function sharedHomeLine(position: string): string {
  * the reader can: by a monitor of its own for the position that still runs.
  * The command it names then prints its texts again, as `join --again` does
  * for a position no session is at work as. `via` names a report-in that gave
- * back the session kept, an enrol or a join run again.
+ * back the session kept, an enrol or a join run again, which the paragraph
+ * says to run again with `--take-from-session-at-work`, since only a
+ * report-in reads the returns and mail the session may have run it for.
  */
 export function atWorkParagraph(
   cli: string,
   given: { readonly position: string; readonly bound: string | undefined; readonly via?: "enrol" | "join" },
 ): string {
   const { position, bound, via } = given;
-  const take = `\`${sessionCommand(cli, "join --again --take-from-session-at-work", position)}\``;
+  // A report-in run again is run again with the option, since `join --again` reads no returns and lists no mail.
+  const take =
+    via === undefined
+      ? `\`${sessionCommand(cli, "join --again --take-from-session-at-work", position)}\``
+      : `the same ${via} again, its ${via === "enrol" ? "code" : "invite"} given as before, adding \`--take-from-session-at-work\``;
   const tell = `a monitor this session armed for position ${position} is still running among its background tasks, which is how to tell`;
   const replaces = "the monitor its texts then say to arm takes the old one's place";
   const opening =

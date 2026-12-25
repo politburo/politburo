@@ -277,7 +277,7 @@ const headOf = (position: string, opening: "joined" | "this session joined"): st
 
 /** The last line join prints, naming the position. */
 const againOf = (position: string): string =>
-  `After a compaction or a restart, run \`${CLI} join --again --position ${position}\` to print all of this again.\n`;
+  `After a compaction or a restart, run \`${CLI} join --again --position ${position}\` to print all of this again, or \`${CLI} join --again --take-from-session-at-work --position ${position}\` while a monitor this session armed for the position still runs.\n`;
 
 /**
  * What join refuses with, and the advice says, for a home that joined workspace acme at `joined` and keeps `kept`
@@ -761,30 +761,33 @@ describe("join", () => {
     expect([none.exit, none.stdout]).toEqual([EXIT.ok, unbound]);
   });
 
-  it("has status tell a position bound to no session, whose listener runs here, the paragraph in place of the advice to report in again (#380 reopened)", async () => {
+  it("has status tell a position bound to no session, whose listener runs here, the paragraph in place of its line on the binding, a claim still waiting included (#380 reopened)", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");
     await cli(["join", await invite("payments/lead")]);
     const folder = join(home, "sessions", "acme");
-    rmSync(join(folder, `${lead}.binding-claim.json`));
     const kept = stateOf(lead);
     writeFileSync(
       join(folder, `${lead}.listener.json`),
       `${JSON.stringify({ format: 1, server: kept.server, workspace: "acme", position: lead, generation: kept.generation, id: "run", until: 10_000 + 60_000, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
     );
 
-    const told = await cli(["status"]);
-    const json = await cli(["status", "--json"]);
+    // The claim join kept still waits: join --again without the option ends at the paragraph then too.
+    const claimed = { text: await cli(["status"]), json: await cli(["status", "--json"]), binding: "claimed" };
+    rmSync(join(folder, `${lead}.binding-claim.json`));
+    const unbound = { text: await cli(["status"]), json: await cli(["status", "--json"]), binding: "unbound" };
 
-    expect(told.exit).toBe(EXIT.ok);
-    const [, line, ...more] = told.stdout.trimEnd().split("\n");
-    expect(more).toEqual([]);
-    expect(line).toMatch(
-      new RegExp(`^Politburo: Position ${lead} is bound to no session, but a session takes its mail`, "u"),
-    );
-    expect(told.stdout).not.toContain("listen");
-    expect(told.stdout).not.toContain("run the same join or enrol again");
-    expect(JSON.parse(json.stdout)).toMatchObject({ binding: "unbound" });
+    for (const { text, json, binding } of [claimed, unbound]) {
+      expect(text.exit).toBe(EXIT.ok);
+      const [, line, ...more] = text.stdout.trimEnd().split("\n");
+      expect(more).toEqual([]);
+      expect(line).toMatch(
+        new RegExp(`^Politburo: Position ${lead} is bound to no session, but a session takes its mail`, "u"),
+      );
+      expect(text.stdout).not.toContain("listen");
+      expect(text.stdout).not.toContain("run the same join or enrol again");
+      expect(JSON.parse(json.stdout)).toMatchObject({ binding, atWork: true });
+    }
   });
 
   it("prints commands that name its position, so two positions joined into one home each act as their own session", async () => {
@@ -832,6 +835,7 @@ describe("join", () => {
         `send --to <id> --position ${position}`,
         `send --to-owners --kind inform --position ${position}`,
         `join --again --position ${position}`,
+        `join --again --take-from-session-at-work --position ${position}`,
       ]);
       let delivery = "";
       const outputs = new Map<string, string>();
@@ -1730,13 +1734,24 @@ describe("join", () => {
       expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
       expect(ran.stderr.trimEnd().split("\n")).toHaveLength(1);
       expect(ran.stderr).not.toContain("listen");
-      expect(ran.stderr).toContain(`${CLI} join --again --take-from-session-at-work --position ${lead}`);
     }
     expect(again.stderr).toMatch(
       new RegExp(`^Politburo: This join gave back the session this home keeps for position ${lead}, `, "u"),
     );
+    expect(again.stderr).toContain(
+      "run the same join again, its invite given as before, adding `--take-from-session-at-work`, which binds",
+    );
     expect(shown.stderr).toMatch(new RegExp(`^Politburo: Position ${lead} is bound to no session, `, "u"));
+    expect(shown.stderr).toContain(`${CLI} join --again --take-from-session-at-work --position ${lead}`);
     expect(readdirSync(folder).filter((name) => name.endsWith(".binding-claim.json"))).toEqual([]);
+
+    // The session at work runs its own join again to read what only a report-in reads, and is given its texts.
+    const taken = await cli(["join", text, "--take-from-session-at-work"]);
+    expect([taken.exit, taken.stderr]).toEqual([EXIT.ok, ""]);
+    expect(taken.stdout).toContain(`join --again --take-from-session-at-work --position ${lead}\` while a monitor`);
+    expect(readdirSync(folder).filter((name) => name.endsWith(".binding-claim.json"))).toEqual([
+      `${lead}.binding-claim.json`,
+    ]);
   });
 
   it("is a usage error with --again where no session has joined", async () => {

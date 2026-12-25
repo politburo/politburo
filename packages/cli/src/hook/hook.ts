@@ -488,9 +488,11 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
       // A listener for the position runs on this machine, and this start is not of the session bound to it: the texts
       // would have this one arm a listener in the place of the one at work, which then goes deaf, so the paragraph is
       // printed alone. A start with no id to tell it by is told so too. It ends with 0, as a start does, since
-      // Claude Code shows the agent a start's output only then (25 Dec 2026, #380 reopened).
+      // Claude Code shows the agent a start's output only then (25 Dec 2026, #380 reopened). A stop kept for the
+      // position wins, as it does for join --again: the texts below tell it, and nothing of it is to be armed.
       if (
         !(bound !== undefined && bound === found.input.session) &&
+        (await readStop(found.home, found.state)) === undefined &&
         (await listenerRuns(io, found.home, found.state))
       ) {
         io.stdout(`${lostLines(found.lost)}${atWorkParagraph(io.cli, { position: found.state.position, bound })}\n`);

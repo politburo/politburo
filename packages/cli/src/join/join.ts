@@ -92,6 +92,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
     json: false,
     topology: invite.value.topology,
     again: "join",
+    take: parsed.take,
   });
   if (redeemed.kind === "ended") return redeemed.exit;
   const { state, home } = redeemed;
@@ -215,7 +216,7 @@ function named(io: PrintingIo): boolean {
 }
 
 type Parsed =
-  | { readonly kind: "join"; readonly invite: string }
+  | { readonly kind: "join"; readonly invite: string; readonly take: boolean }
   | { readonly kind: "again"; readonly position?: string; readonly take: boolean }
   | { readonly kind: "usage"; readonly message: string };
 
@@ -237,14 +238,18 @@ function parseJoin(args: readonly string[]): Parsed {
     const take = values[TAKE] === true;
     return values.position === undefined ? { kind: "again", take } : { kind: "again", position: values.position, take };
   }
-  if (values[TAKE] !== undefined) {
+  if (values[TAKE] !== undefined && invite === undefined) {
     return {
       kind: "usage",
-      message: `--${TAKE} goes only with --again, which takes a position back from what this home keeps. ${GIVE_ONE}`,
+      message: `--${TAKE} goes with --again, which takes a position back from what this home keeps, or with an invite given again. ${GIVE_ONE}`,
     };
   }
   if (values.position !== undefined) return { kind: "usage", message: GIVE_ONE };
-  return invite === undefined || more.length > 0 ? { kind: "usage", message: GIVE_ONE } : { kind: "join", invite };
+  // With an invite, the option lets a session at work that runs its own join again, to read what only a report-in
+  // reads, past the paragraph that run would otherwise end at (25 Dec 2026, #380 reopened).
+  return invite === undefined || more.length > 0
+    ? { kind: "usage", message: GIVE_ONE }
+    : { kind: "join", invite, take: values[TAKE] === true };
 }
 
 /**
@@ -358,7 +363,9 @@ async function joinedText(
   const { server, home, state, opening } = given;
   const origin = new URL(server.base).origin;
   const command = (text: string): string => sessionCommand(cli, text, state.position);
-  const again = `After a compaction or a restart, run \`${command("join --again")}\` to print all of this again.\n`;
+  // After a compaction this session's own listener usually still runs, and join --again then ends at the paragraph,
+  // which names the option; the line names it too, so the session is told before it needs it (#380 reopened).
+  const again = `After a compaction or a restart, run \`${command("join --again")}\` to print all of this again, or \`${command(`join --again --${TAKE}`)}\` while a monitor this session armed for the position still runs.\n`;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
     return [...replacedLines(stop.code, state.position), ""].join("\n");

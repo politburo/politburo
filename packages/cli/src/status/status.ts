@@ -116,6 +116,10 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
     );
     return EXIT.stop;
   }
+  // A position no session is bound to, whose listener runs on this machine, is a session's at work: join --again,
+  // without the option, and the join or enrol the binding's line names would be refused with the paragraph, a claim
+  // still waiting included, so it is told in that line's place (25 Dec 2026, #380 reopened).
+  const atWork = binding !== "bound" && (await listenerRuns(io, home, state));
   io.stdout(
     json
       ? `${visibleJson({
@@ -129,12 +133,10 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
           role: state.role,
           generation: state.generation,
           binding,
+          ...(atWork ? { atWork: true } : {}),
         })}\n`
       : `${enrolled}\n${
-          // A position no session is bound to, whose listener runs on this machine, is a session's at work: the join or
-          // enrol the line names would be refused with this paragraph, so it is told in that line's place. A claim
-          // still waiting may be one that join --again --take-from-session-at-work kept, so it keeps its own line.
-          (binding === "unbound" || binding === "claim_lapsed") && (await listenerRuns(io, home, state))
+          atWork
             ? atWorkParagraph(io.cli, { position: state.position, bound: undefined })
             : bindingLine(binding, sessionCommand(io.cli, "join --again", state.position))
         }\n`,

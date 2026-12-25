@@ -658,10 +658,20 @@ describe("enrol's endings", () => {
       new RegExp(`^Politburo: This enrol gave back the session this home keeps for position ${lead}, `, "u"),
     );
     expect(again.stderr).not.toContain("listen");
-    expect(again.stderr).toContain(`politburo join --again --take-from-session-at-work --position ${lead}`);
+    expect(again.stderr).toContain(
+      "run the same enrol again, its code given as before, adding `--take-from-session-at-work`, which binds",
+    );
     expect([json.exit, json.stdout]).toEqual([EXIT.refused, ""]);
     expect(JSON.parse(json.stderr)).toEqual({ error: { code: "session_at_work", position: lead } });
     expect(readdirSync(folder).filter((name) => name.endsWith(".binding-claim.json"))).toEqual([]);
+
+    // The session at work runs its own enrol again to read what only a report-in reads, and is given its texts.
+    const taken = await enrolWith(code, "--take-from-session-at-work");
+    expect([taken.exit, taken.stderr]).toEqual([EXIT.ok, ""]);
+    expect(taken.stdout).toContain(`binding claim`);
+    expect(readdirSync(folder).filter((name) => name.endsWith(".binding-claim.json"))).toEqual([
+      `${lead}.binding-claim.json`,
+    ]);
   });
 
   it("gives the same session back for a code it already redeemed, and keeps the newer state over an older code's", async () => {

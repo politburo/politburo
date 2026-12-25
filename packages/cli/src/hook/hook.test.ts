@@ -2400,6 +2400,25 @@ describe("telling a session its listener is gone (#255)", () => {
     atWorkOnly(stdout, position, undefined);
   });
 
+  it("tells a start in a home whose position keeps a stop the stop, not the paragraph, though a listener still runs for it (#380 reopened)", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "shared");
+    const { position } = await enrol("payments/lead", home);
+    keepListener(home, position, now + 60_000);
+    const state = JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.json`), "utf8"));
+    writeFileSync(
+      join(home, "sessions", "acme", `${position}.stop.json`),
+      `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position, generation: state.generation, code: "session_replaced" })}\n`,
+    );
+
+    const { exit, stdout } = await sessionStartAs(home, { session_id: "session-a", source: "compact" });
+
+    expect(exit).toBe(EXIT.ok);
+    expect(stdout).not.toContain("takes its mail");
+    expect(stdout).not.toContain(armLine(position));
+    expect(stdout).toMatch(/replaced|stop/u);
+  });
+
   const namingNoSession = async (home: string, position: string, bound: string | undefined): Promise<void> => {
     keepListener(home, position, now + 60_000);
 
@@ -3898,13 +3917,15 @@ describe("telling a session its listener is gone (#255)", () => {
       expect(lapsed.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
     });
 
-    it("is a usage error with the option and no --again", async () => {
+    it("is a usage error with the option and neither --again nor an invite", async () => {
       const ran = await cli(join(root, "lead"), ["join", "--take-from-session-at-work"]);
       const withPosition = await cli(join(root, "lead"), ["join", "--take-from-session-at-work", "--position", "p1"]);
 
       for (const each of [ran, withPosition]) {
         expect([each.exit, each.stdout, each.calls]).toEqual([EXIT.usage, "", 0]);
-        expect(each.stderr).toContain("--take-from-session-at-work goes only with --again");
+        expect(each.stderr).toContain(
+          "--take-from-session-at-work goes with --again, which takes a position back from what this home keeps, or with an invite given again",
+        );
       }
     });
 
