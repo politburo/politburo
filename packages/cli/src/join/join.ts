@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { Secret } from "@politburo/core";
@@ -6,7 +7,7 @@ import { ENV, linked, type Server, serverFrom, stateHome } from "../configuratio
 import { claimLine, dropClaim, readEveryReturn, redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import { charterText, HOOK_OUTPUT_MAX } from "../hook/hook.ts";
+import { charterText, HOOK_OUTPUT_MAX, listenerRuns } from "../hook/hook.ts";
 import {
   charterAgain,
   claimedHomeLine,
@@ -22,9 +23,9 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { joinedHomeKept, openSession } from "../mail/session.ts";
 import { printAnswer } from "../output/output.ts";
 import { inCommandForm } from "../refusal/refusal.ts";
-import { readBinding } from "../state/kept-binding.ts";
+import { BINDING_CLAIM_LIFETIME_MS, claimWaits, keepBindingClaim, readBinding } from "../state/kept-binding.ts";
 import { readCharters } from "../state/kept-charter.ts";
-import { readStop } from "../state/kept-heartbeat.ts";
+import { isFileSystemError, readStop } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
@@ -42,9 +43,15 @@ import { visibleLine } from "../visible/visible.ts";
 // sessions of one workspace can be kept in one home, and a command that names
 // none would then not know which to act as.
 
-const OPTIONS = { again: { type: "boolean" }, position: { type: "string" } } as const satisfies NonNullable<
-  ParseArgsConfig["options"]
->;
+// A long name on purpose, so nobody gives it by habit: it takes a position
+// from a session whose listener runs on this machine (25 Dec 2026, #380).
+const TAKE = "take-from-session-at-work";
+
+const OPTIONS = {
+  again: { type: "boolean" },
+  position: { type: "string" },
+  [TAKE]: { type: "boolean" },
+} as const satisfies NonNullable<ParseArgsConfig["options"]>;
 
 /** The options the command parses, which its help is made from. */
 export const JOIN_OPTIONS: Options = OPTIONS;
@@ -61,7 +68,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
   if (kept !== undefined) io.stderr(`${kept}\n`);
   const parsed = parseJoin(args);
   if (parsed.kind === "usage") return failUsage(io, { json: false, message: inCommandForm(parsed.message, io.cli) });
-  if (parsed.kind === "again") return printAgain(io, parsed.position);
+  if (parsed.kind === "again") return printAgain(io, parsed);
 
   // The argument, or standard input for `-`: a person who runs join by hand can keep it out of the shell's history.
   const text = parsed.invite === "-" ? (utf8Text(await io.stdin()) ?? "") : parsed.invite;
@@ -208,7 +215,7 @@ function named(io: PrintingIo): boolean {
 
 type Parsed =
   | { readonly kind: "join"; readonly invite: string }
-  | { readonly kind: "again"; readonly position?: string }
+  | { readonly kind: "again"; readonly position?: string; readonly take: boolean }
   | { readonly kind: "usage"; readonly message: string };
 
 // The invite is the one positional argument, or `--again` alone, with the
@@ -216,7 +223,7 @@ type Parsed =
 // position, so `--position` goes with `--again` only. A usage error repeats
 // nothing given, which may be the invite pasted in a wrong place.
 function parseJoin(args: readonly string[]): Parsed {
-  let values: { readonly again?: boolean; readonly position?: string };
+  let values: { readonly again?: boolean; readonly position?: string; readonly [TAKE]?: boolean };
   let positionals: readonly string[];
   try {
     ({ values, positionals } = parseArgs({ args: [...args], options: OPTIONS, strict: true, allowPositionals: true }));
@@ -226,9 +233,10 @@ function parseJoin(args: readonly string[]): Parsed {
   const [invite, ...more] = positionals;
   if (values.again === true) {
     if (invite !== undefined) return { kind: "usage", message: GIVE_ONE };
-    return values.position === undefined ? { kind: "again" } : { kind: "again", position: values.position };
+    const take = values[TAKE] === true;
+    return values.position === undefined ? { kind: "again", take } : { kind: "again", position: values.position, take };
   }
-  if (values.position !== undefined) return { kind: "usage", message: GIVE_ONE };
+  if (values.position !== undefined || values[TAKE] !== undefined) return { kind: "usage", message: GIVE_ONE };
   return invite === undefined || more.length > 0 ? { kind: "usage", message: GIVE_ONE } : { kind: "join", invite };
 }
 
@@ -261,15 +269,60 @@ function differs(name: string, what: string): string {
   return `${name} names another ${what} than the invite does. Unset it to join with this invite, or ask for an invite to the ${what} it names.`;
 }
 
-/** `join --again`: what join printed, from the state kept, for after a compaction or a restart. */
-async function printAgain(io: PrintingIo, position: string | undefined): Promise<ExitCode> {
-  const session = await openSession(io, { position });
+/**
+ * `join --again`: what join printed, from the state kept, for after a
+ * compaction, a restart or a cleared context. It keeps a binding claim, as
+ * join does, so the tool-use hook after it binds the position to the session
+ * that ran it, with no call to the server and no new generation: a session
+ * whose person cleared its context, or started another in the same folder,
+ * takes its position back without a new invite (25 Dec 2026, #380). It takes
+ * nothing from a session at work: a binding whose listener runs on this
+ * machine is left as it is, unless the long option says to take it, and a
+ * session bound already, after a compaction, is told it has nothing to do. A
+ * stop kept for the state still wins, and nothing is claimed; so does a claim
+ * that still waits for its hook, which is left as it is.
+ */
+async function printAgain(
+  io: PrintingIo,
+  given: { readonly position?: string | undefined; readonly take: boolean },
+): Promise<ExitCode> {
+  const session = await openSession(io, { position: given.position });
   if (!session.ok) return failUsage(io, { json: false, message: session.error.message });
   const { server, home, state } = session.value;
-  return printAnswer(io, {
-    text: await joinedText(io.cli, { server, home, state, opening: { kind: "again" } }),
+  const text = await joinedText(io.cli, { server, home, state, opening: { kind: "again" } });
+  if ((await readStop(home, state)) !== undefined) return printAnswer(io, { text, json: false });
+  const bound = await readBinding(home, state);
+  if (bound !== undefined && !given.take && (await listenerRuns(io, home, state))) {
+    const command = sessionCommand(io.cli, `join --again --${TAKE}`, state.position);
+    return printAnswer(io, {
+      text: `Politburo: position ${state.position} is bound to session ${visibleLine(bound)}, whose listener runs on this machine, so this binds nothing. If that is this session, after a compaction, it holds the position already and has nothing to do. If it is another session at work, leave the position to it; only if your person says to take it from that session, run \`${command}\`.\n\n${text}`,
+      json: false,
+    });
+  }
+  // A claim that waits is another run's, a join's or enrol's that is binding its session or one of this command's
+  // own whose output was cut: replacing it would leave that call's hook nothing to bind with.
+  if (await claimWaits(home, state, io.now())) {
+    return printAnswer(io, {
+      text: `Politburo: a binding claim for position ${state.position} waits for the tool call that printed it, made by a join, an enrol or this command less than ${BINDING_CLAIM_LIFETIME_MS / 60_000} minutes ago, so this binds nothing. Once that call has ended, run \`${sessionCommand(io.cli, "status", state.position)}\` to see whether it bound; if it did not, run this again after the claim has lapsed.\n\n${text}`,
+      json: false,
+    });
+  }
+  let claim: string | undefined;
+  try {
+    claim = await keepBindingClaim({ home, session: state, claim: randomBytes(16).toString("hex"), now: io.now() });
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+    io.stderr(
+      `politburo: the claim that binds this position to this session could not be kept (${errorCode(error)}), so this session is not bound to it: a binding kept before is left as it was.\n`,
+    );
+  }
+  const printed = await printAnswer(io, {
+    text: claim === undefined ? text : `${claimLine(claim, { cli: io.cli, position: state.position })}\n${text}`,
     json: false,
   });
+  // The claim's line went with the lost answer, so nothing can bind with it.
+  if (printed !== EXIT.ok && claim !== undefined) await dropClaim(home, state, claim);
+  return printed;
 }
 
 /**

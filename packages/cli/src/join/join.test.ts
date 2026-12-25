@@ -43,6 +43,7 @@ import { thisMachine } from "../machine/machine.ts";
 import { joinedHomeKept, KEPT_READER, type KeptReader } from "../mail/session.ts";
 import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
+import { BINDING_CLAIM_LIFETIME_MS } from "../state/kept-binding.ts";
 import { readJoined } from "../state/kept-join.ts";
 
 // `politburo join` run in-process against the core over real HTTP on the
@@ -1640,11 +1641,11 @@ describe("join", () => {
     const joined = await cli(["join", await invite("payments/lead")]);
     const calls = server.seen.length;
 
-    const again = await cli(["join", "--again"]);
+    const again = await cli(["join", "--again"], { now: claimLapsed(1) });
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(server.seen.length).toBe(calls);
-    expect(again.stdout).toBe(
+    expect(withoutClaim(again.stdout)).toBe(
       withoutClaim(joined.stdout)
         .replace("Politburo: joined workspace", "Politburo: this session joined workspace")
         .replace(
@@ -1652,7 +1653,7 @@ describe("join", () => {
           reportInMailLine((text) => sessionCommand(CLI, text, lead)),
         ),
     );
-    expect(again.stdout).toBe(
+    expect(withoutClaim(again.stdout)).toBe(
       `${headOf(lead, "this session joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${againOf(lead)}`,
     );
   });
@@ -1689,20 +1690,20 @@ describe("join", () => {
     const fixed = `${opening}Its role charter, as the control plane generated it:\n\n\n${againOf(lead)}`.length - 1;
 
     const atBound = keepCharterOf(HOOK_OUTPUT_MAX - fixed);
-    const whole = await cli(["join", "--again"]);
+    const whole = await cli(["join", "--again"], { now: claimLapsed(1) });
     keepCharterOf(HOOK_OUTPUT_MAX - fixed + 1);
-    const pastBound = await cli(["join", "--again"]);
+    const pastBound = await cli(["join", "--again"], { now: claimLapsed(2) });
     rmSync(file);
-    const absent = await cli(["join", "--again"]);
+    const absent = await cli(["join", "--again"], { now: claimLapsed(3) });
 
-    expect(whole.stdout).toBe(
+    expect(withoutClaim(whole.stdout)).toBe(
       `${opening}Its role charter, as the control plane generated it:\n\n${atBound}${againOf(lead)}`,
     );
-    expect(whole.stdout).toHaveLength(HOOK_OUTPUT_MAX);
-    expect(pastBound.stdout).toBe(
+    expect(withoutClaim(whole.stdout)).toHaveLength(HOOK_OUTPUT_MAX);
+    expect(withoutClaim(pastBound.stdout)).toBe(
       `${opening}Its role charter is too long to print here: read it whole with \`${CLI} charter --position ${lead}\`.\n${againOf(lead)}`,
     );
-    expect(absent.stdout).toBe(
+    expect(withoutClaim(absent.stdout)).toBe(
       `${opening}The charter kept for this session cannot be printed (charter_absent): ${charterAgain(CLI, lead)}\n${againOf(lead)}`,
     );
   });
@@ -2073,6 +2074,13 @@ afterAll(() => {
     }
   }
 });
+
+/**
+ * The time of the nth `--again` after a join at the test's own 10 000, each
+ * past the claim the run before it kept, so none finds a claim waiting for
+ * its hook.
+ */
+const claimLapsed = (nth: number): number => 10_000 + nth * (BINDING_CLAIM_LIFETIME_MS + 1);
 
 /** Enrol's and join's output without the binding claim's line, which they print first, once it is checked to be there. */
 function withoutClaim(stdout: string): string {

@@ -50,6 +50,10 @@ const SESSION_SECTIONS: readonly Section[] = [
               --again            Print it all again, without a call.
               --position <id>    With --again, the position whose session
                                  to print, when a home keeps several.
+              --take-from-session-at-work
+                                 With --again, bind this session to the
+                                 position even while another session's
+                                 listener runs on this machine.
 `,
   },
   {
