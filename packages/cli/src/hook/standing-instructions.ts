@@ -79,9 +79,16 @@ export function charterAgain(cli: string, position: string): string {
   return `run \`${sessionCommand(cli, "fetch-charter", position)}\`, which asks the server for it and keeps it, or ${again}, which gives the same session back and keeps its charter.`;
 }
 
-/** The command the agent arms under a monitor, armed again each time it exits. */
+/**
+ * The command the agent arms under a monitor, armed again each time that
+ * monitor ends. It is plain `listen`, which runs until it is stopped, since a
+ * monitor passes on each line as the command prints it and ends it with a
+ * signal, which `listen` takes as an interrupt, keeping its cursor; arming
+ * `listen --once` again after every notice made a moment unarmed after each
+ * message, and an arming for each (25 Dec 2026, #348).
+ */
 export function listenerCommand(cli: string, position?: string): string {
-  return sessionCommand(cli, "listen --once", position);
+  return sessionCommand(cli, "listen", position);
 }
 
 /**
@@ -139,14 +146,13 @@ export function standingInstructions(cli: string, position?: string): string {
   const command = (text: string): string => sessionCommand(cli, text, position);
   return [
     "Standing instructions for this Politburo session:",
-    `- Keep the listener armed: run \`${listenerCommand(cli, position)}\` under the Monitor tool, and arm it again each time that monitor ends, whatever ended it, but for a stop or once you have run \`hand-over\`.`,
-    "- `listen --once` ends after the first receive that brings notices or returns, and may print several lines before it ends: deal with every line it printed, as below, then arm it again.",
+    `- Keep the listener armed: run \`${listenerCommand(cli, position)}\` under the Monitor tool, or another that passes on each line as the command prints it and ends it with a signal, and arm it again each time that monitor ends, whatever ended it, but for a stop or once you have run \`hand-over\`. Deal with each line it prints as below.`,
     `- A line \`<delivery> <message> <cursor>\` is a notice: read it and ack receipt with \`${command("read <delivery> --ack")}\`. Mail enrol or join listed is read the same way, once.`,
     `- When you are done with a message, whether you did what it asks, declined it or are blocked, ack it as done with \`${command("ack <delivery> --done")}\`. The ack says nothing of the work: write where it stands in the system of record, such as the issue or pull request it is about, and message whoever directs you with a pointer to that.`,
     `- A line that begins \`charter changed:\` says your role charter changed, and needs no ack. When the line says this session's state can no longer be read, no command runs, the listener included, until you report in again as the line says; then, as for any other line, read it with \`${command("charter")}\`, or with \`${command("fetch-charter")}\` when the line names that command, and take direction by it from then on.`,
     `- A line that begins \`draining:\` says an apply no longer holds your position: hand over as \`${command("hand-over --help")}\` says, then run \`${command("hand-over")}\` and stop working as the position for good, whatever a hook says later.`,
     `- A line that begins \`returned:\`, or one \`inbox\` lists ending in \`returned\`, is mail your position sent that came back, no session of its recipient's position having acked receipt of it: read it once with \`${command("fetch-return <delivery>")}\`, never ack it, and decide whether to send it again or to someone else.`,
-    `- Lines that begin \`server failing:\` or \`server answering:\` need no ack and do not end \`listen --once\`: keep the listener armed and carry on. Once you have seen \`server failing:\`, also run \`${command("inbox")}\` about every 15 minutes, whatever \`server answering:\` says, until it lists, empty or not, or the listener prints a notice or a \`returned:\` line, as \`inbox --help\` says.`,
+    `- Lines that begin \`server failing:\` or \`server answering:\` need no ack and do not end the listener: keep the listener armed and carry on. Once you have seen \`server failing:\`, also run \`${command("inbox")}\` about every 15 minutes, whatever \`server answering:\` says, until it lists, empty or not, or the listener prints a notice or a \`returned:\` line, as \`inbox --help\` says.`,
     `- Find whom you may send to, and their position ids, with \`${command("positions")}\`; send to one with \`${command("send --to <id>")}\`, adding \`--kind inform\` for one marked \`may message\`.`,
     `- To escalate to a person, message the owners with \`${command("send --to-owners --kind inform")}\`: a message to the owners is always an inform, and a directive to them is refused.`,
     ...(cli === INSTALLED_CLI
