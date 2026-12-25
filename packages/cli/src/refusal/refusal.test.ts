@@ -100,6 +100,11 @@ describe("the commands a sentence names, in the form the CLI was run (#373)", ()
     );
     // A form holding a replacement pattern is given as it is.
     expect(inCommandForm("run politburo plan", "node '$&' main.ts")).toBe("run node '$&' main.ts plan");
+    // A form whose path holds the word bare is left whole where the text holds it already.
+    const spaced = "node '/srv/my politburo checkout/packages/cli/src/main.ts'";
+    expect(inCommandForm(`run ${spaced} charter, or politburo join`, spaced)).toBe(
+      `run ${spaced} charter, or ${spaced} join`,
+    );
   });
 
   it("gives the advice to report in again with the form given", () => {

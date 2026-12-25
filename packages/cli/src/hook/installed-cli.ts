@@ -160,11 +160,16 @@ async function manifestRuns(given: {
   }
 }
 
-/** The manifest's `politburo` bin, from a bin object; a string bin is named after the package, not `politburo`. */
+/**
+ * The manifest's `politburo` bin, from a bin object; a string bin is named
+ * after the package, not `politburo`. A path holding a NUL names no file, and
+ * `realpath` would refuse it with an argument error, not a file system's, so
+ * it is no bin.
+ */
 function binEntry(bin: unknown): string | undefined {
   if (typeof bin !== "object" || bin === null || !Object.hasOwn(bin, "politburo")) return undefined;
   const entry: unknown = Object.getOwnPropertyDescriptor(bin, "politburo")?.value;
-  return typeof entry === "string" ? entry : undefined;
+  return typeof entry === "string" && !entry.includes("\0") ? entry : undefined;
 }
 
 /** What started the CLI: a person's or an agent's shell, or a package runner such as npx, which changes the `PATH` it hands on. */

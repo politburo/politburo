@@ -177,8 +177,10 @@ describe("onPath", () => {
     // npm names a bin given as a string after the package, so it installs no politburo.
     const unnamed = globalInstall("unnamed", manifestOf(VERSION, "dist/main.js"));
     const otherName = globalInstall("other-name", manifestOf(VERSION, { cli: "dist/main.js" }));
+    // A path holding a NUL names no file: realpath would throw an argument error for it.
+    const nul = globalInstall("nul", manifestOf(VERSION, { politburo: "dist/\u0000main.js" }));
 
-    for (const other of [elsewhere, unnamed, otherName]) {
+    for (const other of [elsewhere, unnamed, otherName, nul]) {
       expect(await onPath({ path: other.bin, main: npx.main, version: VERSION, startedBy: "a shell" })).toEqual({});
     }
   });

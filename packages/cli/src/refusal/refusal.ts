@@ -85,10 +85,17 @@ export function reportInAgainAs(cli: string): string {
  * word is a command: one that ends a path, such as an installed form
  * `./node_modules/.bin/politburo`, follows a `/` and is left as it is, so
  * text given in this form already, or a usage error that names a file whose
- * folder is called `politburo`, comes out unchanged.
+ * folder is called `politburo`, comes out unchanged. The form itself is left
+ * as it is wherever the text holds it already, as a charter's advice does,
+ * since a path in it, such as `node '/srv/my politburo checkout/main.ts'`,
+ * may hold the word bare.
  */
 export function inCommandForm(text: string, cli: string): string {
-  return cli === "politburo" ? text : text.replaceAll(/(?<=^|[\s`'"(])politburo (?=[a-z])/g, () => `${cli} `);
+  if (cli === "politburo") return text;
+  return text
+    .split(cli)
+    .map((piece) => piece.replaceAll(/(?<=^|[\s`'"(])politburo (?=[a-z])/g, () => `${cli} `))
+    .join(cli);
 }
 
 /** One sentence for each code, without its code, ending with a full stop. */
