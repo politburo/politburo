@@ -434,6 +434,83 @@ describe("the alarm's call over a page of marks or more", () => {
   });
 });
 
+// A later server may write a kind this one does not know. Its reader passes
+// such a row over, in its page and in the earliest mark it asks wake for, so
+// the alarm still runs every kind it knows, and asks for none it cannot run:
+// a server rolled back to once threw on the row, which stopped all its work
+// (#360, as #387 found).
+describe("the alarm's call over a mark of a kind it does not know", () => {
+  const UNKNOWN = "a-later-kind";
+
+  async function markRows(rows: readonly (readonly [kind: string, stream: string, at: number])[]): Promise<void> {
+    await world.core((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        for (const row of rows) await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", row);
+      }),
+    );
+  }
+
+  async function unknownRows(): Promise<readonly unknown[]> {
+    return world.core((_core, host) =>
+      host.storage.transaction((tx) => tx.query("SELECT * FROM due WHERE kind = ?", [UNKNOWN])),
+    );
+  }
+
+  it("passes it over, runs the known mark due beside it, and leaves it as it was", async () => {
+    const mail = await send("mail");
+    const asked = await withoutUnaskedMark();
+    await handOverCutOff();
+    await markRows([[UNKNOWN, "earlier", DUE_AT - 1]]);
+
+    await alarm(DUE_AT);
+
+    expect(await statusOf(mail)).toBe("returned: hand_over");
+    expect(await dueRows()).toEqual([{ kind: UNKNOWN, stream_id: "earlier", due_at: DUE_AT - 1 }]);
+    expect(askedSince(asked)).toEqual([DUE_AT, DUE_AT, DUE_AT + DUE_RETRY]);
+  });
+
+  it("does not count it towards a page, so a page of them holds back no known mark", async () => {
+    await markRows([
+      ...Array.from({ length: DUE_PAGE }, (_, each) => [UNKNOWN, `unknown-${each}`, DUE_AT - 1] as const),
+      ["returns", "known", DUE_AT],
+    ]);
+    await world.host.wake.callAt(made(instant(DUE_AT)));
+
+    await alarm(DUE_AT);
+
+    expect(await dueRows()).toHaveLength(DUE_PAGE);
+    expect(await unknownRows()).toHaveLength(DUE_PAGE);
+    // Under a page of known marks: no call at once, and nothing left that it knows to ask for.
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT + DUE_RETRY]);
+  });
+
+  it("asks wake for the earliest known mark, never for one it passes over", async () => {
+    await markRows([
+      ["returns", "known", DUE_AT],
+      [UNKNOWN, "sooner", DUE_AT + 1_000],
+      ["returns", "later", DUE_AT + 5_000],
+    ]);
+    await world.host.wake.callAt(made(instant(DUE_AT)));
+
+    await alarm(DUE_AT);
+
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT + DUE_RETRY, DUE_AT + 5_000]);
+  });
+
+  it("with only such marks, due or not, asks nothing and writes nothing", async () => {
+    await markRows([
+      [UNKNOWN, "due", DUE_AT - 1],
+      [UNKNOWN, "later", DUE_AT + 1_000],
+    ]);
+    const before = await world.everyValue();
+
+    await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), DUE_AT);
+
+    expect(await world.everyValue()).toEqual(before);
+    expect(world.host.wake.asked).toEqual([]);
+  });
+});
+
 describe("the alarm's call over a mark whose work throws", () => {
   // A position stream holding an event its model's schema refuses: an
   // expiry's load of it throws, inside its transaction's own work, which is

@@ -145,23 +145,37 @@ export async function postponeDue(
   await tx.exec("UPDATE due SET due_at = ? WHERE kind = ? AND stream_id = ?", [until, due.kind, due.position]);
 }
 
-/** At most `limit` rows due at or before `now`, earliest first. */
+// The kinds this server runs, bound into the two reads of the alarm, so a row
+// of a kind a later server wrote is passed over rather than refused (#360).
+// Refused, it stopped the alarm for every kind: a server rolled back to, whose
+// reader knew fewer kinds, threw as it read its page or the earliest row, and
+// returns and drain expiry waited until the rows went (#387). Such a row is
+// left as it is, for the server that knows its kind, and nothing here asks
+// wake for it, so a call never wakes for work it cannot run.
+const KNOWN_KINDS: readonly DueKind[] = Object.values(DUE_KINDS);
+const KNOWN_KIND_PLACES = KNOWN_KINDS.map(() => "?").join(", ");
+
+/**
+ * At most `limit` rows of a kind this server knows due at or before `now`,
+ * earliest first. A row of another kind is passed over, and does not count
+ * towards the limit, so a page is never short for it.
+ */
 export async function readDue(
   tx: StorageTransaction,
   read: { readonly now: Instant; readonly limit: number },
 ): Promise<readonly Due[]> {
   const rows = await tx.query(
-    "SELECT kind, stream_id, due_at FROM due WHERE due_at <= ? ORDER BY due_at, kind, stream_id LIMIT ?",
-    [read.now, read.limit],
+    `SELECT kind, stream_id, due_at FROM due WHERE due_at <= ? AND kind IN (${KNOWN_KIND_PLACES}) ORDER BY due_at, kind, stream_id LIMIT ?`,
+    [read.now, ...KNOWN_KINDS, read.limit],
   );
   return rows.map((row) => dueRow.parse(row));
 }
 
-/** The earliest time anything marked falls due, absent when nothing is. */
+/** The earliest time a row of a kind this server knows falls due, absent when none is marked. */
 export async function earliestDue(tx: StorageTransaction): Promise<Instant | undefined> {
   const [row, ...rest] = await tx.query(
-    "SELECT kind, stream_id, due_at FROM due ORDER BY due_at, kind, stream_id LIMIT 1",
-    [],
+    `SELECT kind, stream_id, due_at FROM due WHERE kind IN (${KNOWN_KIND_PLACES}) ORDER BY due_at, kind, stream_id LIMIT 1`,
+    KNOWN_KINDS,
   );
   if (rest.length > 0) throw new Error("A read of one row gave more than one");
   return row === undefined ? undefined : dueRow.parse(row).at;
