@@ -3,12 +3,14 @@ import type { Notify } from "../notify/notify.ts";
 import type { Runner } from "../runner/runner.ts";
 import type { Secrets } from "../secrets/secrets.ts";
 import type { Storage } from "../storage/storage.ts";
+import type { TellPeople } from "../tell-people/tell-people.ts";
 import type { Wake } from "../wake/wake.ts";
 
 /**
- * The six things a host supplies to the core, and everything the core may
- * use of its platform. A host with no way to notify a listener or run a
- * process passes the plain defaults, `silentNotify` and `unavailableRunner`.
+ * The seven things a host supplies to the core, and everything the core may
+ * use of its platform. A host with no way to notify a listener, tell a
+ * person or run a process passes the plain defaults, `silentNotify`,
+ * `silentTellPeople` and `unavailableRunner`.
  *
  * The time and new ids are not here: they come with each call, in a
  * `CallContext`.
@@ -17,6 +19,7 @@ export interface Host {
   readonly storage: Storage;
   readonly wake: Wake;
   readonly notify: Notify;
+  readonly tellPeople: TellPeople;
   readonly identity: Identity;
   readonly secrets: Secrets;
   readonly runner: Runner;

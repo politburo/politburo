@@ -12,6 +12,7 @@ import { type LapseAsk, Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err } from "../result/result.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
+import { markTell } from "../tell-lapse/tell-lapse.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import { type Attendance, attendanceOf, TELL_AFTER } from "../unattended/unattended.ts";
 
@@ -19,8 +20,9 @@ import { type Attendance, attendanceOf, TELL_AFTER } from "../unattended/unatten
 // change 3). The alarm runs a position's `unasked` mark; the run reads the
 // position, its last contact and its unread mail, judges them by
 // `attendanceOf`, as the owner's list does, and records `PositionAskLapsed`
-// once the mail has been unattended for `TELL_AFTER`. Nobody is told yet:
-// that is the next change, which reads the event.
+// once the mail has been unattended for `TELL_AFTER`, and marks the position
+// `tell` in the same transaction, for the telling of a person that
+// `tellLapsed` makes (change 4).
 
 /** Why a lapse is refused, as the position's decision gives it. */
 type LapseRefusal =
@@ -51,6 +53,9 @@ const lapseAskHandler: Handler<LapseAsk, StoredLapseRefusal> = {
   name: "LapseAsk",
   error: lapseRefusal,
   streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
+  writeIndexes: async (tx, { command, context }) => {
+    await markTell(tx, { position: command.position, lapsedAt: context.now });
+  },
   async decide(models, command, context) {
     const { model } = await models.load(Position, command.position);
     const decided = model.lapseAsk(command, context);
@@ -243,6 +248,9 @@ export async function lapseUnasked(
   // taken away is written again, in the same transaction, for a position that
   // asked since its lapse and still has mail waiting; a told position with no
   // ask since, or one no session holds, is marked by nothing.
+  // The lapse's `tell` mark needs no ask of its own: the alarm's run asks for
+  // the earliest mark once its work is done, and its retry, asked before it
+  // works, covers a run cut off first.
   const again = await host.storage.transaction(async (tx) => {
     await clearDue(tx, { kind: "unasked", stream: position });
     return markUnasked(tx, { position, now });

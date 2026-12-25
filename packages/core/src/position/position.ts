@@ -1074,6 +1074,30 @@ export class Position {
   }
 
   /**
+   * Whether a person is still to be told of this position's lapse (#14, step
+   * 2, change 4): a session holds it, bound or draining, its lapse is recorded
+   * for that session's generation, and it has not asked since, as
+   * {@link unaskedWatch} reads the ask kept. Says where the position sits and
+   * which generation lapsed, or nothing: a session bound since, or an ask
+   * since, is one no person needs telling of.
+   */
+  lapseToTell(seen: { readonly heard?: LastHeard; readonly now: Instant }):
+    | {
+        readonly topology: TopologyName;
+        readonly key: PositionKey;
+        readonly team: TeamPath;
+        readonly role: RoleName;
+        readonly generation: number;
+      }
+    | undefined {
+    if (this.state.status !== "bound" && this.state.status !== "draining") return undefined;
+    const { session, topology, key, team, role } = this.state;
+    const { lastAskedAt } = listeningOf({ generation: session.generation, heard: seen.heard, now: seen.now });
+    if (!lapseTold(session, lastAskedAt)) return undefined;
+    return { topology, key, team, role, generation: session.generation };
+  }
+
+  /**
    * Record that the position's asks lapsed (#14, step 2): its mail has been
    * unattended, as `attendanceOf` judges it for the owner's list, for
    * {@link TELL_AFTER}, and its binding has not already been recorded so

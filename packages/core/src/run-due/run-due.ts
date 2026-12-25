@@ -7,6 +7,8 @@ import type { Host } from "../host/host.ts";
 import type { Notify } from "../notify/notify.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
+import { tellLapsed } from "../tell-lapse/tell-lapse.ts";
+import type { TellPeople } from "../tell-people/tell-people.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import type { Wake } from "../wake/wake.ts";
@@ -40,8 +42,8 @@ import type { Wake } from "../wake/wake.ts";
  * the call it asks for at once after a full page nor any other before then
  * meets it again. It is given before the move, so a move that fails, or a
  * later throw that ends the run, loses none. A throw from a host part the
- * work was given, storage refusing a transaction or a statement, or notify
- * or wake failing, is not the mark's own and still ends the run, as a throw
+ * work was given, storage refusing a transaction or a statement, or notify,
+ * wake or the telling of people failing, is not the mark's own and still ends the run, as a throw
  * reading the marks does; the mark is moved a retry on first all the same,
  * so a refusal that comes back at every call, such as a constraint the
  * work's own statement breaks, holds back none after it at the next. The
@@ -50,7 +52,7 @@ import type { Wake } from "../wake/wake.ts";
  * own, even when the move fails too.
  */
 export async function runDue(
-  host: Pick<Host, "storage" | "notify" | "wake">,
+  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople">,
   call: { readonly context: CallContext; readonly passedOver: (mark: PassedOver) => void },
 ): Promise<void> {
   const { context, passedOver } = call;
@@ -130,7 +132,7 @@ function hostFault(fault: {
 export type PassedOver = { readonly kind: DueKind; readonly position: PositionId; readonly error: unknown };
 
 async function run(
-  host: Pick<Host, "storage" | "notify" | "wake">,
+  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople">,
   task: { readonly work: Due; readonly context: CallContext },
 ): Promise<void> {
   const { work, context } = task;
@@ -144,6 +146,9 @@ async function run(
     case "unasked":
       await lapseUnasked(host, { position: work.position, context });
       return;
+    case "tell":
+      await tellLapsed(host, { position: work.position, context });
+      return;
     default:
       unreachable(work.kind);
   }
@@ -154,13 +159,13 @@ type HostFaults = { met: boolean };
 
 // The host as the work is given it, which notes in `seen` each failure of a
 // host part: a transaction refused or not committed, a statement refused,
-// notify or wake failing (an expiry asks wake itself). A transaction whose
-// own work threw is not the store's failure, so a fault the work raises
-// inside one stays the mark's own.
+// notify, wake or the telling of people failing (an expiry asks wake
+// itself). A transaction whose own work threw is not the store's failure, so
+// a fault the work raises inside one stays the mark's own.
 function watched(
-  host: Pick<Host, "storage" | "notify" | "wake">,
+  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople">,
   seen: HostFaults,
-): Pick<Host, "storage" | "notify" | "wake"> {
+): Pick<Host, "storage" | "notify" | "wake" | "tellPeople"> {
   const storage: Storage = {
     transaction: async (work) => {
       // The work's own error, kept to tell it by identity: a store that fails
@@ -185,7 +190,8 @@ function watched(
     mailWaiting: (position) => noted(() => host.notify.mailWaiting(position), seen),
   };
   const wake: Wake = { callAt: (at) => noted(() => host.wake.callAt(at), seen) };
-  return { storage, notify, wake };
+  const tellPeople: TellPeople = { tell: (telling) => noted(() => host.tellPeople.tell(telling), seen) };
+  return { storage, notify, wake, tellPeople };
 }
 
 function watchedTransaction(tx: StorageTransaction, seen: HostFaults): StorageTransaction {

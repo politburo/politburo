@@ -13,6 +13,7 @@
     "./contract/secrets": "./test-support/secrets-contract.ts",
     "./contract/wake": "./test-support/wake-contract.ts",
     "./contract/notify": "./test-support/notify-contract.ts",
+    "./contract/tell-people": "./test-support/tell-people-contract.ts",
     "./test-support/http-server": "./test-support/http/http-server.ts",
     "./test-support/draining-session": "./test-support/http/draining-session.ts"
   },

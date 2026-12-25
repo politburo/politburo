@@ -164,6 +164,7 @@ const VALUES = [
   "serveHttp",
   "sessionLink",
   "silentNotify",
+  "silentTellPeople",
   "topologyName",
   "topologyPlanAnswer",
   "unavailableRunner",

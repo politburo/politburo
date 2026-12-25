@@ -1,0 +1,499 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
+import { made } from "../../test-support/topology/topology-world.ts";
+import { DUE_RETRY } from "../due/due.ts";
+import {
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  reportedInAnswer,
+  sentAnswer,
+} from "../http-operations/http-operations.ts";
+import { ASK_GRANULARITY, CONTACT_GRANULARITY, LISTENER_WINDOW, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
+import { positionId } from "../position-id/position-id.ts";
+import type { ToldPosition } from "../tell-people/tell-people.ts";
+import { instant } from "../time/time.ts";
+import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
+import { TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
+import { markTell, TELL_GATHER, tellingText, tellLapsed } from "./tell-lapse.ts";
+
+// Given a topology whose sessions were sent mail they never asked for, when
+// the alarm records each position's lapse and then runs its `tell` mark, then
+// the host is told once for every lapse of the topology recorded over the
+// gathering, of each position as it stands at the telling's moment, and the
+// marks go (#14, step 2, change 4).
+
+type Session = { readonly position: string; readonly token: string; readonly mailboxToken: string };
+
+const ADA = { person: "ada-credential" } as const;
+const TEAMS = { payments: { lead: { role: "lead" }, worker: { role: "worker", count: 9 } } };
+
+/** The world's own time, at which its calls are served unless a test says otherwise. */
+const NOW = 10_000;
+/** The first instant mail sent at {@link NOW} to a session that never asked has been unattended for {@link TELL_AFTER}. */
+const MAIL_DUE = NOW + UNREAD_GAP + 1 + TELL_AFTER;
+/** When the telling of a lapse recorded at {@link MAIL_DUE} falls due. */
+const TELL_DUE = MAIL_DUE + TELL_GATHER;
+
+let world: HttpWorld;
+let build: (key: string) => string;
+let lead: Session;
+let first: Session;
+let second: Session;
+let third: Session;
+let opsLead: Session;
+let ops: Session;
+beforeEach(async () => {
+  world = httpWorld();
+  world.host.identity.signIn("ada-credential", "ada");
+  build = await apply("build");
+  const other = await apply("ops");
+  lead = await reportIn(build("payments/lead"), "build");
+  first = await reportIn(build("payments/worker-1"), "build");
+  second = await reportIn(build("payments/worker-2"), "build");
+  third = await reportIn(build("payments/worker-3"), "build");
+  opsLead = await reportIn(other("payments/lead"), "ops");
+  ops = await reportIn(other("payments/worker-1"), "ops");
+});
+afterEach(() => world.dispose());
+
+async function apply(topology: string): Promise<(key: string) => string> {
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: `apply-${topology}`, topology, baseVersion: 0, document: { topology, teams: TEAMS } },
+        ADA,
+      ),
+    ),
+  );
+  return (key) => {
+    const found = applied.positions.find((each) => each.key === key);
+    if (found === undefined) throw new Error(`The apply made no position ${key}`);
+    return found.id;
+  };
+}
+
+async function reportIn(position: string, topology: string, prefix = "first", now = NOW): Promise<Session> {
+  const issued = issuedEnrolmentCodeAnswer.parse(
+    resultOf(
+      await world.post(
+        "issue_enrolment_code",
+        { commandId: `issue-${prefix}-${position}`, topology, position },
+        { ...ADA, now },
+      ),
+    ),
+  );
+  const reported = reportedInAnswer.parse(
+    resultOf(await world.post("report_in", { commandId: `report-${prefix}-${position}`, code: issued.code }, { now })),
+  );
+  return { position, token: reported.token, mailboxToken: reported.mailboxToken.text };
+}
+
+/** Mail from the lead of `topology` to `to`, at `now`. */
+async function send(to: Session, at = NOW, topology = "build", from = lead): Promise<string> {
+  const sent = sentAnswer.parse(
+    resultOf(
+      await world.post(
+        "send",
+        {
+          commandId: `send-${to.position}-${at}`,
+          topology,
+          to: { kind: "position", position: to.position },
+          kind: "direct",
+          body: "mail",
+        },
+        { authorization: `Bearer ${from.token}`, now: at },
+      ),
+    ),
+  );
+  const [delivery] = sent.deliveries;
+  if (delivery === undefined) throw new Error("The send made no delivery");
+  return delivery;
+}
+
+async function tellRows(): Promise<readonly unknown[]> {
+  return world.core((_core, host) =>
+    host.storage.transaction((tx) =>
+      tx.query("SELECT stream_id, due_at FROM due WHERE kind = 'tell' ORDER BY due_at, stream_id", []),
+    ),
+  );
+}
+
+async function lapses(): Promise<readonly string[]> {
+  return (await world.log()).filter((event) => event.type === "PositionAskLapsed").map((event) => event.stream.id);
+}
+
+function unexpected(mark: { readonly error: unknown }): never {
+  throw new Error("A mark was passed over", { cause: mark.error });
+}
+
+/** The alarm's call: fires the fake wake at `at` and runs `runDue` at that time, as the host does. */
+async function alarm(at: number): Promise<void> {
+  world.host.wake.fire(made(instant(at)));
+  await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), at);
+}
+
+/** Who each telling the host took was about, by key, in the order told. */
+function told(): readonly (readonly string[])[] {
+  return world.host.tellPeople.told.map((telling) => telling.positions.map((each) => each.key));
+}
+
+describe("telling a person of a lapse", () => {
+  it("records the lapse with a mark due once the gathering has passed", async () => {
+    await send(first);
+
+    await alarm(MAIL_DUE);
+
+    expect(await lapses()).toEqual([first.position]);
+    expect(await tellRows()).toEqual([{ stream_id: first.position, due_at: TELL_DUE }]);
+    expect(told()).toEqual([]);
+  });
+
+  it("tells nothing a millisecond before the mark's time", async () => {
+    await send(first);
+    await alarm(MAIL_DUE);
+
+    await alarm(TELL_DUE - 1);
+
+    expect(told()).toEqual([]);
+    expect(await tellRows()).toEqual([{ stream_id: first.position, due_at: TELL_DUE }]);
+  });
+
+  it("gathers every lapse of the topology marked by the first mark's time into one telling, and takes their marks away", async () => {
+    // The second and third sessions' mail comes a minute and five minutes
+    // later, so their lapses are recorded after the first's, within the
+    // gathering, and their own marks are not yet due when the first's is.
+    await send(first);
+    await send(second, NOW + 60_000);
+    await send(third, NOW + 300_000);
+    await alarm(MAIL_DUE);
+    await alarm(MAIL_DUE + 60_000);
+    await alarm(MAIL_DUE + 300_000);
+
+    await alarm(TELL_DUE);
+
+    expect(told()).toEqual([["payments/worker-1", "payments/worker-2", "payments/worker-3"]]);
+    expect(world.host.tellPeople.told[0]?.topology).toBe("build");
+    expect(await tellRows()).toEqual([]);
+  });
+
+  it("gives one telling for nine positions whose last asks are spread over the ask kept's granularity", async () => {
+    // Nine sessions of one machine: each was sent mail and asked once, its
+    // ask 35 seconds after the one before, so the asks span 280 seconds of
+    // the five minutes an ask kept moves by, and each lapse is recorded at
+    // the alarm's own run of its mark, over as long.
+    const sessions = [first, second, third];
+    for (let n = 4; n <= 9; n += 1) sessions.push(await reportIn(build(`payments/worker-${n}`), "build"));
+    const askedAt = sessions.map((_each, index) => NOW + 60_000 + index * 35_000);
+    for (const each of sessions) await send(each);
+    for (const [index, each] of sessions.entries()) {
+      resultOf(
+        await world.post(
+          "receive",
+          { topology: "build", after: 0 },
+          { authorization: `Bearer ${each.mailboxToken}`, now: askedAt[index] ?? 0 },
+        ),
+      );
+    }
+    const lapsedAt = askedAt.map((at) => at + LISTENER_WINDOW + 1 + TELL_AFTER);
+    for (const at of lapsedAt) await alarm(at);
+    expect(await lapses()).toHaveLength(9);
+    expect((lapsedAt.at(-1) ?? 0) - (lapsedAt[0] ?? 0)).toBeLessThan(ASK_GRANULARITY);
+
+    await alarm((lapsedAt[0] ?? 0) + TELL_GATHER);
+
+    expect(told()).toEqual([sessions.map((_each, index) => `payments/worker-${index + 1}`)]);
+    expect(await tellRows()).toEqual([]);
+  });
+
+  it("tells nothing more at a gathered mark's own time, which the telling took away", async () => {
+    await send(first);
+    await send(second, NOW + 60_000);
+    await alarm(MAIL_DUE);
+    await alarm(MAIL_DUE + 60_000);
+    await alarm(TELL_DUE);
+
+    await alarm(TELL_DUE + 60_000);
+
+    expect(told()).toHaveLength(1);
+  });
+
+  it("leaves out a lapse recorded after the telling, which a telling of its own takes", async () => {
+    await send(first);
+    await send(second, NOW + TELL_GATHER + 60_000);
+    await alarm(MAIL_DUE);
+    await alarm(TELL_DUE);
+    await alarm(MAIL_DUE + TELL_GATHER + 60_000);
+
+    await alarm(TELL_DUE + TELL_GATHER + 60_000);
+
+    expect(told()).toEqual([["payments/worker-1"], ["payments/worker-2"]]);
+  });
+
+  it("gathers no lapse of another topology, whose mark tells of it alone", async () => {
+    await send(first);
+    await send(ops, NOW, "ops", opsLead);
+    await alarm(MAIL_DUE);
+
+    await alarm(TELL_DUE);
+
+    expect(
+      world.host.tellPeople.told.map((telling) => [telling.topology, telling.positions.map((p) => p.key)]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["build", ["payments/worker-1"]],
+        ["ops", ["payments/worker-1"]],
+      ]),
+    );
+    expect(told()).toHaveLength(2);
+    expect(await tellRows()).toEqual([]);
+  });
+
+  it("leaves out a position whose listener asked since its lapse, and takes its mark away", async () => {
+    await send(first);
+    await send(second);
+    await alarm(MAIL_DUE);
+    resultOf(
+      await world.post(
+        "receive",
+        { topology: "build", after: 0 },
+        { authorization: `Bearer ${second.mailboxToken}`, now: MAIL_DUE + 60_000 },
+      ),
+    );
+
+    await alarm(TELL_DUE);
+
+    expect(told()).toEqual([["payments/worker-1"]]);
+    expect(await tellRows()).toEqual([]);
+  });
+
+  it("leaves out a position whose mail was all read since its lapse, and takes its mark away", async () => {
+    await send(first);
+    const delivery = await send(second);
+    await alarm(MAIL_DUE);
+    const as = { authorization: `Bearer ${second.token}`, now: MAIL_DUE + 60_000 };
+    resultOf(await world.post("fetch", { topology: "build", delivery }, as));
+    resultOf(await world.post("ack_receipt", { commandId: "ack", topology: "build", delivery }, as));
+
+    await alarm(TELL_DUE);
+
+    expect(told()).toEqual([["payments/worker-1"]]);
+    expect(await tellRows()).toEqual([]);
+  });
+
+  it("leaves out a position a later session took since its lapse, and takes its mark away", async () => {
+    await send(first);
+    await send(second);
+    await alarm(MAIL_DUE);
+    await reportIn(second.position, "build", "again", MAIL_DUE + 60_000);
+
+    await alarm(TELL_DUE);
+
+    expect(told()).toEqual([["payments/worker-1"]]);
+    expect(await tellRows()).toEqual([]);
+  });
+
+  it("tells no one and takes the mark away when every gathered position is to be told of no more", async () => {
+    await send(first);
+    await alarm(MAIL_DUE);
+    await reportIn(first.position, "build", "again", MAIL_DUE + 60_000);
+
+    await alarm(TELL_DUE);
+
+    expect(told()).toEqual([]);
+    expect(await tellRows()).toEqual([]);
+  });
+
+  it("moves every gathered mark a retry on when the host cannot take the telling, and tells at the retry", async () => {
+    // The second lapse two minutes after the first, so its own mark is not
+    // due a retry after the first's and only the run's move puts it there.
+    await send(first);
+    await send(second, NOW + 120_000);
+    await alarm(MAIL_DUE);
+    await alarm(MAIL_DUE + 120_000);
+    world.host.tellPeople.failNext();
+
+    await expect(alarm(TELL_DUE)).rejects.toThrow("A host part failed the work due of kind tell");
+
+    expect(told()).toEqual([]);
+    expect(await tellRows()).toEqual([
+      { stream_id: first.position, due_at: TELL_DUE + DUE_RETRY },
+      { stream_id: second.position, due_at: TELL_DUE + DUE_RETRY },
+    ]);
+    await alarm(TELL_DUE + DUE_RETRY);
+    expect(told()).toEqual([["payments/worker-1", "payments/worker-2"]]);
+    expect(await tellRows()).toEqual([]);
+  });
+
+  it("does nothing for a position whose mark another run's telling took, though another of its topology is marked", async () => {
+    await send(first);
+    await alarm(MAIL_DUE);
+
+    const run = await world.core(
+      (_core, host, context) => tellLapsed(host, { position: made(positionId(second.position)), context }),
+      TELL_DUE,
+    );
+
+    expect(run).toEqual({ kind: "none" });
+    expect(told()).toEqual([]);
+    expect(await tellRows()).toEqual([{ stream_id: first.position, due_at: TELL_DUE }]);
+  });
+
+  it("keeps the mark a lapse whose telling has not yet run left, so a second lapse is told at the first's time", async () => {
+    const position = made(positionId(first.position));
+    const marked = await world.core((_core, host) =>
+      host.storage.transaction(async (tx) => [
+        await markTell(tx, { position, lapsedAt: made(instant(MAIL_DUE)) }),
+        await markTell(tx, { position, lapsedAt: made(instant(MAIL_DUE + 60_000)) }),
+      ]),
+    );
+
+    expect(marked).toEqual([TELL_DUE, TELL_DUE]);
+    expect(await tellRows()).toEqual([{ stream_id: first.position, due_at: TELL_DUE }]);
+  });
+});
+
+describe("what a telling says of each position", () => {
+  it("reads the session's presence at the telling's own moment, not at its lapse", async () => {
+    await send(first);
+    await send(second);
+    await alarm(MAIL_DUE);
+    // The first session is heard from after its lapse, and so present at the telling; the second is not.
+    const heardAt = TELL_DUE - 60_000;
+    resultOf(
+      await world.post(
+        "heartbeat",
+        {},
+        {
+          authorization: `Bearer ${first.token}`,
+          now: heardAt,
+          headers: { "politburo-session-link": "https://sessions.example/first" },
+        },
+      ),
+    );
+
+    await alarm(TELL_DUE);
+
+    const [telling] = world.host.tellPeople.told;
+    expect(telling?.positions).toEqual([
+      {
+        position: first.position,
+        key: "payments/worker-1",
+        team: "payments",
+        role: "worker",
+        generation: 1,
+        lastHeardAt: heardAt,
+        present: true,
+        unread: 1,
+        unreadSince: NOW,
+        link: "https://sessions.example/first",
+      },
+      {
+        position: second.position,
+        key: "payments/worker-2",
+        team: "payments",
+        role: "worker",
+        generation: 1,
+        lastHeardAt: NOW,
+        present: false,
+        unread: 1,
+        unreadSince: NOW,
+      },
+    ]);
+    expect(telling?.text).toBe(
+      "In topology build, 2 positions have mail that no session asked for. " +
+        "payments/worker-1: 1 message waiting for 37m; its session is at work, but not asking for its mail " +
+        "(https://sessions.example/first). " +
+        "payments/worker-2: 1 message waiting for 37m; its session was last heard from 37m ago: " +
+        "open it, it may be waiting for you.",
+    );
+  });
+
+  it("says a session is gone once its presence window has passed by the telling", async () => {
+    await send(first);
+    // Heard from before the lapse, within the window then and past it by the telling.
+    resultOf(
+      await world.post(
+        "heartbeat",
+        {},
+        { authorization: `Bearer ${first.token}`, now: TELL_DUE - PRESENCE_WINDOW - CONTACT_GRANULARITY - 1 },
+      ),
+    );
+    await alarm(MAIL_DUE);
+
+    await alarm(TELL_DUE);
+
+    expect(world.host.tellPeople.told[0]?.positions[0]?.present).toBe(false);
+  });
+
+  it("gives no link nor contact kept for an earlier session, which say nothing of the session bound now", async () => {
+    const rebound = NOW + 60_000;
+    const again = await reportIn(first.position, "build", "again", rebound);
+    await send(again, rebound);
+    const lapsedAt = rebound + UNREAD_GAP + 1 + TELL_AFTER;
+    await alarm(lapsedAt);
+    expect(await lapses()).toEqual([first.position]);
+    // The contact kept as the first session's, with its link, as a row written before the second reported in reads.
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec(
+          "UPDATE last_heard SET generation = 1, link = 'https://sessions.example/earlier' WHERE position_id = ?",
+          [first.position],
+        ),
+      ),
+    );
+
+    await alarm(lapsedAt + TELL_GATHER);
+
+    const [position] = world.host.tellPeople.told[0]?.positions ?? [];
+    expect(position).toMatchObject({ generation: 2, present: false });
+    expect(position === undefined ? [] : Object.keys(position)).not.toContain("link");
+    expect(position === undefined ? [] : Object.keys(position)).not.toContain("lastHeardAt");
+  });
+});
+
+describe("the telling's line", () => {
+  const AT = made(instant(10 * 3_600_000));
+  const one = (over: Partial<ToldPosition>): ToldPosition => ({
+    position: made(positionId("p-1")),
+    key: made(parsePositionKey("payments/worker-1")),
+    team: made(parseTeamPath("payments")),
+    role: made(roleName("worker")),
+    generation: 1,
+    present: false,
+    unread: 1,
+    unreadSince: AT,
+    ...over,
+  });
+  const line = (told: readonly ToldPosition[]): string =>
+    tellingText({ topology: made(topologyName("build")), told, now: AT });
+
+  it("names one position and one message in the singular, and a session never heard from", () => {
+    expect(line([one({})])).toBe(
+      "In topology build, 1 position has mail that no session asked for. " +
+        "payments/worker-1: 1 message waiting for less than a minute; " +
+        "its session has not been heard from: open it, it may be waiting for you.",
+    );
+  });
+
+  it("names several messages, and times past an hour in hours and minutes", () => {
+    const since = made(instant(AT - (2 * 3_600_000 + 5 * 60_000)));
+    expect(line([one({ unread: 3, unreadSince: since, lastHeardAt: since })])).toBe(
+      "In topology build, 1 position has mail that no session asked for. " +
+        "payments/worker-1: 3 messages waiting for 2h 5m; " +
+        "its session was last heard from 2h 5m ago: open it, it may be waiting for you.",
+    );
+  });
+
+  it("reads a contact after the telling's moment as no time since", () => {
+    expect(line([one({ lastHeardAt: made(instant(AT + 120_000)) })])).toContain(
+      "its session was last heard from less than a minute ago",
+    );
+  });
+
+  it("reads a minute exactly as a minute, and a millisecond under it as less than one", () => {
+    expect(line([one({ unreadSince: made(instant(AT - 60_000)) })])).toContain("waiting for 1m;");
+    expect(line([one({ unreadSince: made(instant(AT - 59_999)) })])).toContain("waiting for less than a minute;");
+    expect(line([one({ unreadSince: made(instant(AT - 3_600_000)) })])).toContain("waiting for 1h 0m;");
+  });
+});

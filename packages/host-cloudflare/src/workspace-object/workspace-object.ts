@@ -11,6 +11,7 @@ import {
   type Served,
   type Storage,
   serveHttp,
+  silentTellPeople,
   unavailableRunner,
 } from "@politburo/core";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
@@ -126,7 +127,8 @@ export class WorkspaceObject extends DurableObject {
       if (await this.#opened()) {
         await openWorkspace(this.storage, { at: context.now });
         await runDue(
-          { storage: this.storage, wake: this.#wake, notify: this.holds },
+          // No way to tell a person yet: the webhook that carries a telling is the next change of #14's step 2.
+          { storage: this.storage, wake: this.#wake, notify: this.holds, tellPeople: silentTellPeople },
           {
             context,
             passedOver: (mark) =>
@@ -157,6 +159,7 @@ export class WorkspaceObject extends DurableObject {
       storage: this.storage,
       wake: this.#wake,
       notify: this.holds,
+      tellPeople: silentTellPeople,
       identity: new OwnerIdentity({ token: secretOf(OWNER_TOKEN), personId: OWNER_PERSON_ID }),
       secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(DEPLOYMENT_SECRET) }),
       runner: unavailableRunner,

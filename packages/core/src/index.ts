@@ -476,6 +476,7 @@ export {
   type StorageRow,
   type StorageTransaction,
 } from "./storage/storage.ts";
+export { silentTellPeople, type Telling, type TellPeople, type ToldPosition } from "./tell-people/tell-people.ts";
 export {
   addDuration,
   type Duration,
