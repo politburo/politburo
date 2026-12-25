@@ -529,9 +529,9 @@ const SERVER_OPTIONS_TEXT = `Options for the server, the workspace and the outpu
 const SESSION_OPTIONS_TEXT = `Options for a command a session runs:
   --position <id>     Which enrolled position to act as, when a workspace
                       has several: its id, or its key, such as
-                      app/workers-1. Default: POLITBURO_POSITION. An owner
-                      token in the environment never makes it act as a
-                      person.
+                      app/workers-1. Default: POLITBURO_POSITION, which
+                      takes an id alone. An owner token in the environment
+                      never makes it act as a person.
 `;
 
 /**

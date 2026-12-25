@@ -560,6 +560,28 @@ describe("send --to a key (#374)", () => {
     expect(callsTo("receive")).toHaveLength(1);
   });
 
+  it("refuses a key in POLITBURO_POSITION before any call, which takes an id alone, and takes the id there (the owners' ruling on #374)", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const before = server.seen.length;
+
+    const byKey = await worker.as(["inbox"], { env: { POLITBURO_POSITION: "payments/worker" } });
+    const afterKey = server.seen.length;
+    const flagOverKey = await worker.as(["inbox", "--position", "payments/worker"], {
+      env: { POLITBURO_POSITION: "payments/worker" },
+    });
+    const byId = await worker.as(["inbox"], { env: { POLITBURO_POSITION: worker.position } });
+
+    expect([byKey.exit, byKey.stdout, byKey.stderr]).toEqual([
+      EXIT.usage,
+      "",
+      "politburo: POLITBURO_POSITION takes a position's id alone, not its key: set it to the id, or name the key with --position.\n",
+    ]);
+    expect(afterKey).toBe(before);
+    expect(flagOverKey.exit).toBe(EXIT.ok);
+    expect(byId.exit).toBe(EXIT.ok);
+  });
+
   it("refuses with a code of its own in JSON", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");

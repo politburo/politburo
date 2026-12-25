@@ -1,6 +1,5 @@
 import { unreachable } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
-import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { replacedLines, sessionCommand } from "../hook/standing-instructions.ts";
@@ -13,7 +12,7 @@ import {
   KEPT_AHEAD_TOLERANCE_MS,
 } from "../state/kept-binding.ts";
 import { readStop } from "../state/kept-heartbeat.ts";
-import { findState } from "../state/state.ts";
+import { ENVIRONMENT_POSITION_KEY, findState, namedPosition } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 
 const OPTIONS = SESSION_OPTIONS;
@@ -49,8 +48,9 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
   if (!opened.ok) return failUsage(io, { json, message: opened.error.message });
   const { server, home, joined } = opened.value;
   const { base, workspace } = server;
-  const named = values.position ?? io.env[ENV.position];
-  const position = named === undefined || named === "" ? undefined : named;
+  const named = namedPosition({ flag: values.position, env: io.env });
+  if (!named.ok) return failUsage(io, { json, message: ENVIRONMENT_POSITION_KEY });
+  const position = named.value;
   const found = await findState({ home, workspace, position });
 
   if (!found.ok) {

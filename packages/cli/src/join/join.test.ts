@@ -642,6 +642,24 @@ describe("join", () => {
     expect(status.stdout).toContain(lead);
   });
 
+  it("status refuses a key in POLITBURO_POSITION, which takes an id alone, in text and JSON, and takes the key from --position (the owners' ruling on #374)", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    expect((await cli(["join", await invite("payments/lead")])).exit).toBe(EXIT.ok);
+    const env = { POLITBURO_POSITION: "payments/lead" };
+
+    const text = await cli(["status"], { env });
+    const json = await cli(["status", "--json"], { env });
+    const flagged = await cli(["status", "--position", "payments/lead"], { env });
+
+    const refusal =
+      "POLITBURO_POSITION takes a position's id alone, not its key: set it to the id, or name the key with --position.";
+    expect([text.exit, text.stdout, text.stderr]).toEqual([EXIT.usage, "", `politburo: ${refusal}\n`]);
+    expect(json.exit).toBe(EXIT.usage);
+    expect(JSON.parse(json.stderr)).toMatchObject({ error: { code: "usage", message: refusal } });
+    expect([flagged.exit, flagged.stderr]).toEqual([EXIT.ok, ""]);
+    expect(flagged.stdout).toContain(positionOf("payments/lead"));
+  });
+
   it("says what is still to happen, and status tells that no hook bound it, before and after the claim lapses, and once a hook bound it", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");

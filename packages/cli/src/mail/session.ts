@@ -4,7 +4,15 @@ import { ENV, type Server, serverFrom, stateHome, type UsageError, usage } from 
 import type { PrintingIo } from "../io/io.ts";
 import { reportInAgainAs } from "../refusal/refusal.ts";
 import { type Joined, readJoined } from "../state/kept-join.ts";
-import { findState, keptPositions, readStateAt, type SessionState, type StateError } from "../state/state.ts";
+import {
+  ENVIRONMENT_POSITION_KEY,
+  findState,
+  keptPositions,
+  namedPosition,
+  readStateAt,
+  type SessionState,
+  type StateError,
+} from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 
 // What every command a session runs starts with: the server from the flags
@@ -48,12 +56,10 @@ export async function openSession(
   const found = await sessionServer(io, given);
   if (!found.ok) return found;
   const { server, home, joined } = found.value;
-  const named = given.position ?? io.env[ENV.position];
-  const state = await findState({
-    home,
-    workspace: server.workspace,
-    position: named === undefined || named === "" ? undefined : named,
-  });
+  const position = namedPosition({ flag: given.position, env: io.env });
+  if (!position.ok) return usage(ENVIRONMENT_POSITION_KEY);
+  const named = position.value;
+  const state = await findState({ home, workspace: server.workspace, position: named });
   if (!state.ok) {
     // The environment named another server or workspace than the one this home joined, which has no session here.
     if (state.error.code === "state_absent") {
@@ -61,7 +67,7 @@ export async function openSession(
         home,
         server,
         joined,
-        position: named === undefined || named === "" ? undefined : named,
+        position: named,
       });
       if (elsewhere !== undefined) return usage(elsewhere);
     }

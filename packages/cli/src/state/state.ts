@@ -14,7 +14,7 @@ import {
   topologyName,
 } from "@politburo/core";
 import { z } from "zod";
-import { type WorkspaceId, workspaceId } from "../configuration/configuration.ts";
+import { ENV, type WorkspaceId, workspaceId } from "../configuration/configuration.ts";
 import { isPositionKey } from "../position-key/position-key.ts";
 
 // A session's state: what it learnt at report-in and needs for every later
@@ -231,6 +231,27 @@ export async function findState(given: {
   if (others.length > 0) return err({ code: "state_ambiguous", positions });
   return readStateAt(home, { workspace, position: only });
 }
+
+/**
+ * The position a command names: `--position`, which takes a key or an id,
+ * else `POLITBURO_POSITION`, which takes an id alone (the owners' ruling on
+ * #374), else none. An empty value names none. A key in the variable is
+ * refused, not looked up: the hooks' shell tests read the variable as the
+ * name of a state's file, which a key never is, and a key there would start
+ * Node at every tool call.
+ */
+export function namedPosition(given: {
+  readonly flag: string | undefined;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}): Result<string | undefined, { readonly code: "environment_position_key" }> {
+  const named = given.flag ?? given.env[ENV.position];
+  if (named === undefined || named === "") return ok(undefined);
+  if (given.flag === undefined && isPositionKey(named)) return err({ code: "environment_position_key" });
+  return ok(named);
+}
+
+/** Why `POLITBURO_POSITION` holding a key is refused, for a person or a session to act on. */
+export const ENVIRONMENT_POSITION_KEY: string = `${ENV.position} takes a position's id alone, not its key: set it to the id, or name the key with --position.`;
 
 /**
  * The state kept in the workspace whose position has the key named (#374):
