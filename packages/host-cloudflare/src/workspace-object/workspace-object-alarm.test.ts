@@ -230,13 +230,15 @@ describe("the workspace object's alarm", () => {
 
   // A mark the reader refuses makes `runDue` throw before it asks wake for
   // anything, as a fault opening the workspace would; the retry's time that
-  // spending left is what calls it again.
+  // spending left is what calls it again. A mark of a kind it does not know is
+  // passed over since #360, so the mark refused is a known kind's whose
+  // stream does not read as a position id.
   it("that throws once the time is spent leaves a retry's time waiting", async () => {
     const workspace = "alarm-throws";
     await open(workspace);
     await runInDurableObject(env.WORKSPACE.getByName(workspace), async (instance, state) => {
       await instance.storage.transaction((tx) =>
-        tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES ('no-such-kind', 'marked', 1)", []),
+        tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES ('returns', 'not an id', 1)", []),
       );
       await state.storage.put(WAKE_AT_KEY, 1);
       await state.storage.setAlarm(Date.now());

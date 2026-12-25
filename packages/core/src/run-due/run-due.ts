@@ -7,7 +7,7 @@ import type { Host } from "../host/host.ts";
 import type { Notify } from "../notify/notify.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
-import { addDuration } from "../time/time.ts";
+import { addDuration, type Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import type { Wake } from "../wake/wake.ts";
 
@@ -24,11 +24,14 @@ import type { Wake } from "../wake/wake.ts";
  * chain: asking for a retry on every call would wake the workspace once a
  * retry's time for ever. It must ask for that mark: wake keeps one time, and
  * the time this call spent may be an earlier mark's, which a later mark's ask
- * left as it was. When something is due it first asks to be called a
+ * left as it was. The one exception is a mark of a kind this server does not
+ * know, which it passes over and asks for no sooner than a retry on
+ * ({@link earliestDue}): once past its time, every call asks for another a
+ * retry on, so the server that knows the kind runs it once back (#360). When something is due it first asks to be called a
  * retry's time later ({@link DUE_RETRY}), so a call cut off partway is called
  * again and finds the marks it left; once it has run the page, it asks for the
  * earliest mark left, or at once if its page was full. The retry's call, when
- * the run finished, finds nothing and asks nothing more.
+ * the run finished, finds nothing and asks nothing more, but for such a mark.
  *
  * A mark whose work throws is passed over, so it holds back none after it
  * (25 Dec 2026, the owners' ruling on #330): it is given to `passedOver`,
@@ -53,7 +56,7 @@ export async function runDue(
   const { context, passedOver } = call;
   const due = await host.storage.transaction((tx) => readDue(tx, { now: context.now, limit: DUE_PAGE }));
   if (due.length === 0) {
-    await askForEarliest(host);
+    await askForEarliest(host, context.now);
     return;
   }
   await host.wake.callAt(addDuration(context.now, DUE_RETRY));
@@ -74,7 +77,7 @@ export async function runDue(
     await host.wake.callAt(context.now);
     return;
   }
-  await askForEarliest(host);
+  await askForEarliest(host, context.now);
 }
 
 function postpone(
@@ -206,7 +209,7 @@ async function noted<T>(call: () => Promise<T>, seen: HostFaults): Promise<T> {
 // Wake keeps one time, and the call that spent it may have been asked for by
 // an earlier mark than the ones still waiting, whose asks it absorbed; so a
 // call asks for the earliest mark left, even when nothing was due.
-async function askForEarliest(host: Pick<Host, "storage" | "wake">): Promise<void> {
-  const next = await host.storage.transaction((tx) => earliestDue(tx));
+async function askForEarliest(host: Pick<Host, "storage" | "wake">, now: Instant): Promise<void> {
+  const next = await host.storage.transaction((tx) => earliestDue(tx, { now }));
   if (next !== undefined) await host.wake.callAt(next);
 }

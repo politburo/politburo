@@ -3,11 +3,11 @@ import { drainingWorker, type ReportedSession } from "../../test-support/http/dr
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
-import { DUE_PAGE, DUE_RETRY } from "../due/due.ts";
+import { DUE_PAGE, DUE_RETRY, earliestDue, readDue } from "../due/due.ts";
 import { sentAnswer } from "../http-operations/http-operations.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { PassedOver } from "../run-due/run-due.ts";
-import type { Storage, StorageRow } from "../storage/storage.ts";
+import type { SqlValue, Storage, StorageRow, StorageTransaction } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
 import { TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
 import { noWake } from "../wake/wake.ts";
@@ -430,6 +430,210 @@ describe("the alarm's call over a page of marks or more", () => {
     await alarm(DUE_AT);
 
     expect(await dueRows()).toEqual([{ kind: "returns", stream_id: "later", due_at: DUE_AT + 5_000 }]);
+    expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT + DUE_RETRY, DUE_AT + 5_000]);
+  });
+});
+
+// A later server may write a kind this one does not know. Its reader passes
+// such a row over in its page, so the alarm still runs every kind it knows; a
+// server rolled back to once threw on the row, which stopped all its work
+// (#360, as #387 found). It still asks wake for the row, but no sooner than a
+// retry on, so the row is called for when the server that knows its kind is
+// back, and a row past its time never calls at once for ever.
+describe("the alarm's call over a mark of a kind it does not know", () => {
+  const UNKNOWN = "a-later-kind";
+
+  async function markRows(rows: readonly (readonly [kind: string, stream: string, at: number])[]): Promise<void> {
+    await world.core((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        for (const row of rows) await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", row);
+      }),
+    );
+  }
+
+  async function unknownRows(): Promise<readonly unknown[]> {
+    return world.core((_core, host) =>
+      host.storage.transaction((tx) => tx.query("SELECT * FROM due WHERE kind = ?", [UNKNOWN])),
+    );
+  }
+
+  /** The call `runDue` at `at` asks for, in a workspace whose marks are only those `markRows` wrote. */
+  async function askedAt(at: number): Promise<number | undefined> {
+    await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), at);
+    return world.host.wake.waiting;
+  }
+
+  it("passes it over, runs the known mark due beside it, and leaves it as it was", async () => {
+    const mail = await send("mail");
+    await withoutUnaskedMark();
+    await handOverCutOff();
+    // About the same position as the known mark, as a rollback would leave
+    // them, so a run that took away every kind's mark for it would show.
+    await markRows([[UNKNOWN, worker.position, DUE_AT - 1]]);
+
+    await alarm(DUE_AT);
+
+    expect(await statusOf(mail)).toBe("returned: hand_over");
+    expect(await dueRows()).toEqual([{ kind: UNKNOWN, stream_id: worker.position, due_at: DUE_AT - 1 }]);
+    expect(world.host.wake.waiting).toBe(DUE_AT + DUE_RETRY);
+  });
+
+  it("does not count it towards a page, so a page of them holds back no known mark", async () => {
+    await markRows([
+      ...Array.from({ length: DUE_PAGE }, (_, each) => [UNKNOWN, `unknown-${each}`, DUE_AT - 1] as const),
+      ["returns", "known", DUE_AT],
+    ]);
+    await world.host.wake.callAt(made(instant(DUE_AT)));
+
+    await alarm(DUE_AT);
+
+    expect(await dueRows()).toHaveLength(DUE_PAGE);
+    expect(await unknownRows()).toHaveLength(DUE_PAGE);
+    // Under a page of marks it runs, so no call at once: the next is a retry on.
+    expect(world.host.wake.asked.slice(1)).toEqual([DUE_AT + DUE_RETRY, DUE_AT + DUE_RETRY]);
+  });
+
+  it("asks wake for a known mark before it", async () => {
+    await markRows([
+      [UNKNOWN, "earlier", DUE_AT - 1],
+      ["returns", "later", DUE_AT + 5_000],
+    ]);
+
+    expect(await askedAt(DUE_AT)).toBe(DUE_AT + 5_000);
+  });
+
+  it("asks wake for the earliest known mark before it, whichever was written first", async () => {
+    // Named against their order in time, so no order but time's gives it.
+    await markRows([
+      [UNKNOWN, "earlier", DUE_AT - 1],
+      ["returns", "a-later", DUE_AT + 8_000],
+      ["returns", "z-sooner", DUE_AT + 5_000],
+    ]);
+
+    expect(await askedAt(DUE_AT)).toBe(DUE_AT + 5_000);
+  });
+
+  it("asks wake for a known mark due at the same time as it", async () => {
+    await markRows([
+      [UNKNOWN, "earlier", DUE_AT + 1_000],
+      ["returns", "beside", DUE_AT + 1_000],
+    ]);
+
+    expect(await askedAt(DUE_AT)).toBe(DUE_AT + 1_000);
+  });
+
+  it("asks wake for the earliest of two, whichever was written first", async () => {
+    await markRows([
+      [UNKNOWN, "a-later", DUE_AT + 3 * DUE_RETRY],
+      [UNKNOWN, "z-sooner", DUE_AT + 2 * DUE_RETRY],
+    ]);
+
+    expect(await askedAt(DUE_AT)).toBe(DUE_AT + 2 * DUE_RETRY);
+  });
+
+  it("asks wake for it before a known mark that waits longer", async () => {
+    await markRows([
+      [UNKNOWN, "due", DUE_AT - 1],
+      ["returns", "much-later", DUE_AT + 10 * DUE_RETRY],
+    ]);
+
+    expect(await askedAt(DUE_AT)).toBe(DUE_AT + DUE_RETRY);
+  });
+
+  it("asks wake for it once past its time a retry on, every call until a server that knows it takes it", async () => {
+    await markRows([[UNKNOWN, "due", DUE_AT - 1]]);
+    const before = await world.everyValue();
+
+    expect(await askedAt(DUE_AT)).toBe(DUE_AT + DUE_RETRY);
+    world.host.wake.fire(made(instant(DUE_AT + DUE_RETRY)));
+    expect(await askedAt(DUE_AT + DUE_RETRY)).toBe(DUE_AT + 2 * DUE_RETRY);
+    expect(await world.everyValue()).toEqual(before);
+  });
+
+  it("asks wake for its own time when that is a retry on", async () => {
+    await markRows([[UNKNOWN, "at-the-bound", DUE_AT + DUE_RETRY]]);
+
+    expect(await askedAt(DUE_AT)).toBe(DUE_AT + DUE_RETRY);
+  });
+
+  it("asks wake for its own time when that is later than a retry on", async () => {
+    await markRows([[UNKNOWN, "past-the-bound", DUE_AT + DUE_RETRY + 1]]);
+
+    expect(await askedAt(DUE_AT)).toBe(DUE_AT + DUE_RETRY + 1);
+  });
+
+  it("asks wake for a retry on when its own time is sooner but not yet past", async () => {
+    await markRows([[UNKNOWN, "sooner", DUE_AT + DUE_RETRY - 1]]);
+
+    expect(await askedAt(DUE_AT)).toBe(DUE_AT + DUE_RETRY);
+  });
+
+  /** The first step of each statement's plan, as `read` runs them. */
+  async function plansOf(read: (tx: StorageTransaction) => Promise<unknown>): Promise<readonly string[]> {
+    return world.core((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        const ran: { sql: string; params: readonly SqlValue[] }[] = [];
+        const watched: StorageTransaction = {
+          exec: (sql, params) => tx.exec(sql, params),
+          query: (sql, params) => {
+            ran.push({ sql, params });
+            return tx.query(sql, params);
+          },
+        };
+        await read(watched);
+        const plans: string[] = [];
+        for (const statement of ran) {
+          const [step] = await tx.query(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params);
+          plans.push(String(step?.detail));
+        }
+        return plans;
+      }),
+    );
+  }
+
+  // The reads are written for `due_by_time`: with no statistics SQLite would
+  // otherwise search the primary key by kind, read every mark and sort them.
+  it("reads a page of what is due by the time index", async () => {
+    await markRows([[UNKNOWN, "earlier", DUE_AT - 1]]);
+
+    expect(await plansOf((tx) => readDue(tx, { now: made(instant(DUE_AT)), limit: DUE_PAGE }))).toEqual([
+      "SEARCH due USING INDEX due_by_time (due_at<?)",
+    ]);
+  });
+
+  it("reads only the earliest mark, by the time index, when its kind is known", async () => {
+    await markRows([
+      ["returns", "known", DUE_AT],
+      [UNKNOWN, "later", DUE_AT + 1_000],
+    ]);
+
+    expect(await plansOf((tx) => earliestDue(tx, { now: made(instant(DUE_AT)) }))).toEqual([
+      "SCAN due USING INDEX due_by_time",
+    ]);
+  });
+
+  it("reads the earliest known mark after an unknown one by the time index, from that one's time", async () => {
+    await markRows([
+      [UNKNOWN, "earlier", DUE_AT - 1],
+      ["returns", "known", DUE_AT],
+    ]);
+
+    expect(await plansOf((tx) => earliestDue(tx, { now: made(instant(DUE_AT)) }))).toEqual([
+      "SCAN due USING INDEX due_by_time",
+      "SEARCH due USING INDEX due_by_time (due_at>?)",
+    ]);
+  });
+
+  it("asks wake for the earliest known mark when the unknown one waits longer", async () => {
+    await markRows([
+      ["returns", "known", DUE_AT],
+      [UNKNOWN, "sooner", DUE_AT + 1_000],
+      ["returns", "later", DUE_AT + 5_000],
+    ]);
+    await world.host.wake.callAt(made(instant(DUE_AT)));
+
+    await alarm(DUE_AT);
+
     expect(world.host.wake.asked).toEqual([DUE_AT, DUE_AT + DUE_RETRY, DUE_AT + 5_000]);
   });
 });
