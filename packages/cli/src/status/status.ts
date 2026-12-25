@@ -61,7 +61,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
         io.stdout(
           json
             ? `${visibleJson({ kept: false, server: base, workspace })}\n`
-            : `${elsewhere ?? `No session is kept here for workspace ${workspace} at ${base}: run politburo join with an invite, or politburo enrol with a code, first.`}\n`,
+            : `${elsewhere ?? `No session is kept here for workspace ${workspace} at ${base}: run ${io.cli} join with an invite, or ${io.cli} enrol with a code, first.`}\n`,
         );
         return STATUS_NONE_KEPT;
       }

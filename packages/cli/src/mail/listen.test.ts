@@ -123,6 +123,8 @@ type Ran = {
 
 type Given = {
   readonly env?: Readonly<Record<string, string>>;
+  /** How the CLI was run, which the commands it names follow; plain `politburo` when absent. */
+  readonly cli?: string;
   /** The interrupt; one that never aborts when absent. */
   readonly interrupt?: AbortController;
   /** Called at each wait, after it is recorded, with the waits so far. */
@@ -172,7 +174,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
     },
     now: () => clock,
     interrupt: (given.interrupt ?? new AbortController()).signal,
-    cli: "politburo",
+    cli: given.cli ?? "politburo",
     machine: given.machine ?? thisMachine(),
     startDetached: () => {
       throw new Error("Only a hook starts a process of its own");
@@ -1770,7 +1772,7 @@ describe("listen", () => {
     });
 
     // The state keeps no record of how the session reported in, so the advice names both ways.
-    it("says, when its cursor cannot be kept, to listen again or to run its join or enrol again", async () => {
+    it("says, when its cursor cannot be kept, to listen again or to run its join or enrol again, in the form the CLI runs in", async () => {
       const { lead, worker } = await team();
       await send(lead, worker);
       interceptions.push((seen) => {
@@ -1778,11 +1780,12 @@ describe("listen", () => {
         return undefined;
       });
 
-      const heard = await worker.as(["listen"]);
+      const heard = await worker.as(["listen"], { cli: "npx -y @politburo/cli@1.2.3" });
 
       expect(heard.exit).toBe(EXIT.fault);
+      // The commands it names are in the form the CLI was run in (#373).
       expect(heard.stderr).toBe(
-        "politburo: the cursor could not be kept in the session's state (state_absent). Run listen again, or run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+        "politburo: the cursor could not be kept in the session's state (state_absent). Run listen again, or run npx -y @politburo/cli@1.2.3 join again with the invite this session joined with, or npx -y @politburo/cli@1.2.3 enrol again with the code it enrolled with, whichever way it reported in.\n",
       );
     });
   });

@@ -58,6 +58,16 @@ describe("the commands a sentence names, in the form the CLI was run (#373)", ()
     expect(named.filter(({ command }) => command === undefined || !commands.has(command))).toEqual([]);
   });
 
+  it("names no command to run without politburo before it, so the CLI's form reaches every one", () => {
+    const commands = [...commandNames()].sort((a, b) => b.length - a.length).join("|");
+    // A command a sentence tells the reader to run follows one of these words, or a backtick.
+    const bare = new RegExp(`(?:\\b(?:run|with|by|then)|\`) (?:${commands})(?![a-z-])`, "g");
+    const found = every.flatMap(({ at, sentence }) =>
+      [...sentence.matchAll(bare)].map((match) => ({ at, named: match[0] })),
+    );
+    expect(found).toEqual([]);
+  });
+
   it("leaves no bare politburo command in any sentence once given as the CLI was run through npx", () => {
     for (const { at, sentence } of every) {
       const given = inCommandForm(sentence, NPX);

@@ -504,11 +504,11 @@ describe("a return", () => {
 
     expect([read.exit, fetched.exit]).toEqual([EXIT.refused, EXIT.refused]);
     expect(read.stderr).toBe(
-      "politburo: refused: delivery_unknown\nNo delivery with that id is in this session's mailbox: check the id, which inbox prints first on each line. Read a delivery handed to this session with read, and one returned to it, which inbox marks returned, with fetch-return.\n",
+      "politburo: refused: delivery_unknown\nNo delivery with that id is in this session's mailbox: check the id, which politburo inbox prints first on each line. Read a delivery handed to this session with politburo read, and one returned to it, which politburo inbox marks returned, with politburo fetch-return.\n",
     );
     // The delivery is in the mailbox, so fetch-return says it is no return, not that it is absent.
     expect(fetched.stderr).toBe(
-      "politburo: refused: delivery_unknown\nNo message that came back to this session's position has that id: check the id, which inbox prints first on each line, followed by returned for a return. A delivery handed to this session is read with read.\n",
+      "politburo: refused: delivery_unknown\nNo message that came back to this session's position has that id: check the id, which politburo inbox prints first on each line, followed by returned for a return. A delivery handed to this session is read with politburo read.\n",
     );
   });
 
@@ -522,7 +522,7 @@ describe("a return", () => {
       exit: EXIT.refused,
       stdout: "",
       stderr:
-        "politburo: refused: delivery_unknown\nNo message that came back to you has that id: check the id, which inbox --as-person prints first on each line, followed by returned for a return. A delivery handed to you is read with read --as-person.\n",
+        "politburo: refused: delivery_unknown\nNo message that came back to you has that id: check the id, which politburo inbox --as-person prints first on each line, followed by returned for a return. A delivery handed to you is read with politburo read --as-person.\n",
     });
   });
 

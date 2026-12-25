@@ -79,6 +79,8 @@ type Given = {
   readonly env?: Readonly<Record<string, string>>;
   /** Standard output closes before the first text written with `print`. */
   readonly outputClosed?: true;
+  /** How the CLI was run, which the commands it names follow; plain `politburo` when absent. */
+  readonly cli?: string;
 };
 
 /** Runs the CLI in-process with the state folder, arguments and environment given, and counts the calls it made. */
@@ -116,7 +118,7 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
     sleep: () => Promise.resolve(),
     now: () => now,
     interrupt: new AbortController().signal,
-    cli: "politburo",
+    cli: given.cli ?? "politburo",
     machine: thisMachine(),
     startDetached: () => {
       throw new Error("Only a hook starts a process of its own");
@@ -731,14 +733,15 @@ describe("fetch-charter", () => {
     const printed = (await lead.as(["charter"])).stdout;
     const change = whileFetching(() => unlinkSync(lead.file));
 
-    const ran = await lead.as(["fetch-charter"]);
+    const ran = await lead.as(["fetch-charter"], { cli: "npx -y @politburo/cli@1.2.3" });
 
     expect(change.changed()).toBe(true);
     expect(ran.exit).toBe(EXIT.fault);
     // What is printed above is the charter's text, as a run with its state in place prints it.
     expect(ran.stdout).toBe(printed);
+    // The commands it names are in the form the CLI was run in (#373).
     expect(ran.stderr).toBe(
-      "politburo: the charter was fetched, but this session's state can no longer be read (state_absent), so it was not kept: to keep it, run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in.\n",
+      "politburo: the charter was fetched, but this session's state can no longer be read (state_absent), so it was not kept: to keep it, run npx -y @politburo/cli@1.2.3 join again with the invite this session joined with, or npx -y @politburo/cli@1.2.3 enrol again with the code it enrolled with, whichever way it reported in.\n",
     );
   });
 
@@ -895,8 +898,13 @@ describe("status", () => {
     const otherWorkspace = await lead.as(["status", "--workspace", "elsewhere"]);
     const otherServer = await lead.as(["status", "--url", other]);
     const json = await cli(join(root, "nobody"), ["status", "--json"]);
+    const npx = await cli(join(root, "nobody"), ["status"], { cli: "npx -y @politburo/cli@1.2.3" });
 
     expect([none.exit, none.stderr, none.calls]).toEqual([EXIT.refused, "", 0]);
+    // The commands it names are in the form the CLI was run in (#373).
+    expect(npx.stdout).toBe(
+      `No session is kept here for workspace acme at ${server.url}: run npx -y @politburo/cli@1.2.3 join with an invite, or npx -y @politburo/cli@1.2.3 enrol with a code, first.\n`,
+    );
     expect(none.stdout).toBe(
       `No session is kept here for workspace acme at ${server.url}: run politburo join with an invite, or politburo enrol with a code, first.\n`,
     );
@@ -1350,7 +1358,7 @@ describe("positions --as-person", () => {
 
     expect([ran.exit, ran.calls]).toEqual([EXIT.ok, POSITIONS_PAGES_MAX]);
     expect(ran.stdout).toBe(
-      `No position in the first ${POSITIONS_PAGES_MAX} pages has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes with nobody listening.\n${POSITIONS_PAGES_MAX} positions in the first ${POSITIONS_PAGES_MAX} pages have unread mail now, the oldest for 5m.\n`,
+      `No position in the first ${POSITIONS_PAGES_MAX} pages has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes with nobody listening. A listener counts as listening for about 20 minutes after it last asked.\n${POSITIONS_PAGES_MAX} positions in the first ${POSITIONS_PAGES_MAX} pages have unread mail now, the oldest for 5m.\n`,
     );
   });
 
@@ -1361,7 +1369,7 @@ describe("positions --as-person", () => {
 
     expect([ran.exit, ran.calls]).toEqual([EXIT.ok, POSITIONS_PAGES_MAX]);
     expect(ran.stdout).toBe(
-      `No position in the first ${POSITIONS_PAGES_MAX} pages has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes with nobody listening.\n`,
+      `No position in the first ${POSITIONS_PAGES_MAX} pages has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes with nobody listening. A listener counts as listening for about 20 minutes after it last asked.\n`,
     );
     expect(ran.stderr).toBe(
       `politburo: more positions may follow: positions stops after ${POSITIONS_PAGES_MAX} pages of the server's.\n`,
@@ -1395,7 +1403,7 @@ describe("positions --as-person", () => {
 
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.ok,
-      "No position has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes with nobody listening.\n2 positions have unread mail now, the oldest for 9m.\n",
+      "No position has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes with nobody listening. A listener counts as listening for about 20 minutes after it last asked.\n2 positions have unread mail now, the oldest for 9m.\n",
       "",
     ]);
   });
@@ -1410,7 +1418,7 @@ describe("positions --as-person", () => {
 
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.ok,
-      "No position has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes with nobody listening.\n",
+      "No position has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes with nobody listening. A listener counts as listening for about 20 minutes after it last asked.\n",
       "",
     ]);
     expect(callsTo("list_positions", before).map((call) => JSON.parse(call.body))).toEqual([
@@ -1450,7 +1458,7 @@ describe("positions --as-person", () => {
     // The line's minutes are this gap, read from the same constants.
     expect(gap).toBe(16 * 60_000);
     expect(atGap.filtered).toBe(
-      "No position has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes with nobody listening.\n1 position has unread mail now, the oldest for 16m.\n",
+      "No position has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes with nobody listening. A listener counts as listening for about 20 minutes after it last asked.\n1 position has unread mail now, the oldest for 16m.\n",
     );
     const marked = past.whole.split("\n").filter((line) => line.includes("mail waiting, no listener"));
     expect(marked).toHaveLength(1);

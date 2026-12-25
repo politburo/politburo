@@ -1,6 +1,7 @@
 import {
   type Addressing,
   CONTACT_GRANULARITY,
+  LISTENER_WINDOW,
   type ListedPositionsAnswer,
   listedPositionsAnswer,
   type MailWatchAnswer,
@@ -203,7 +204,8 @@ function noneWaitingYet(given: {
 }): string {
   const { listed, now, more } = given;
   const gap = Math.round((PRESENCE_WINDOW + CONTACT_GRANULARITY) / 60_000);
-  const rule = `A position is listed once its mail has waited about ${gap} minutes with nobody listening.\n`;
+  const listening = Math.round(LISTENER_WINDOW / 60_000);
+  const rule = `A position is listed once its mail has waited about ${gap} minutes with nobody listening. A listener counts as listening for about ${listening} minutes after it last asked.\n`;
   const since = listed.flatMap((position) =>
     position.mail?.oldestUnreadAt === undefined ? [] : [position.mail.oldestUnreadAt],
   );
