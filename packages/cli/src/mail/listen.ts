@@ -153,6 +153,8 @@ function waitFrom(given: string): Result<number, UsageError> {
 type Turn = { readonly kind: "again" } | { readonly kind: "end"; readonly exit: ExitCode };
 
 const AGAIN: Turn = { kind: "again" };
+/** A run another took the place of ends, as the run says once it has ended (#348). */
+const TAKEN_OVER: Turn = { kind: "end", exit: EXIT.ok };
 
 // The loop's state: the session's state as last kept, with its newest mailbox
 // token and the cursor of the last notice printed, and the failures in a row.
@@ -273,19 +275,19 @@ class Listener {
   // file the file system refuses is told once, and listening goes on: the
   // listener matters more than the hooks' word of its end.
   // A listener that said it ended is told only once its time to be armed again has passed, whatever its process.
+  // Says whether another run took this one's place, which it reads before each call and each wait, so a run taken
+  // over makes no call once it knows and its caller ends it (#348); the promise kept is then the later run's, and
+  // this run keeps nothing more, its end included.
   async #promise(
     milliseconds: number,
     how: {
       readonly state: "listening" | "ended";
       readonly others: "replaced" | "kept";
     } = { state: "listening", others: "replaced" },
-  ): Promise<void> {
+  ): Promise<boolean> {
     const { state, others } = how;
-    // A run another took the place of keeps nothing more, its end included, since the promise kept is the later
-    // run's, and an end kept over it would tell the session of an end that is not its listener's (#348).
-    if (this.#replaced) return;
     try {
-      if (state === "listening" && others === "replaced" && (await this.#takenOver())) return;
+      if (state === "listening" && others === "replaced" && (await this.#takenOver())) return true;
       await keepListener({
         home: this.#session.home,
         session: this.#state,
@@ -302,6 +304,7 @@ class Listener {
       if (!isFileSystemError(error)) throw error;
       this.#promiseNotKept(error);
     }
+    return false;
   }
 
   /**
@@ -312,8 +315,9 @@ class Listener {
    * prints, would go on renewing as listening once the run armed after it had
    * ended, and the hooks would never tell the session its listener stopped.
    * The run armed later wins: its first promise replaces the earlier run's,
-   * which this run, having kept one, meets at its next renewal, keeping
-   * nothing more once the turn in flight is done, and ends before its next turn, saying it was taken over. A run
+   * which this run, having kept one, meets before its next call or wait, or
+   * once a receive answers, and ends there, printing and keeping nothing of that answer, so the mail is left for
+   * the run that took its place, and saying it was taken over. A run
    * that has kept none yet passes over what it finds, so a run armed after another takes its place; the read and
    * the write are no lock, so an earlier run that writes just after a later run's first promise ends that run
    * instead, which arming again mends. A home no session is
@@ -328,6 +332,8 @@ class Listener {
     const { machine } = this.#io;
     const taken =
       kept !== undefined &&
+      // Equivalent to the process check while one process runs one listen, as every run does: kept for the day a
+      // process runs two.
       kept.id !== this.#id &&
       kept.state === "listening" &&
       kept.machine !== "" &&
@@ -355,10 +361,10 @@ class Listener {
     this.#charterDue = await charterDue(this.#session.home, this.#state);
     for (;;) {
       if (this.#io.interrupt.aborted) return EXIT.ok;
-      // Read before each turn as well as at each renewal, so a run another took the place of makes no call more.
-      if (this.#replaced || (await this.#takenOver())) return EXIT.ok;
       if (this.#charterDue && !this.#receiveOwed) {
-        await this.#promise(CALL_TIMEOUT_DEFAULT);
+        // A charter fetched by a run taken over would be told to nobody, and its mark taken away (#348). Untested: a
+        // run reaches a due charter after its first promise only after a fetch that failed, which no test stages.
+        if (await this.#promise(CALL_TIMEOUT_DEFAULT)) return EXIT.ok;
         const told = await this.#charterChanged();
         if (told.kind === "end") return told.exit;
         // A line was printed, which ends a run made to end at the first.
@@ -384,7 +390,7 @@ class Listener {
     // A listener armed again after a day renews first, while the file holds the last run's lapsed promise.
     // One bound for the call and for what its failure counts toward an outage, so the two cannot part.
     const limit = CALL_TIMEOUT_DEFAULT;
-    await this.#promise(limit);
+    if (await this.#promise(limit)) return TAKEN_OVER;
     const started = this.#io.now();
     // The session token, not the mailbox token: only a session may be issued one.
     const result = await call({
@@ -419,7 +425,7 @@ class Listener {
     this.#receiveOwed = false;
     // The call lasts as long as its hold, and then as long as any other call; its failure counts no more.
     const limit = this.#wait + CALL_TIMEOUT_DEFAULT;
-    await this.#promise(limit);
+    if (await this.#promise(limit)) return TAKEN_OVER;
     const started = this.#io.now();
     const result = await call({
       server,
@@ -441,6 +447,8 @@ class Listener {
       }
       return this.#failed(result, { timing, counter: "receive", limit });
     }
+    // Taken over during the hold: the mail is left for the run that took this one's place, its cursor unmoved.
+    if (await this.#takenOver()) return TAKEN_OVER;
     // Said before anything the answer brings: the server answered again, which a refused token shows as well as mail.
     const answered = await this.#answered();
     if (answered !== undefined) return answered;
@@ -699,7 +707,7 @@ class Listener {
         ? `${JSON.stringify({ ...timingFields(why.timing), waiting: { code: why.code, ...failure, ...network, milliseconds } })}\n`
         : `${lineStart(why.timing)}${why.line}; asking again in ${milliseconds / 1_000} s.\n`,
     );
-    await this.#promise(milliseconds);
+    if (await this.#promise(milliseconds)) return TAKEN_OVER;
     await this.#io.sleep(milliseconds);
     if (this.#failingFor !== undefined) this.#failingFor += milliseconds;
     return AGAIN;

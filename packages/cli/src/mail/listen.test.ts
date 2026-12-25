@@ -2503,12 +2503,14 @@ describe("listen", () => {
       return worker.as(["listen"], { interrupt, machine });
     };
 
-    it("ends before its next turn, keeping nothing, once a later run running on this machine replaced its promise, in a home bound to a session (#348)", async () => {
+    it("prints and keeps nothing of a receive answered after a later run running on this machine replaced its promise, in a home bound to a session, so the mail is left for that run (#348)", async () => {
       const { lead, worker } = await team();
       bindWorker(worker);
-      // Mail waiting, so the first receive ends with a notice and no wait, and only the check before the next turn
-      // can end the run before a second call.
-      const message = await send(lead, worker);
+      // Mail waiting, so the first receive answers with a notice at once, after the promise was replaced.
+      await send(lead, worker);
+      const cursorOf = (): unknown =>
+        z.object({ cursor: z.number() }).parse(JSON.parse(readFileSync(worker.file, "utf8"))).cursor;
+      const before = cursorOf();
       let other = "";
 
       const heard = await listenThreeTimes(worker, () => {
@@ -2516,27 +2518,95 @@ describe("listen", () => {
         writeFileSync(listenerFileOf(worker), other);
       });
 
-      expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
-      const printed = heard.stdout.trimEnd().split("\n");
-      expect(printed.at(-1)).toBe(TAKEN_OVER_LINE);
-      expect(lines(printed.slice(0, -1).join("\n")).map((line) => line.message)).toEqual([message]);
+      expect([heard.exit, heard.stderr, heard.stdout]).toEqual([EXIT.ok, "", `${TAKEN_OVER_LINE}\n`]);
+      expect(cursorOf()).toBe(before);
       expect(callsTo("receive")).toHaveLength(1);
       expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
     });
 
-    it("keeps no promise over the later run's when it renews within a turn, as in the wait after a receive answered at once, and ends after that wait (#348)", async () => {
+    /** Listens, the first call to `operation` answered with `status` once `replace` has run, interrupted at the third receive. */
+    const listenAnswering = async (
+      worker: Session,
+      given: {
+        readonly operation: string;
+        readonly status: number;
+        readonly code: string;
+        readonly replace: () => void;
+      },
+      onSleep?: () => void,
+    ): Promise<Ran> => {
+      const interrupt = new AbortController();
+      let answered = false;
+      let receives = 0;
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/receive")) {
+          receives += 1;
+          if (receives === 3) interrupt.abort();
+        }
+        if (answered || !seen.path.endsWith(`/${given.operation}`)) return undefined;
+        answered = true;
+        given.replace();
+        return { kind: "answer", status: given.status, body: JSON.stringify({ error: { code: given.code } }) };
+      });
+      return worker.as(["listen"], { interrupt, ...(onSleep === undefined ? {} : { onSleep }) });
+    };
+
+    it("waits no more once a later run replaced its promise during a receive that failed, and ends (#348)", async () => {
       const { worker } = await team();
       bindWorker(worker);
       let other = "";
 
-      const heard = await listenThreeTimes(worker, () => {
-        other = anotherRun(worker);
-        writeFileSync(listenerFileOf(worker), other);
+      const heard = await listenAnswering(worker, {
+        operation: "receive",
+        status: 500,
+        code: "internal",
+        replace: () => {
+          other = anotherRun(worker);
+          writeFileSync(listenerFileOf(worker), other);
+        },
+      });
+
+      expect([heard.exit, heard.stdout, heard.waits]).toEqual([EXIT.ok, `${TAKEN_OVER_LINE}\n`, []]);
+      expect(callsTo("receive")).toHaveLength(1);
+      expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
+    });
+
+    it("makes no receive more once a later run replaced its promise during its wait after a failed receive (#348)", async () => {
+      const { worker } = await team();
+      bindWorker(worker);
+      let other = "";
+
+      const heard = await listenAnswering(
+        worker,
+        { operation: "receive", status: 500, code: "internal", replace: () => {} },
+        () => {
+          other = anotherRun(worker);
+          writeFileSync(listenerFileOf(worker), other);
+        },
+      );
+
+      expect([heard.exit, heard.stdout, heard.waits.length]).toEqual([EXIT.ok, `${TAKEN_OVER_LINE}\n`, 1]);
+      expect(callsTo("receive")).toHaveLength(1);
+      expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
+    });
+
+    it("asks for no mailbox token once a later run replaced its promise during a receive whose token was refused (#348)", async () => {
+      const { worker } = await team();
+      bindWorker(worker);
+      let other = "";
+
+      const heard = await listenAnswering(worker, {
+        operation: "receive",
+        status: 401,
+        code: "mailbox_token_invalid",
+        replace: () => {
+          other = anotherRun(worker);
+          writeFileSync(listenerFileOf(worker), other);
+        },
       });
 
       expect([heard.exit, heard.stdout]).toEqual([EXIT.ok, `${TAKEN_OVER_LINE}\n`]);
-      expect(heard.waits).toHaveLength(1);
-      expect(callsTo("receive")).toHaveLength(1);
+      expect(callsTo("issue_mailbox_token")).toEqual([]);
       expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
     });
 

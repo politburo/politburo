@@ -2357,6 +2357,28 @@ describe("telling a session its listener is gone (#255)", () => {
     expect(stdout).not.toContain(armedLine(position));
   });
 
+  const namingNoSession = async (home: string, position: string): Promise<void> => {
+    keepListener(home, position, now + 60_000);
+
+    const { exit, stdout } = await sessionStartAs(home, { source: "compact" });
+
+    expect(exit).toBe(EXIT.ok);
+    expect(stdout).toContain(armLine(position));
+    expect(stdout).not.toContain(armedLine(position));
+  };
+
+  it("tells a compaction that names no session, in a home bound to a session, to arm the listener, since it cannot tell its own listener from another's (#348)", async () => {
+    const { home, position } = await bound();
+    await namingNoSession(home, position);
+  });
+
+  it("tells a compaction that names no session, in a home no session is bound to, to arm the listener, since the listener kept may be another sharing session's (#348)", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "shared");
+    const { position } = await enrol("payments/lead", home);
+    await namingNoSession(home, position);
+  });
+
   it("tells a compaction of a session the position is not bound to nothing of the bound session's listener (#348)", async () => {
     const { home, position } = await bound();
     keepListener(home, position, now + 60_000);
