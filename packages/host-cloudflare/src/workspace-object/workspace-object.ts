@@ -11,7 +11,7 @@ import {
   type Served,
   type Storage,
   serveHttp,
-  silentTellPeople,
+  type TellPeople,
   unavailableRunner,
 } from "@politburo/core";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
@@ -21,6 +21,7 @@ import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { holdLimit, holdReceive, ReceiveHolds } from "../receive-hold/receive-hold.ts";
 import { readBody } from "../request-body/request-body.ts";
 import { waitSpent } from "../wait-spent/wait-spent.ts";
+import { tellPeopleFor } from "../webhook-tell-people/webhook-tell-people.ts";
 import { type WorkspaceId, workspaceId } from "../workspace-id/workspace-id.ts";
 import { WorkspaceSecrets } from "../workspace-secrets/workspace-secrets.ts";
 
@@ -81,10 +82,7 @@ export class WorkspaceObject extends DurableObject {
    */
   override async fetch(request: Request): Promise<Response> {
     try {
-      const name = this.ctx.id.name;
-      const id = name === undefined ? undefined : workspaceId(name);
-      if (id === undefined || !id.ok) throw new Error("A workspace object was got by no name in the id syntax");
-      const host = this.#hostFor(id.value);
+      const host = this.#hostFor(this.#workspace());
       // Read first, so a bad value from the Worker faults before any work.
       const spent = waitSpent(request.headers);
       if (!(await this.#opened()) && (await host.identity.identify(request)).kind !== "person") {
@@ -127,8 +125,12 @@ export class WorkspaceObject extends DurableObject {
       if (await this.#opened()) {
         await openWorkspace(this.storage, { at: context.now });
         await runDue(
-          // No way to tell a person yet: the webhook that carries a telling is the next change of #14's step 2.
-          { storage: this.storage, wake: this.#wake, notify: this.holds, tellPeople: silentTellPeople },
+          {
+            storage: this.storage,
+            wake: this.#wake,
+            notify: this.holds,
+            tellPeople: this.#tellPeople(this.#workspace()),
+          },
           {
             context,
             passedOver: (mark) =>
@@ -141,6 +143,20 @@ export class WorkspaceObject extends DurableObject {
       logFault("the workspace object's alarm", error);
       throw error;
     }
+  }
+
+  // The workspace this object holds, by the name it was got by.
+  #workspace(): WorkspaceId {
+    const name = this.ctx.id.name;
+    const id = name === undefined ? undefined : workspaceId(name);
+    if (id === undefined || !id.ok) throw new Error("A workspace object was got by no name in the id syntax");
+    return id.value;
+  }
+
+  // The deployment's way to tell a person, from its settings: its webhook
+  // where one is set, and the core's silent default otherwise.
+  #tellPeople(workspace: WorkspaceId): TellPeople {
+    return tellPeopleFor({ address: secretOf(this.env.TELL_WEBHOOK_URL), workspace });
   }
 
   // Whether the workspace was ever opened: its database holds a table. The
@@ -159,7 +175,7 @@ export class WorkspaceObject extends DurableObject {
       storage: this.storage,
       wake: this.#wake,
       notify: this.holds,
-      tellPeople: silentTellPeople,
+      tellPeople: this.#tellPeople(workspace),
       identity: new OwnerIdentity({ token: secretOf(OWNER_TOKEN), personId: OWNER_PERSON_ID }),
       secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(DEPLOYMENT_SECRET) }),
       runner: unavailableRunner,

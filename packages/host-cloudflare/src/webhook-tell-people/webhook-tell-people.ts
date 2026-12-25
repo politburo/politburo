@@ -1,0 +1,85 @@
+import { type Secret, silentTellPeople, type Telling, type TellPeople } from "@politburo/core";
+import type { WorkspaceId } from "../workspace-id/workspace-id.ts";
+
+/** How long a telling waits for the webhook to answer before it is refused and tried again a retry later. */
+export const WEBHOOK_TIMEOUT_MS = 10_000;
+
+/** The fetch a webhook telling makes, the platform's own unless a test gives another. */
+export type WebhookFetch = (input: string, init: RequestInit) => Promise<Response>;
+
+/**
+ * Tells a person through a webhook: a `POST` to the deployment's address
+ * whose body is the JSON `{"text": "..."}` and nothing else, since the chat
+ * services the owners use take that key and have been tried with no other
+ * (the owners' word on #14, step 2, change 5). The text is the core's line
+ * with the workspace before it, `Politburo workspace <id>: <line>`, since the
+ * core does not know its own name.
+ *
+ * Any answer from 200 to 299 is the telling taken; anything else, a redirect
+ * included, which is not followed, refuses it, and so does no answer within
+ * {@link WEBHOOK_TIMEOUT_MS}, so the core tries it again a retry later. The
+ * address is a credential, since whoever holds it can post to the channel:
+ * no refusal names it, nor carries the platform's error, which might, since
+ * the alarm's run logs what a refusal holds. An address that is not an
+ * `https:` URL refuses every telling, without naming it.
+ */
+export class WebhookTellPeople implements TellPeople {
+  readonly #address: Secret<string>;
+  readonly #workspace: WorkspaceId;
+  readonly #fetch: WebhookFetch;
+  readonly #timeoutMs: number;
+
+  constructor(held: {
+    readonly address: Secret<string>;
+    readonly workspace: WorkspaceId;
+    readonly fetch?: WebhookFetch;
+    readonly timeoutMs?: number;
+  }) {
+    this.#address = held.address;
+    this.#workspace = held.workspace;
+    this.#fetch = held.fetch ?? ((input, init) => fetch(input, init));
+    this.#timeoutMs = held.timeoutMs ?? WEBHOOK_TIMEOUT_MS;
+  }
+
+  async tell(telling: Telling): Promise<void> {
+    const address = this.#address.reveal();
+    if (!isHttpsUrl(address)) throw new Error("The webhook address is not an https URL");
+    const body = JSON.stringify({ text: `Politburo workspace ${this.#workspace}: ${telling.text}` });
+    let response: Response;
+    try {
+      response = await this.#fetch(address, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        redirect: "manual",
+        signal: AbortSignal.timeout(this.#timeoutMs),
+      });
+    } catch (error) {
+      // The platform's error may name the address, so only its kind goes on.
+      const kind = error instanceof Error ? error.name : "unknown";
+      throw new Error(`The webhook could not be reached (${kind})`);
+    }
+    await response.body?.cancel();
+    if (response.status < 200 || response.status > 299) {
+      throw new Error(`The webhook answered ${response.status}`);
+    }
+  }
+}
+
+/**
+ * The deployment's way to tell a person: its webhook where an address is
+ * set, and otherwise the core's silent default, which tells no one.
+ */
+export function tellPeopleFor(held: {
+  readonly address: Secret<string> | undefined;
+  readonly workspace: WorkspaceId;
+}): TellPeople {
+  return held.address === undefined
+    ? silentTellPeople
+    : new WebhookTellPeople({ address: held.address, workspace: held.workspace });
+}
+
+function isHttpsUrl(text: string): boolean {
+  if (!URL.canParse(text)) return false;
+  return new URL(text).protocol === "https:";
+}
