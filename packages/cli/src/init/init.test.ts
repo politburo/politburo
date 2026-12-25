@@ -126,8 +126,8 @@ describe("init", () => {
   });
 
   describe("in a repository whose .npmrc refuses young releases (#334)", () => {
-    const guard = (days: string): string =>
-      `\npolitburo: this repository's .npmrc sets min-release-age to ${days}, so npx here refuses a release of @politburo/cli younger than that, the hooks' own included: until the version the hooks run is that old, the session-start hook says it could not start the CLI, so where it is younger, name an older version with --cli-version.`;
+    const guard = (days: string, file = ".npmrc"): string =>
+      `\npolitburo: the .npmrc npm reads here (${file}) sets min-release-age to ${days}, so npm from 11.10 refuses a release of @politburo/cli younger than that, the hooks' own included: until the version the hooks run is that old, the session-start hook says it could not start the CLI, so where it is younger, name an older version with --cli-version.`;
 
     it("says so after everything else, in the preview and when it writes", async () => {
       writeFileSync(join(repository, ".npmrc"), "registry=https://registry.example/\nmin-release-age = 2\n");
@@ -145,6 +145,87 @@ describe("init", () => {
         stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session that runs at the repository's top runs them.${noRules(VERSION)}${guard("2 days")}\n`,
         stderr: "",
       });
+    });
+
+    it("says so where the hooks are already in place, in the preview and with --write", async () => {
+      writeFileSync(join(repository, ".npmrc"), "min-release-age=2\n");
+      expect((await cli(["init", "--write"])).exit).toBe(EXIT.ok);
+      const current = `politburo: ${settingsFile()} already has the hooks init writes to run @politburo/cli@${VERSION}. Nothing was written.${noRules(VERSION)}${guard("2 days")}\n`;
+
+      expect(await cli(["init"])).toEqual({ exit: EXIT.ok, stdout: kitText(), stderr: current });
+      expect(await cli(["init", "--write"])).toEqual({ exit: EXIT.ok, stdout: current, stderr: "" });
+    });
+
+    it("names the pin to lower, and no --cli-version, where package.json pins the CLI", async () => {
+      writeFileSync(join(repository, ".npmrc"), "min-release-age=2\n");
+      writeFileSync(
+        join(repository, "package.json"),
+        JSON.stringify({ devDependencies: { "@politburo/cli": VERSION } }),
+      );
+
+      const ran = await cli(["init"]);
+
+      expect(ran.exit).toBe(EXIT.ok);
+      expect(ran.stderr).toMatch(
+        new RegExp(
+          `\\npolitburo: the \\.npmrc npm reads here \\(\\.npmrc\\) sets min-release-age to 2 days, so npm from 11\\.10 refuses a release of @politburo/cli younger than that, so it installs no @politburo/cli@${VERSION.replaceAll(".", "\\.")} until it is that old, and where none is installed, the session-start hook says it could not start the CLI: where it is younger, pin an older version in package\\.json and install it\\.\\n$`,
+        ),
+      );
+      expect(ran.stderr).not.toContain("with --cli-version.");
+    });
+
+    it("reads the .npmrc of the folder npm takes as its project, which --here may be below", async () => {
+      writeFileSync(join(repository, ".npmrc"), "min-release-age=2\n");
+      writeFileSync(join(repository, "package.json"), "{}\n");
+      const docs = join(repository, "docs");
+      const app = join(repository, "app");
+      const modules = join(repository, "tool");
+      mkdirSync(docs);
+      mkdirSync(app);
+      mkdirSync(join(modules, "node_modules"), { recursive: true });
+      writeFileSync(join(app, "package.json"), "{}\n");
+
+      expect((await cli(["init", "--here"], { cwd: docs })).stderr).toContain(
+        `${guard("2 days", join(repository, ".npmrc"))}\n`,
+      );
+      // A folder of its own package, or of its own node_modules, is npm's project, and its .npmrc sets nothing.
+      expect((await cli(["init", "--here"], { cwd: app })).stderr).not.toContain("min-release-age");
+      expect((await cli(["init", "--here"], { cwd: modules })).stderr).not.toContain("min-release-age");
+      writeFileSync(join(app, ".npmrc"), "min-release-age=3\n");
+      expect((await cli(["init", "--here"], { cwd: app })).stderr).toContain(`${guard("3 days")}\n`);
+    });
+
+    it("reads the workspace root's .npmrc in a folder it names among its workspaces, and only there", async () => {
+      writeFileSync(join(repository, ".npmrc"), "min-release-age=2\n");
+      const member = join(repository, "packages", "a");
+      const nested = join(repository, "libs", "deep", "b");
+      const outside = join(repository, "tools", "c");
+      for (const folder of [member, nested, outside]) {
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, "package.json"), "{}\n");
+        // npm ignores a workspace's own .npmrc, as the root's is the project's.
+        writeFileSync(join(folder, ".npmrc"), "min-release-age=0\n");
+      }
+      const rootGuard = `${guard("2 days", join(repository, ".npmrc"))}\n`;
+
+      for (const workspaces of [["packages/*", "./libs/**/"], { packages: ["packages/{a,z}", "libs/de?p/*"] }]) {
+        writeFileSync(join(repository, "package.json"), JSON.stringify({ workspaces }));
+
+        expect((await cli(["init", "--here"], { cwd: member })).stderr).toContain(rootGuard);
+        expect((await cli(["init", "--here"], { cwd: nested })).stderr).toContain(rootGuard);
+        expect((await cli(["init", "--here"], { cwd: outside })).stderr).not.toContain("min-release-age");
+      }
+      for (const text of [
+        JSON.stringify({ workspaces: ["!packages/a"] }),
+        JSON.stringify({ workspaces: ["packages/*", "!packages/a"] }),
+        JSON.stringify({ workspaces: { packages: ["packages/**", "!packages/{a,b}"] } }),
+        JSON.stringify({ workspaces: "packages/*" }),
+        "{",
+      ]) {
+        writeFileSync(join(repository, "package.json"), text);
+
+        expect((await cli(["init", "--here"], { cwd: member })).stderr).not.toContain("min-release-age");
+      }
     });
 
     it("reads the last setting, as npm does, and names one day as a day", async () => {
@@ -596,9 +677,10 @@ describe("init", () => {
 function shell(
   command: string,
   env: Readonly<Record<string, string>>,
+  cwd?: string,
 ): Promise<{ readonly exit: number; readonly stdout: string; readonly stderr: string }> {
   return new Promise((resolve) => {
-    execFile("/bin/sh", ["-c", command], { env }, (error, stdout, stderr) => {
+    execFile("/bin/sh", ["-c", command], { env, ...(cwd === undefined ? {} : { cwd }) }, (error, stdout, stderr) => {
       resolve({ exit: error === null ? 0 : typeof error.code === "number" ? error.code : -1, stdout, stderr });
     });
   });
@@ -1398,16 +1480,29 @@ describe("the hooks' command lines", () => {
   });
 
   describe("in a folder whose npm settings refuse young releases (#334)", () => {
-    /** Puts a fake `npm` on the test's PATH that prints `setting` for `npm config get min-release-age`, and records that it ran. */
-    const fakeNpm = (setting: string): void => {
+    /**
+     * Puts a fake `npm` on the test's PATH, of `version`, that records each run
+     * with a redirection, since the test's PATH holds no other program. It
+     * answers `prefix` with `project`, or the folder it runs in, and, as npm
+     * does in a workspace package's folder, refuses `config` anywhere but
+     * there; there it prints `setting` for `config get min-release-age`.
+     */
+    const fakeNpm = (setting: string, given: { readonly version?: string; readonly project?: string } = {}): void => {
+      const quoted = (text: string): string => `'${text.replaceAll("'", `'"'"'`)}'`;
       writeFileSync(
         join(bin, "npm"),
-        `#!/bin/sh\ntouch '${record}.npm'\n[ "$*" = "config get min-release-age" ] || exit 9\nprintf '%s\\n' '${setting.replaceAll("'", `'"'"'`)}'\n`,
+        [
+          "#!/bin/sh",
+          `printf '%s\\n' "$*" >> '${record}.npm'`,
+          `p=${given.project === undefined ? '"$(pwd)"' : quoted(given.project)}`,
+          `case "$*" in --version) echo ${quoted(given.version ?? "11.21.3")};; prefix) printf '%s\\n' "$p";; "config get min-release-age") [ "$(pwd)" = "$p" ] || exit 1; printf '%s\\n' ${quoted(setting)};; *) exit 9;; esac`,
+          "",
+        ].join("\n"),
         { mode: 0o755 },
       );
     };
     const youngStop = (days: string, exit: number, position = ""): string =>
-      `politburo: the session kit could not start @politburo/cli@${VERSION} through npx (exit ${exit}). This folder's npm settings refuse releases younger than ${days} (min-release-age): if that version is younger, that is why, even from npm's cache. Ask your person whether to wait until it is that old or, with their word, run npx --min-release-age=0 -y @politburo/cli@${VERSION} join --again${position} for what this hook prints.`;
+      `politburo: the session kit could not start @politburo/cli@${VERSION} through npx (exit ${exit}). This folder's npm settings refuse releases younger than ${days} (min-release-age): if that version is younger, that is why, even from npm's cache. Ask your person whether to wait until it is that old or, with their word, run npx --min-release-age=0 -y @politburo/cli@${VERSION} join --again${position} for what this hook prints, and each command that prints with --min-release-age=0 after npx too.`;
 
     it("session-start names the setting and what the session may do in its one line when npx fails, ending with 0", async () => {
       mkdirSync(join(home, ".politburo", "sessions"), { recursive: true });
@@ -1441,11 +1536,11 @@ describe("the hooks' command lines", () => {
         await shell(hookCommands(VERSION).sessionStart, {
           PATH: bin,
           HOME: home,
-          POLITBURO_POSITION: "$(touch $HOME/x)",
+          POLITBURO_POSITION: '$(: >"$HOME/x")',
         }),
       ).toEqual({
         exit: 0,
-        stdout: `npx started\n${youngStop("2 days", 1, " --position $(touch $HOME/x)")}\n`,
+        stdout: `npx started\n${youngStop("2 days", 1, ' --position $(: >"$HOME/x")')}\n`,
         stderr: "",
       });
       expect(existsSync(join(home, "x"))).toBe(false);
@@ -1494,6 +1589,54 @@ describe("the hooks' command lines", () => {
         });
         expect(existsSync(`${record}.npm`)).toBe(false);
       }
+    });
+
+    it("session-start names the setting only for an npm from 11.10, which has the guard", async () => {
+      mkdirSync(join(home, ".politburo", "sessions"), { recursive: true });
+      const env = { PATH: bin, HOME: home };
+      fakeNpx(1);
+      for (const [version, named] of [
+        ["10.9.9", false],
+        ["11.9.0", false],
+        ["11.1.0", false],
+        ["9.0.0", false],
+        ["", false],
+        ["11.10.0", true],
+        ["11.21.3", true],
+        ["12.0.0", true],
+      ] as const) {
+        fakeNpm("2", { version });
+
+        expect((await shell(hookCommands(VERSION).sessionStart, env)).stdout).toBe(
+          named
+            ? `npx started\n${youngStop("2 days", 1)}\n`
+            : "npx started\npolitburo: the session kit could not start the CLI through npx (exit 1).\n",
+        );
+      }
+    });
+
+    it("session-start asks npm from the folder it takes as its project, as in a workspace package's, and stays in its own", async () => {
+      mkdirSync(join(home, ".politburo", "sessions"), { recursive: true });
+      const workspace = join(root, "workspace");
+      const member = join(workspace, "packages", "a");
+      mkdirSync(member, { recursive: true });
+      fakeNpx(1);
+      fakeNpm("2", { project: workspace });
+
+      const env = { PATH: bin, HOME: home };
+
+      expect(await shell(hookCommands(VERSION).sessionStart, env, member)).toEqual({
+        exit: 0,
+        stdout: `npx started\n${youngStop("2 days", 1)}\n`,
+        stderr: "",
+      });
+      // The line's last step, run where the hook ran it, still prints the hook's own folder.
+      const told = hookCommands(VERSION).sessionStart.replace(/exit 0;; esac/, "pwd; exit 0;; esac");
+      expect(await shell(told, env, member)).toEqual({
+        exit: 0,
+        stdout: `npx started\n${youngStop("2 days", 1)}\n${member}\n`,
+        stderr: "",
+      });
     });
 
     it("tool-use and prompt-submit stay silent, the setting named or not", async () => {

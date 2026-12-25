@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
-import { dirname, join, parse } from "node:path";
+import { dirname, join, parse, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { ENV } from "../configuration/configuration.ts";
@@ -120,7 +120,12 @@ export function hookCommands(version: string): {
       passOn,
       // Only once npx has failed, so a start that works costs nothing: a
       // setting of digits with one not 0 is a guard on young releases (#334).
-      "a=$(npm config get min-release-age 2>/dev/null)",
+      // An npm before 11.10 has no such guard, whatever its settings say. npm
+      // refuses `config` in a workspace package's folder, so it is asked from
+      // the folder it takes as its project, in a subshell, the hook's own
+      // folder left as it was.
+      "a=",
+      `case "$(npm --version 2>/dev/null)" in ""|[0-9].*|10.*|11.[0-9].*) ;; *) a=$(p=$(npm prefix 2>/dev/null) && [ -n "$p" ] && cd "$p" 2>/dev/null && npm config get min-release-age 2>/dev/null);; esac`,
       `case "$a" in ""|*[!0-9.]*) ;; *[1-9]*) u=days; [ "$a" = 1 ] && u=day; echo "${youngReleaseStop(version)}"; exit 0;; esac`,
       'echo "politburo: the session kit could not start the CLI through npx (exit $s)."',
       "exit 0",
@@ -158,7 +163,7 @@ export function hookCommands(version: string): {
  */
 function youngReleaseStop(version: string): string {
   const pkg = `@politburo/cli@${version}`;
-  return `politburo: the session kit could not start ${pkg} through npx (exit $s). This folder's npm settings refuse releases younger than $a $u (min-release-age): if that version is younger, that is why, even from npm's cache. Ask your person whether to wait until it is that old or, with their word, run npx --min-release-age=0 -y ${pkg} join --again\${POLITBURO_POSITION:+ --position $POLITBURO_POSITION} for what this hook prints.`;
+  return `politburo: the session kit could not start ${pkg} through npx (exit $s). This folder's npm settings refuse releases younger than $a $u (min-release-age): if that version is younger, that is why, even from npm's cache. Ask your person whether to wait until it is that old or, with their word, run npx --min-release-age=0 -y ${pkg} join --again\${POLITBURO_POSITION:+ --position $POLITBURO_POSITION} for what this hook prints, and each command that prints with --min-release-age=0 after npx too.`;
 }
 
 function commandParts(version: string): { readonly cli: string; readonly passOn: string } {
@@ -428,10 +433,19 @@ type KitEvent = (typeof KIT_EVENTS)[number];
  */
 const WRITTEN_LINES: readonly ((version: string) => KitHooks | ReleasedHooks)[] = [
   kitHooks,
-  (version) => hooksOf(hookCommandsOf0100(version)),
+  (version) => releasedHooksOf0100(hookCommandsOf0100(version)),
   (version) => releasedHooksOf(hookCommandsOf020(version)),
   (version) => releasedHooksOf(hookCommandsOf010(version)),
 ];
+
+/** The hooks around 0.10.0's lines, with the timeouts 0.10.0 wrote, which a later change to the current ones leaves as they were. */
+function releasedHooksOf0100(commands: ReturnType<typeof hookCommands>): KitHooks {
+  return {
+    SessionStart: [{ hooks: [{ type: "command", command: commands.sessionStart, timeout: 120 }] }],
+    PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: commands.toolUse, timeout: 30 }] }],
+    UserPromptSubmit: [{ hooks: [{ type: "command", command: commands.promptSubmit, timeout: 30 }] }],
+  };
+}
 
 /** The hooks around a released set of lines, with the timeouts 0.1.0 and 0.2.0 wrote. */
 function releasedHooksOf(commands: { readonly sessionStart: string; readonly toolUse: string }): ReleasedHooks {
@@ -489,7 +503,12 @@ export async function init(
     });
   }
   const pin = await pinnedCli(join(top, PACKAGE_FILE));
-  const guard = youngGuardSentence(await releaseAgeOf(join(top, NPMRC_FILE)));
+  const npmrc = await projectNpmrc(top);
+  const guard = youngGuardSentence({
+    age: await releaseAgeOf(npmrc),
+    file: relative(top, npmrc) === NPMRC_FILE ? NPMRC_FILE : npmrc,
+    pinned: pin.kind === "exact" ? pin.version : undefined,
+  });
   const given = options.value["cli-version"];
   // The version given is not repeated: it may be a secret pasted in the wrong place; the pinned one is an exact version.
   if (pin.kind === "exact" && given !== undefined && given !== pin.version) {
@@ -618,7 +637,7 @@ export async function init(
     allowSentence({ pin, hooksOnly, rules, added: allowed.added, held, act, named, person: commands.person });
   // A preview of hooks already in place prints the settings as they stand, as any preview prints what it would write; --write reports on standard output, as every write does.
   if (existing.kind === "current" && allowed.added.length === 0) {
-    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}${rules.length === 0 ? "" : ", and its allow rules"}. Nothing was written.${byHand("preview")}${belowTop}${rulesSentence("preview")}\n`;
+    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}${rules.length === 0 ? "" : ", and its allow rules"}. Nothing was written.${byHand("preview")}${belowTop}${rulesSentence("preview")}${guard}\n`;
     if (options.value.write === true) {
       io.stdout(current);
     } else {
@@ -972,6 +991,76 @@ async function pinnedCli(file: string): Promise<Pin> {
 const NPMRC_FILE = ".npmrc";
 
 /**
+ * The `.npmrc` npm reads as its project's when run in `start`: the one in the
+ * folder npm takes as its project, the nearest folder from `start` upwards
+ * that holds `package.json` or `node_modules`, or `start` itself where none
+ * does, or else the root of a workspace that names that folder among its
+ * workspaces, as npm's config walks (#334). A workspace pattern is matched as
+ * a glob of `*`, `**`, `?` and `{a,b}`, and one beginning with `!` excludes
+ * what it matches, which covers the patterns npm's documentation shows; a
+ * `package.json` that does not read is passed over.
+ */
+async function projectNpmrc(start: string): Promise<string> {
+  let project: string | undefined;
+  for (let folder = start; ; folder = dirname(folder)) {
+    const holdsPackage = (await kindOf(join(folder, PACKAGE_FILE))) === "file";
+    if (project === undefined) {
+      if (holdsPackage || (await kindOf(join(folder, "node_modules"))) === "folder") project = folder;
+    } else if (holdsPackage) {
+      const path = relative(folder, project);
+      const patterns = await workspacePatterns(join(folder, PACKAGE_FILE));
+      const named = patterns.some((pattern) => !pattern.startsWith("!") && globMatches(pattern, path));
+      const excluded = patterns.some((pattern) => pattern.startsWith("!") && globMatches(pattern.slice(1), path));
+      if (named && !excluded) return join(folder, NPMRC_FILE);
+    }
+    if (folder === parse(folder).root) break;
+  }
+  return join(project ?? start, NPMRC_FILE);
+}
+
+/** The workspace patterns a `package.json` names, a negated one beginning with `!`; none where it does not read. */
+async function workspacePatterns(file: string): Promise<readonly string[]> {
+  const bytes = await readFile(file).then(
+    (read) => new Uint8Array(read),
+    (error: unknown) => {
+      if (isFileSystemError(error)) return undefined;
+      throw error;
+    },
+  );
+  const text = bytes === undefined ? undefined : utf8Text(bytes);
+  let value: unknown;
+  try {
+    value = text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    return [];
+  }
+  if (!isObject(value) || !Object.hasOwn(value, "workspaces")) return [];
+  const named = value.workspaces;
+  const listed = isObject(named) && Object.hasOwn(named, "packages") ? named.packages : named;
+  return Array.isArray(listed) ? listed.filter((pattern): pattern is string => typeof pattern === "string") : [];
+}
+
+/** Whether a folder's path from a workspace root matches one of its workspace patterns. */
+function globMatches(pattern: string, path: string): boolean {
+  if (path === "" || path.startsWith("..")) return false;
+  const trimmed = pattern.replace(/^\.\//, "").replace(/\/+$/, "");
+  let source = "";
+  for (let at = 0; at < trimmed.length; at += 1) {
+    const char = trimmed[at] ?? "";
+    if (trimmed.startsWith("**", at)) {
+      source += ".*";
+      at += 1;
+    } else if (char === "*") source += "[^/]*";
+    else if (char === "?") source += "[^/]";
+    else if (char === "{") source += "(?:";
+    else if (char === "}") source += ")";
+    else if (char === ",") source += "|";
+    else source += char.replace(/[.+^$()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${source}$`).test(path.split(sep).join("/"));
+}
+
+/**
  * The `min-release-age` a folder's `.npmrc` sets, as its text, when it sets
  * one of plain digits that is not 0: npx run there refuses a release younger
  * than that many days, cached or not, the hooks' own included (#334). npm
@@ -1001,11 +1090,26 @@ async function releaseAgeOf(file: string): Promise<string | undefined> {
   return age !== undefined && /^\d+(\.\d+)?$/.test(age) && Number(age) > 0 ? age : undefined;
 }
 
-/** What init says of a repository whose `.npmrc` refuses young releases, after all else it says; else empty. */
-function youngGuardSentence(age: string | undefined): string {
+/**
+ * What init says of a folder whose project `.npmrc` refuses young releases,
+ * after all else it says; else empty. npm from 11.10 applies the setting, an
+ * earlier one ignores it, and init cannot see which npm the sessions run, so
+ * the sentence names the version. Where `package.json` pins the CLI, npx runs
+ * the copy installed there, so what the guard refuses is the install, and the
+ * version to lower is the pin.
+ */
+function youngGuardSentence(given: {
+  readonly age: string | undefined;
+  readonly file: string;
+  readonly pinned: string | undefined;
+}): string {
+  const { age, file, pinned } = given;
   if (age === undefined) return "";
   const days = Number(age) === 1 ? "1 day" : `${age} days`;
-  return `\npolitburo: this repository's ${NPMRC_FILE} sets min-release-age to ${days}, so npx here refuses a release of ${CLI_PACKAGE} younger than that, the hooks' own included: until the version the hooks run is that old, the session-start hook says it could not start the CLI, so where it is younger, name an older version with --cli-version.`;
+  const said = `\npolitburo: the ${NPMRC_FILE} npm reads here (${visibleLine(file)}) sets min-release-age to ${days}, so npm from 11.10 refuses a release of ${CLI_PACKAGE} younger than that`;
+  return pinned === undefined
+    ? `${said}, the hooks' own included: until the version the hooks run is that old, the session-start hook says it could not start the CLI, so where it is younger, name an older version with --cli-version.`
+    : `${said}, so it installs no ${CLI_PACKAGE}@${pinned} until it is that old, and where none is installed, the session-start hook says it could not start the CLI: where it is younger, pin an older version in ${PACKAGE_FILE} and install it.`;
 }
 
 /** The package the rules allow, as `package.json` names it. */
