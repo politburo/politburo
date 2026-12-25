@@ -5,7 +5,9 @@ import { DRAINING_SESSION_CALLS, OPERATIONS, type OperationRefusal } from "../ht
 import {
   CHARTER_CHANGED,
   CHARTER_HEADER,
+  DRAIN_ENDS_BY_HEADER,
   DRAIN_HEADER,
+  DRAIN_LEFT_HEADER,
   DRAIN_TOLD,
   type MailWait,
   type Route,
@@ -139,7 +141,10 @@ const PATH = /^\/v1\/(?<operation>[a-z_]+)$/;
  * sending it. A host that holds it waits for the notice for `wait.position`'s
  * mail (see `Notify`), at most `wait.longest` and no longer than its own
  * limit; at the notice it serves the same request again, as a new call with
- * a new context, and sends that answer instead. Serving reads the request's
+ * a new context, and sends that answer instead, and when the wait runs out it
+ * serves it a last time and sends that answer, so what the answer says is
+ * true when it is sent, a draining session's time left among it (#362).
+ * Serving reads the request's
  * body, so the host serves a `clone()` it took before the first serve, or a
  * request it builds afresh, never the one already served. A host that offers no waiting
  * receive sends `response` at once, which is a correct answer: the wait asked
@@ -198,7 +203,13 @@ export async function serveRoutes<Name extends string>(
   if (!done.ok) return refused(done.error);
   const headers: Readonly<Record<string, string>> = {
     ...(done.value.charterChanged === true ? { [CHARTER_HEADER]: CHARTER_CHANGED } : {}),
-    ...(done.value.drainTold === true ? { [DRAIN_HEADER]: DRAIN_TOLD } : {}),
+    ...(done.value.drainTold === undefined ? {} : { [DRAIN_HEADER]: DRAIN_TOLD }),
+    ...(done.value.drainTold?.deadline === undefined
+      ? {}
+      : {
+          [DRAIN_ENDS_BY_HEADER]: String(done.value.drainTold.deadline.endsBy),
+          [DRAIN_LEFT_HEADER]: String(done.value.drainTold.deadline.left),
+        }),
   };
   const response = answer({ status: 200, body: { result: done.value.result }, headers });
   return done.value.wait === undefined ? { response } : { response, wait: done.value.wait };

@@ -21,6 +21,7 @@ import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { ISSUE_CODE_SENTENCES, PERSON_SENTENCES, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
+import { when } from "../time-text/time-text.ts";
 import {
   contentCommandId,
   drainLimitFrom,
@@ -29,7 +30,7 @@ import {
   TOPOLOGY_FILE_MAX_BYTES,
   YAML_ALIAS_APPEARANCES_MAX,
 } from "./apply.ts";
-import { SAY_IT_YOURSELF, SOURCE_VERSION, when } from "./issue-code.ts";
+import { SAY_IT_YOURSELF, SOURCE_VERSION } from "./issue-code.ts";
 
 // A person's commands, `apply`, `plan`, `issue-code`, `bind-role` and `unbind-role`,
 // run in-process against the core over real HTTP on the loopback, with the

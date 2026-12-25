@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { drainingWorker, type ReportedSession } from "../../test-support/http/draining-session.ts";
 import { type HttpWorld, httpWorld, ORIGIN, resultOf } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
 import { DUE_RETRY } from "../due/due.ts";
 import { sentAnswer } from "../http-operations/http-operations.ts";
+import {
+  DRAIN_ENDS_BY_HEADER,
+  DRAIN_HEADER,
+  DRAIN_LEFT_HEADER,
+  DRAIN_READS,
+  DRAIN_TOLD,
+} from "../http-route/http-route.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Storage } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
@@ -464,5 +472,97 @@ describe("a draining session's call", () => {
     ).toMatchObject({ status: 200 });
     expect(await positionEvents()).not.toContain("PositionDrainExpired");
     expect(await dueRows()).toEqual([]);
+  });
+});
+
+// Given the same drain, when the draining session calls with a client that reads the drain header, then the answer
+// tells it the drain's last instant and how long is left by the server's clock at that call, up to the limit itself;
+// past it the drain has expired and nothing is told; and a client that does not read the header is told nothing (#362).
+describe("a draining session told its drain's limit (#362)", () => {
+  const reads = { [DRAIN_HEADER]: DRAIN_READS };
+  const told = (answer: { readonly headers: Headers }): readonly (string | null)[] =>
+    [DRAIN_HEADER, DRAIN_ENDS_BY_HEADER, DRAIN_LEFT_HEADER].map((name) => answer.headers.get(name));
+
+  beforeEach(() => given());
+
+  it("is told the limit and the time left at the call", async () => {
+    const beat = await world.post("heartbeat", {}, { ...bearer(worker.token), headers: reads, now: NOW });
+    const later = await world.post("heartbeat", {}, { ...bearer(worker.token), headers: reads, now: NOW + 60_000 });
+
+    expect(told(beat)).toEqual([DRAIN_TOLD, String(DRAIN_ENDS_BY), String(DRAIN_ENDS_BY - NOW)]);
+    expect(told(later)).toEqual([DRAIN_TOLD, String(DRAIN_ENDS_BY), String(DRAIN_ENDS_BY - NOW - 60_000)]);
+  });
+
+  it("is told it on a receive under its listener's mailbox token, as of the receive's answer", async () => {
+    const issued = await world.post("issue_mailbox_token", {}, { ...bearer(worker.token), now: NOW });
+    const token = z.object({ text: z.string() }).loose().parse(resultOf(issued)).text;
+
+    const received = await world.post(
+      "receive",
+      { topology: "build", after: 0 },
+      { ...bearer(token), headers: reads, now: NOW + 30_000 },
+    );
+
+    expect(received.status).toBe(200);
+    expect(told(received)).toEqual([DRAIN_TOLD, String(DRAIN_ENDS_BY), String(DRAIN_ENDS_BY - NOW - 30_000)]);
+  });
+
+  it("is told no time left at the limit itself, and nothing one past it, where the drain has expired", async () => {
+    const atLimit = await world.post("heartbeat", {}, { ...bearer(worker.token), headers: reads, now: DRAIN_ENDS_BY });
+    const past = await world.post("heartbeat", {}, { ...bearer(worker.token), headers: reads, now: EXPIRES_AT });
+
+    expect(atLimit.status).toBe(200);
+    expect(told(atLimit)).toEqual([DRAIN_TOLD, String(DRAIN_ENDS_BY), "0"]);
+    expect({ status: past.status, body: past.body }).toEqual(RETIRED);
+    expect(told(past)).toEqual([null, null, null]);
+  });
+
+  // How the released CLI, 0.13.0, reads these answers, copied from its published build: the envelope and each
+  // answer as objects that pass over a key they do not know, and the drain as the header's whole value. A session
+  // still running it is told to hand over as before, and passes over the limit's two headers.
+  const RELEASED = {
+    envelope: z.object({ result: z.unknown() }),
+    received: z.object({
+      notices: z.array(z.object({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+      returns: z.array(z.object({ delivery: z.string(), message: z.string(), cursor: z.int() })).exactOptional(),
+      next: z.int(),
+    }),
+    heartbeat: z.object({}),
+    drainTold: (headers: Headers): boolean => headers.get("politburo-drain") === "hand-over",
+  };
+
+  it("gives answers the released CLI, 0.13.0, reads, and tells it the drain as before", async () => {
+    const issued = await world.post("issue_mailbox_token", {}, { ...bearer(worker.token), now: NOW });
+    const token = z.object({ text: z.string() }).loose().parse(resultOf(issued)).text;
+    const beat = await world.post("heartbeat", {}, { ...bearer(worker.token), headers: reads, now: NOW });
+    const received = await world.post(
+      "receive",
+      { topology: "build", after: 0 },
+      { ...bearer(token), headers: reads, now: NOW },
+    );
+
+    expect(told(beat)[1]).toBe(String(DRAIN_ENDS_BY));
+    expect(told(received)[1]).toBe(String(DRAIN_ENDS_BY));
+    expect(RELEASED.heartbeat.safeParse(RELEASED.envelope.parse(beat.body).result).success).toBe(true);
+    expect(RELEASED.received.safeParse(RELEASED.envelope.parse(received.body).result).success).toBe(true);
+    expect([RELEASED.drainTold(beat.headers), RELEASED.drainTold(received.headers)]).toEqual([true, true]);
+  });
+
+  it("is told nothing when its client does not say it reads the drain header", async () => {
+    const beat = await world.post("heartbeat", {}, { ...bearer(worker.token), now: NOW });
+
+    expect(beat.status).toBe(200);
+    expect(told(beat)).toEqual([null, null, null]);
+  });
+
+  it("is never told by the hand-over, which ends the drain", async () => {
+    const handed = await world.post(
+      "hand_over",
+      { commandId: "hand-over" },
+      { ...bearer(worker.token), headers: reads, now: NOW },
+    );
+
+    expect(handed.status).toBe(200);
+    expect(told(handed)).toEqual([null, null, null]);
   });
 });

@@ -2,7 +2,12 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from "no
 // Default imports: the lint rule against type assertions reads `import { a as b }` as one.
 import https from "node:https";
 import type { AddressInfo } from "node:net";
-import { CHARTER_HEADER, DRAIN_HEADER } from "../../src/http-route/http-route.ts";
+import {
+  CHARTER_HEADER,
+  DRAIN_ENDS_BY_HEADER,
+  DRAIN_HEADER,
+  DRAIN_LEFT_HEADER,
+} from "../../src/http-route/http-route.ts";
 import { personAuthorization } from "../fake-identity.ts";
 import { holdReceive } from "../waiting-receive.ts";
 import { type Answer, type HttpWorld, httpWorld, ORIGIN } from "./http-world.ts";
@@ -57,8 +62,9 @@ export type LoopbackServerOptions = {
   /**
    * Holds a receive that asked to wait and found nothing, as the fake host
    * does: until a notice for its position, then serves it again, or until the
-   * promise `limit` makes from the longest wait settles. Each ask is a call of
-   * its own, and other requests are served between them, so a send that comes
+   * promise `limit` makes from the longest wait settles, then serves it a
+   * last time, so its answer says what holds when it is sent. Each ask is a
+   * call of its own, and other requests are served between them, so a send that comes
    * over HTTP while a receive is held ends the hold. Absent, a waiting receive
    * is answered at once.
    */
@@ -161,18 +167,17 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
         ),
       );
     let answer: Answer;
-    let asks = 0;
     try {
       answer =
         options.hold === undefined || core !== "/v1/receive"
           ? await ask()
           : await holdReceive(served.host.notify, {
-              serve: async () => {
-                asks += 1;
+              serve: async (which) => {
                 const asked = await ask();
                 if (asked.wait === undefined) return { answer: asked };
-                // `holdReceive` awaits the notice before every ask after the first.
-                if (asks > 1) options.hold?.held?.();
+                // `holdReceive` awaits the notice before every ask after the
+                // first, and the last ask holds nothing.
+                if (which === "again") options.hold?.held?.();
                 return { answer: asked, wait: asked.wait };
               },
               limit: options.hold.limit,
@@ -232,12 +237,10 @@ function write(
   response: ServerResponse,
   answer: { readonly status: number; readonly body: unknown; readonly headers?: Headers },
 ): void {
-  const charter = answer.headers?.get(CHARTER_HEADER);
-  const drain = answer.headers?.get(DRAIN_HEADER);
-  response.writeHead(answer.status, {
-    "content-type": "application/json",
-    ...(charter === null || charter === undefined ? {} : { [CHARTER_HEADER]: charter }),
-    ...(drain === null || drain === undefined ? {} : { [DRAIN_HEADER]: drain }),
+  const passed = [CHARTER_HEADER, DRAIN_HEADER, DRAIN_ENDS_BY_HEADER, DRAIN_LEFT_HEADER].flatMap((name) => {
+    const value = answer.headers?.get(name);
+    return value === null || value === undefined ? [] : [[name, value] as const];
   });
+  response.writeHead(answer.status, { "content-type": "application/json", ...Object.fromEntries(passed) });
   response.end(JSON.stringify(answer.body));
 }

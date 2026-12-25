@@ -97,8 +97,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             could not be printed is not acked, and one acked as done
             already is said to be so on standard error, but for --json.
             While the position drains it acks nothing, and says so on
-            standard error: ack <delivery> acks receipt of mail you will
-            deal with.
+            standard error, with the time the drain ends by and how long
+            is left when its apply gave it a limit: ack <delivery> acks
+            receipt of mail you will deal with.
 `,
   },
   {
@@ -154,6 +155,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             with --json {"charter":{"changed":true,"version":N,"kept":K}}.
             When the server says the position drains, prints a line that
             begins "draining:", or with --json {"draining":true}, once a run.
+            When its apply gave the drain a limit, the line says the time it
+            ends by and how long is left, and the JSON adds "drainEndsBy",
+            that time, and "drainLeft", the time left, both in milliseconds.
             A message this session sent that came back, since no session of
             its recipient's position said it had it, is a line that begins
             "returned:", or with --json {"returned":{...}}, in its place
@@ -205,21 +209,23 @@ const SESSION_SECTIONS: readonly Section[] = [
             back, so finish or report what you can first. Run again
             after a lost answer, it says the position is already
             retired and ends with 0.
-            To hand over after a "draining:" line: finish or put down
-            what you are doing, tell whoever directs you, and inform
-            the positions that positions lists, or the owners when it
-            lists none, of what is unfinished and where it stands.
-            From then on read --ack acks no receipt, and says so: ack
-            receipt, with ack <delivery>, only of what you will deal
-            with. Mail no
-            session of the position acked receipt of goes back to its
-            sender at the hand-over; mail an earlier session acked
-            does not, even if this one never did: deal with it, or
-            tell whoever directs you it is unfinished. Keep the
-            listener armed until you run hand-over, and never again
-            after; a later "draining:" line asks nothing more. A
-            session that holds several positions gives each of these
-            commands the same position as here.
+            To hand over after a "draining:" line: when the line gives
+            a time, hand over before it, since the drain ends then by
+            itself and the session's calls are refused after; finish
+            or put down what you are doing, tell whoever directs you,
+            and inform the positions that positions lists, or the
+            owners when it lists none, of what is unfinished and where
+            it stands. From then on read --ack acks no receipt, and
+            says so: ack receipt, with ack <delivery>, only of what
+            you will deal with. Mail no session of the position acked
+            receipt of goes back to its sender at the hand-over, or
+            when that time passes; mail an earlier session acked does
+            not, even if this one never did: deal with it, or tell
+            whoever directs you it is unfinished. Keep the listener
+            armed until you run hand-over, and never again after; a
+            later "draining:" line asks nothing more. A session that
+            holds several positions gives each of these commands the
+            same position as here.
 `,
   },
   {

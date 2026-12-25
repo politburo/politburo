@@ -12,7 +12,7 @@ import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { callerOf, failMailCall, MAIL_OPTIONS, openMailbox } from "../mail/mailbox.ts";
 import { printAnswer } from "../output/output.ts";
-import { age, when } from "../person/issue-code.ts";
+import { age, when } from "../time-text/time-text.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 
 const OPTIONS = { ...MAIL_OPTIONS, waiting: { type: "boolean" } } as const;

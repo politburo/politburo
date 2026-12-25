@@ -111,7 +111,9 @@ function resultOf(answer: { readonly status: number; readonly body: unknown }): 
 type Enrolled = { readonly position: string; readonly home: string };
 
 /** `build` applied by Ada, and a session enrolled with the CLI to each position, and the worker draining. */
-async function enrolled(): Promise<{ readonly lead: Enrolled; readonly worker: Enrolled }> {
+async function enrolled(
+  ...drainEndsBy: [] | [number]
+): Promise<{ readonly lead: Enrolled; readonly worker: Enrolled }> {
   const world = server.world("acme");
   const applied = appliedTopologyAnswer.parse(
     resultOf(
@@ -133,7 +135,16 @@ async function enrolled(): Promise<{ readonly lead: Enrolled; readonly worker: E
     const ran = await enrol(each);
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
   }
-  await giveDrain(world, { lead: lead.position, worker: worker.position, generation: 1 }, NOW);
+  await giveDrain(
+    world,
+    {
+      lead: lead.position,
+      worker: worker.position,
+      generation: 1,
+      ...(drainEndsBy.length === 0 ? {} : { drainEndsBy: drainEndsBy[0] }),
+    },
+    NOW,
+  );
   return { lead, worker };
 }
 
@@ -286,6 +297,27 @@ describe("read --ack while the position drains (#348)", () => {
       expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
       expect((await cli(lead.home, ["fetch-charter"])).exit).toBe(EXIT.ok);
       expect(await returnsOf(lead)).toEqual([]);
+    });
+  }
+
+  for (const json of [false, true]) {
+    it(`says by when the drain ends and how long is left, by the server's clock, when the apply gave it a limit${json ? ", with --json" : ""} (#362)`, async () => {
+      const endsBy = NOW + 90 * 60_000;
+      const { lead, worker } = await enrolled(endsBy);
+      expect((await cli(lead.home, ["send", "--to", worker.position, "--body", "Take it."])).exit).toBe(EXIT.ok);
+      const [notice] = JSON.parse((await cli(worker.home, ["inbox", "--json"])).stdout).notices;
+
+      const read = await cli(worker.home, ["read", notice.delivery, "--ack", ...(json ? ["--json"] : [])]);
+
+      expect(read.exit).toBe(EXIT.ok);
+      expect(read.stderr).toBe(
+        json
+          ? `${JSON.stringify({ ackSent: false, reason: "position_draining", drainEndsBy: endsBy, drainLeft: 90 * 60_000 })}\n`
+          : `\n${NOT_ACKED.replace("being removed,", "being removed by 2026-12-24T10:30:00.000Z, in 90m,").replace(
+              "at the hand-over;",
+              "at the hand-over, or when that time passes;",
+            )}`,
+      );
     });
   }
 

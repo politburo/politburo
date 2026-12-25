@@ -8,7 +8,6 @@ import { type Contact, recordContact } from "../last-heard/last-heard.ts";
 import type { MailboxTokenCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { checkListenerToken, type MailboxTokenInvalid, mailboxTokenSubject } from "../mailbox-token/mailbox-token.ts";
 import {
-  type CheckedSession,
   checkSessionToken,
   type HeldNow,
   type SessionCaller,
@@ -100,9 +99,13 @@ export interface CallerRule<C, R extends DomainError> {
 /**
  * The caller a rule worked out, and whether it is a session whose position
  * drains, served because the route allows a drain. The route tells such a
- * session to hand over when its client asks to hear it.
+ * session to hand over when its client asks to hear it, and by when, where the
+ * drain's apply gave a limit (25 Dec 2026, #362).
  */
-export type Resolved<C> = { readonly caller: C; readonly draining?: true };
+export type Resolved<C> = { readonly caller: C; readonly draining?: Draining };
+
+/** A drain a session is served under: the last instant it may run, where its apply gave a limit. */
+export type Draining = { readonly drainEndsBy?: Instant };
 
 /** The parts of a call a caller rule reads. */
 type ResolveCall = Parameters<CallerRule<unknown, never>["resolve"]>[0];
@@ -273,12 +276,16 @@ async function expiredBefore(
  * Throws for a route classed as reading no token, since its rule read one.
  */
 function narrowedFor<C>(
-  checked: { readonly caller: C; readonly hold: CheckedSession["hold"] },
+  checked: { readonly caller: C } & HeldNow,
   drainingSession: DrainingSessionCall,
 ): Result<Resolved<C>, SessionPositionDraining> {
   switch (drainingSession) {
     case "allowed":
-      return ok(checked.hold === "draining" ? { caller: checked.caller, draining: true } : { caller: checked.caller });
+      if (checked.hold !== "draining") return ok({ caller: checked.caller });
+      return ok({
+        caller: checked.caller,
+        draining: checked.drainEndsBy === undefined ? {} : { drainEndsBy: checked.drainEndsBy },
+      });
     case "refused":
       return checked.hold === "draining" ? err({ code: "position_draining" }) : ok({ caller: checked.caller });
     case "reads_no_token":

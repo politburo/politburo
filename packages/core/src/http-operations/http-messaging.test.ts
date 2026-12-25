@@ -626,7 +626,8 @@ describe("the wait", () => {
     endLimit();
 
     expect(receivedAnswer.parse(resultOf(await held))).toEqual({ notices: [], next: 0 });
-    expect(asked).toBe(2);
+    // A last ask at the limit, as a host serves one, which still finds nothing for this mailbox.
+    expect(asked).toBe(3);
     expect((await world.log()).filter((event) => event.type === "DeliveryHandedOver")).toEqual([]);
   });
 });

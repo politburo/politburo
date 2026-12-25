@@ -1,5 +1,5 @@
 import { fetchedCharterAnswer } from "@politburo/core";
-import { type Credential, call, callRetrying } from "../client/client.ts";
+import { type Credential, call, callRetrying, type DrainDeadline } from "../client/client.ts";
 import type { Server } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { CallFailure } from "../failure/failure.ts";
@@ -53,6 +53,8 @@ export type ObtainedCharter =
       readonly state: "read" | "unread";
       /** Present when the answer told the session its position drains, which `listen` says even when the charter is not kept. */
       readonly drainTold?: true;
+      /** The drain's limit, where the answer that told it gave one. */
+      readonly drainDeadline?: DrainDeadline;
     }
   | { readonly kind: "ended"; readonly exit: ExitCode };
 
@@ -105,7 +107,12 @@ export async function obtainCharter(
       ? await callRetrying(request, io.sleep)
       : await call({ ...request, signal: attempts.signal });
   if (result.kind !== "ok") return { kind: "failed", failure: result };
-  const drain = result.drainTold === true ? ({ drainTold: true } as const) : {};
+  const drain =
+    result.drainTold !== true
+      ? {}
+      : result.drainDeadline === undefined
+        ? ({ drainTold: true } as const)
+        : ({ drainTold: true, drainDeadline: result.drainDeadline } as const);
 
   const kept: KeptCharters = {
     format: CHARTER_FORMAT,

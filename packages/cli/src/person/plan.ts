@@ -5,6 +5,7 @@ import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
+import { age, when } from "../time-text/time-text.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import {
   drainLimitFrom,
@@ -14,7 +15,6 @@ import {
   terminationFrom,
   topologyDocumentFrom,
 } from "./apply.ts";
-import { age, when } from "./issue-code.ts";
 import { openOwner } from "./owner.ts";
 
 // `politburo plan <file>`: reads a topology file as apply does and asks the
