@@ -178,13 +178,13 @@ pb1.…
 INVITE
 ```
 
-The invite, the line that begins `pb1.`, is a secret: it lets one session take the position. That is why they go in `~/politburo-deploy` and not in your repository, where they could be committed. That folder keeps them out of git, but not away from your sessions, which run as you and can read it: the lead could read a worker's invite while it is unused. So open all three sessions first, then paste the prompts one after another, deleting each file as you go, which keeps the time an unused invite can be read to a few seconds.
+The invite, the line that begins `pb1.`, is a secret: it lets one session take the position. That is why they go in `~/politburo-deploy` and not in your repository, where they could be committed. That folder keeps them out of git, but not away from your sessions, which run as you and can read it: the lead could read a worker's invite while it is unused. Step 6 keeps that time short.
 
 **What goes wrong.** An invite lasts an hour and works once. If it runs out before a session joins, run `issue-code` again for a new one.
 
 ## 6. Start the three sessions
 
-Start a Claude Code session at the top of your repository for each position, from a shell that has none of step 2's variables set, and paste its prompt, saying in your own words that you want it to join. The three may run on one machine and share its state folder, `~/.politburo`: each joins with an invite of its own, and every command it is told names its position with `--position`, so each gets its own mail and runs its own listener. Sharing the folder has a cost: with more than one session kept in it, the hook that runs after each tool call can no longer settle in the shell that nothing needs doing, so it starts the CLI at every tool call, which takes about a second. Give each session a folder of its own, with `POLITBURO_HOME`, if that slows them down.
+Start a Claude Code session at the top of your repository for each position, from a shell that has none of step 2's variables set, and paste its prompt, saying in your own words that you want it to join. Open all three sessions first, then paste the prompts one after another, deleting each file as you go. The three may run on one machine and share its state folder, `~/.politburo`: each joins with an invite of its own, and every command it is told names its position with `--position`, so each gets its own mail and runs its own listener. Sharing the folder has a cost: with more than one session kept in it, the hook that runs after each tool call can no longer settle in the shell that nothing needs doing, so it starts the CLI at every tool call, which takes about a second. Give each session a folder of its own, with `POLITBURO_HOME`, if that slows them down.
 
 The session runs the command in the prompt. When it worked, it prints, first:
 
