@@ -24,7 +24,7 @@ import { LISTENER_ARMING_WAIT_MS } from "../state/kept-listener.ts";
 import { STATE_FORMAT, sessionStateFrom, writeState } from "../state/state.ts";
 import { HEARTBEAT_SKIP_TEST } from "./heartbeat-skip.ts";
 import { HOOK_TELLS_AGENT } from "./hook.ts";
-import { PROMPT_SUBMIT_SKIP_TEST } from "./prompt-skip.ts";
+import { PROMPT_SUBMIT_SKIP_TEST_PER_HOME } from "./prompt-skip.ts";
 
 // The repository's Claude Code settings, which run the session kit's hooks,
 // and their command lines run as Claude Code runs them, through `sh -c`:
@@ -216,7 +216,7 @@ describe("the repository's Claude Code settings", () => {
 
     it("is the server's guard, the kit's shell test, then the CLI from the checkout, ending with 0 whatever it ends with", () => {
       expect(prompt()).toBe(
-        `[ -n "$POLITBURO_URL" ] || exit 0; ${PROMPT_SUBMIT_SKIP_TEST}; [ -d "$CLAUDE_PROJECT_DIR/node_modules" ] && command -v node >/dev/null 2>&1 || exit 0; node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook prompt-submit --hook-input; exit 0`,
+        `[ -n "$POLITBURO_URL" ] || exit 0; ${PROMPT_SUBMIT_SKIP_TEST_PER_HOME}; [ -d "$CLAUDE_PROJECT_DIR/node_modules" ] && command -v node >/dev/null 2>&1 || exit 0; node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook prompt-submit --hook-input; exit 0`,
       );
     });
 

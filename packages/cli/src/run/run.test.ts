@@ -275,6 +275,11 @@ describe("help", () => {
     expect(inbox).toContain("read and ack each notice once, and read each return once with fetch-return");
     // The drain's hand-over, which the instructions name only by this help.
     expect(handOver).toContain('To hand over after a "draining:" line');
+    // The drain's limit, which the line gives as a time: both things that happen when it runs out (#330).
+    expect(handOver).toContain(
+      "when the line gives a time, hand over before it, since the drain ends then by itself and the session's calls are refused after",
+    );
+    expect(handOver).toContain("goes back to its sender at the hand-over, or when that time passes");
     // read --ack acks nothing while the position drains, so its help names the plain ack a session acks with (#348).
     expect(handOver).toContain(
       "From then on read --ack acks no receipt, and says so: ack receipt, with ack <delivery>, only of what you will deal with.",

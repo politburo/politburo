@@ -709,13 +709,15 @@ function shell(
   });
 }
 
-// The settings files `init --write` in the published CLIs 0.1.0, 0.2.0 and 0.10.0 wrote
+// The settings files `init --write` in the published CLIs 0.1.0, 0.2.0, 0.10.0 and 0.14.0 wrote
 // into an empty repository, copied byte for byte, so `--replace` is held to
 // what each release wrote and not to what this code thinks it wrote.
 const WRITTEN_BY_0_1_0 = `{\n  "hooks": {\n    "SessionStart": [\n      {\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || { echo \\"politburo: the session kit cannot run: it needs Node, with npx, on the PATH.\\"; exit 0; }; npx --prefer-offline -y @politburo/cli@0.1.0 hook session-start; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; echo \\"politburo: the session kit could not start the CLI through npx (exit $s).\\"; exit 0",\n            "timeout": 120\n          }\n        ]\n      }\n    ],\n    "PostToolUse": [\n      {\n        "matcher": "*",\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@0.1.0 hook tool-use; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; exit 0",\n            "timeout": 30\n          }\n        ]\n      }\n    ]\n  }\n}\n`;
 const WRITTEN_BY_0_2_0 = `{\n  "hooks": {\n    "SessionStart": [\n      {\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || { echo \\"politburo: the session kit cannot run: it needs Node, with npx, on the PATH.\\"; exit 0; }; npx --prefer-offline -y @politburo/cli@0.2.0 hook session-start; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; echo \\"politburo: the session kit could not start the CLI through npx (exit $s).\\"; exit 0",\n            "timeout": 120\n          }\n        ]\n      }\n    ],\n    "PostToolUse": [\n      {\n        "matcher": "*",\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; d=\\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\"; if [ -n \\"$POLITBURO_POSITION\\" ]; then set -- \\"$d\\"/*/\\"$POLITBURO_POSITION\\".json; else set -- \\"$d\\"/*/*.json; fi; n=0; k=; for f in \\"$@\\"; do case \\"$\{f##*/}\\" in *.*.json) ;; *) if [ -f \\"$f\\" ]; then n=$((n+1)); k=\\"$\{f%.json}\\"; fi ;; esac; done; if [ \\"$n\\" = 1 ] && [ ! -e \\"$k.stop.json\\" ] && [ -f \\"$k.heartbeat.window\\" ] && [ ! \\"$k.json\\" -nt \\"$k.heartbeat.window\\" ] && read a b < \\"$k.heartbeat.window\\" && t=$(date +%s) && [ \\"$a\\" -le \\"$t\\" ] 2>/dev/null && [ \\"$t\\" -lt \\"$b\\" ] 2>/dev/null; then exit 0; fi; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@0.2.0 hook tool-use; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; exit 0",\n            "timeout": 30\n          }\n        ]\n      }\n    ]\n  }\n}\n`;
 
 const WRITTEN_BY_0_10_0 = `{\n  "hooks": {\n    "SessionStart": [\n      {\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || { echo \\"politburo: the session kit cannot run: it needs Node, with npx, on the PATH.\\"; exit 0; }; npx --prefer-offline -y @politburo/cli@0.10.0 hook session-start --hook-input; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; echo \\"politburo: the session kit could not start the CLI through npx (exit $s).\\"; exit 0",\n            "timeout": 120\n          }\n        ]\n      }\n    ],\n    "PostToolUse": [\n      {\n        "matcher": "*",\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; d=\\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\"; if [ -n \\"$POLITBURO_POSITION\\" ]; then set -- \\"$d\\"/*/\\"$POLITBURO_POSITION\\".json; else set -- \\"$d\\"/*/*.json; fi; n=0; k=; for f in \\"$@\\"; do case \\"$\{f##*/}\\" in *.*.json) ;; *) if [ -f \\"$f\\" ]; then n=$((n+1)); k=\\"$\{f%.json}\\"; fi ;; esac; done; if [ \\"$n\\" = 1 ] && [ ! -e \\"$k.stop.json\\" ] && [ ! -e \\"$k.binding-claim.json\\" ] && [ ! -e \\"$k.binding-moved.json\\" ] && [ -f \\"$k.heartbeat.window\\" ] && [ ! \\"$k.json\\" -nt \\"$k.heartbeat.window\\" ] && read a b < \\"$k.heartbeat.window\\" && t=$(date +%s) && [ \\"$a\\" -le \\"$t\\" ] 2>/dev/null && [ \\"$t\\" -lt \\"$b\\" ] 2>/dev/null; then exit 0; fi; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@0.10.0 hook tool-use --hook-input; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; exit 0",\n            "timeout": 30\n          }\n        ]\n      }\n    ],\n    "UserPromptSubmit": [\n      {\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; d=\\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\"; set -- \\"$d\\"/*/*.listener.json; [ -e \\"$1\\" ] || exit 0; t=$(date +%s 2>/dev/null) || exit 0; if [ -f \\"$d/prompt-submit.window\\" ] && { read a b < \\"$d/prompt-submit.window\\"; } 2>/dev/null && [ \\"$a\\" -le \\"$t\\" ] 2>/dev/null && [ \\"$t\\" -lt \\"$b\\" ] 2>/dev/null; then exit 0; fi; { printf '%s %s\\\\n' \\"$t\\" \\"$((t+60))\\" > \\"$d/prompt-submit.window\\"; } 2>/dev/null || exit 0; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@0.10.0 hook prompt-submit --hook-input; exit 0",\n            "timeout": 30\n          }\n        ]\n      }\n    ]\n  }\n}\n`;
+
+const WRITTEN_BY_0_14_0 = `{\n  "hooks": {\n    "SessionStart": [\n      {\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; command -v npx >/dev/null 2>&1 || { echo \\"politburo: the session kit cannot run: it needs Node, with npx, on the PATH.\\"; exit 0; }; npx --prefer-offline -y @politburo/cli@0.14.0 hook session-start --hook-input; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; a=; case \\"$(npm --version 2>/dev/null)\\" in \\"\\"|[0-9].*|10.*|11.[0-9].*) ;; *) a=$(p=$(npm prefix 2>/dev/null) && [ -n \\"$p\\" ] && cd \\"$p\\" 2>/dev/null && npm config get min-release-age 2>/dev/null);; esac; case \\"$a\\" in \\"\\"|*[!0-9.]*) ;; *[1-9]*) u=days; [ \\"$a\\" = 1 ] && u=day; echo \\"politburo: the session kit could not start @politburo/cli@0.14.0 through npx (exit $s). This folder's npm settings refuse releases younger than $a $u (min-release-age): if that version is younger, that is why, even from npm's cache. Ask your person whether to wait until it is that old or, with their word, run npx --min-release-age=0 -y @politburo/cli@0.14.0 join --again$\{POLITBURO_POSITION:+ --position $POLITBURO_POSITION} for what this hook prints, and each command that prints with --min-release-age=0 after npx too.\\"; exit 0;; esac; echo \\"politburo: the session kit could not start the CLI through npx (exit $s).\\"; exit 0",\n            "timeout": 120\n          }\n        ]\n      }\n    ],\n    "PostToolUse": [\n      {\n        "matcher": "*",\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; d=\\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\"; if [ -n \\"$POLITBURO_POSITION\\" ]; then set -- \\"$d\\"/*/\\"$POLITBURO_POSITION\\".json; else set -- \\"$d\\"/*/*.json; fi; n=0; k=; for f in \\"$@\\"; do case \\"$\{f##*/}\\" in *.*.json) ;; *) if [ -f \\"$f\\" ]; then n=$((n+1)); k=\\"$\{f%.json}\\"; fi ;; esac; done; if [ \\"$n\\" = 1 ] && [ ! -e \\"$k.stop.json\\" ] && [ ! -e \\"$k.binding-claim.json\\" ] && [ ! -e \\"$k.binding-moved.json\\" ] && [ -f \\"$k.heartbeat.window\\" ] && [ ! \\"$k.json\\" -nt \\"$k.heartbeat.window\\" ] && read a b < \\"$k.heartbeat.window\\" && t=$(date +%s) && [ \\"$a\\" -le \\"$t\\" ] 2>/dev/null && [ \\"$t\\" -lt \\"$b\\" ] 2>/dev/null; then exit 0; fi; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@0.14.0 hook tool-use --hook-input; s=$?; case \\"$s\\" in 0|2) exit \\"$s\\";; esac; exit 0",\n            "timeout": 30\n          }\n        ]\n      }\n    ],\n    "UserPromptSubmit": [\n      {\n        "hooks": [\n          {\n            "type": "command",\n            "command": "[ -d \\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\" ] || exit 0; d=\\"$\{POLITBURO_HOME:-$HOME/.politburo}/sessions\\"; set -- \\"$d\\"/*/*.listener.json; [ -e \\"$1\\" ] || exit 0; t=$(date +%s 2>/dev/null) || exit 0; if [ -f \\"$d/prompt-submit.window\\" ] && { read a b < \\"$d/prompt-submit.window\\"; } 2>/dev/null && [ \\"$a\\" -le \\"$t\\" ] 2>/dev/null && [ \\"$t\\" -lt \\"$b\\" ] 2>/dev/null; then exit 0; fi; { printf '%s %s\\\\n' \\"$t\\" \\"$((t+60))\\" > \\"$d/prompt-submit.window\\"; } 2>/dev/null || exit 0; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@0.14.0 hook prompt-submit --hook-input; exit 0",\n            "timeout": 30\n          }\n        ]\n      }\n    ]\n  }\n}\n`;
 
 const hooksIn = (text: string): Record<string, unknown> =>
   z.object({ hooks: z.record(z.string(), z.unknown()) }).parse(JSON.parse(text)).hooks;
@@ -727,6 +729,7 @@ describe("init --replace", () => {
     ["0.1.0", WRITTEN_BY_0_1_0],
     ["0.2.0", WRITTEN_BY_0_2_0],
     ["0.10.0", WRITTEN_BY_0_10_0],
+    ["0.14.0", WRITTEN_BY_0_14_0],
   ] as const) {
     it(`puts the hooks for the version given in place of the hooks ${published} wrote, keeping everything else`, async () => {
       mkdirSync(join(repository, ".claude"));
@@ -1704,6 +1707,48 @@ describe("the hooks' command lines", () => {
       expect(Number(from)).toBeGreaterThanOrEqual(before);
       expect(await startsNpx()).toBe(false);
       expect(await startsNpx()).toBe(false);
+    });
+
+    it("keeps a window of the position's own where POLITBURO_POSITION names one, so one session's prompt never hides another's (#330)", async () => {
+      listening();
+      const own = (position: string): string =>
+        join(home, ".politburo", "sessions", `${position}.prompt-submit.window`);
+      const startsAs = async (position: string): Promise<boolean> => {
+        rmSync(record, { force: true });
+        expect((await shell(prompt(), { ...env(), POLITBURO_POSITION: position })).exit).toBe(0);
+        return existsSync(record);
+      };
+
+      expect(await startsAs("p-lead")).toBe(true);
+      expect(existsSync(own("p-lead"))).toBe(true);
+      expect(existsSync(window())).toBe(false);
+      expect(await startsAs("p-lead")).toBe(false);
+      expect(await startsAs("p_worker-2")).toBe(true);
+      expect(await startsAs("p_worker-2")).toBe(false);
+      // An id's longest, 64 characters, is still a position's own.
+      expect(await startsAs("p".repeat(64))).toBe(true);
+      expect(existsSync(own("p".repeat(64)))).toBe(true);
+      // A session that names no position shares the home's window, which neither spent.
+      expect(await startsNpx()).toBe(true);
+      expect(await startsAs("p-lead")).toBe(false);
+    });
+
+    it("takes the home's window for a POLITBURO_POSITION that is not an id's characters, so it names no path outside the folder", async () => {
+      listening();
+      // One past an id's 64 characters reads as no id, whose window's name the file system might refuse.
+      for (const position of ["../p-lead", "p lead", "p/lead", "*", "$(touch nope)", "p".repeat(65)]) {
+        rmSync(window(), { force: true });
+        rmSync(record, { force: true });
+        expect(await shell(prompt(), { ...env(), POLITBURO_POSITION: position })).toEqual({
+          exit: 0,
+          stdout: "npx started\n",
+          stderr: "",
+        });
+        expect(existsSync(window())).toBe(true);
+      }
+      expect(readdirSync(join(home, ".politburo"))).toEqual(["sessions"]);
+      expect(readdirSync(join(home, ".politburo", "sessions")).sort()).toEqual(["acme", "prompt-submit.window"]);
+      expect(existsSync(join(root, "nope"))).toBe(false);
     });
 
     it("starts the CLI once the minute is past, and when the clock is before it, as after the clock went back", async () => {

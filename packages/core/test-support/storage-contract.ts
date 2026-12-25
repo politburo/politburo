@@ -47,18 +47,41 @@ export function describeStorageContract(name: string, open: () => Storage): void
       ]);
     });
 
-    it("keeps nothing from a transaction that throws", async () => {
+    it("keeps nothing from a transaction that throws, and rejects with the very error the work threw", async () => {
       const storage = open();
       await storage.transaction((tx) => tx.exec("CREATE TABLE note (id TEXT PRIMARY KEY)", []));
+      const thrown = new Error("decision refused");
 
       const failing = storage.transaction(async (tx) => {
         await tx.exec("INSERT INTO note (id) VALUES (?)", ["n1"]);
-        throw new Error("decision refused");
+        throw thrown;
       });
 
-      await expect(failing).rejects.toThrow("decision refused");
+      // The error itself, not one with the same message: runDue tells the
+      // work's failure from the store's own by identity.
+      await expect(failing).rejects.toBe(thrown);
       const rows = await storage.transaction((tx) => tx.query("SELECT id FROM note", []));
       expect(rows).toEqual([]);
+    });
+
+    it("rejects with the very error a statement gave, when the work throws it on", async () => {
+      const storage = open();
+      await storage.transaction((tx) => tx.exec("CREATE TABLE note (id TEXT PRIMARY KEY)", []));
+      let given: unknown;
+
+      const failing = storage.transaction(async (tx) => {
+        await tx.exec("INSERT INTO note (id) VALUES (?)", ["n1"]);
+        try {
+          await tx.exec("INSERT INTO note (id) VALUES (?)", ["n1"]);
+        } catch (error) {
+          given = error;
+          throw error;
+        }
+      });
+
+      await expect(failing).rejects.toBeDefined();
+      expect(given).toBeDefined();
+      await expect(failing).rejects.toBe(given);
     });
 
     it("runs transactions started together one after the other", async () => {

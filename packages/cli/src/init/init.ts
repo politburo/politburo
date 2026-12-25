@@ -185,9 +185,13 @@ function commandParts(version: string): { readonly cli: string; readonly passOn:
 
 /**
  * The command lines `init` in CLI 0.10.0 wrote, before the session-start
- * line named a folder's npm guard on young releases (#334). Their own text, so a change to the current
- * lines' parts leaves them as they were; the tests hold them to the lines
- * 0.10.0 itself wrote.
+ * line named a folder's npm guard on young releases (#334). Their own text, so
+ * a change to the current lines' parts leaves them as they were; the tests
+ * hold them to the lines 0.10.0 itself wrote. Each event is known on its own,
+ * so they also know the tool-use and prompt-submit lines of 0.11.0 to 0.14.0,
+ * which are 0.10.0's, while those releases' session-start line is the current
+ * one (#330): the tests hold that to the lines 0.14.0 wrote, and a change to
+ * the current session-start line freezes 0.14.0's first.
  */
 function hookCommandsOf0100(version: string): ReturnType<typeof hookCommands> {
   return {
