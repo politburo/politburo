@@ -14,8 +14,8 @@ const VERSION = new RegExp(
 
 /**
  * The host's version to tell this request's caller, or nothing: the version
- * the deployment names (`HOST_VERSION`, which the published package's
- * settings set) when the request came from the owner. The deploy command
+ * the deployment names (`HOST_VERSION`, which a published package's
+ * settings will set, #375) when the request came from the owner. The deploy command
  * asks as the owner to learn what is deployed, not what it last deployed;
  * anyone else learns nothing of which version a server runs, so a stranger
  * cannot pick a release's known faults to aim at.
