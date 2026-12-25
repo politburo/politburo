@@ -3,11 +3,11 @@ import { drainingWorker, type ReportedSession } from "../../test-support/http/dr
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
-import { DUE_PAGE, DUE_RETRY } from "../due/due.ts";
+import { DUE_PAGE, DUE_RETRY, earliestDue, readDue } from "../due/due.ts";
 import { sentAnswer } from "../http-operations/http-operations.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { PassedOver } from "../run-due/run-due.ts";
-import type { Storage, StorageRow } from "../storage/storage.ts";
+import type { SqlValue, Storage, StorageRow, StorageTransaction } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
 import { TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
 import { noWake } from "../wake/wake.ts";
@@ -566,6 +566,62 @@ describe("the alarm's call over a mark of a kind it does not know", () => {
     await markRows([[UNKNOWN, "sooner", DUE_AT + DUE_RETRY - 1]]);
 
     expect(await askedAt(DUE_AT)).toBe(DUE_AT + DUE_RETRY);
+  });
+
+  /** The first step of each statement's plan, as `read` runs them. */
+  async function plansOf(read: (tx: StorageTransaction) => Promise<unknown>): Promise<readonly string[]> {
+    return world.core((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        const ran: { sql: string; params: readonly SqlValue[] }[] = [];
+        const watched: StorageTransaction = {
+          exec: (sql, params) => tx.exec(sql, params),
+          query: (sql, params) => {
+            ran.push({ sql, params });
+            return tx.query(sql, params);
+          },
+        };
+        await read(watched);
+        const plans: string[] = [];
+        for (const statement of ran) {
+          const [step] = await tx.query(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params);
+          plans.push(String(step?.detail));
+        }
+        return plans;
+      }),
+    );
+  }
+
+  // The reads are written for `due_by_time`: with no statistics SQLite would
+  // otherwise search the primary key by kind, read every mark and sort them.
+  it("reads a page of what is due by the time index", async () => {
+    await markRows([[UNKNOWN, "earlier", DUE_AT - 1]]);
+
+    expect(await plansOf((tx) => readDue(tx, { now: made(instant(DUE_AT)), limit: DUE_PAGE }))).toEqual([
+      "SEARCH due USING INDEX due_by_time (due_at<?)",
+    ]);
+  });
+
+  it("reads only the earliest mark, by the time index, when its kind is known", async () => {
+    await markRows([
+      ["returns", "known", DUE_AT],
+      [UNKNOWN, "later", DUE_AT + 1_000],
+    ]);
+
+    expect(await plansOf((tx) => earliestDue(tx, { now: made(instant(DUE_AT)) }))).toEqual([
+      "SCAN due USING INDEX due_by_time",
+    ]);
+  });
+
+  it("reads the earliest known mark after an unknown one by the time index, from that one's time", async () => {
+    await markRows([
+      [UNKNOWN, "earlier", DUE_AT - 1],
+      ["returns", "known", DUE_AT],
+    ]);
+
+    expect(await plansOf((tx) => earliestDue(tx, { now: made(instant(DUE_AT)) }))).toEqual([
+      "SCAN due USING INDEX due_by_time",
+      "SEARCH due USING INDEX due_by_time (due_at>?)",
+    ]);
   });
 
   it("asks wake for the earliest known mark when the unknown one waits longer", async () => {

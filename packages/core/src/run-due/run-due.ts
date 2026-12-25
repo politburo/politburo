@@ -22,12 +22,12 @@ import type { Wake } from "../wake/wake.ts";
  * When nothing is due it asks only for the earliest mark not yet due, and
  * nothing when the table is empty, so a call that finds nothing ends the
  * chain: asking for a retry on every call would wake the workspace once a
- * retry's time for ever. The one exception is a mark of a kind this server
- * does not know, which it passes over and asks for no sooner than a retry on
- * ({@link earliestDue}): once past its time, every call asks for another a
- * retry on, so the server that knows the kind runs it once back (#360). It must ask for that mark: wake keeps one time, and
+ * retry's time for ever. It must ask for that mark: wake keeps one time, and
  * the time this call spent may be an earlier mark's, which a later mark's ask
- * left as it was. When something is due it first asks to be called a
+ * left as it was. The one exception is a mark of a kind this server does not
+ * know, which it passes over and asks for no sooner than a retry on
+ * ({@link earliestDue}): once past its time, every call asks for another a
+ * retry on, so the server that knows the kind runs it once back (#360). When something is due it first asks to be called a
  * retry's time later ({@link DUE_RETRY}), so a call cut off partway is called
  * again and finds the marks it left; once it has run the page, it asks for the
  * earliest mark left, or at once if its page was full. The retry's call, when

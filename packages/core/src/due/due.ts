@@ -88,9 +88,11 @@ const dueRow = z
   })
   .transform((row): Due => ({ kind: row.kind, position: row.stream_id, at: row.due_at }));
 
-// A row of a kind this server does not know is read for its time alone.
+// The earliest row of any kind, read for its kind first: a row of a kind this
+// server knows is then read whole by `dueRow`, so it throws as a bug if it does
+// not read, and one of another kind for its time alone.
 const anyKindRow = z
-  .strictObject({ kind: z.string(), due_at: storedInstant })
+  .strictObject({ kind: z.string(), stream_id: z.string(), due_at: storedInstant })
   .transform((row) => ({ kind: row.kind, at: row.due_at }));
 
 function rowOf(due: Due): { readonly kind: DueKind; readonly stream_id: string; readonly due_at: number } {
@@ -199,13 +201,16 @@ export async function earliestDue(
   tx: StorageTransaction,
   read: { readonly now: Instant },
 ): Promise<Instant | undefined> {
-  const [first, ...rest] = await tx.query("SELECT kind, due_at FROM due ORDER BY due_at LIMIT 1", []);
+  const [first, ...rest] = await tx.query("SELECT kind, stream_id, due_at FROM due ORDER BY due_at LIMIT 1", []);
   if (rest.length > 0) throw new Error("A read of one row gave more than one");
   if (first === undefined) return undefined;
   const earliest = anyKindRow.parse(first);
-  if (KNOWN_KIND_NAMES.has(earliest.kind)) return earliest.at;
+  if (KNOWN_KIND_NAMES.has(earliest.kind)) return dueRow.parse(first).at;
   const retry = addDuration(read.now, DUE_RETRY);
   const unknown = earliest.at > retry ? earliest.at : retry;
+  // The ORDER BY stays though the bound keeps this read on `due_by_time` in
+  // time order: SQL promises no order without it, and a plan that changes
+  // would answer with a later mark.
   const [row, ...more] = await tx.query(
     `SELECT kind, stream_id, due_at FROM due WHERE due_at >= ? AND +kind IN (${KNOWN_KIND_PLACES}) ORDER BY due_at, kind, stream_id LIMIT 1`,
     [earliest.at, ...KNOWN_KINDS],
