@@ -8,7 +8,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import { HEARTBEAT_SKIP_TEST } from "../hook/heartbeat-skip.ts";
 import { PROMPT_SUBMIT_SKIP_TEST } from "../hook/prompt-skip.ts";
-import { INSTALLED_CLI, shellWord } from "../hook/shell-word.ts";
+import { BARE_CLI, INSTALLED_CLI, shellWord } from "../hook/shell-word.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { exactVersion, SOURCE_VERSION } from "../person/issue-code.ts";
 import { isFileSystemError } from "../state/kept-heartbeat.ts";
@@ -51,6 +51,15 @@ import { visibleJson, visibleLine } from "../visible/visible.ts";
 // nothing: anywhere else it writes the hooks alone and says what to add
 // (23 Dec 2026, #288).
 //
+// With `--allow-bare` it also allows a session's commands run as plain
+// `politburo`, which a CLI installed on the `PATH` prints (#354). Such a rule
+// names no version and trusts whatever `politburo` comes first on the `PATH`
+// of the shell a session runs in, so it is off unless asked for, and the
+// ending says so; the hooks still run `npx` at the pinned version, since a
+// shell cannot tell the version of the `politburo` it finds without starting
+// Node, and they are committed for people who have installed nothing
+// (25 Dec 2026, #354).
+//
 // The prompt-submit hook is written only for a CLI that has it, 0.7.0 and
 // later: an older one would refuse the hook it runs at every prompt's minute,
 // so for it `init` writes the other two events, and `--replace` takes away
@@ -62,6 +71,7 @@ const OPTIONS = {
   here: { type: "boolean" },
   "cli-version": { type: "string" },
   "hooks-only": { type: "boolean" },
+  "allow-bare": { type: "boolean" },
 } as const;
 
 /** The options the command parses, which its help is made from. */
@@ -484,6 +494,11 @@ export function allowRule(command: string): string {
   return `Bash(${INSTALLED_CLI} ${command} *)`;
 }
 
+/** The rule `--allow-bare` writes for a session's command run as plain `politburo`, which names no version (#354). */
+export function bareAllowRule(command: string): string {
+  return `Bash(${BARE_CLI} ${command} *)`;
+}
+
 export async function init(
   io: Io,
   args: readonly string[],
@@ -544,8 +559,15 @@ export async function init(
   }
 
   const hooksOnly = options.value["hooks-only"] === true;
-  // Carried in every command init names, so a person who declined the allow rules is never told to run one that writes them.
-  const only = hooksOnly ? " --hooks-only" : "";
+  const bare = options.value["allow-bare"] === true;
+  if (hooksOnly && bare) {
+    return failUsage(io, {
+      json: false,
+      message: "--allow-bare writes allow rules, which --hooks-only declines: give one or the other.",
+    });
+  }
+  // Carried in every command init names, so a person who chose the allow rules is never told to run one that writes others.
+  const only = hooksOnly ? " --hooks-only" : bare ? " --allow-bare" : "";
   // The options that chose what to write, named again in every command init says to run.
   const flags = `${options.value.replace === true ? " --replace" : ""}${here ? " --here" : ""}${only}`;
   // A repository at the top of the home folder would have init write the person's own settings.
@@ -627,17 +649,30 @@ export async function init(
     pin.kind === "exact" && !hooksOnly && atLeast(pin.version, INSTALLED_FORM_SINCE)
       ? commands.session.map(allowRule)
       : [];
+  const bareRules = bare ? commands.session.map(bareAllowRule) : [];
   // Rules an earlier init wrote stay where this one writes none, since init takes no rule away: the ending says so.
   const held = heldRules(withHooks, commands.session.map(allowRule));
-  const allowed = withRules({ settings: withHooks, rules, where });
+  const heldBare = bare ? 0 : heldRules(withHooks, commands.session.map(bareAllowRule));
+  const allowed = withRules({ settings: withHooks, rules: [...rules, ...bareRules], where });
   if (allowed.kind === "refused") return failUsage(io, { json: false, message: allowed.message });
   const settings = allowed.settings;
   // What every ending that reports on the hooks says of the allow rules, or of why there are none.
   const rulesSentence = (act: "preview" | "write"): string =>
-    allowSentence({ pin, hooksOnly, rules, added: allowed.added, held, act, named, person: commands.person });
+    allowSentence({
+      pin,
+      hooksOnly,
+      rules,
+      bareRules,
+      added: allowed.added,
+      held,
+      heldBare,
+      act,
+      named,
+      person: commands.person,
+    });
   // A preview of hooks already in place prints the settings as they stand, as any preview prints what it would write; --write reports on standard output, as every write does.
   if (existing.kind === "current" && allowed.added.length === 0) {
-    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}${rules.length === 0 ? "" : ", and its allow rules"}. Nothing was written.${byHand("preview")}${belowTop}${rulesSentence("preview")}${guard}\n`;
+    const current = `politburo: ${where} already has the hooks init writes to run @politburo/cli@${named}${rules.length + bareRules.length === 0 ? "" : ", and its allow rules"}. Nothing was written.${byHand("preview")}${belowTop}${rulesSentence("preview")}${guard}\n`;
     if (options.value.write === true) {
       io.stdout(current);
     } else {
@@ -728,7 +763,7 @@ function promptSentence(given: {
   readonly act: "preview" | "write";
   readonly mode: "add" | "replace";
   readonly place: "repository" | "here";
-  /** ` --hooks-only` when it was given, else empty, for the commands it names. */
+  /** ` --hooks-only` or ` --allow-bare` when it was given, else empty, for the commands it names. */
   readonly only: string;
 }): string {
   const { named, joined, joinedOther, copies, act, mode, place, only } = given;
@@ -831,7 +866,7 @@ async function readExisting(given: {
   readonly place: "repository" | "here";
   /** The sentence that names --here, when init runs below the repository's top, for the refusal that leaves the top's hooks as they are; else empty. */
   readonly belowTop: string;
-  /** ` --hooks-only` when it was given, else empty, for every command the refusals name. */
+  /** ` --hooks-only` or ` --allow-bare` when it was given, else empty, for every command the refusals name. */
   readonly only: string;
 }): Promise<Existing> {
   const { folder, file, mode: taking, named, place, only, belowTop } = given;
@@ -1134,26 +1169,69 @@ function heldRules(settings: Readonly<Record<string, unknown>>, rules: readonly 
  * token is in its environment or in a file it can read, and which commands
  * they never allow; or, where it writes none, on a line of its own, that
  * --hooks-only writes none or, without it, how to have them, and that rules
- * an earlier init wrote are still there.
+ * an earlier init wrote are still there. Bare rules, written with
+ * --allow-bare, are said to name no version and to trust whatever
+ * `politburo` the `PATH` finds first; ones an earlier init wrote are said to
+ * be still there when this one is not asked for them.
  */
 function allowSentence(given: {
   readonly pin: Pin;
   readonly hooksOnly: boolean;
   readonly rules: readonly string[];
+  /** The rules for plain `politburo` that --allow-bare writes, else none. */
+  readonly bareRules: readonly string[];
   readonly added: readonly string[];
   /** How many of the rules init would write the settings hold already, which a run that writes none leaves there. */
   readonly held: number;
+  /** How many bare rules an earlier init wrote the settings hold, where this one was not asked for them. */
+  readonly heldBare: number;
   readonly act: "preview" | "write";
   readonly named: string;
   /** The commands a person runs, which the rules never allow. */
   readonly person: readonly string[];
 }): string {
-  const { pin, hooksOnly, rules, added, held, act, named, person } = given;
-  if (rules.length > 0) {
-    const verb = added.length === 0 ? "already allow" : act === "write" ? "now allow" : "would allow";
-    const never = `${person.slice(0, -1).join(", ")} and ${person.at(-1) ?? ""}`;
-    return ` Its allow rules ${verb} a session's commands, each run as ${INSTALLED_CLI} <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. A session's commands can act as a person where an owner token is in its environment or in a file it can read, so keep an owner token out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team or write settings: ${never}.`;
-  }
+  const { pin, hooksOnly, rules, bareRules, added, held, heldBare, act, named, person } = given;
+  const heldPlain =
+    heldBare === 0
+      ? ""
+      : ` ${heldBare === 1 ? "One allow rule" : `${heldBare} allow rules`} for a session's commands run as ${BARE_CLI}, which an earlier init --allow-bare wrote, ${heldBare === 1 ? "is" : "are"} still in its permissions.allow, since init takes no rule away: remove ${heldBare === 1 ? "it" : "them"} by hand if a session is no longer to run them unjudged.`;
+  return `${rulesWritten({ rules, bareRules, added, act, person }) ?? noRules({ pin, hooksOnly, held, named })}${heldPlain}`;
+}
+
+/** What an ending says of the rules it writes, where it writes any. */
+function rulesWritten(given: {
+  readonly rules: readonly string[];
+  readonly bareRules: readonly string[];
+  readonly added: readonly string[];
+  readonly act: "preview" | "write";
+  readonly person: readonly string[];
+}): string | undefined {
+  const { rules, bareRules, added, act, person } = given;
+  if (rules.length === 0 && bareRules.length === 0) return undefined;
+  const verb = (list: readonly string[]): string =>
+    !added.some((rule) => list.includes(rule)) ? "already allow" : act === "write" ? "now allow" : "would allow";
+  const unjudged =
+    "without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes";
+  const installed =
+    rules.length === 0
+      ? ""
+      : ` Its allow rules ${verb(rules)} a session's commands, each run as ${INSTALLED_CLI} <command>, ${unjudged}.`;
+  const plain =
+    bareRules.length === 0
+      ? ""
+      : ` Its allow rules for ${BARE_CLI} ${verb(bareRules)} ${rules.length === 0 ? `a session's commands, each run as ${BARE_CLI} <command>, ${unjudged}` : `the same commands run as ${BARE_CLI} <command>`}. These name no version: they trust whatever ${BARE_CLI} comes first on the PATH of the shell a session runs in, another tool's or another version's as well as this one.`;
+  const never = `${person.slice(0, -1).join(", ")} and ${person.at(-1) ?? ""}`;
+  return `${installed}${plain} A session's commands can act as a person where an owner token is in its environment or in a file it can read, so keep an owner token out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team or write settings: ${never}.`;
+}
+
+/** What an ending that writes no rules says: that --hooks-only writes none, or how to have them, and that rules an earlier init wrote are still there. */
+function noRules(given: {
+  readonly pin: Pin;
+  readonly hooksOnly: boolean;
+  readonly held: number;
+  readonly named: string;
+}): string {
+  const { pin, hooksOnly, held, named } = given;
   // Said wherever init writes none: a person who declined the rules, or whose pin no longer has them, may think them gone.
   const remaining =
     held === 0

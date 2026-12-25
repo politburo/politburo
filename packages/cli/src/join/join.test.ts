@@ -187,6 +187,8 @@ async function cli(
     readonly started?: (readonly string[])[];
     /** Standard output takes nothing written with `print`, its reader gone or its disk full. */
     readonly outputClosed?: true;
+    /** How the CLI names itself, when not by npx. */
+    readonly cli?: string;
   } = {},
 ): Promise<Ran> {
   let stdout = "";
@@ -220,7 +222,7 @@ async function cli(
     sleep: () => Promise.resolve(),
     now: () => given.now ?? 10_000,
     interrupt: new AbortController().signal,
-    cli: CLI,
+    cli: given.cli ?? CLI,
     machine: thisMachine(),
     startDetached: (started) => {
       if (given.started === undefined) throw new Error("Only a hook starts a process of its own");
@@ -333,6 +335,25 @@ describe("join", () => {
       `${headOf(lead, "joined")}Its role charter, as the control plane generated it:\n\n${charterOf(lead)}${againOf(lead)}`,
     );
     expect(ran.stdout).toContain("Role charter: lead in payments");
+  });
+
+  it("tells a session that joined with the installed command only politburo commands, from join to the standing instructions to status (#354)", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    const lead = positionOf("payments/lead");
+
+    const joined = await cli(["join", await invite("payments/lead")], { cli: "politburo" });
+    const started = await cli(["hook", "session-start"], { cli: "politburo", started: [] });
+    const status = await cli(["status", "--position", lead], { cli: "politburo" });
+
+    for (const ran of [joined, started, status]) {
+      expect(ran.exit).toBe(EXIT.ok);
+      const said = `${ran.stdout}${ran.stderr}`;
+      expect(said).not.toMatch(/npx|@politburo\/cli@|\bnode /u);
+    }
+    expect(joined.stdout).toContain(`politburo listen --once --position ${lead}`);
+    expect(started.stdout).toContain(`politburo listen --once --position ${lead}`);
+    expect(started.stdout).toContain(`politburo ack <delivery> --done --position ${lead}`);
+    expect(status.stdout).toContain("politburo ");
   });
 
   it("ends with the fault code when its output is closed, keeps the session, takes away the claim its lost line carried, and says to join again with the same invite, which prints a new claim (#285)", async () => {

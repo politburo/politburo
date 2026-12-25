@@ -298,6 +298,11 @@ const SESSION_SECTIONS: readonly Section[] = [
                                    version, and naming another is refused.
               --hooks-only         Write the hooks alone, and no allow
                                    rules, where package.json pins the CLI.
+              --allow-bare         Also allow a session's commands run as
+                                   plain politburo, for a CLI installed on
+                                   the PATH. These rules name no version:
+                                   they trust whatever politburo comes
+                                   first there. The hooks still run npx.
 `,
   },
 ];
