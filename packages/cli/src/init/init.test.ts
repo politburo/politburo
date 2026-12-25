@@ -51,6 +51,7 @@ beforeEach(() => {
   mkdirSync(home, { recursive: true });
   mkdirSync(join(repository, ".git"), { recursive: true });
   // A project folder of the test's own above the repository, so init's walk to npm's project never reads what lies above the temporary folder.
+  // No test therefore reaches the walk's fallback, a folder with neither name anywhere above, which reads the start folder's own .npmrc.
   writeFileSync(join(root, "package.json"), "{}\n");
 });
 afterEach(() => {
@@ -130,8 +131,10 @@ describe("init", () => {
   });
 
   describe("in a repository whose .npmrc refuses young releases (#334)", () => {
+    const WORKSPACE_ABOVE =
+      " Where a workspace above names the folder that holds it, npm reads the workspace root's .npmrc instead, which the session-start hook names once npx has failed.";
     const guard = (days: string, file = ".npmrc"): string =>
-      `\npolitburo: the .npmrc of the nearest folder holding package.json or node_modules (${file}) sets min-release-age to ${days}, so npm from 11.10 refuses a release of @politburo/cli younger than that, unless a workspace above names that folder, the hooks' own included: until the version the hooks run is that old, the session-start hook says it could not start the CLI, so where it is younger, name an older version with --cli-version.`;
+      `\npolitburo: the .npmrc npm reads here (${file}) sets min-release-age to ${days}, so npm from 11.10 refuses a release of @politburo/cli younger than that, the hooks' own included: until the version the hooks run is that old, the session-start hook says it could not start the CLI, so where it is younger, name an older version with --cli-version.${WORKSPACE_ABOVE}`;
 
     // The repository is npm's project, so nothing above the temporary folder decides what these tests read.
     beforeEach(() => {
@@ -177,7 +180,7 @@ describe("init", () => {
       expect(ran.exit).toBe(EXIT.ok);
       expect(ran.stderr).toMatch(
         new RegExp(
-          `\\npolitburo: the \\.npmrc of the nearest folder holding package\\.json or node_modules \\(\\.npmrc\\) sets min-release-age to 2 days, so npm from 11\\.10 refuses a release of @politburo/cli younger than that, unless a workspace above names that folder, so it installs no @politburo/cli@${VERSION.replaceAll(".", "\\.")} until it is that old, and where none is installed, the session-start hook says it could not start the CLI: where it is younger, pin an older version in package\\.json and install it\\.\\n$`,
+          `\\npolitburo: the \\.npmrc npm reads here \\(\\.npmrc\\) sets min-release-age to 2 days, so npm from 11\\.10 refuses a release of @politburo/cli younger than that, so it installs no @politburo/cli@${VERSION.replaceAll(".", "\\.")} until it is that old, and where none is installed, the session-start hook says it could not start the CLI: where it is younger, pin an older version in package\\.json and install it\\. Where a workspace above names the folder that holds it, npm reads the workspace root's \\.npmrc instead, which the session-start hook names once npx has failed\\.\\n$`,
         ),
       );
       expect(ran.stderr).not.toContain("with --cli-version.");
@@ -228,6 +231,24 @@ describe("init", () => {
       expect((await cli(["init", "--here"], { cwd: member })).stderr).not.toContain("min-release-age");
       writeFileSync(join(member, ".npmrc"), "min-release-age=3\n");
       expect((await cli(["init", "--here"], { cwd: member })).stderr).toContain(`${guard("3 days")}\n`);
+    });
+
+    it("passes over a package.json that is no file and a node_modules that is no folder, as npm does", async () => {
+      writeFileSync(join(repository, ".npmrc"), "min-release-age=2\n");
+      const rootGuard = `${guard("2 days", join(repository, ".npmrc"))}\n`;
+      const stages: readonly ((folder: string) => void)[] = [
+        (folder) => symlinkSync(join(folder, "gone.json"), join(folder, "package.json")),
+        (folder) => symlinkSync(join(folder, "gone"), join(folder, "node_modules")),
+        (folder) => writeFileSync(join(folder, "node_modules"), "\n"),
+        (folder) => mkdirSync(join(folder, "package.json")),
+      ];
+      for (const [index, stage] of stages.entries()) {
+        const folder = join(repository, `case-${index}`);
+        mkdirSync(folder);
+        stage(folder);
+
+        expect((await cli(["init", "--here"], { cwd: folder })).stderr).toContain(rootGuard);
+      }
     });
 
     it("reads the last setting, as npm does, and names one day as a day", async () => {
