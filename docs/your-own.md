@@ -23,9 +23,15 @@ The work itself stays where you keep it now, such as issues on GitHub. Politburo
 
 ## What you need, and what it costs
 
-You need a Cloudflare account, a domain in that account for the server's address, Node 22.21 or later (or 24, or 26 and later), `git`, `pnpm`, `openssl` and Claude Code. For the deploy you also need a checkout of Politburo itself; nothing after the deploy does.
+You need a Cloudflare account, a domain in that account for the server's address, Node 22.21 or later in the 22 line, 24, or 26 and later, `git`, `pnpm`, `openssl` and Claude Code. For the deploy you also need a checkout of Politburo itself; nothing after the deploy does.
 
-**The plan.** The limit the free plan reaches first is its daily allowance of 100 000 SQLite rows written. By the numbers in [the host's README](../packages/host-cloudflare/README.md#the-platforms-daily-limits), a session's listener writes at most one row a minute, about 1 100 a day as [the design measures it](design.md#deploying-the-cloudflare-host), and each call of a working session writes about five, more for a send or an apply. Three sessions that listen all day and each make a call a minute for eight hours write about 10 000 rows a day, a tenth of the allowance, so the free plan is enough for this team. A larger team, or sessions that call far more often, can spend it: one deployment of 14 sessions did, before the listener wrote as little as it does now. A workspace with a listener also keeps its Durable Object running all day, which counts against the plan's allowance of running time whatever it writes; the README asks you to read the platform's pricing page for that number. If the dashboard shows you near either allowance, move to the paid plan and set a spending limit. [When every call fails](../README.md#when-every-call-fails) says what you see when a limit is reached.
+**The plan.** Two of the free plan's daily allowances matter here: SQLite rows written, and the running time of Durable Objects.
+
+Rows first. By the numbers in [the host's README](../packages/host-cloudflare/README.md#the-platforms-daily-limits), a session's listener writes at most one row a minute, about 1 100 a day as [the design measures it](design.md#deploying-the-cloudflare-host), and each call of a working session writes about five, more for a send or an apply. Three sessions that listen all day and each make a call a minute for eight hours write about 10 000 rows a day, a tenth of the allowance of 100 000. A larger team, or sessions that call far more often, can spend it: one deployment of 14 sessions did, before the listener wrote as little as it does now.
+
+Running time is the nearer limit for this team. Each workspace is one Durable Object, and a listener keeps it running all day, whatever it writes. Running time is counted in GB-seconds, the memory an object is billed for times the seconds it runs: at 128 MB, a whole day is 0.125 GB × 86 400 s, about 10 800 GB-s. Against a free allowance of 13 000 GB-s a day, that is about four fifths. One workspace fits, then, but a second with a listener of its own would not, even while its rows still looked fine. Neither the 128 MB nor the 13 000 was read from Cloudflare for this page, and the platform changes such numbers, so check both on [Cloudflare's Durable Objects pricing page](https://developers.cloudflare.com/durable-objects/platform/pricing/) and do the sum again with what it says.
+
+If the dashboard shows you near either allowance, move to the paid plan and set a spending limit. [When every call fails](../README.md#when-every-call-fails) says what you see when a limit is reached.
 
 **The secrets, and where each is kept.**
 
@@ -33,11 +39,11 @@ You need a Cloudflare account, a domain in that account for the server's address
 | --- | --- | --- |
 | Your Cloudflare credential | `wrangler login` | Where Wrangler keeps it, in your home folder |
 | `DEPLOYMENT_SECRET` | `openssl`, piped straight into Cloudflare | Only in Cloudflare, as a secret of the Worker. Nobody needs a copy |
-| `OWNER_TOKEN` | `openssl`, into a file of yours | In Cloudflare, and in your password manager or a file only you can read. Every owner command needs it |
+| `OWNER_TOKEN` | `openssl`, into your password manager | In Cloudflare, and in your password manager. Every owner command needs it |
 | Each invite | `issue-code` | In the prompt you paste. It works once, for an hour |
 | Each session's tokens | `join` | In that session's state folder, `~/.politburo` by default, readable only by its user |
 
-Keep the owner token out of every session's environment and out of any file a session can read.
+Keep the owner token out of every session's environment and out of any file a session can read. Your sessions run as you, so a file only you can read is one they can read too. If you follow the host's README and write the token to a file to set the secret, delete the file once the secret is set.
 
 ## 1. Deploy the server
 
@@ -77,10 +83,10 @@ npm install -g @politburo/cli@0.14.0
 export POLITBURO_URL=https://politburo.example.com
 export POLITBURO_WORKSPACE=my-team
 export POLITBURO_TOPOLOGY=my-team
-export POLITBURO_OWNER_TOKEN="$(cat ~/politburo-deploy/owner-token)"
+read -rs POLITBURO_OWNER_TOKEN && export POLITBURO_OWNER_TOKEN
 ```
 
-npm says what it added, and `politburo --version` then prints `politburo 0.14.0`. If npm refuses with `EACCES`, its global folder belongs to the system: either point npm at a folder of your own (`npm config set prefix ~/.npm-global` and put `~/.npm-global/bin` on your `PATH`) and run the install again, or install nothing. Do not run it with `sudo`, which leaves files in that folder only root can change. If you would rather install nothing, type `npx -y @politburo/cli@0.14.0` wherever this page types `politburo`. The exports print nothing. The workspace is made by your first apply, and its name is yours to choose. [The README's person's commands](../README.md#a-person-apply-a-topology-issue-codes-bind-roles) say more about each variable.
+npm says what it added, and `politburo --version` then prints `politburo 0.14.0`. If npm refuses with `EACCES`, its global folder belongs to the system: either point npm at a folder of your own (`npm config set prefix ~/.npm-global` and put `~/.npm-global/bin` on your `PATH`) and run the install again, or install nothing. Do not run it with `sudo`, which leaves files in that folder only root can change. If you would rather install nothing, type `npx -y @politburo/cli@0.14.0` wherever this page types `politburo`; your sessions are then told that form too, which step 4's allow rules do not cover. `read` waits, with nothing on the screen, for you to paste the owner token from your password manager and press Enter. It and the exports print nothing. The workspace is made by your first apply, and its name is yours to choose. [The README's person's commands](../README.md#a-person-apply-a-topology-issue-codes-bind-roles) say more about each variable.
 
 **What goes wrong.** These variables are for your own shell. Leave them out of the environment your sessions start in. The owner token above all: a session whose environment holds it can act as you, and the allow rules of step 4 let its commands run without anyone asking. A session needs none of them, since it joins from its invite, and a `POLITBURO_URL` that names another server makes `join` refuse.
 
@@ -136,9 +142,9 @@ politburo: wrote the session kit's hooks to /home/you/my-app/.claude/settings.js
 politburo: init writes no allow rules for ./node_modules/.bin/politburo, so a harness's classifier may judge a session's commands run as ./node_modules/.bin/politburo: to have them allowed, add "@politburo/cli": "0.14.0" to package.json's devDependencies, install it and run init again.
 ```
 
-Review `.claude/settings.json` and commit it. The hooks start nothing until a session has joined in this home, and they run the CLI through `npx`, whatever is installed. `--allow-bare` is for a repository that is no Node project: it adds allow rules that let a session run its own commands, written as plain `politburo <command>`, without asking, and never the commands that change the team. They cover only that form. A session that joined with the prompt's `npx` line is told every command as `npx -y @politburo/cli@0.14.0 <command>`, which they do not cover, so its commands are still judged or asked about. Where the CLI is installed on the session's machine, the session can run the prompt's command as `politburo join -` with the same invite instead, and is then told every command as `politburo <command>`, which they cover. The second line is for a Node project: with the CLI pinned in `package.json` and installed, `init` writes rules for `./node_modules/.bin/politburo` instead. Leave out `--allow-bare` to write the hooks with no rules at all.
+Review `.claude/settings.json` and commit it. The hooks start nothing until a session has joined in this home, and they run the CLI through `npx`, whatever is installed. `--allow-bare` is for a repository that is no Node project: it adds allow rules that let a session run its own commands, written as plain `politburo <command>`, without asking, and never the commands that change the team. They cover only that form. A session is told its commands in the form its shell can run them, whichever line it joined with: as `politburo <command>` where `politburo` is on the `PATH` of the shell it runs in, as step 2's install puts it, which the rules cover, and as `npx -y @politburo/cli@0.14.0 <command>` where it is not, which they do not, so its commands are then still judged or asked about. The second line is for a Node project: with the CLI pinned in `package.json` and installed, `init` writes rules for `./node_modules/.bin/politburo`, with or without `--allow-bare`. To write the hooks with no rules at all, run `init --write --hooks-only`.
 
-**What goes wrong.** A session runs the hooks of the folder it starts in, so start each session at the top of the repository. `init` refuses a settings file that already has hooks for the same events; [the kit in another repository](session-kit.md#the-kit-in-another-repository) says how to join the two.
+**What goes wrong.** A session runs the hooks of the folder it starts in, so start each session at the top of the repository. `init` refuses a settings file that already has hooks of your own for `SessionStart` or `PostToolUse`; [the kit in another repository](session-kit.md#the-kit-in-another-repository) says how to join the two. With a `UserPromptSubmit` hook of your own, it writes the other two and says how to join the third by hand.
 
 ## 5. Issue an invite for each position
 
@@ -172,7 +178,7 @@ pb1.…
 INVITE
 ```
 
-The invite, the line that begins `pb1.`, is a secret: it lets one session take the position. That is why they go in `~/politburo-deploy`, the folder only you can read, and not in your repository, where every session could read the other positions' invites. Delete them once used.
+The invite, the line that begins `pb1.`, is a secret: it lets one session take the position. That is why they go in `~/politburo-deploy` and not in your repository, where they could be committed. That folder keeps them out of git, but not away from your sessions, which run as you and can read it: the lead could read a worker's invite while it is unused. So paste all three before the first session starts work, and delete each file once its prompt is pasted.
 
 **What goes wrong.** An invite lasts an hour and works once. If it runs out before a session joins, run `issue-code` again for a new one.
 
@@ -183,13 +189,13 @@ Start a Claude Code session at the top of your repository for each position, fro
 The session runs the command in the prompt. When it worked, it prints, first:
 
 ```text
-Politburo: binding claim 6d734c7f245e3f302b0ad78b9600680e, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. `npx -y @politburo/cli@0.14.0 status --position f9bbedc2-4934-4657-8486-20979874d256` says whether it is bound to a session.
+Politburo: binding claim 6d734c7f245e3f302b0ad78b9600680e, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. `politburo status --position f9bbedc2-4934-4657-8486-20979874d256` says whether it is bound to a session.
 Politburo: joined workspace my-team at https://politburo.example.com.
 It is position f9bbedc2-4934-4657-8486-20979874d256 (app/lead): role lead in team app of topology my-team, generation 1.
-Now arm the listener: run `npx -y @politburo/cli@0.14.0 listen --position f9bbedc2-4934-4657-8486-20979874d256` under the Monitor tool.
+Now arm the listener: run `politburo listen --position f9bbedc2-4934-4657-8486-20979874d256` under the Monitor tool.
 ```
 
-then its standing instructions, the mail waiting for it and its role charter, which says whom it may direct and who may direct it. The session runs its commands in the form its join was run in, here the prompt's `npx` line. It then starts its listener under Claude Code's Monitor tool, which prints nothing until mail comes. That silence is on purpose, as every line a listener prints costs its session a turn: to see that a listener is armed, look at your list below, which says `listening`. Once all three have joined, your list shows them present and listening:
+then its standing instructions, the mail waiting for it and its role charter, which says whom it may direct and who may direct it. Each command is named as `politburo`, since step 2's install puts it on the session's `PATH`; where nothing is installed, each reads `npx -y @politburo/cli@0.14.0` in its place, as step 4 says. It then starts its listener under Claude Code's Monitor tool, which prints nothing until mail comes. That silence is on purpose, as every line a listener prints costs its session a turn: to see that a listener is armed, look at your list below, which says `listening`. Once all three have joined, your list shows them present and listening:
 
 ```bash
 politburo positions --as-person
@@ -272,17 +278,19 @@ Acked 89b8c2f6-f34e-4aad-b182-de454466ed01 as done.
 
 A session that stops cannot be woken by Politburo yet, so its mail waits until a session holds the position and listens again.
 
-**A session restarted, resumed or compacted.** Its listener has ended, but its state is kept. The kit's start hook tells it again which listener to arm, with its standing instructions and charter, and the session arms it. The hooks also tell a running session when its listener has stopped, as [when the listener is gone](session-kit.md#when-the-listener-is-gone) says. If a session has no hooks, it prints the same itself:
+**A session resumed or compacted.** Resume the same conversation, with `claude --resume` or `claude --continue` at the top of the repository. Its listener has ended, but the kit's start hook knows the session: it tells it again which listener to arm, with its standing instructions and charter, and the session arms it. A compacted session's listener has not ended, and the hook says so: it is armed already, and the session must not arm a second. The hooks also tell a running session when its listener has stopped, as [when the listener is gone](session-kit.md#when-the-listener-is-gone) says. If a session has no hooks, it prints the same itself:
 
 ```bash
-npx -y @politburo/cli@0.14.0 join --again --position 49da4e17-4d26-4d86-8254-aa3739fa9b93
+politburo join --again --position 49da4e17-4d26-4d86-8254-aa3739fa9b93
 ```
 
 ```text
 Politburo: this session joined workspace my-team at https://politburo.example.com.
 It is position 49da4e17-4d26-4d86-8254-aa3739fa9b93 (app/workers-2): role worker in team app of topology my-team, generation 1.
-Now arm the listener: run `npx -y @politburo/cli@0.14.0 listen --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` under the Monitor tool.
+Now arm the listener: run `politburo listen --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` under the Monitor tool.
 ```
+
+**A new or cleared session.** A session you start afresh with `claude`, or clear with `/clear`, is one the hooks do not know. With the three positions kept in one state folder, as here, its start hook says that several positions are kept and none is named, so it acts as no position and carries on with its work. Nothing arms a listener, and the position's mail waits. Resume the old conversation instead, or, if it is gone, treat it as a session gone for good, below.
 
 **A session gone for good.** Issue a new invite for the same position and paste it into a new session, as in steps 5 and 6. The new session joins at the next generation:
 
@@ -290,22 +298,9 @@ Now arm the listener: run `npx -y @politburo/cli@0.14.0 listen --position 49da4e
 It is position effee576-01dc-429e-ab7c-17a08c49c315 (app/workers-1): role worker in team app of topology my-team, generation 2.
 ```
 
-and the mail waiting for the position goes to it. If the old session is still running in the same state folder, its next tool call tells it:
+and the mail waiting for the position goes to it. If the old session is still running, within a minute or two a line tells it to stop working as the position: to send and ack nothing more as it, and not to arm its listener again. The words differ with whether it shares a state folder with the new session, and the line may come a few tool calls after the new session joined, not at the first. A listener of the old session's ends too, with a line that says the session must stop (`session_replaced`). The new session's listener gets the position's mail from then on.
 
-```text
-politburo: position effee576-01dc-429e-ab7c-17a08c49c315 in this home is now bound to another session, which joined as it after this one was told it. Stop working as position effee576-01dc-429e-ab7c-17a08c49c315: send and ack nothing more as it, and do not arm its listener. To take it back while the topology still holds it, ask an owner of the topology for a fresh invite and join with it; once it is retired, ask them which position to staff instead.
-```
-
-If the old session kept its own state folder instead, its next tool call tells it the same thing in other words:
-
-```text
-Politburo: this session was replaced (session_replaced): a later session holds position effee576-01dc-429e-ab7c-17a08c49c315.
-Stop working as position effee576-01dc-429e-ab7c-17a08c49c315: send and ack nothing more as it, and do not arm its listener. To take the position again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.
-```
-
-Either line means the same, and asks the same of the old session: to stop. Its listener ends once its wait is over, within a minute, with a line that says the session must stop (`session_replaced`). The new session's listener gets the position's mail from then on.
-
-**Finding mail nobody reads.** Your list shows, for each position, how much mail waits unread and whether anyone listens. Once mail has waited about sixteen minutes with no listener, this lists the position and what to do:
+**Finding mail nobody reads.** Your list shows, for each position, how much mail waits unread and whether anyone listens. Once mail has waited about sixteen minutes with nobody listening, this lists the position and what to do. A position counts as listening until twenty minutes after its listener last asked for mail, so one whose listener has just ended is listed at whichever comes later: sixteen minutes after the mail came, or twenty after the last ask.
 
 ```bash
 politburo positions --as-person --waiting
@@ -317,7 +312,7 @@ app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  g
 
 When nothing waits, it prints `No position has mail waiting with nobody listening.`
 
-**What goes wrong.** Sessions that joined with invites of their own may share a state folder, as the three here do. Only sessions that joined with the same role invite must not: in one folder they act as one session, under the same tokens, and the server cannot tell them apart. A folder of your own, named by `POLITBURO_HOME`, is for a second workspace on one machine. A session that sees calls fail for minutes on end, with `server failing:` from its listener, may have met your plan's daily limit: [when every call fails](../README.md#when-every-call-fails) says where to look.
+**What goes wrong.** Sessions that joined with invites of their own may share a state folder, as the three here do. Only sessions that joined with the same role invite must not: in one folder they act as one session, under the same tokens, and the server cannot tell them apart. A folder of your own, named by `POLITBURO_HOME`, is needed for a second workspace on one machine. A session that sees calls fail for minutes on end, with `server failing:` from its listener, may have met your plan's daily limit: [when every call fails](../README.md#when-every-call-fails) says where to look.
 
 ## Where to read more
 

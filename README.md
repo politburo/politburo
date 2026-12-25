@@ -22,7 +22,7 @@ Experimental. The numbers below are the work packages of [docs/plan.md](docs/pla
 
 **In progress.**
 
-- **Your own Politburo, from nothing** ([#370](https://github.com/politburo/politburo/issues/370)): [docs/your-own.md](docs/your-own.md), one page from a Cloudflare account to a lead and two workers sending mail, still to be followed by someone who did not write it.
+- **Your own Politburo, from nothing** ([#370](https://github.com/politburo/politburo/issues/370)): [docs/your-own.md](docs/your-own.md), one page from a Cloudflare account to a lead and two workers sending mail. Every command on it after the deploy has been run in order against the local host by someone who did not write it; the deploy itself is still to be followed on a deployment made for it.
 - **Wake** ([12](https://github.com/politburo/politburo/issues/14)): a time limit on collecting a message ([#297](https://github.com/politburo/politburo/issues/297)).
 - **The invite's prompt and `init`'s allow rules**: answering what a careful session asks before it runs the invite ([#335](https://github.com/politburo/politburo/issues/335)), and the rest of the allow rules ([#288](https://github.com/politburo/politburo/issues/288)).
 
