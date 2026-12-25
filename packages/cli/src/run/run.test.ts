@@ -259,7 +259,10 @@ describe("help", () => {
     expect(inbox).toContain("read and ack each notice once, and read each return once with fetch-return");
     // The drain's hand-over, which the instructions name only by this help.
     expect(handOver).toContain('To hand over after a "draining:" line');
-    expect(handOver).toContain("ack receipt only of what you will deal with");
+    // A draining session reads without --ack, so its help names the plain ack it uses (#348).
+    expect(handOver).toContain(
+      "Read mail from then on without --ack, and ack receipt, with ack <delivery>, only of what you will deal with.",
+    );
     expect(handOver).toContain("mail an earlier session acked does not, even if this one never did");
     expect(handOver).toContain(
       'Keep the listener armed until you run hand-over, and never again after; a later "draining:" line asks nothing more',

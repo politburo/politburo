@@ -1019,6 +1019,40 @@ describe("read --ack", () => {
     expect(JSON.parse(json.stdout)).toMatchObject({ body: "One." });
     expect(JSON.parse(json.stderr)).toEqual({ error: { code: "delivery_not_handed_over", printed: true } });
   });
+
+  // Each ending of a failed ack after the message says it was printed, or a script reads a lost answer as a failed fetch (second review of #351).
+  it.each([
+    [
+      "a stop",
+      { kind: "answer", status: 401, body: JSON.stringify({ error: { code: "session_replaced", stop: true } }) },
+      EXIT.stop,
+      { code: "session_replaced", stop: true, printed: true },
+    ],
+    [
+      "a fault",
+      { kind: "answer", status: 500, body: JSON.stringify({ error: { code: "fault" } }) },
+      EXIT.fault,
+      { code: "fault", status: 500, reason: expect.any(String), printed: true },
+    ],
+    ["a network failure", { kind: "drop" }, EXIT.fault, { code: "network", reason: expect.any(String), printed: true }],
+  ] as const)(
+    "says the message was printed with --json when the ack ends in %s",
+    async (_ending, interception, exit, error) => {
+      const { enrol } = await workspace();
+      const lead = await enrol("payments/lead");
+      const worker = await enrol("payments/worker");
+      await sent(lead, ["--to", worker.position, "--body", "One."]);
+      const [delivery = ""] = await inboxOf(worker);
+      interceptions.push((seen) => (seen.path.endsWith("/ack_receipt") ? interception : undefined));
+
+      const json = await worker.as(["read", delivery, "--ack", "--json"]);
+
+      expect(json.exit).toBe(exit);
+      expect(JSON.parse(json.stdout)).toMatchObject({ body: "One." });
+      const lines = json.stderr.trimEnd().split("\n");
+      expect(JSON.parse(lines.at(-1) ?? "")).toMatchObject({ error });
+    },
+  );
 });
 
 function fetchedLike(sender: object): object {

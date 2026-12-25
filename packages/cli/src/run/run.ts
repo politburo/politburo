@@ -92,8 +92,9 @@ const SESSION_SECTIONS: readonly Section[] = [
     text: `  read <delivery>
             Print a message: kind, sender, reference, then the body. The
             sender is named by its position's key, where the server gives it.
-  --ack     Then ack receipt, once the message is printed; nothing more is
-            printed, and a message that could not be printed is not acked.
+  --ack     Then ack receipt, once the message is printed; a message that
+            could not be printed is not acked, and one acked as done
+            already is said to be so on standard error, but for --json.
 `,
   },
   {
@@ -188,15 +189,16 @@ const SESSION_SECTIONS: readonly Section[] = [
             what you are doing, tell whoever directs you, and inform
             the positions that positions lists, or the owners when it
             lists none, of what is unfinished and where it stands.
-            Read the mail still waiting, and ack receipt only of what
-            you will deal with. Mail no session of the position acked
-            receipt of goes back to its sender at the hand-over; mail
-            an earlier session acked does not, even if this one never
-            did: deal with it, or tell whoever directs you it is
-            unfinished. Keep the listener armed until you run
-            hand-over, and never again after; a later "draining:" line
-            asks nothing more. A session that holds several positions
-            gives each of these commands the same position as here.
+            Read mail from then on without --ack, and ack receipt, with
+            ack <delivery>, only of what you will deal with. Mail no
+            session of the position acked receipt of goes back to its
+            sender at the hand-over; mail an earlier session acked
+            does not, even if this one never did: deal with it, or
+            tell whoever directs you it is unfinished. Keep the
+            listener armed until you run hand-over, and never again
+            after; a later "draining:" line asks nothing more. A
+            session that holds several positions gives each of these
+            commands the same position as here.
 `,
   },
   {
