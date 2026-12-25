@@ -130,6 +130,7 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         ]);
         return;
       case "PositionHandOverDeclared":
+      case "PositionDrainExpired":
         // The retirement that follows it in the same command is what changes the list.
         return;
       default:
