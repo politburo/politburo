@@ -479,7 +479,11 @@ describe("a sender's list", () => {
         if (statement === undefined || rest.length > 0) throw new Error("Expected one statement");
         return tx.query(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params);
       });
-      expect(plan.map((row) => row.detail)).toContainEqual(expect.stringContaining("USING INDEX inbox_by_sender"));
+      // The whole plan: a sort of the session's rows outside the index would add a step.
+      expect(plan.map((row) => row.detail)).toEqual([
+        expect.stringContaining("SEARCH inbox USING INDEX inbox_by_sender"),
+        expect.stringMatching(/^SEARCH inbox_returns USING .*\(delivery_id=\?\)/),
+      ]);
     },
   );
 });

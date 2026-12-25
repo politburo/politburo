@@ -304,8 +304,14 @@ describe("a list of sent mail", () => {
     }
   });
 
-  it("is refused for a cursor that is not a positive integer, naming the key", async () => {
-    for (const before of [0, -1, 1.5, "5"]) {
+  it("takes a cursor from 1 to the largest a number holds exactly", async () => {
+    const informed = await inform(earlier, "bounded");
+    expect(await list(earlier, { before: 1 })).toEqual({ sent: [], more: false });
+    expect(deliveries(await list(earlier, { before: Number.MAX_SAFE_INTEGER }))).toEqual([informed]);
+  });
+
+  it("is refused for a cursor that is not a positive integer a number holds exactly, naming the key", async () => {
+    for (const before of [0, -1, 1.5, "5", Number.MAX_SAFE_INTEGER + 1]) {
       expect(await world.post("list_sent", { topology: "build", before }, as(earlier))).toMatchObject({
         status: 400,
         body: { error: { code: "request_invalid", path: ["before"] } },

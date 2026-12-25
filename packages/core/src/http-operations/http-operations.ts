@@ -1077,7 +1077,7 @@ export type ListSentRequest =
       readonly filter?: "all" | "receipt_not_acked";
     };
 
-// One object with every key optional, not a union of the two shapes: a
+// One object with every key but `topology` optional, not a union of the two shapes: a
 // union that refuses reports a single issue at its top, so the refusal's
 // path would be empty, where one object names the key it refused.
 export const listSentRequest: z.ZodType<ListSentRequest> = z
