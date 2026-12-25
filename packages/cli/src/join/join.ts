@@ -284,9 +284,11 @@ function differs(name: string, what: string): string {
  * takes its position back without a new invite (25 Dec 2026, #380). It takes
  * nothing from a session at work: a binding whose listener runs on this
  * machine is left as it is, unless the long option says to take it, whether
- * the position is bound or not, since a session whose folder runs none of the
- * kit's hooks is at work unbound, and a session bound already, after a
- * compaction, is told it has nothing to do. A stop kept for the state still
+ * the position is bound or not. A bound session may be this one after a
+ * compaction, and is told it has nothing to do; with none bound, the listener
+ * may be this session's own, after its binding claim lapsed before a hook took
+ * it, which the CLI cannot tell from another's, so it is told the option binds
+ * the position to it. A stop kept for the state still
  * wins, and nothing is claimed; so does a claim that still waits for its hook,
  * which is left as it is. Each case that binds nothing ends with 0, as a bind
  * does: nothing failed, and its text says what to do. Two runs for one
