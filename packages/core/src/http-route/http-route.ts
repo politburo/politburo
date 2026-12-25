@@ -94,6 +94,18 @@ export const RETURNS_HEADER = "politburo-returns";
 export const RETURNS_READS = "reads";
 
 /**
+ * The request header that says the client reads the names of the parties to
+ * the mail it reads, with the value {@link NAMES_READS}. A fetch gives a
+ * position sender's key only to such a request, under a key of its answer's
+ * sender, since a CLI up to 0.5.0 reads it with a strict schema; a request
+ * without it is served as before (25 Dec 2026, #348).
+ */
+export const NAMES_HEADER = "politburo-names";
+
+/** The value of {@link NAMES_HEADER} on a request whose client reads names. */
+export const NAMES_READS = "reads";
+
+/**
  * What a route answers: the `result` to send, the wait to hold first when
  * there is one, whether the calling session is told its charter changed,
  * and whether it is told its position drains.
@@ -134,6 +146,8 @@ export type RouteCall<C, I> = {
   readonly readsCharter: boolean;
   /** Whether the request says, by {@link RETURNS_HEADER}, that its client reads returns. */
   readonly readsReturns: boolean;
+  /** Whether the request says, by {@link NAMES_HEADER}, that its client reads the names of the parties to its mail. */
+  readonly readsNames: boolean;
   /** The calling session's link, from `SESSION_LINK_HEADER`; absent when the request carries none that checks. */
   readonly sessionLink?: SessionLink;
 };
@@ -170,6 +184,7 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       if (!input.success) return err({ code: "request_invalid", path: firstPath(input.error) });
       const readsCharter = request.headers.get(CHARTER_HEADER) === CHARTER_READS;
       const readsReturns = request.headers.get(RETURNS_HEADER) === RETURNS_READS;
+      const readsNames = request.headers.get(NAMES_HEADER) === NAMES_READS;
       const link = sessionLinkOf(request);
       const call = {
         operation,
@@ -178,6 +193,7 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
         context,
         readsCharter,
         readsReturns,
+        readsNames,
         ...(link === undefined ? {} : { sessionLink: link }),
       };
       const done = await definition.run(host, call);

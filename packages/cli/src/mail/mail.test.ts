@@ -780,7 +780,7 @@ describe("read", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toBe(
-      `kind: direct\nfrom: position ${lead.position} (generation 1)\nreference: https://example.org/pulls/7\n\n${body}`,
+      `kind: direct\nfrom: payments/lead (position ${lead.position}, generation 1)\nreference: https://example.org/pulls/7\n\n${body}`,
     );
     expect(bodyOf(callsTo("fetch")[0])).toEqual({ topology: "build", delivery });
     expect(callsTo("fetch")[0]?.headers.authorization).toBe(`Bearer ${worker.token}`);
@@ -796,7 +796,7 @@ describe("read", () => {
     const ran = await worker.as(["read", delivery ?? ""], { stdoutIsTerminal: true });
 
     expect(ran.stdout).toBe(
-      `kind: direct\nfrom: position ${lead.position} (generation 1)\n\na\tb\nc\\x1b[2J\\x0d\\x7f\\u0085\\x00 é`,
+      `kind: direct\nfrom: payments/lead (position ${lead.position}, generation 1)\n\na\tb\nc\\x1b[2J\\x0d\\x7f\\u0085\\x00 é`,
     );
   });
 
@@ -852,7 +852,7 @@ describe("read", () => {
 
     expect(JSON.parse(ran.stdout)).toEqual({
       kind: "direct",
-      sender: { kind: "position", position: lead.position, generation: 1 },
+      sender: { kind: "position", position: lead.position, generation: 1, key: "payments/lead" },
       stamp: expect.objectContaining({ actedAs: "position", topology: "build" }),
       body: "One.",
     });
@@ -896,6 +896,116 @@ describe("read", () => {
       EXIT.refused,
       `politburo: refused: delivery_unknown\n${REFUSAL_SENTENCES.delivery_unknown}\n`,
     ]);
+  });
+
+  it("names the sender by its id alone when a server from before #348 gives no key", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const sender = { kind: "position", position: "lead-id", generation: 2 };
+    interceptions.push((seen) =>
+      seen.path.endsWith("/fetch")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: fetchedLike(sender) }) }
+        : undefined,
+    );
+
+    const ran = await worker.as(["read", "delivery-1"]);
+
+    expect(ran.stdout).toBe("kind: inform\nfrom: position lead-id (generation 2)\n\nBody.");
+  });
+
+  it("makes control characters in the sender's key visible", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const sender = { kind: "position", position: "lead-id", generation: 1, key: "a/b\nreference: x" };
+    interceptions.push((seen) =>
+      seen.path.endsWith("/fetch")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: fetchedLike(sender) }) }
+        : undefined,
+    );
+
+    const ran = await worker.as(["read", "delivery-1"]);
+
+    expect(ran.stdout).toBe("kind: inform\nfrom: a/b\\x0areference: x (position lead-id, generation 1)\n\nBody.");
+  });
+});
+
+describe("read --ack", () => {
+  it("prints the message, then acks its receipt, saying nothing more", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+
+    const ran = await worker.as(["read", delivery, "--ack"]);
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.ok,
+      `kind: direct\nfrom: payments/lead (position ${lead.position}, generation 1)\n\nOne.`,
+      "",
+    ]);
+    const calls = server.seen.slice(-2).map((call) => call.path.split("/").at(-1));
+    expect(calls).toEqual(["fetch", "ack_receipt"]);
+    expect(bodyOf(callsTo("ack_receipt")[0])).toEqual({ commandId: expect.any(String), topology: "build", delivery });
+    // Its receipt is acked: acking it again is refused as acked already.
+    expect((await worker.as(["ack", delivery])).stderr).toContain("delivery_receipt_already_acked");
+  });
+
+  it("acks nothing when the message could not be printed", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+
+    const ran = await worker.as(["read", delivery, "--ack"], { outputClosed: true });
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(callsTo("ack_receipt")).toEqual([]);
+  });
+
+  it("ends as the first did when run again, its receipt acked already, and once the message is done", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+    expect((await worker.as(["read", delivery, "--ack"])).exit).toBe(EXIT.ok);
+
+    const again = await worker.as(["read", delivery, "--ack"]);
+    expect((await worker.as(["ack", delivery, "--done"])).exit).toBe(EXIT.ok);
+    const done = await worker.as(["read", delivery, "--ack", "--json"]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect([done.exit, done.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(done.stdout)).toMatchObject({ body: "One." });
+    expect(callsTo("ack_receipt")).toHaveLength(3);
+  });
+
+  it("says the message was printed when the ack is refused, and ends with the refusal's code", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "One."]);
+    const [delivery = ""] = await inboxOf(worker);
+    interceptions.push((seen) =>
+      seen.path.endsWith("/ack_receipt")
+        ? { kind: "answer", status: 409, body: JSON.stringify({ error: { code: "delivery_not_handed_over" } }) }
+        : undefined,
+    );
+
+    const ran = await worker.as(["read", delivery, "--ack"]);
+    const json = await worker.as(["read", delivery, "--ack", "--json"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([
+      EXIT.refused,
+      `kind: direct\nfrom: payments/lead (position ${lead.position}, generation 1)\n\nOne.`,
+    ]);
+    expect(ran.stderr).toBe(
+      `politburo: the message was printed, but its receipt was not acked.\npolitburo: refused: delivery_not_handed_over\n${REFUSAL_SENTENCES.delivery_not_handed_over}\n`,
+    );
+    expect(json.exit).toBe(EXIT.refused);
+    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "delivery_not_handed_over" } });
   });
 });
 

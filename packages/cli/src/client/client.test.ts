@@ -5,6 +5,8 @@ import {
   CHARTER_HEADER,
   CHARTER_READS,
   issuedMailboxTokenAnswer,
+  NAMES_HEADER,
+  NAMES_READS,
   RETURNS_HEADER,
   RETURNS_READS,
   SESSION_LINK_HEADER,
@@ -303,6 +305,12 @@ describe("the client", () => {
     await apply("c-returns");
 
     expect(server.seen.at(-1)?.headers[RETURNS_HEADER]).toBe(RETURNS_READS);
+  });
+
+  it("says in every request that it reads names, so a fetch gives a position sender's key", async () => {
+    await apply("c-names");
+
+    expect(server.seen.at(-1)?.headers[NAMES_HEADER]).toBe(NAMES_READS);
   });
 
   it("reads a code of the core's shape, up to the bound, and of digits too", async () => {

@@ -508,7 +508,7 @@ describe("read --as-person", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toBe(
-      `kind: inform\nfrom: position ${session.position} (generation 1)\n\nBlocked on the release key.`,
+      `kind: inform\nfrom: payments/worker (position ${session.position}, generation 1)\n\nBlocked on the release key.`,
     );
     const [call] = callsTo("fetch", before);
     expect([call?.headers.authorization, bodyOf(call)]).toEqual([

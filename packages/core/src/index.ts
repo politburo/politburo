@@ -230,6 +230,8 @@ export {
   DRAIN_TOLD,
   type InputPath,
   type MailWait,
+  NAMES_HEADER,
+  NAMES_READS,
   REQUEST_BODY_MAX_BYTES,
   REQUEST_DEPTH_MAX,
   RETURNS_HEADER,

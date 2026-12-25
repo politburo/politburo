@@ -90,7 +90,10 @@ const SESSION_SECTIONS: readonly Section[] = [
   {
     commands: ["read"],
     text: `  read <delivery>
-            Print a message: kind, sender, reference, then the body.
+            Print a message: kind, sender, reference, then the body. The
+            sender is named by its position's key, where the server gives it.
+  --ack     Then ack receipt, once the message is printed; nothing more is
+            printed, and a message that could not be printed is not acked.
 `,
   },
   {

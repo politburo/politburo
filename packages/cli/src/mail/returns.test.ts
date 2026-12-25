@@ -338,7 +338,7 @@ describe("a return", () => {
     expect(joined.stdout).toContain(`returned: ${returned.delivery} ${returned.message} ${returned.cursor}: `);
     expect(joined.stdout).not.toContain("No mail was waiting when this session joined.");
     // No delivery came, so join gives no line about reading deliveries.
-    expect(joined.stdout).not.toContain("Read each of those deliveries");
+    expect(joined.stdout).not.toContain("Read and ack receipt of each of those deliveries");
   });
 
   it("is printed by fetch-return: who it was to, when and why it came back, then the body", async () => {

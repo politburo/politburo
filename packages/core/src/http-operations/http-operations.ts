@@ -876,11 +876,16 @@ export type StampAnswer =
       readonly grantKind: string;
     };
 
-/** A message as its recipient fetches it: its kind, sender, stamp, reference when it has one, and the body as text. */
+/**
+ * A message as its recipient fetches it: its kind, sender, stamp, reference
+ * when it has one, and the body as text. A position sender's `key` is in it
+ * only for a request that reads names, by `politburo-names: reads`, since a
+ * CLI up to 0.5.0 reads it with a strict schema.
+ */
 export type FetchedAnswer = {
   readonly kind: string;
   readonly sender:
-    | { readonly kind: "position"; readonly position: string; readonly generation: number }
+    | { readonly kind: "position"; readonly position: string; readonly generation: number; readonly key?: string }
     | { readonly kind: "person"; readonly person: string };
   readonly stamp: StampAnswer;
   readonly reference?: string;
@@ -890,7 +895,12 @@ export type FetchedAnswer = {
 export const fetchedAnswer: z.ZodType<FetchedAnswer> = answerObject({
   kind: z.string(),
   sender: z.discriminatedUnion("kind", [
-    answerObject({ kind: z.literal("position"), position: z.string(), generation: z.int() }),
+    answerObject({
+      kind: z.literal("position"),
+      position: z.string(),
+      generation: z.int(),
+      key: z.string().exactOptional(),
+    }),
     answerObject({ kind: z.literal("person"), person: z.string() }),
   ]),
   stamp: z.discriminatedUnion("actedAs", [
@@ -917,9 +927,16 @@ export const fetchedAnswer: z.ZodType<FetchedAnswer> = answerObject({
 const fetchRoute: Route<CallerRefusal | HandOverError> = route({
   caller: PERSON_OR_SESSION,
   input: fetchRequest,
-  run: (host, { caller, input, context }) =>
-    fetchMessage(host, { request: { ...input, caller: mailboxCallerOf(caller) }, context }),
-  answer: (fetched: FetchedMessage): FetchedAnswer => fetched,
+  run: (host, { caller, input, context, readsNames }) =>
+    fetchMessage(host, {
+      request: { ...input, caller: mailboxCallerOf(caller) },
+      context,
+      names: readsNames ? "given" : "passed_over",
+    }),
+  answer: ({ senderKey, sender, ...fetched }: FetchedMessage): FetchedAnswer => ({
+    ...fetched,
+    sender: senderKey === undefined || sender.kind !== "position" ? sender : { ...sender, key: senderKey },
+  }),
 });
 
 // --- fetch_return ----------------------------------------------------------

@@ -1,21 +1,23 @@
-import { deliveryId, type FetchedAnswer, fetchedAnswer, unreachable } from "@politburo/core";
+import { ackedAnswer, deliveryId, type FetchedAnswer, fetchedAnswer, unreachable } from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
-import type { ExitCode } from "../exit-code/exit-code.ts";
+import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
-const OPTIONS = MAIL_OPTIONS;
+const OPTIONS = { ...MAIL_OPTIONS, ack: { type: "boolean" } } as const;
 
 /** The options the command parses, which its help is made from. */
 export const READ_OPTIONS: Options = OPTIONS;
 
 // `politburo read <delivery>`: fetches the message of one delivery in the
 // session's mailbox, or with `--as-person` the person's, and prints a short header, then the body as the sender
-// sent it. Fetching hands the delivery over; it acks nothing.
+// sent it. Fetching hands the delivery over; it acks nothing, but with `--ack`
+// it then acks receipt, once the message is printed: a message whose printing
+// failed is not acked, so the next read prints it again (25 Dec 2026, #348).
 
 export async function read(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptionsAndOne({ args, options: OPTIONS, what: "a delivery id" });
@@ -40,13 +42,35 @@ export async function read(io: PrintingIo, args: readonly string[]): Promise<Exi
     io.sleep,
   );
   if (result.kind !== "ok") return failMailCall(io, mailbox.value, { json, failure: result });
-  return printAnswer(io, {
+  const printed = await printAnswer(io, {
     text: json
       ? `${visibleJson(result.value)}\n`
       : describe(result.value, io.stdoutIsTerminal ? "terminal" : "pipe_or_file"),
     json,
   });
+  if (printed !== EXIT.ok || options.value.values.ack !== true) return printed;
+
+  // Printed: standard output holds the message alone, so the ack says nothing
+  // there, and its exit code says whether it was made.
+  const acked = await callRetrying(
+    {
+      server,
+      operation: "ack_receipt",
+      body: { commandId: io.newCommandId(), topology, delivery: delivery.value },
+      credential,
+      answer: ackedAnswer,
+    },
+    io.sleep,
+  );
+  if (acked.kind === "ok" || (acked.kind === "refused" && SETTLED.has(acked.code))) return EXIT.ok;
+  if (!json) io.stderr(`politburo: the message was printed, but its receipt was not acked.\n`);
+  return failMailCall(io, mailbox.value, { json, failure: acked });
 }
+
+// A receipt acked before, by this session or by a read --ack whose answer was
+// lost, and a delivery already acked as done, leave nothing for --ack to do,
+// so a read run again ends as the first did.
+const SETTLED: ReadonlySet<string> = new Set(["delivery_receipt_already_acked", "delivery_processing_already_acked"]);
 
 // The header, a blank line, then the body exactly as stored, with nothing
 // added after it: a body that ends without a newline ends the output so.
@@ -67,7 +91,10 @@ function describe(message: FetchedAnswer, output: "terminal" | "pipe_or_file"): 
 function senderOf(sender: FetchedAnswer["sender"]): string {
   switch (sender.kind) {
     case "position":
-      return `position ${sender.position} (generation ${sender.generation})`;
+      // A server from before #348, or one not asked, gives no key.
+      return sender.key === undefined
+        ? `position ${sender.position} (generation ${sender.generation})`
+        : `${sender.key} (position ${sender.position}, generation ${sender.generation})`;
     case "person":
       return `person ${sender.person}`;
     default:
