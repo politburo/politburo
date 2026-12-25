@@ -834,6 +834,50 @@ describe("join", () => {
     }
   });
 
+  it("status answers a key no session here staffs as no session kept, ending with 1 as for an id, and says no part of it (#374)", async () => {
+    const { invite } = await workspaceWithTopology();
+    expect((await cli(["join", await invite("payments/lead")])).exit).toBe(EXIT.ok);
+    // Shaped as a base64 secret pasted in the wrong place: it holds a slash, so it reads as a key.
+    const secret = "q8Xv2LmZ0pR7tNcW/fY3hJ9kD1sB6uE4aG5iO0yTzQw=";
+
+    const byKey = await cli(["status", "--position", "payments/nobody"]);
+    const byId = await cli(["status", "--position", "nobody-1"]);
+    const keyJson = await cli(["status", "--position", "payments/nobody", "--json"]);
+    const idJson = await cli(["status", "--position", "nobody-1", "--json"]);
+    const pasted = await cli(["status", "--position", secret]);
+    const pastedInbox = await cli(["inbox", "--position", secret]);
+
+    expect([byKey.exit, byKey.stderr]).toEqual([EXIT.refused, ""]);
+    expect(byKey.stdout).toBe(byId.stdout);
+    expect([keyJson.exit, keyJson.stdout]).toEqual([idJson.exit, idJson.stdout]);
+    expect(JSON.parse(keyJson.stdout)).toEqual({ kept: false, server: server.url, workspace: "acme" });
+    expect(pasted.exit).toBe(EXIT.refused);
+    expect([pastedInbox.exit, pastedInbox.stdout]).toEqual([EXIT.usage, ""]);
+    expect(pastedInbox.stderr).toBe(
+      "politburo: No session kept here in workspace acme staffs a position with that key: name the position by its id, or report in as it first.\n",
+    );
+    for (const ran of [pasted, pastedInbox]) {
+      for (let at = 0; at + 16 <= secret.length; at += 1) {
+        expect(ran.stdout + ran.stderr).not.toContain(secret.slice(at, at + 16));
+      }
+    }
+  });
+
+  it("gives a key no session staffs in a workspace other than the one joined the advice an id gets, without the key (#374)", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    expect((await cli(["join", await invite("payments/lead")])).exit).toBe(EXIT.ok);
+    // A folder for the workspace named, with no state in it, so the key is looked for and not found.
+    mkdirSync(join(home, "sessions", "other"), { recursive: true });
+    const env = { POLITBURO_WORKSPACE: "other" };
+
+    const inbox = await cli(["inbox", "--position", "payments/lead"], { env });
+    const status = await cli(["status", "--position", "payments/lead"], { env });
+
+    const advice = `No session is kept here for workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE or a flag names. ${keptHere(positionOf("payments/lead"), server.url)} Or unset them to act as the session kept for where this home joined.`;
+    expect([inbox.exit, inbox.stdout, inbox.stderr]).toEqual([EXIT.usage, "", `politburo: ${advice}\n`]);
+    expect([status.exit, status.stdout, status.stderr]).toEqual([EXIT.refused, `${advice}\n`, ""]);
+  });
+
   it("reads the environment over where it joined, and says so when what it names has no session here", async () => {
     const { positionOf, invite } = await workspaceWithTopology();
     await cli(["join", await invite("payments/lead")]);

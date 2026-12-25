@@ -175,7 +175,7 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
   } else {
     // Looked up before the command id is used, so a lookup that fails issues nothing.
     const key = target.value.key;
-    const looked = await lookUpKeys(io, { ...owner.value, topology: topology.value, keys: [key] });
+    const looked = await lookUpKeys(io, { ...owner.value, topology: topology.value, keys: [key], caller: "person" });
     if (looked.kind === "failed") {
       return failCall(io, { json, failure: looked.failure, caller: "person", sentences: ISSUE_CODE_SENTENCES });
     }

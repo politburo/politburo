@@ -61,9 +61,16 @@ export async function endDrain(io: PrintingIo, args: readonly string[]): Promise
   if (key === undefined) {
     id = named;
   } else {
-    const looked = await lookUpKeys(io, { ...owner.value, topology: topology.value, keys: [key] });
+    const looked = await lookUpKeys(io, { ...owner.value, topology: topology.value, keys: [key], caller: "person" });
     if (looked.kind === "failed") return failCall(io, { json, failure: looked.failure, caller: "person" });
-    if (looked.kind === "refused") return failKey(io, { json, code: looked.code, message: looked.message });
+    if (looked.kind === "refused") {
+      // A key retired names its position no more, as the owners ruled on #374; the id still does, and a run with it returns what a cut-off end left.
+      const message =
+        looked.retired === undefined
+          ? looked.message
+          : `${looked.message} To return any of its mail a cut-off end of its drain left, run end-drain with --position ${looked.retired}.`;
+      return failKey(io, { json, code: looked.code, message });
+    }
     const found = looked.ids.get(key);
     if (found === undefined) throw new Error("a lookup that found its keys gave no id for one");
     id = found;

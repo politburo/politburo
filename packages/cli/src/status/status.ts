@@ -55,9 +55,12 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
 
   if (!found.ok) {
     switch (found.error.code) {
-      case "state_absent": {
+      // A key no state holds is no session kept, as an id none holds is, and ends the same way (#374).
+      case "state_absent":
+      case "state_key_unknown": {
         // A home that joined elsewhere is told what the session commands tell it, not to join here (#226).
-        const elsewhere = json ? undefined : await joinedElsewhere({ home, server, joined, position });
+        const shown = found.error.code === "state_key_unknown" ? undefined : position;
+        const elsewhere = json ? undefined : await joinedElsewhere({ home, server, joined, position: shown });
         io.stdout(
           json
             ? `${visibleJson({ kept: false, server: base, workspace })}\n`
@@ -67,7 +70,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
       }
       case "state_ambiguous":
       case "state_position_invalid":
-      case "state_key_unknown":
+      case "state_key_ambiguous":
       case "state_unreadable":
         return failUsage(io, { json, message: stateMessage(found.error, { server, cli: io.cli }) });
       default:

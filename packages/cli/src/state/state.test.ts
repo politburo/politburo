@@ -243,7 +243,7 @@ describe("finding the state a command acts as", () => {
     // A name with a slash is a key, matched against what each state keeps and never made into a path.
     expect(await findState({ home, workspace: "acme", position: "../acme/lead-1" })).toEqual({
       ok: false,
-      error: { code: "state_key_unknown", key: "../acme/lead-1" },
+      error: { code: "state_key_unknown" },
     });
   });
 
@@ -259,7 +259,7 @@ describe("finding the state a command acts as", () => {
     });
     expect(await findState({ home, workspace: "acme", position: "payments/nobody" })).toEqual({
       ok: false,
-      error: { code: "state_key_unknown", key: "payments/nobody" },
+      error: { code: "state_key_unknown" },
     });
   });
 
@@ -272,12 +272,30 @@ describe("finding the state a command acts as", () => {
 
     expect(await findState({ home, workspace: "acme", position: "payments/lead" })).toEqual({
       ok: false,
-      error: { code: "state_ambiguous", positions: ["lead-1", "lead-2"] },
+      error: { code: "state_key_ambiguous", key: "payments/lead", positions: ["lead-1", "lead-2"] },
     });
     rmSync(stateFile(home, { workspace: "acme", position: "lead-2" }));
     expect(revealed(await findState({ home, workspace: "acme", position: "payments/lead" }))).toEqual({
       ok: true,
       value: STORED,
+    });
+  });
+
+  it("answers with the state that does not read when no state that reads keeps the key, since it may be the one named", async () => {
+    const home = join(root, "home");
+    await writeState(home, STATE);
+    writeFileSync(join(home, "sessions", "acme", "lead-0.json"), "{}");
+    writeFileSync(join(home, "sessions", "acme", "lead-9.json"), "not json");
+
+    expect(await findState({ home, workspace: "acme", position: "payments/worker" })).toEqual({
+      ok: false,
+      error: { code: "state_unreadable", file: stateFile(home, { workspace: "acme", position: "lead-0" }) },
+    });
+    rmSync(stateFile(home, { workspace: "acme", position: "lead-0" }));
+    rmSync(stateFile(home, { workspace: "acme", position: "lead-9" }));
+    expect(await findState({ home, workspace: "acme", position: "payments/worker" })).toEqual({
+      ok: false,
+      error: { code: "state_key_unknown" },
     });
   });
 

@@ -62,12 +62,13 @@ export async function openSession(
   const state = await findState({ home, workspace: server.workspace, position: named });
   if (!state.ok) {
     // The environment named another server or workspace than the one this home joined, which has no session here.
-    if (state.error.code === "state_absent") {
+    if (state.error.code === "state_absent" || state.error.code === "state_key_unknown") {
       const elsewhere = await joinedElsewhere({
         home,
         server,
         joined,
-        position: named,
+        // A key no state holds is not repeated, since it may be a secret pasted in the wrong place.
+        position: state.error.code === "state_key_unknown" ? undefined : named,
       });
       if (elsewhere !== undefined) return usage(elsewhere);
     }
@@ -261,7 +262,10 @@ export function stateMessage(error: StateError, given: { readonly server: Server
     case "state_position_invalid":
       return "The position named is not a position key or id.";
     case "state_key_unknown":
-      return `No session kept here in workspace ${server.workspace} staffs the position with the key ${visibleLine(error.key)}: name the position by its id, or report in as it first.`;
+      // The key is not repeated: no state holds it, so it may be a secret pasted in the wrong place.
+      return `No session kept here in workspace ${server.workspace} staffs a position with that key: name the position by its id, or report in as it first.`;
+    case "state_key_ambiguous":
+      return `Several sessions kept here in workspace ${server.workspace} have the key ${visibleLine(error.key)} (${error.positions.join(", ")}), as a retired position's state kept beside its successor's may: name this session's own by its id with --position.`;
     case "state_unreadable":
       return `The session's state in ${error.file} cannot be read: ${reportInAgainAs(cli)}.`;
     default:

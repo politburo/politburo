@@ -320,6 +320,7 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
           line: `${ENV.position} does not name a position id. Tell the person who started this session.`,
         };
       case "state_key_unknown":
+      case "state_key_ambiguous":
         throw new Error("findState was given a key from POLITBURO_POSITION, which namedPosition refuses");
       default:
         return unreachable(found.error);

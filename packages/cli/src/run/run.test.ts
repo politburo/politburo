@@ -294,9 +294,11 @@ describe("help", () => {
     // positions --as-person names end-drain on a retired row with mail waiting (#309).
     const help = (await cli(["end-drain", "--help"])).stdout;
 
-    expect(help).toContain("already retired it is refused and ends with 1, but still");
-    expect(help).toContain("returns any mail a cut-off end of its drain left.");
-    expect(help).toContain("--position <key|id>  The draining position, or one retired.");
+    const words = help.replace(/\s+/g, " ");
+    expect(words).toContain(
+      "On a position already retired, named by its id, it is refused and ends with 1, but still returns any mail a cut-off end of its drain left; a key names a draining position alone.",
+    );
+    expect(words).toContain("--position <key|id> The draining position, or by its id one retired.");
   });
 
   it("prints only the command's own part, never another's", async () => {

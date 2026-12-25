@@ -90,8 +90,10 @@ export type StateError =
   | { readonly code: "state_absent"; readonly file: string }
   | { readonly code: "state_ambiguous"; readonly positions: readonly string[] }
   | { readonly code: "state_position_invalid" }
-  /** A key named, `<team path>/<segment>`, that no state kept in the workspace holds. */
-  | { readonly code: "state_key_unknown"; readonly key: string }
+  /** A key named, `<team path>/<segment>`, that no state kept in the workspace holds; it is not kept, since it may be a secret. */
+  | { readonly code: "state_key_unknown" }
+  /** A key named that several states kept in the workspace hold, which their ids tell apart. */
+  | { readonly code: "state_key_ambiguous"; readonly key: string; readonly positions: readonly string[] }
   /** A file or folder that is not JSON, not state, or cannot be read at all, such as one its user may not read. */
   | { readonly code: "state_unreadable"; readonly file: string };
 
@@ -257,8 +259,10 @@ export const ENVIRONMENT_POSITION_KEY: string = `${ENV.position} takes a positio
  * The state kept in the workspace whose position has the key named (#374):
  * files stay named by id, and a key is matched against what each state read
  * keeps. A state that does not read is passed over, since its key cannot be
- * known; two that hold the key, as a home that kept a retired position's
- * state beside its successor's may, are ambiguous, and named by id.
+ * known, but when no state holds the key the first that does not read is
+ * the answer, as it is for its id: it may be the one named. Two that hold
+ * the key, as a home that kept a retired position's state beside its
+ * successor's may, are ambiguous, and named by id.
  */
 async function findStateByKey(given: {
   readonly home: string;
@@ -269,13 +273,20 @@ async function findStateByKey(given: {
   const listed = await keptPositions(home, workspace);
   if (!listed.ok) return listed;
   const matching: SessionState[] = [];
+  let unreadable: Extract<StateError, { readonly code: "state_unreadable" }> | undefined;
   for (const position of listed.value) {
     const read = await readStateAt(home, { workspace, position });
-    if (read.ok && read.value.key === key) matching.push(read.value);
+    if (read.ok) {
+      if (read.value.key === key) matching.push(read.value);
+    } else if (read.error.code === "state_unreadable") {
+      unreadable ??= read.error;
+    }
   }
   const [only, ...others] = matching;
-  if (only === undefined) return err({ code: "state_key_unknown", key });
-  if (others.length > 0) return err({ code: "state_ambiguous", positions: matching.map((state) => state.position) });
+  if (only === undefined) return err(unreadable ?? { code: "state_key_unknown" });
+  if (others.length > 0) {
+    return err({ code: "state_key_ambiguous", key, positions: matching.map((state) => state.position) });
+  }
   return ok(only);
 }
 

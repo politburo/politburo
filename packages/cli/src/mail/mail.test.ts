@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   appliedTopologyAnswer,
   fetchedAnswer,
@@ -537,9 +537,9 @@ describe("send --to a key (#374)", () => {
     expect([unknown.exit, unknown.stdout]).toEqual([EXIT.refused, ""]);
     expect([unaddressable.exit, unaddressable.stdout]).toEqual([EXIT.refused, ""]);
     expect(unknown.stderr).toBe(
-      "politburo: No position you may address has the key payments/nobody: positions lists those you may.\n",
+      "politburo: No position you may address has that key: positions lists those you may.\n",
     );
-    expect(unaddressable.stderr).toBe(unknown.stderr.replace("payments/nobody", "audit/clerk"));
+    expect(unaddressable.stderr).toBe(unknown.stderr);
     expect(callsTo("send")).toEqual([]);
     expect(unaddressable.made).toEqual([]);
   });
@@ -555,7 +555,7 @@ describe("send --to a key (#374)", () => {
     expect([other.exit, other.stdout, other.stderr]).toEqual([
       EXIT.usage,
       "",
-      "politburo: No session kept here in workspace acme staffs the position with the key payments/lead: name the position by its id, or report in as it first.\n",
+      "politburo: No session kept here in workspace acme staffs a position with that key: name the position by its id, or report in as it first.\n",
     ]);
     expect(callsTo("receive")).toHaveLength(1);
   });
@@ -582,6 +582,40 @@ describe("send --to a key (#374)", () => {
     expect(byId.exit).toBe(EXIT.ok);
   });
 
+  it("prints no part of a value given for --to that no position has, which may be a secret pasted in the wrong place", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    // Shaped as a base64 token: it holds a slash, so it reads as a key and is looked up.
+    const secret = "q8Xv2LmZ0pR7tNcW/fY3hJ9kD1sB6uE4aG5iO0yTzQw=";
+
+    const text = await lead.as(["send", "--to", secret, "--body", "Hello."]);
+    const json = await lead.as(["send", "--to", secret, "--body", "Hello.", "--json"]);
+
+    expect([text.exit, json.exit]).toEqual([EXIT.refused, EXIT.refused]);
+    expect(callsTo("list_positions")).toHaveLength(2);
+    for (const ran of [text, json]) {
+      for (let at = 0; at + 16 <= secret.length; at += 1) {
+        expect(ran.stdout + ran.stderr).not.toContain(secret.slice(at, at + 16));
+      }
+    }
+  });
+
+  it("names this session's own by its id when two states kept here have the key --position names", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const kept = JSON.parse(readFileSync(worker.file, "utf8"));
+    const twin = join(dirname(worker.file), "worker-twin.json");
+    writeFileSync(twin, JSON.stringify({ ...kept, position: "worker-twin" }), { mode: 0o600 });
+
+    const ran = await worker.as(["inbox", "--position", "payments/worker"]);
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.usage,
+      "",
+      `politburo: Several sessions kept here in workspace acme have the key payments/worker (${[worker.position, "worker-twin"].sort().join(", ")}), as a retired position's state kept beside its successor's may: name this session's own by its id with --position.\n`,
+    ]);
+  });
+
   it("refuses with a code of its own in JSON", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
@@ -605,7 +639,7 @@ describe("send --to a key (#374)", () => {
       `politburo: --to takes a position key of at most ${POSITION_KEY_MAX_LENGTH} characters.\n`,
     ]);
     expect(at.exit).toBe(EXIT.refused);
-    expect(at.stderr).toContain("No position you may address has the key");
+    expect(at.stderr).toContain("No position you may address has that key");
     expect(callsTo("list_positions")).toHaveLength(1);
   });
 
@@ -626,7 +660,7 @@ describe("send --to a key (#374)", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([
       EXIT.refused,
-      "politburo: This server cannot list positions, so a key cannot be looked up on it: give the position's id instead.\n",
+      "politburo: This server cannot list positions, so a key cannot be looked up on it: give the position's id instead, and check that POLITBURO_URL is the server's base URL, without /w/<workspace>, since a URL that names no Politburo server is answered the same way.\n",
     ]);
     expect(callsTo("send")).toEqual([]);
   });
