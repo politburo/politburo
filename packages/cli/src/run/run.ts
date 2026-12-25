@@ -34,12 +34,14 @@ type Section = { readonly commands: readonly string[]; readonly text: string };
 const SESSION_SECTIONS: readonly Section[] = [
   {
     commands: ["join"],
-    text: `  join <invite> | join -
+    text: `  join - | join <invite>
             Report in with an invite, as an owner's issue-code prints it,
             keep the session's state and where it joined, and print what
             the session needs: where it joined, its position, the
             listener to arm, the standing instructions and the charter.
-            With -, the invite comes from standard input. Any of
+            Give the invite on standard input with -, from a heredoc, so
+            it is in no command line; as an argument it is still read,
+            for prompts printed before it came on standard input. Any of
             POLITBURO_URL, POLITBURO_WORKSPACE and POLITBURO_TOPOLOGY set
             must name what the invite does. Afterwards a session's
             commands use where it joined for what the environment leaves

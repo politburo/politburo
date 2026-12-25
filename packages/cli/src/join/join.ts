@@ -49,7 +49,7 @@ const OPTIONS = { again: { type: "boolean" }, position: { type: "string" } } as 
 export const JOIN_OPTIONS: Options = OPTIONS;
 
 const GIVE_ONE =
-  "Give the invite: politburo join <invite>, or politburo join - to read it from standard input. With --again, give none, and --position to name the position whose session to print.";
+  "Give the invite on standard input: politburo join - <<'INVITE', then the invite on a line of its own and INVITE on the next, so it is in no command line; an invite given as the one argument, as earlier prompts did, is still read. With --again, give none, and --position to name the position whose session to print.";
 
 export async function join(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   // Prompts printed before #335 give the invite as an argument, so join still
