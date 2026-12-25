@@ -1115,7 +1115,7 @@ describe("the standing instructions", () => {
     expect(text.trimEnd().split("\n").length).toBeLessThanOrEqual(STANDING_INSTRUCTIONS_LINES_MAX);
     for (const said of [
       `run \`${CLI} listen --once\` under the Monitor tool, and arm it again each time that monitor ends`,
-      `fetch the message with \`${CLI} read <delivery>\`, then ack receipt with \`${CLI} ack <delivery>\``,
+      `read it and ack receipt with \`${CLI} read <delivery> --ack\``,
       `ack it as done with \`${CLI} ack <delivery> --done\``,
       "write where it stands in the system of record",
       "message whoever directs you with a pointer to that",
@@ -1128,15 +1128,16 @@ describe("the standing instructions", () => {
       "stop working as the position it names: send and ack nothing more as it, and do not arm its listener again",
       "`listen --once` ends after the first receive that brings notices or returns, and may print several lines",
       "deal with every line it printed, as below, then arm it again",
-      "acking receipt only of mail you will deal with",
       `hand over as \`${CLI} hand-over --help\` says`,
-      "Mail enrol or join listed is read and acked the same way, once",
+      "Mail enrol or join listed is read the same way, once",
       `read it once with \`${CLI} fetch-return <delivery>\`, never ack it`,
       "arm it again each time that monitor ends, whatever ended it",
       "or the listener prints a notice or a `returned:` line, as `inbox --help` says",
     ]) {
       expect(text).toContain(said);
     }
+    // read --ack acks nothing while the position drains, so the instructions name it alone, with no exception (#348).
+    expect(text).not.toContain("without `--ack`");
   });
 });
 

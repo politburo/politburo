@@ -144,7 +144,7 @@ it("runs the package's path: apply, two codes, two enrols, a send, listen's noti
   const read = await as("worker", ["read", delivery], PASTED);
   expect([read.exit, read.stdout]).toEqual([
     EXIT.ok,
-    `kind: direct\nfrom: position ${lead} (generation 1)\n\nShip the release notes.`,
+    `kind: direct\nfrom: payments/lead (position ${lead}, generation 1)\n\nShip the release notes.`,
   ]);
   const receipt = await as("worker", ["ack", delivery], PASTED);
   const processed = await as("worker", ["ack", delivery, "--done"], PASTED);
@@ -204,7 +204,7 @@ it("runs a person's mail both ways with the CLI alone: the owner to a position, 
   const ownerRead = await as("owner", ["read", "--as-person", toOwner], owner);
   expect([ownerRead.exit, ownerRead.stdout]).toEqual([
     EXIT.ok,
-    `kind: inform\nfrom: position ${worker} (generation 1)\n\nReleased.`,
+    `kind: inform\nfrom: payments/worker (position ${worker}, generation 1)\n\nReleased.`,
   ]);
   const receipt = await as("owner", ["ack", "--as-person", toOwner], owner);
   const processed = await as("owner", ["ack", "--as-person", toOwner, "--done"], owner);
@@ -260,7 +260,9 @@ it("runs a lead's path with the CLI alone: it finds the worker's id with positio
   const [delivery = "", message = ""] = inbox.stdout.trimEnd().split(" ");
   expect(message).toBe(sent.stdout.trimEnd());
   const read = await as("worker", ["read", delivery]);
-  expect(read.stdout).toBe(`kind: direct\nfrom: position ${lead} (generation 1)\n\nShip the release notes.`);
+  expect(read.stdout).toBe(
+    `kind: direct\nfrom: payments/lead (position ${lead}, generation 1)\n\nShip the release notes.`,
+  );
 
   // The worker finds the lead it may only message the same way, and informs it, as the standing instructions say.
   const workerListed = await as("worker", ["positions"]);
@@ -273,7 +275,7 @@ it("runs a lead's path with the CLI alone: it finds the worker's id with positio
   const [toLead = "", replied = ""] = leadInbox.stdout.trimEnd().split(" ");
   expect(replied).toBe(reply.stdout.trimEnd());
   const leadRead = await as("lead", ["read", toLead]);
-  expect(leadRead.stdout).toBe(`kind: inform\nfrom: position ${worker} (generation 1)\n\nShipped.`);
+  expect(leadRead.stdout).toBe(`kind: inform\nfrom: payments/worker (position ${worker}, generation 1)\n\nShipped.`);
 
   expectNoSecret({
     printed: [worker, delivery, toLead],

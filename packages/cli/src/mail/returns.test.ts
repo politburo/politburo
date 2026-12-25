@@ -229,6 +229,81 @@ async function returnsOf(lead: Enrolled): Promise<readonly Return[]> {
 const RETURN_SENTENCE =
   "no session of the recipient's position said it had this message; read it with the fetch-return command";
 
+describe("read --ack while the position drains (#348)", () => {
+  // The fetch's answer says the position drains, so read --ack prints the
+  // message and acks nothing: mail no session acked receipt of goes back to
+  // its sender at the hand-over, and only the session can tell which it will
+  // deal with.
+  const NOT_ACKED =
+    "politburo: this position is being removed, so read --ack acked nothing. Mail whose receipt no session has acked goes back to its sender at the hand-over; mail acked before does not. Ack receipt with ack <delivery> only of mail this session will deal with.\n";
+
+  for (const json of [false, true]) {
+    it(`prints the message, acks no receipt, and the message goes back at the hand-over${json ? ", with --json" : ""}`, async () => {
+      const { lead, worker } = await enrolled();
+      const sent = await cli(lead.home, ["send", "--to", worker.position, "--body", "Take the payments bug."]);
+      expect([sent.exit, sent.stderr]).toEqual([EXIT.ok, ""]);
+      const listed = await cli(worker.home, ["inbox", "--json"]);
+      const [notice] = JSON.parse(listed.stdout).notices;
+      const before = server.seen.length;
+
+      const read = await cli(worker.home, ["read", notice.delivery, "--ack", ...(json ? ["--json"] : [])]);
+
+      expect(read.exit).toBe(EXIT.ok);
+      if (json) {
+        expect(JSON.parse(read.stdout)).toMatchObject({ body: "Take the payments bug." });
+        expect(read.stderr).toBe(`${JSON.stringify({ ackSent: false, reason: "position_draining" })}\n`);
+      } else {
+        expect(read.stdout).toContain("Take the payments bug.");
+        expect(read.stderr).toBe(`\n${NOT_ACKED}`);
+      }
+      expect(server.seen.slice(before).map((each) => each.path)).toEqual(["/w/acme/v1/fetch"]);
+
+      expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
+      expect((await cli(lead.home, ["fetch-charter"])).exit).toBe(EXIT.ok);
+      const returned = await returnsOf(lead);
+      expect(returned.map((each) => each.message)).toEqual([notice.message]);
+    });
+  }
+
+  for (const before of ["receipt", "done"] as const) {
+    it(`says it acked nothing, never that a receipt acked before was not, of mail acked ${before === "done" ? "as done" : "for receipt"} before (the second review of PR #351)`, async () => {
+      const { lead, worker } = await enrolled();
+      expect((await cli(lead.home, ["send", "--to", worker.position, "--body", "Take it."])).exit).toBe(EXIT.ok);
+      const [notice] = JSON.parse((await cli(worker.home, ["inbox", "--json"])).stdout).notices;
+      expect((await cli(worker.home, ["ack", notice.delivery])).exit).toBe(EXIT.ok);
+      if (before === "done") expect((await cli(worker.home, ["ack", notice.delivery, "--done"])).exit).toBe(EXIT.ok);
+
+      const read = await cli(worker.home, ["read", notice.delivery, "--ack"]);
+      const readJson = await cli(worker.home, ["read", notice.delivery, "--ack", "--json"]);
+
+      expect([read.exit, read.stderr]).toEqual([EXIT.ok, `\n${NOT_ACKED}`]);
+      expect(read.stderr).not.toContain("receipt was not acked");
+      expect([readJson.exit, readJson.stderr]).toEqual([
+        EXIT.ok,
+        `${JSON.stringify({ ackSent: false, reason: "position_draining" })}\n`,
+      ]);
+      // As the line says, mail acked before does not go back.
+      expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
+      expect((await cli(lead.home, ["fetch-charter"])).exit).toBe(EXIT.ok);
+      expect(await returnsOf(lead)).toEqual([]);
+    });
+  }
+
+  it("leaves a plain ack after it to ack receipt of mail the session will deal with, which then does not go back", async () => {
+    const { lead, worker } = await enrolled();
+    expect((await cli(lead.home, ["send", "--to", worker.position, "--body", "Take it."])).exit).toBe(EXIT.ok);
+    const [notice] = JSON.parse((await cli(worker.home, ["inbox", "--json"])).stdout).notices;
+    expect((await cli(worker.home, ["read", notice.delivery, "--ack"])).exit).toBe(EXIT.ok);
+
+    const acked = await cli(worker.home, ["ack", notice.delivery]);
+
+    expect([acked.exit, acked.stderr]).toEqual([EXIT.ok, ""]);
+    expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
+    expect((await cli(lead.home, ["fetch-charter"])).exit).toBe(EXIT.ok);
+    expect(await returnsOf(lead)).toEqual([]);
+  });
+});
+
 describe("a return", () => {
   it("is a line of listen's, which ends --once on it", async () => {
     const { lead } = await returnedToLead();
@@ -338,7 +413,7 @@ describe("a return", () => {
     expect(joined.stdout).toContain(`returned: ${returned.delivery} ${returned.message} ${returned.cursor}: `);
     expect(joined.stdout).not.toContain("No mail was waiting when this session joined.");
     // No delivery came, so join gives no line about reading deliveries.
-    expect(joined.stdout).not.toContain("Read each of those deliveries");
+    expect(joined.stdout).not.toContain("Read and ack receipt of each of those deliveries");
   });
 
   it("is printed by fetch-return: who it was to, when and why it came back, then the body", async () => {

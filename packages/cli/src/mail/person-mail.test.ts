@@ -508,13 +508,32 @@ describe("read --as-person", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toBe(
-      `kind: inform\nfrom: position ${session.position} (generation 1)\n\nBlocked on the release key.`,
+      `kind: inform\nfrom: payments/worker (position ${session.position}, generation 1)\n\nBlocked on the release key.`,
     );
     const [call] = callsTo("fetch", before);
     expect([call?.headers.authorization, bodyOf(call)]).toEqual([
       `Owner ${ADA_TOKEN}`,
       { topology: "build", delivery },
     ]);
+  });
+
+  it("with --ack, prints the message and then acks its receipt as the person", async () => {
+    const { enrol } = await workspace();
+    const session = await enrol();
+    await mailForAda(session, "Blocked on the release key.");
+    const delivery = linesOf((await asAda(["inbox"])).stdout)[0]?.[0] ?? "";
+    const before = server.seen.length;
+
+    const ran = await asAda(["read", delivery, "--ack"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain("\n\nBlocked on the release key.");
+    const [call] = callsTo("ack_receipt", before);
+    expect([call?.headers.authorization, bodyOf(call)]).toEqual([
+      `Owner ${ADA_TOKEN}`,
+      { commandId: expect.any(String), topology: "build", delivery },
+    ]);
+    expect((await asAda(["ack", delivery])).stderr).toContain("delivery_receipt_already_acked");
   });
 
   it("escapes control characters in the body on a terminal, as a session's read does", async () => {

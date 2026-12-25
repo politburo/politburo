@@ -14,7 +14,7 @@ Experimental. The numbers below are the work packages of [docs/plan.md](docs/pla
 - **Mail** ([5](https://github.com/politburo/politburo/issues/7)). Send, receive with a wait, read, and ack receipt and done, for sessions and for people, and an owner sees which positions have mail waiting with nobody listening ([#309](https://github.com/politburo/politburo/issues/309)). The work itself stays in the system of record ([#295](https://github.com/politburo/politburo/issues/295)).
 - **The HTTP API, the Cloudflare host and the CLI** ([6](https://github.com/politburo/politburo/issues/8), [7](https://github.com/politburo/politburo/issues/9), [8](https://github.com/politburo/politburo/issues/10)), with [When every call fails](#when-every-call-fails) for an outage ([#222](https://github.com/politburo/politburo/issues/222)).
 - **The session kit** ([9](https://github.com/politburo/politburo/issues/11)). Hooks that make a Claude Code session report in, keep its listener armed, send a heartbeat and say who is present.
-- **Joining from any repository** ([17](https://github.com/politburo/politburo/issues/138)). One pasted invite and `join`, role invites, `init` for another repository's hooks, with allow rules for a session's own commands where the repository pins the CLI at 0.9.0 or later, and the CLI on npm as `@politburo/cli`, shown by recorded runs ([#144](https://github.com/politburo/politburo/issues/144)).
+- **Joining from any repository** ([17](https://github.com/politburo/politburo/issues/138)). One pasted invite and `join`, role invites, `init` for another repository's hooks, with allow rules for a session's own commands where the repository pins the CLI at 0.9.0 or later, and the CLI on npm as `@politburo/cli`, shown by recorded runs ([#144](https://github.com/politburo/politburo/issues/144)). A session reading mail sees the sender's position by its key, and `read --ack` reads a message and acks its receipt in one command ([#348](https://github.com/politburo/politburo/issues/348)).
 - **Applying a topology over a running one** ([13](https://github.com/politburo/politburo/issues/15)). `plan` shows every change, and an apply may add, change or remove positions. A removed position drains until its session hands over or an owner ends it, or is cut off at once, and its uncollected mail goes back to its senders when it ends; cutting a session off does not stop its process.
 
 **In progress.**
@@ -118,8 +118,8 @@ politburo positions                          # whom it may send to: a line each,
 politburo send --to <position id> --body "Ship the release notes."
 politburo send --to-owners --kind inform < note.txt
 politburo inbox                              # "<delivery> <message> <cursor>" per notice, without waiting; one line on standard error when none
-politburo read <delivery>                    # kind, sender and reference, then the body
-politburo ack <delivery>                     # receipt; add --done once you are done with it
+politburo read <delivery> --ack              # kind, sender (its key, too) and reference, then the body; then acks receipt
+politburo ack <delivery> --done              # once you are done with it; plain ack acks receipt of a message read without --ack
 politburo listen                             # a line per notice as mail arrives, until interrupted
 politburo heartbeat                          # tells the server the session is alive; prints nothing
 politburo charter                            # prints the charter kept by enrol or fetch-charter, without a call

@@ -338,7 +338,7 @@ function mailLines(command: (text: string) => string, state: SessionState, openi
     ...waitingLines(opening.mail, state.cursor),
     ...(delivered
       ? [
-          `Read each of those deliveries with \`${command("read <delivery>")}\` and ack it as the standing instructions say; \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
+          `Read and ack receipt of each of those deliveries with \`${command("read <delivery> --ack")}\`, as the standing instructions say; \`${command("inbox --all")}\` lists them again, among every delivery from the start.`,
         ]
       : []),
   ];

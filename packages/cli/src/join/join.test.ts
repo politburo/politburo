@@ -754,8 +754,7 @@ describe("join", () => {
       expect(commands).toEqual([
         `status --position ${position}`,
         `listen --once --position ${position}`,
-        `read <delivery> --position ${position}`,
-        `ack <delivery> --position ${position}`,
+        `read <delivery> --ack --position ${position}`,
         `ack <delivery> --done --position ${position}`,
         `charter --position ${position}`,
         `fetch-charter --position ${position}`,
@@ -1330,7 +1329,7 @@ describe("join", () => {
     const mailPrinted = (stdout: string): readonly string[] => {
       const lines = stdout.split("\n");
       const first = lines.findIndex((line) => line.includes("waiting. Report-in handed"));
-      const last = lines.findIndex((line) => line.startsWith("Read each of those deliveries"));
+      const last = lines.findIndex((line) => line.startsWith("Read and ack receipt of each of those deliveries"));
       return first === -1 || last === -1 ? [] : lines.slice(first, last + 1);
     };
     const NOTICE = /^([\w-]+) ([\w-]+) (\d+)$/;
@@ -1352,7 +1351,7 @@ describe("join", () => {
       expect(printed.slice(1, -1)).toEqual(all.stdout.trimEnd().split("\n"));
       expect(printed.slice(1, -1).every((line) => NOTICE.test(line))).toBe(true);
       expect(printed.at(-1)).toBe(
-        `Read each of those deliveries with \`${CLI} read <delivery> --position ${lead}\` and ack it as the standing instructions say; \`${CLI} inbox --all --position ${lead}\` lists them again, among every delivery from the start.`,
+        `Read and ack receipt of each of those deliveries with \`${CLI} read <delivery> --ack --position ${lead}\`, as the standing instructions say; \`${CLI} inbox --all --position ${lead}\` lists them again, among every delivery from the start.`,
       );
       // The lines come after the standing instructions, so a page of them cannot push those out of an agent's view.
       expect(ran.stdout.indexOf(printed[0] ?? "")).toBeGreaterThan(ran.stdout.indexOf("Standing instructions"));

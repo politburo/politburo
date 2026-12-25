@@ -11,6 +11,7 @@ import {
 import { made } from "../../test-support/topology/topology-world.ts";
 import { commandId } from "../event/event.ts";
 import { storedCommandId } from "../http-caller/http-caller.ts";
+import { NAMES_HEADER, NAMES_READS } from "../http-route/http-route.ts";
 import type { JsonObject } from "../json/json.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Result } from "../result/result.ts";
@@ -214,6 +215,94 @@ describe("a lead directs the worker, who receives, fetches and acks it", () => {
       status: 403,
       error: { code: "caller_not_allowed" },
     });
+  });
+});
+
+/** The answer to a fetch as a CLI up to 0.5.0 reads it: strictly, with no sender's key. */
+const RELEASED_FETCHED = z.strictObject({
+  kind: z.string(),
+  sender: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("position"), position: z.string(), generation: z.int() }),
+    z.strictObject({ kind: z.literal("person"), person: z.string() }),
+  ]),
+  stamp: z.discriminatedUnion("actedAs", [
+    z.strictObject({
+      actedAs: z.literal("position"),
+      topology: z.string(),
+      topologyVersion: z.int(),
+      membership: z.strictObject({ role: z.string(), team: z.string() }),
+      grantKind: z.string(),
+    }),
+    z.strictObject({
+      actedAs: z.literal("person"),
+      topology: z.string(),
+      topologyVersion: z.int(),
+      person: z.string(),
+      role: z.string(),
+      grantKind: z.string(),
+    }),
+  ]),
+  reference: z.string().exactOptional(),
+  body: z.string(),
+});
+
+const readsNames = (from: PostOptions): PostOptions => ({ ...from, headers: { [NAMES_HEADER]: NAMES_READS } });
+
+describe("the sender's name in a fetch", () => {
+  it("is the sending position's key, for a request that reads names", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+
+    expect(fetchedAnswer.parse(resultOf(await fetchMail(readsNames(as(worker.token)), delivery))).sender).toEqual({
+      kind: "position",
+      position: lead.position,
+      generation: 1,
+      key: "payments/lead",
+    });
+  });
+
+  it("is left out of the answer to a request that does not read names, which a CLI up to 0.5.0 reads", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+
+    const released = RELEASED_FETCHED.parse(resultOf(await fetchMail(as(worker.token), delivery)));
+
+    expect(released.sender).toEqual({ kind: "position", position: lead.position, generation: 1 });
+  });
+
+  it("is given to a request with another value of the header as to one without it", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    const other = { ...as(worker.token), headers: { [NAMES_HEADER]: "ignores" } };
+
+    expect(RELEASED_FETCHED.parse(resultOf(await fetchMail(other, delivery))).sender).not.toHaveProperty("key");
+  });
+
+  it("is nothing more for a person, whose id is the name a person's mail gives", async () => {
+    const { worker } = await staffed();
+    const delivery = onlyDelivery(await send(ADA, toPosition(worker.position), { commandId: "from-ada" }));
+
+    expect(fetchedAnswer.parse(resultOf(await fetchMail(readsNames(as(worker.token)), delivery))).sender).toEqual({
+      kind: "person",
+      person: "ada",
+    });
+  });
+
+  it("is still the key once an apply has removed the sending position", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    const removed = { topology: "build", teams: { payments: { worker: { role: "worker" } } } };
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: "remove-lead", topology: "build", baseVersion: 1, document: removed },
+        ADA,
+      ),
+    );
+
+    expect(fetchedAnswer.parse(resultOf(await fetchMail(readsNames(as(worker.token)), delivery))).sender).toMatchObject(
+      { key: "payments/lead" },
+    );
   });
 });
 

@@ -50,7 +50,7 @@ import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
-import type { TopologyName } from "../topology-document/topology-names.ts";
+import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // Mail coming out again, and its recipient's acks. Receiving reads the
@@ -178,7 +178,17 @@ export type FetchedMessage = {
   readonly stamp: AuthorityStamp;
   readonly reference?: string;
   readonly body: string;
+  /**
+   * The key of the position that sent it, such as `team/builders-3`, for a
+   * call that asked for names and a message a position sent: the name a
+   * person knows a session by, where the sender's id alone made a recipient
+   * keep a list of its own (25 Dec 2026, #348).
+   */
+  readonly senderKey?: PositionKey;
 };
+
+/** Whether a call gives the names of the parties to the mail it reads: only a client that reads them asks. */
+export type Names = "given" | "passed_over";
 
 // Keyed by itself, as the ack codes are, so a code the caller's judgement gains is a compile error here: a schema
 // written as a union of literals compiled without one, and the handover threw on it as a refusal that does not parse.
@@ -574,9 +584,9 @@ async function waitingReturns(
  */
 export async function fetchMessage(
   host: MailboxHost,
-  call: { readonly request: FetchMessage; readonly context: CallContext },
+  call: { readonly request: FetchMessage; readonly context: CallContext; readonly names?: Names },
 ): Promise<Result<FetchedMessage, HandOverError>> {
-  const { request, context } = call;
+  const { request, context, names = "passed_over" } = call;
   const handed = await handOver(host, { request, delivery: request.delivery, route: "fetch", context });
   if (!handed.ok) return handed;
   return ok(
@@ -586,9 +596,36 @@ export async function fetchMessage(
       const body = await readMessageBody(tx, state.message);
       if (body === undefined) throw new Error(`Message ${state.message} of delivery ${request.delivery} has no body`);
       const { kind, sender, stamp, reference } = state;
-      return { kind, sender, stamp, ...(reference === undefined ? {} : { reference }), body };
+      const senderKey = names === "given" ? await keyOf(tx, sender) : undefined;
+      return {
+        kind,
+        sender,
+        stamp,
+        ...(reference === undefined ? {} : { reference }),
+        body,
+        ...(senderKey === undefined ? {} : { senderKey }),
+      };
     }),
   );
+}
+
+/**
+ * The key of the position that sent a message, or none for a person. A
+ * position keeps its key once created, retired included, and a message a
+ * position sent was sent once it was created, so an absent sender is a bug.
+ */
+async function keyOf(tx: StorageTransaction, sender: MessageSender): Promise<PositionKey | undefined> {
+  switch (sender.kind) {
+    case "person":
+      return undefined;
+    case "position": {
+      const { state } = (await load(tx, Position, sender.position)).model;
+      if (state.status === "absent") throw new Error(`Position ${sender.position} sent a message and is absent`);
+      return state.key;
+    }
+    default:
+      return unreachable(sender);
+  }
 }
 
 /** Fetch one return in `caller`'s mailbox, as its sender, judged in `topology` as a receive is. */
