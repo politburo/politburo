@@ -339,6 +339,16 @@ function promptVersion(given: {
   return { kind: "text", version: named };
 }
 
+/**
+ * What the prompt says of a repository whose npm settings refuse young
+ * releases (#334). `npx` there refuses the command with words that speak of a
+ * missing version, and the CLI never starts, so only the prompt can name the
+ * cause. The guard is the repository's own: the prompt names the flag and
+ * leaves the choice to the session's person, and nothing adds it.
+ */
+export const YOUNG_RELEASE =
+  'If npx refuses that command with ETARGET and the words "with a date before", the repository\'s npm settings (min-release-age) refuse a release this young: ask your person whether to run it, and each command it prints, with --min-release-age=0 after npx, or to wait until the release is old enough.';
+
 /** The prompt to paste into the session that is to staff a position, the invite in its one command. */
 function prompt(given: {
   readonly staffing: string;
@@ -352,6 +362,8 @@ function prompt(given: {
     ...joinCommand({ version: given.version, invite: given.invite }),
     "",
     "The invite in that command is a secret for this session alone: keep it out of files, commits and messages. If anything Politburo prints says this session was replaced or must stop, stop working as this position.",
+    "",
+    YOUNG_RELEASE,
     "",
   ].join("\n");
 }

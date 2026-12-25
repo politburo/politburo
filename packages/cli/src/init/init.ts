@@ -11,6 +11,7 @@ import { PROMPT_SUBMIT_SKIP_TEST } from "../hook/prompt-skip.ts";
 import { INSTALLED_CLI, shellWord } from "../hook/shell-word.ts";
 import { type Io, utf8Text } from "../io/io.ts";
 import { exactVersion, SOURCE_VERSION } from "../person/issue-code.ts";
+import { isFileSystemError } from "../state/kept-heartbeat.ts";
 import { isAbsent } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 
@@ -117,6 +118,10 @@ export function hookCommands(version: string): {
       `${cli} hook session-start --hook-input`,
       "s=$?",
       passOn,
+      // Only once npx has failed, so a start that works costs nothing: a
+      // setting of digits with one not 0 is a guard on young releases (#334).
+      "a=$(npm config get min-release-age 2>/dev/null)",
+      `case "$a" in ""|*[!0-9.]*) ;; *[1-9]*) u=days; [ "$a" = 1 ] && u=day; echo "${youngReleaseStop(version)}"; exit 0;; esac`,
       'echo "politburo: the session kit could not start the CLI through npx (exit $s)."',
       "exit 0",
     ].join("; "),
@@ -140,10 +145,40 @@ export function hookCommands(version: string): {
   };
 }
 
+/**
+ * What the session-start line says when npx could not start the CLI in a
+ * folder whose npm settings refuse releases younger than `$a` days (#334):
+ * npx refuses the release there, cached or not, until it is that old, with
+ * words that speak of a missing version. The hook sees neither npx's words
+ * nor the release's age, and a failure without a network looks the same, so
+ * the line gives the guard as the cause only for a version that young. The
+ * guard is the repository's own, so the line names the flag and leaves the
+ * choice to the person. Text in a shell's double quotes: the version is
+ * exact, `$a` holds digits and dots, and the position is expanded, never run.
+ */
+function youngReleaseStop(version: string): string {
+  const pkg = `@politburo/cli@${version}`;
+  return `politburo: the session kit could not start ${pkg} through npx (exit $s). This folder's npm settings refuse releases younger than $a $u (min-release-age): if that version is younger, that is why, even from npm's cache. Ask your person whether to wait until it is that old or, with their word, run npx --min-release-age=0 -y ${pkg} join --again\${POLITBURO_POSITION:+ --position $POLITBURO_POSITION} for what this hook prints.`;
+}
+
 function commandParts(version: string): { readonly cli: string; readonly passOn: string } {
   return {
     cli: `npx --prefer-offline -y ${shellWord(`@politburo/cli@${version}`)}`,
     passOn: 'case "$s" in 0|2) exit "$s";; esac',
+  };
+}
+
+/**
+ * The command lines `init` in CLI 0.10.0 wrote, before the session-start
+ * line named a folder's npm guard on young releases (#334). Their own text, so a change to the current
+ * lines' parts leaves them as they were; the tests hold them to the lines
+ * 0.10.0 itself wrote.
+ */
+function hookCommandsOf0100(version: string): ReturnType<typeof hookCommands> {
+  return {
+    sessionStart: `[ -d "$\{POLITBURO_HOME:-$HOME/.politburo}/sessions" ] || exit 0; command -v npx >/dev/null 2>&1 || { echo "politburo: the session kit cannot run: it needs Node, with npx, on the PATH."; exit 0; }; npx --prefer-offline -y @politburo/cli@${version} hook session-start --hook-input; s=$?; case "$s" in 0|2) exit "$s";; esac; echo "politburo: the session kit could not start the CLI through npx (exit $s)."; exit 0`,
+    toolUse: `[ -d "$\{POLITBURO_HOME:-$HOME/.politburo}/sessions" ] || exit 0; d="$\{POLITBURO_HOME:-$HOME/.politburo}/sessions"; if [ -n "$POLITBURO_POSITION" ]; then set -- "$d"/*/"$POLITBURO_POSITION".json; else set -- "$d"/*/*.json; fi; n=0; k=; for f in "$@"; do case "$\{f##*/}" in *.*.json) ;; *) if [ -f "$f" ]; then n=$((n+1)); k="$\{f%.json}"; fi ;; esac; done; if [ "$n" = 1 ] && [ ! -e "$k.stop.json" ] && [ ! -e "$k.binding-claim.json" ] && [ ! -e "$k.binding-moved.json" ] && [ -f "$k.heartbeat.window" ] && [ ! "$k.json" -nt "$k.heartbeat.window" ] && read a b < "$k.heartbeat.window" && t=$(date +%s) && [ "$a" -le "$t" ] 2>/dev/null && [ "$t" -lt "$b" ] 2>/dev/null; then exit 0; fi; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@${version} hook tool-use --hook-input; s=$?; case "$s" in 0|2) exit "$s";; esac; exit 0`,
+    promptSubmit: `[ -d "$\{POLITBURO_HOME:-$HOME/.politburo}/sessions" ] || exit 0; d="$\{POLITBURO_HOME:-$HOME/.politburo}/sessions"; set -- "$d"/*/*.listener.json; [ -e "$1" ] || exit 0; t=$(date +%s 2>/dev/null) || exit 0; if [ -f "$d/prompt-submit.window" ] && { read a b < "$d/prompt-submit.window"; } 2>/dev/null && [ "$a" -le "$t" ] 2>/dev/null && [ "$t" -lt "$b" ] 2>/dev/null; then exit 0; fi; { printf '%s %s\\n' "$t" "$((t+60))" > "$d/prompt-submit.window"; } 2>/dev/null || exit 0; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@${version} hook prompt-submit --hook-input; exit 0`,
   };
 }
 
@@ -393,6 +428,7 @@ type KitEvent = (typeof KIT_EVENTS)[number];
  */
 const WRITTEN_LINES: readonly ((version: string) => KitHooks | ReleasedHooks)[] = [
   kitHooks,
+  (version) => hooksOf(hookCommandsOf0100(version)),
   (version) => releasedHooksOf(hookCommandsOf020(version)),
   (version) => releasedHooksOf(hookCommandsOf010(version)),
 ];
@@ -453,6 +489,7 @@ export async function init(
     });
   }
   const pin = await pinnedCli(join(top, PACKAGE_FILE));
+  const guard = youngGuardSentence(await releaseAgeOf(join(top, NPMRC_FILE)));
   const given = options.value["cli-version"];
   // The version given is not repeated: it may be a secret pasted in the wrong place; the pinned one is an exact version.
   if (pin.kind === "exact" && given !== undefined && given !== pin.version) {
@@ -609,7 +646,7 @@ export async function init(
   if (options.value.write !== true) {
     io.stdout(text);
     io.stderr(
-      `politburo: this is what ${again} would write to ${where}${from}.${takenAway("would take away")} Nothing was written.${byHand("preview")}${belowTop}${rulesSentence("preview")}\n`,
+      `politburo: this is what ${again} would write to ${where}${from}.${takenAway("would take away")} Nothing was written.${byHand("preview")}${belowTop}${rulesSentence("preview")}${guard}\n`,
     );
     return EXIT.ok;
   }
@@ -636,7 +673,7 @@ export async function init(
     ? "Review it: a harness runs the hooks of the folder a session runs in, so every session that runs in this folder runs them."
     : "Review it, and commit it so every session that runs at the repository's top runs them.";
   io.stdout(
-    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}.${takenAway("took away")} ${review}${byHand("write")}${belowTop}${rulesSentence("write")}\n`,
+    `politburo: wrote the session kit's hooks to ${where}, to run @politburo/cli@${named}${from}.${takenAway("took away")} ${review}${byHand("write")}${belowTop}${rulesSentence("write")}${guard}\n`,
   );
   return EXIT.ok;
 }
@@ -929,6 +966,46 @@ async function pinnedCli(file: string): Promise<Pin> {
   return typeof first === "string" && exactVersion(first) && named.every((each) => each === first)
     ? { kind: "exact", version: first }
     : { kind: "inexact" };
+}
+
+/** npm's own settings file at the repository's top, which npx run there reads. */
+const NPMRC_FILE = ".npmrc";
+
+/**
+ * The `min-release-age` a folder's `.npmrc` sets, as its text, when it sets
+ * one of plain digits that is not 0: npx run there refuses a release younger
+ * than that many days, cached or not, the hooks' own included (#334). npm
+ * reads the file as ini, the last setting of a key winning, a value in
+ * matching quotes unquoted and any other cut at its first `;` or `#`; a line
+ * that does not read is passed over, as is a file that is not UTF-8 or that
+ * cannot be read, since this only adds a sentence and npm itself decides.
+ */
+async function releaseAgeOf(file: string): Promise<string | undefined> {
+  if ((await kindOf(file)) !== "file") return undefined;
+  const text = await readFile(file).then(
+    (bytes) => utf8Text(new Uint8Array(bytes)),
+    (error: unknown) => {
+      if (isFileSystemError(error)) return undefined;
+      throw error;
+    },
+  );
+  if (text === undefined) return undefined;
+  let age: string | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const setting = /^\s*min-release-age\s*=(.*)$/.exec(line);
+    if (setting === null) continue;
+    const value = (setting[1] ?? "").trim();
+    const quoted = /^(["'])(.*)\1$/.exec(value);
+    age = quoted === null ? (value.split(/[;#]/, 1)[0] ?? "").trim() : quoted[2];
+  }
+  return age !== undefined && /^\d+(\.\d+)?$/.test(age) && Number(age) > 0 ? age : undefined;
+}
+
+/** What init says of a repository whose `.npmrc` refuses young releases, after all else it says; else empty. */
+function youngGuardSentence(age: string | undefined): string {
+  if (age === undefined) return "";
+  const days = Number(age) === 1 ? "1 day" : `${age} days`;
+  return `\npolitburo: this repository's ${NPMRC_FILE} sets min-release-age to ${days}, so npx here refuses a release of ${CLI_PACKAGE} younger than that, the hooks' own included: until the version the hooks run is that old, the session-start hook says it could not start the CLI, so where it is younger, name an older version with --cli-version.`;
 }
 
 /** The package the rules allow, as `package.json` names it. */
