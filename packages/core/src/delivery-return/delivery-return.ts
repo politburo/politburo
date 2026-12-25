@@ -6,7 +6,7 @@ import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
-import { INBOX_PAGE_MAX, readOpenDeliveries } from "../inbox/inbox.ts";
+import { INBOX_PAGE_MAX, readGoingBack } from "../inbox/inbox.ts";
 import type { MessageSender } from "../message-party/message-party.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
@@ -115,16 +115,14 @@ export async function uncollectedAt(tx: StorageTransaction, position: PositionId
   return (await readUncollected(tx, position)).length;
 }
 
-/** The deliveries of a retired position no one collected: none for a position not retired. */
+/** The deliveries of a retired position that go back, by the inbox's one rule: none for a position not retired. */
 async function readUncollected(tx: StorageTransaction, position: PositionId): Promise<readonly DeliveryId[]> {
   if ((await load(tx, Position, position)).model.returnReason() === undefined) return [];
   const mailbox = { kind: "position", position } as const;
   const found: DeliveryId[] = [];
   for (let after = 0; ; ) {
-    const page = await readOpenDeliveries(tx, { mailbox, after, limit: INBOX_PAGE_MAX });
-    for (const entry of page.entries) {
-      if (entry.state === "created" || entry.state === "handed_over") found.push(entry.delivery);
-    }
+    const page = await readGoingBack(tx, { mailbox, after, limit: INBOX_PAGE_MAX });
+    for (const entry of page.entries) found.push(entry.delivery);
     if (page.entries.length < INBOX_PAGE_MAX) break;
     after = page.next;
   }
