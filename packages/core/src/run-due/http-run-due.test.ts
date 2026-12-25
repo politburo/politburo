@@ -7,7 +7,7 @@ import { DUE_PAGE, DUE_RETRY } from "../due/due.ts";
 import { sentAnswer } from "../http-operations/http-operations.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { PassedOver } from "../run-due/run-due.ts";
-import type { Storage } from "../storage/storage.ts";
+import type { Storage, StorageRow } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
 import { noWake } from "../wake/wake.ts";
 
@@ -646,6 +646,33 @@ describe("the alarm's call over a mark whose work throws", () => {
     expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
   });
 
+  for (const statement of ["exec", "query"] as const) {
+    it(`ends the run when a transaction's ${statement} throws before it gives a promise, as when it rejects`, async () => {
+      const mail = await send("mail");
+      await handOverCutOff();
+      world.host.wake.fire(made(instant(DUE_AT)));
+
+      // The second transaction is the returns' read of the mailbox; the third, the return's command, appends.
+      await expect(
+        world.core(
+          (core, host, context) =>
+            core.runDue(
+              {
+                ...host,
+                storage: throwingStatementIn(host.storage, { index: statement === "query" ? 1 : 2, statement }),
+              },
+              { context, passedOver: unexpected },
+            ),
+          DUE_AT,
+        ),
+      ).rejects.toMatchObject({
+        message: `A host part failed the work due of kind returns for ${worker.position}, moved a retry on: Threw`,
+      });
+      expect(await dueRows()).toEqual([{ kind: "returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY }]);
+      expect(await statusOf(mail)).not.toBe("returned: hand_over");
+    });
+  }
+
   it("ends the run when notify fails, and moves the mark a retry on first", async () => {
     await send("mail");
     await handOverCutOff();
@@ -721,6 +748,41 @@ function refusingStatementsIn(storage: Storage, index: number, refused: "all" | 
           exec: () => Promise.reject(new Error("Refused")),
           query:
             refused === "all" ? () => Promise.reject(new Error("Refused")) : (sql, params) => tx.query(sql, params),
+        }),
+      );
+    },
+  };
+}
+
+/**
+ * A storage whose transaction at `index`, counted from 0, has a `statement`
+ * that throws as it is called, before it gives a promise, as a host's binding
+ * may; the transaction's other statement runs as usual.
+ */
+function throwingStatementIn(
+  storage: Storage,
+  at: { readonly index: number; readonly statement: "exec" | "query" },
+): Storage {
+  let count = 0;
+  return {
+    transaction: (work) => {
+      const current = count;
+      count += 1;
+      if (current !== at.index) return storage.transaction(work);
+      return storage.transaction((tx) =>
+        work({
+          exec:
+            at.statement === "exec"
+              ? (): Promise<void> => {
+                  throw new Error("Threw");
+                }
+              : (sql, params) => tx.exec(sql, params),
+          query:
+            at.statement === "query"
+              ? (): Promise<readonly StorageRow[]> => {
+                  throw new Error("Threw");
+                }
+              : (sql, params) => tx.query(sql, params),
         }),
       );
     },

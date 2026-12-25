@@ -326,6 +326,40 @@ describe("the alarm at a drain's mark", () => {
   });
 });
 
+describe("the alarm at a drain whose expiry's ask of wake throws before it gives a promise", () => {
+  beforeEach(() => given());
+
+  it("ends the run as when the ask rejects, and moves the mark a retry on first", async () => {
+    await send("mail");
+    world.host.wake.fire(made(instant(EXPIRES_AT)));
+    // `runDue` asks wake for a retry first, and the expiry's own first ask, before its command, is the second.
+    let asks = 0;
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.runDue(
+            {
+              ...host,
+              wake: {
+                callAt: (at) => {
+                  asks += 1;
+                  if (asks === 2) throw new Error("Threw");
+                  return host.wake.callAt(at);
+                },
+              },
+            },
+            { context, passedOver: unexpected },
+          ),
+        EXPIRES_AT,
+      ),
+    ).rejects.toMatchObject({
+      message: `A host part failed the work due of kind drain for ${worker.position}, moved a retry on: Threw`,
+    });
+    expect(await dueRows()).toEqual([{ kind: "drain", due_at: EXPIRES_AT + DUE_RETRY }]);
+    expect(await positionEvents()).not.toContain("PositionDrainExpired");
+  });
+});
+
 describe("the alarm at a drain mark that is not due by its drain", () => {
   async function runDueAt(at: number): Promise<void> {
     await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), at);
