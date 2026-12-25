@@ -32,7 +32,7 @@ import { CALL_TIMEOUT_DEFAULT } from "../client/client.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import { type Io, STARTER_GONE, STDERR_LOST } from "../io/io.ts";
 import { type Machine, thisMachine } from "../machine/machine.ts";
-import { SERVER_ANSWERING_LINE, serverFailingLine } from "../notice/notice.ts";
+import { SERVER_ANSWERING_LINE, serverFailingLine, TAKEN_OVER_LINE } from "../notice/notice.ts";
 import { REFUSAL_SENTENCES, REPORT_IN_AGAIN } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { LISTENER_GRACE_MS, LISTENER_REARM_MS } from "../state/kept-listener.ts";
@@ -2490,7 +2490,7 @@ describe("listen", () => {
         .replace(/"id": "[^"]*"/, '"id": "another-run"')
         .replace(/"process": \d+/, `"process": ${process.ppid}`);
     /** Listens, interrupted at its third receive, so a run that does not end on its own ends there. */
-    const listenThreeTimes = async (worker: Session, atFirst: () => void): Promise<Ran> => {
+    const listenThreeTimes = async (worker: Session, atFirst: () => void, machine = thisMachine()): Promise<Ran> => {
       const interrupt = new AbortController();
       let receives = 0;
       interceptions.push((seen) => {
@@ -2500,7 +2500,7 @@ describe("listen", () => {
         if (receives === 3) interrupt.abort();
         return undefined;
       });
-      return worker.as(["listen"], { interrupt });
+      return worker.as(["listen"], { interrupt, machine });
     };
 
     it("ends before its next turn, keeping nothing, once a later run running on this machine replaced its promise, in a home bound to a session (#348)", async () => {
@@ -2517,7 +2517,9 @@ describe("listen", () => {
       });
 
       expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
-      expect(lines(heard.stdout).map((line) => line.message)).toEqual([message]);
+      const printed = heard.stdout.trimEnd().split("\n");
+      expect(printed.at(-1)).toBe(TAKEN_OVER_LINE);
+      expect(lines(printed.slice(0, -1).join("\n")).map((line) => line.message)).toEqual([message]);
       expect(callsTo("receive")).toHaveLength(1);
       expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
     });
@@ -2532,7 +2534,7 @@ describe("listen", () => {
         writeFileSync(listenerFileOf(worker), other);
       });
 
-      expect(heard.exit).toBe(EXIT.ok);
+      expect([heard.exit, heard.stdout]).toEqual([EXIT.ok, `${TAKEN_OVER_LINE}\n`]);
       expect(heard.waits).toHaveLength(1);
       expect(callsTo("receive")).toHaveLength(1);
       expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
@@ -2564,22 +2566,38 @@ describe("listen", () => {
       expect(listenerIn(worker)).toMatchObject({ process: process.pid, state: "ended" });
     });
 
-    it("runs on when the run that replaced its promise is not running, or is not listening (#348)", async () => {
+    it("runs on when the run that replaced its promise is not running, is not listening, is of another machine or of a machine with no name, or is this process (#348)", async () => {
       const { worker } = await team();
       bindWorker(worker);
       for (const replace of [
         (text: string) => text.replace(/"process": \d+/, '"process": 4194305'),
         (text: string) => text.replace(/"state": "listening"/, '"state": "ended"'),
+        (text: string) => text.replace(/"machine": "[^"]*"/, '"machine": "another-machine"'),
+        (text: string) => text.replace(/"machine": "[^"]*"/, '"machine": ""'),
+        (text: string) => text.replace(/"process": \d+/, `"process": ${process.pid}`),
       ]) {
         const heard = await listenThreeTimes(worker, () => {
           writeFileSync(listenerFileOf(worker), replace(anotherRun(worker)));
         });
 
-        expect(heard.exit).toBe(EXIT.ok);
+        expect([heard.exit, heard.stdout.includes("taken over:")]).toEqual([EXIT.ok, false]);
         expect(listenerIn(worker)).toMatchObject({ process: process.pid, state: "ended" });
         interceptions.length = 0;
       }
-      expect(callsTo("receive").length).toBeGreaterThanOrEqual(6);
+      expect(callsTo("receive").length).toBeGreaterThanOrEqual(15);
+    });
+
+    it("runs on when it and the run that replaced its promise both run on a machine with no name, which may be two machines (#348)", async () => {
+      const { worker } = await team();
+      bindWorker(worker);
+
+      const heard = await listenThreeTimes(worker, () => writeFileSync(listenerFileOf(worker), anotherRun(worker)), {
+        ...thisMachine(),
+        name: "",
+      });
+
+      expect([heard.exit, heard.stdout.includes("taken over:")]).toEqual([EXIT.ok, false]);
+      expect(callsTo("receive").length).toBeGreaterThanOrEqual(3);
     });
 
     it("runs on, as before #348, in a home no session is bound to, though a later running run replaced its promise", async () => {

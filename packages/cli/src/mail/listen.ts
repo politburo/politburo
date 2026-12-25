@@ -27,6 +27,7 @@ import {
   returnedLine,
   SERVER_ANSWERING_LINE,
   serverFailingLine,
+  TAKEN_OVER_LINE,
 } from "../notice/notice.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
 import { REPORT_IN_AGAIN } from "../refusal/refusal.ts";
@@ -241,6 +242,12 @@ class Listener {
    */
   async run(): Promise<ExitCode> {
     const exit = await this.#listen();
+    if (this.#replaced) {
+      // The later run's promise stands, so nothing is kept; the line tells the session not to arm this one again,
+      // and is told on a best effort, since a run nobody reads is the common case.
+      await this.#io.print(`${this.#json ? visibleJson({ taken_over: true }) : TAKEN_OVER_LINE}\n`);
+      return exit;
+    }
     if (exit === EXIT.stop) {
       try {
         await removeListener({ home: this.#session.home, session: this.#state, id: this.#id });
@@ -306,8 +313,10 @@ class Listener {
    * ended, and the hooks would never tell the session its listener stopped.
    * The run armed later wins: its first promise replaces the earlier run's,
    * which this run, having kept one, meets at its next renewal, keeping
-   * nothing then or after, and ends before its next turn. A run that has kept none yet passes over what it finds,
-   * so a run armed after another always takes its place. A home no session is
+   * nothing more once the turn in flight is done, and ends before its next turn, saying it was taken over. A run
+   * that has kept none yet passes over what it finds, so a run armed after another takes its place; the read and
+   * the write are no lock, so an earlier run that writes just after a later run's first promise ends that run
+   * instead, which arming again mends. A home no session is
    * bound to is left as it was, since two sessions sharing it may each arm a
    * listener of their own, which would end each other in turn.
    */
