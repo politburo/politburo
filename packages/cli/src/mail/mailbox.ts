@@ -110,6 +110,8 @@ export async function failMailCall(
     readonly rerun?: Rerun;
     /** The command's own words for a code its route means otherwise, as `failCall` takes them. */
     readonly sentences?: Readonly<Record<string, string>>;
+    /** Set when the call followed output already printed, as `failCall` takes it. */
+    readonly printed?: true;
   },
 ): Promise<ExitCode> {
   const { json, failure } = given;

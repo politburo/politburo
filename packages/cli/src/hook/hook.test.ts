@@ -1129,6 +1129,8 @@ describe("the standing instructions", () => {
       "`listen --once` ends after the first receive that brings notices or returns, and may print several lines",
       "deal with every line it printed, as below, then arm it again",
       "acking receipt only of mail you will deal with",
+      // A draining session that read with --ack would ack mail it then could not take, which then goes back to no one.
+      "reading the mail still waiting without `--ack` and acking receipt only of mail you will deal with",
       `hand over as \`${CLI} hand-over --help\` says`,
       "Mail enrol or join listed is read the same way, once",
       `read it once with \`${CLI} fetch-return <delivery>\`, never ack it`,

@@ -87,11 +87,17 @@ export function failCall(
     readonly timing?: CallTiming;
     /** The command's own words for a code its route means otherwise, read before the tables. */
     readonly sentences?: Readonly<Record<string, string>>;
+    /**
+     * Set when the call followed output already printed, as `read --ack`'s ack
+     * follows the message: the JSON error says so, so it reads as no failed fetch.
+     */
+    readonly printed?: true;
   },
 ): ExitCode {
   const { json, rerun = "safe", caller } = given;
   const start = lineStart(given.timing);
   const timed = timingFields(given.timing);
+  const printed = given.printed === true ? { printed: true } : {};
   const failure: CallFailure =
     given.failure.kind === "stop" && caller === "person"
       ? { kind: "refused", status: 401, code: given.failure.code, fields: {} }
@@ -103,7 +109,7 @@ export function failCall(
       const fields = Object.keys(failure.fields).length === 0 ? "" : ` ${visibleJson(failure.fields)}`;
       io.stderr(
         json
-          ? `${visibleJson({ ...timed, error: { ...failure.fields, code: failure.code } })}\n`
+          ? `${visibleJson({ ...timed, error: { ...failure.fields, code: failure.code, ...printed } })}\n`
           : `${start}refused: ${failure.code}${fields}\n${sentenceLine(failure.code, caller, given.sentences)}`,
       );
       return EXIT.refused;
@@ -111,7 +117,7 @@ export function failCall(
     case "stop":
       io.stderr(
         json
-          ? `${JSON.stringify({ ...timed, error: { code: failure.code, stop: true } })}\n`
+          ? `${JSON.stringify({ ...timed, error: { code: failure.code, stop: true, ...printed } })}\n`
           : `${start}this session must stop (${failure.code}): ${refusalSentence(failure.code) ?? "A later session holds its position."}\n`,
       );
       return EXIT.stop;
@@ -119,7 +125,7 @@ export function failCall(
     case "network":
       io.stderr(
         json
-          ? `${JSON.stringify({ ...timed, error: failure.kind === "fault" ? { code: "fault", status: failure.status, reason: failure.reason } : { code: "network", reason: failure.reason } })}\n`
+          ? `${JSON.stringify({ ...timed, error: failure.kind === "fault" ? { code: "fault", status: failure.status, reason: failure.reason, ...printed } : { code: "network", reason: failure.reason, ...printed } })}\n`
           : `${start}${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${RERUN[rerun]}${failure.kind === "fault" && caller === "person" ? ` ${FAULT_POINTER}` : ""}\n`,
       );
       return EXIT.fault;

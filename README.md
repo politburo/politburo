@@ -116,7 +116,7 @@ politburo send --to <position id> --body "Ship the release notes."
 politburo send --to-owners --kind inform < note.txt
 politburo inbox                              # "<delivery> <message> <cursor>" per notice, without waiting; one line on standard error when none
 politburo read <delivery> --ack              # kind, sender (its key, too) and reference, then the body; then acks receipt
-politburo ack <delivery>                     # receipt; add --done once you are done with it
+politburo ack <delivery> --done              # once you are done with it; plain ack acks receipt of a message read without --ack
 politburo listen                             # a line per notice as mail arrives, until interrupted
 politburo heartbeat                          # tells the server the session is alive; prints nothing
 politburo charter                            # prints the charter kept by enrol or fetch-charter, without a call

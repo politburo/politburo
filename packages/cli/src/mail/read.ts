@@ -43,12 +43,10 @@ export async function read(io: PrintingIo, args: readonly string[]): Promise<Exi
     io.sleep,
   );
   if (result.kind !== "ok") return failMailCall(io, mailbox.value, { json, failure: result });
-  const printed = await printAnswer(io, {
-    text: json
-      ? `${visibleJson(result.value)}\n`
-      : describe(result.value, io.stdoutIsTerminal ? "terminal" : "pipe_or_file"),
-    json,
-  });
+  const text = json
+    ? `${visibleJson(result.value)}\n`
+    : describe(result.value, io.stdoutIsTerminal ? "terminal" : "pipe_or_file");
+  const printed = await printAnswer(io, { text, json });
   if (printed !== EXIT.ok || options.value.values.ack !== true) return printed;
 
   // Printed: standard output holds the message alone, so the ack says nothing
@@ -63,20 +61,32 @@ export async function read(io: PrintingIo, args: readonly string[]): Promise<Exi
     },
     io.sleep,
   );
+  if (acked.kind === "refused" && acked.code === DONE_BEFORE) {
+    // Nothing is left to ack, but a session that lost its context would take
+    // an old directive as a new one: say it was dealt with.
+    if (!json) io.stderr(`${parted(text)}politburo: this message was already acked as done.\n`);
+    return EXIT.ok;
+  }
   if (acked.kind === "ok" || (acked.kind === "refused" && SETTLED.has(acked.code))) return EXIT.ok;
-  if (!json) io.stderr(`politburo: the message was printed, but its receipt was not acked.\n`);
-  return failMailCall(io, mailbox.value, { json, failure: acked });
+  // Where the two streams are shown together, a body with no newline at its
+  // end would run on into this line, and the CLI's words would read as the sender's.
+  if (!json) io.stderr(`${parted(text)}politburo: the message was printed, but its receipt was not acked.\n`);
+  return failMailCall(io, mailbox.value, { json, failure: acked, printed: true });
 }
+
+/** A newline to start standard error's next line on, when what was printed did not end with one. */
+function parted(printed: string): string {
+  return printed.endsWith("\n") ? "" : "\n";
+}
+
+const DONE_BEFORE: RefusalCode = "delivery_processing_already_acked";
 
 // A receipt acked before, by this session or by a read --ack whose answer was
 // lost, and a delivery already acked as done, leave nothing for --ack to do,
 // so a read run again ends as the first did.
 // Typed over the codes the CLI knows, so a code renamed on the server fails
 // the build here instead of turning a settled ack into a refusal.
-const SETTLED: ReadonlySet<string> = new Set<RefusalCode>([
-  "delivery_receipt_already_acked",
-  "delivery_processing_already_acked",
-]);
+const SETTLED: ReadonlySet<string> = new Set<RefusalCode>(["delivery_receipt_already_acked", DONE_BEFORE]);
 
 // The header, a blank line, then the body exactly as stored, with nothing
 // added after it: a body that ends without a newline ends the output so.

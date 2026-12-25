@@ -974,12 +974,16 @@ describe("read --ack", () => {
 
     const again = await worker.as(["read", delivery, "--ack"]);
     expect((await worker.as(["ack", delivery, "--done"])).exit).toBe(EXIT.ok);
-    const done = await worker.as(["read", delivery, "--ack", "--json"]);
+    const done = await worker.as(["read", delivery, "--ack"]);
+    const doneJson = await worker.as(["read", delivery, "--ack", "--json"]);
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect([done.exit, done.stderr]).toEqual([EXIT.ok, ""]);
-    expect(JSON.parse(done.stdout)).toMatchObject({ body: "One." });
-    expect(callsTo("ack_receipt")).toHaveLength(3);
+    // A session that lost its context is told an old directive was dealt with,
+    // on a line of its own though the body ends without a newline.
+    expect([done.exit, done.stderr]).toEqual([EXIT.ok, "\npolitburo: this message was already acked as done.\n"]);
+    expect([doneJson.exit, doneJson.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(doneJson.stdout)).toMatchObject({ body: "One." });
+    expect(callsTo("ack_receipt")).toHaveLength(4);
   });
 
   it("says the message was printed when the ack is refused, and ends with the refusal's code", async () => {
@@ -987,7 +991,8 @@ describe("read --ack", () => {
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
     await sent(lead, ["--to", worker.position, "--body", "One."]);
-    const [delivery = ""] = await inboxOf(worker);
+    await sent(lead, ["--to", worker.position, "--body", "Two.\n"]);
+    const [delivery = "", second = ""] = await inboxOf(worker);
     interceptions.push((seen) =>
       seen.path.endsWith("/ack_receipt")
         ? { kind: "answer", status: 409, body: JSON.stringify({ error: { code: "delivery_not_handed_over" } }) }
@@ -996,16 +1001,23 @@ describe("read --ack", () => {
 
     const ran = await worker.as(["read", delivery, "--ack"]);
     const json = await worker.as(["read", delivery, "--ack", "--json"]);
+    const ended = await worker.as(["read", second, "--ack"]);
 
     expect([ran.exit, ran.stdout]).toEqual([
       EXIT.refused,
       `kind: direct\nfrom: payments/lead (position ${lead.position}, generation 1)\n\nOne.`,
     ]);
+    // Parted from a body with no newline at its end, so the CLI's words never read as the sender's.
     expect(ran.stderr).toBe(
+      `\npolitburo: the message was printed, but its receipt was not acked.\npolitburo: refused: delivery_not_handed_over\n${REFUSAL_SENTENCES.delivery_not_handed_over}\n`,
+    );
+    expect(ended.stderr).toBe(
       `politburo: the message was printed, but its receipt was not acked.\npolitburo: refused: delivery_not_handed_over\n${REFUSAL_SENTENCES.delivery_not_handed_over}\n`,
     );
+    // A failed ack after the message, not a failed fetch.
     expect(json.exit).toBe(EXIT.refused);
-    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "delivery_not_handed_over" } });
+    expect(JSON.parse(json.stdout)).toMatchObject({ body: "One." });
+    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "delivery_not_handed_over", printed: true } });
   });
 });
 
