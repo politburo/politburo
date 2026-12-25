@@ -5,8 +5,12 @@ import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 export const HOST_VERSION_HEADER = "politburo-host-version";
 
 // A release's version as npm writes it: three numbers, and a pre-release
-// after a hyphen. No build metadata, which npm drops from a version.
-const VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+// after a hyphen, whose parts that are numbers have no leading zero, as
+// SemVer requires. No build metadata, which npm drops from a version.
+const PRE_RELEASE_PART = String.raw`(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)`;
+const VERSION = new RegExp(
+  String.raw`^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-${PRE_RELEASE_PART}(?:\.${PRE_RELEASE_PART})*)?$`,
+);
 
 /**
  * The host's version to tell this request's caller, or nothing: the version
@@ -18,10 +22,18 @@ const VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]
  *
  * It reads the request's headers alone, so the Worker asks before it calls
  * the object, and a fault here stores nothing. The owner is judged as the
- * object judges, so an owner token that cannot be used throws for a request
- * that presents one. A version set that is not a release's version throws
- * too, and only for the owner, as a fault in the deployment's set-up a
- * stranger cannot raise.
+ * object judges. An owner set-up that cannot identify anyone tells nobody,
+ * and the request goes on to be answered as it was before there was a
+ * version to tell: the object reports that fault on the routes that ask who
+ * the caller is, and a stranger's request elsewhere stays the 404 or the
+ * answer it was. A version set that is not a release's version throws, and
+ * only for the owner, as a fault in the deployment's set-up a stranger
+ * cannot raise.
+ *
+ * The object judges the owner again from the same settings: two digests
+ * more per owner request, which is cheap, and keeps the Worker and the
+ * object from sharing what one judged. The time this takes falls before the
+ * Worker calls the object, so it is no part of a held receive's wait.
  */
 export async function hostVersionFor(given: {
   readonly request: Request;
@@ -34,7 +46,12 @@ export async function hostVersionFor(given: {
     token: env.OWNER_TOKEN === undefined ? undefined : new Secret(env.OWNER_TOKEN),
     personId: env.OWNER_PERSON_ID,
   });
-  if ((await identity.identify(request)).kind !== "person") return undefined;
+  const caller = await identity.identify(request).then(
+    (identified) => identified,
+    // The object meets the same fault where it asks, as it did before this check (see above).
+    () => undefined,
+  );
+  if (caller?.kind !== "person") return undefined;
   if (!VERSION.test(version)) throw new Error("HOST_VERSION is not a release's version: the owner cannot be told it");
   return version;
 }

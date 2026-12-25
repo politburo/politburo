@@ -89,15 +89,25 @@ describe("the host's version", () => {
         () => "refused",
       );
 
-    expect(await Promise.all(["0.1.0", "12.0.3", "1.0.0-rc.1", "1.0.0-0"].map(as))).toEqual([
-      "0.1.0",
-      "12.0.3",
-      "1.0.0-rc.1",
-      "1.0.0-0",
-    ]);
-    expect(await Promise.all(["", "1.0", "01.0.0", "1.0.0+build", " 1.0.0", "1.0.0\n", "v1.0.0"].map(as))).toEqual(
-      Array(7).fill("refused"),
+    expect(await Promise.all(["0.1.0", "12.0.3", "1.0.0-rc.1", "1.0.0-0", "1.0.0-0a.10", "1.0.0-x-y"].map(as))).toEqual(
+      ["0.1.0", "12.0.3", "1.0.0-rc.1", "1.0.0-0", "1.0.0-0a.10", "1.0.0-x-y"],
     );
+    expect(
+      await Promise.all(
+        [
+          "",
+          "1.0",
+          "01.0.0",
+          "1.0.0+build",
+          " 1.0.0",
+          "1.0.0\n",
+          "v1.0.0",
+          "1.0.0-01",
+          "1.0.0-rc.007",
+          "1.0.0-rc..1",
+        ].map(as),
+      ),
+    ).toEqual(Array(10).fill("refused"));
   });
 });
 
@@ -127,5 +137,25 @@ describe("a fault in telling it", () => {
     const stranger = await exports.default.fetch(request(`/w/${workspace}/v1/receive`));
     expect(stranger.status).toBe(404);
     expect(await stranger.json()).toEqual({ error: { code: "route_unknown" } });
+  });
+
+  it("is not met for an owner set-up that identifies nobody: the request is answered as it was before, logged by nobody here", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const broken of [
+      { OWNER_TOKEN: "too-short" },
+      { OWNER_TOKEN: `${ownerToken()}\n` },
+      { OWNER_PERSON_ID: "not a person id" },
+    ]) {
+      const response = await worker.fetch(request("/elsewhere", "Owner x"), {
+        ...env,
+        HOST_VERSION: "1.2.0",
+        ...broken,
+      });
+
+      expect(response.status).toBe(404);
+      expect(response.headers.has(HOST_VERSION_HEADER)).toBe(false);
+      expect(await response.json()).toEqual({ error: { code: "route_unknown" } });
+    }
+    expect(logged).not.toHaveBeenCalled();
   });
 });
