@@ -545,6 +545,32 @@ describe("telling a person of a lapse", () => {
     expect(await tellRows()).toEqual([]);
   });
 
+  it("marks the mail of a position a later session took, so a report-in cut off before its own mark still leads to a telling", async () => {
+    await send(first);
+    await alarm(MAIL_DUE);
+    await reportIn(first.position, "build", "again", MAIL_DUE + 60_000);
+    // The report-in binds in one transaction and marks the mail in another; a call cut off between the two, and
+    // never retried, leaves the binding with no mark.
+    expect(await unaskedRows()).toEqual([{ stream_id: first.position, due_at: expect.any(Number) }]);
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) => tx.exec("DELETE FROM due WHERE kind = 'unasked'", [])),
+    );
+
+    await alarm(TELL_DUE);
+
+    expect(told()).toEqual([]);
+    const [marked] = await unaskedRows();
+    expect(marked).toEqual({ stream_id: first.position, due_at: expect.any(Number) });
+    const markedAt =
+      typeof marked === "object" && marked !== null && "due_at" in marked && typeof marked.due_at === "number"
+        ? marked.due_at
+        : Number.NaN;
+    await alarm(markedAt);
+    expect(await lapses()).toEqual([first.position, first.position]);
+    await alarm(markedAt + TELL_GATHER);
+    expect(told()).toEqual([["payments/worker-1"]]);
+  });
+
   it("tells no one and takes the mark away when every gathered position is to be told of no more", async () => {
     await send(first);
     await alarm(MAIL_DUE);

@@ -1,3 +1,4 @@
+import { markUnasked } from "../ask-lapse/ask-lapse.ts";
 import { clearDue, DUE_RETRY, dueAt, postponeDue, readDueOf } from "../due/due.ts";
 import { readStream } from "../event-store/event-store.ts";
 import type { CallContext } from "../handler/call-context.ts";
@@ -127,7 +128,7 @@ export async function tellLapsed(
 
 // The read before a telling: the topology of the mark run, and what each
 // position of it with a `tell` mark is to be told as. A position no longer to
-// be told has its mark taken away here.
+// be told has its mark taken away here, and its unread mail marked `unasked`.
 async function gather(
   tx: StorageTransaction,
   run: { readonly position: PositionId; readonly now: Instant; readonly passedOver: (mark: TellPassedOver) => void },
@@ -150,9 +151,11 @@ async function gather(
       told.push(read.told);
       continue;
     }
-    // Its lapse no longer stands: an ask, a new binding or a retirement ended it, and the ask's caller rule, the
-    // report-in or a later send has marked whatever mail waits, so taking the mark is all that is left.
+    // Its lapse no longer stands: an ask, a new binding or a retirement ended it. The ask's caller rule or the
+    // report-in marks whatever mail waits, but in a transaction after the one that bound or asked, so a call cut
+    // off between the two leaves the mail unmarked; marking it here is what judges it again.
     await clearDue(tx, { kind: "tell", stream: mark.position });
+    await markUnasked(tx, { position: mark.position, now });
   }
   told.sort((a, b) => KEY_ORDER.compare(a.key, b.key));
   return { topology, told };

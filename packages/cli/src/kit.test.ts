@@ -1367,7 +1367,7 @@ describe("positions --as-person", () => {
 
     expect([ran.exit, ran.calls]).toEqual([EXIT.ok, POSITIONS_PAGES_MAX]);
     expect(ran.stdout).toBe(
-      `No position in the first ${POSITIONS_PAGES_MAX} pages has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes and no listener has asked for about 20.\n${POSITIONS_PAGES_MAX} positions in the first ${POSITIONS_PAGES_MAX} pages have unread mail now, the oldest for 5m.\n`,
+      `No position in the first ${POSITIONS_PAGES_MAX} pages has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes and no listener has asked for about 20, and stays listed until a listener asks, its mail read or not.\n${POSITIONS_PAGES_MAX} positions in the first ${POSITIONS_PAGES_MAX} pages have unread mail now, the oldest for 5m.\n`,
     );
   });
 
@@ -1378,7 +1378,7 @@ describe("positions --as-person", () => {
 
     expect([ran.exit, ran.calls]).toEqual([EXIT.ok, POSITIONS_PAGES_MAX]);
     expect(ran.stdout).toBe(
-      `No position in the first ${POSITIONS_PAGES_MAX} pages has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes and no listener has asked for about 20.\n`,
+      `No position in the first ${POSITIONS_PAGES_MAX} pages has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes and no listener has asked for about 20, and stays listed until a listener asks, its mail read or not.\n`,
     );
     expect(ran.stderr).toBe(
       `politburo: more positions may follow: positions stops after ${POSITIONS_PAGES_MAX} pages of the server's.\n`,
@@ -1412,7 +1412,7 @@ describe("positions --as-person", () => {
 
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.ok,
-      "No position has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes and no listener has asked for about 20.\n2 positions have unread mail now, the oldest for 9m.\n",
+      "No position has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes and no listener has asked for about 20, and stays listed until a listener asks, its mail read or not.\n2 positions have unread mail now, the oldest for 9m.\n",
       "",
     ]);
   });
@@ -1427,7 +1427,7 @@ describe("positions --as-person", () => {
 
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.ok,
-      "No position has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes and no listener has asked for about 20.\n",
+      "No position has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes and no listener has asked for about 20, and stays listed until a listener asks, its mail read or not.\n",
       "",
     ]);
     expect(callsTo("list_positions", before).map((call) => JSON.parse(call.body))).toEqual([
@@ -1467,7 +1467,7 @@ describe("positions --as-person", () => {
     // The line's minutes are this gap, read from the same constants.
     expect(gap).toBe(16 * 60_000);
     expect(atGap.filtered).toBe(
-      "No position has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes and no listener has asked for about 20.\n1 position has unread mail now, the oldest for 16m.\n",
+      "No position has mail waiting with nobody listening.\nA position is listed once its mail has waited about 16 minutes and no listener has asked for about 20, and stays listed until a listener asks, its mail read or not.\n1 position has unread mail now, the oldest for 16m.\n",
     );
     const marked = past.whole.split("\n").filter((line) => line.includes("mail waiting, no listener"));
     expect(marked).toHaveLength(1);
