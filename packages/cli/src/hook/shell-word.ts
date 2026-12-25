@@ -25,8 +25,8 @@ export const BARE_CLI = "politburo";
  * harness's allow rule can name that and never `npx` (#288); else plain
  * `politburo` when `onPath` can tell this very copy is the one the agent's
  * shell would run (#354); else the published package by its version through
- * `npx` when this
- * one was installed from it; else Node on this checkout's entry point.
+ * `npx` when this one was installed from it; else Node on this checkout's
+ * entry point.
  */
 export function cliCommand(given: {
   readonly main: string;
