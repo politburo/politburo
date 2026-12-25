@@ -3767,6 +3767,56 @@ describe("telling a session its listener is gone (#255)", () => {
       expect(own.stdout).not.toContain("belongs to another session");
     });
 
+    it("binds nothing while a listener runs here for a position bound to no session, but with the option for it", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "lead");
+      // Session A enrolled from a folder whose hooks are not the kit's, so no tool-use hook bound it, and its listener runs.
+      const { position } = await enrol("payments/lead", home);
+      // Its enrol's claim, which no hook took, has lapsed.
+      now += BINDING_CLAIM_LIFETIME_MS + 1;
+      keepListener(home, position, now + 60_000);
+
+      const refused = await cli(home, ["join", "--again", "--position", position]);
+      const unbound = await toolUseAs(home, bashCall("session-c", refused.stdout));
+      const taken = await cli(home, ["join", "--again", "--take-from-session-at-work", "--position", position]);
+      const bound = await toolUseAs(home, bashCall("session-c", taken.stdout));
+      const own = await sessionStartAs(home, { session_id: "session-c", source: "compact" });
+
+      expect([refused.exit, refused.stderr, refused.calls]).toEqual([EXIT.ok, "", 0]);
+      expect(refused.stdout).toMatch(
+        new RegExp(
+          `^Politburo: position ${position} is bound to no session, but a listener for it runs on this machine, so a session is at work as it, one whose folder runs none of the kit's hooks, so this binds nothing\\.`,
+          "u",
+        ),
+      );
+      expect(refused.stdout).toContain(`${CLI} join --again --take-from-session-at-work --position ${position}`);
+      expect(refused.stdout).not.toContain("binding claim");
+      expect(unbound.stdout).not.toContain("belongs to another session");
+      expect(existsSync(join(home, "sessions", "acme", `${position}.binding.json`))).toBe(false);
+      expect(taken.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
+      expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
+      expect(own.stdout).not.toContain("belongs to another session");
+      expect(own.stdout).not.toContain("bound to no session");
+    });
+
+    it("offers a cleared session nothing while a claim for the position waits for its hook, and offers it once the claim has lapsed", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "lead");
+      const { position, stdout } = await enrol("payments/lead", home);
+      await toolUseAs(home, bashCall("session-a", stdout));
+      // Session B ran join --again, and its claim waits for B's tool-use hook.
+      const waiting = await cli(home, ["join", "--again", "--position", position]);
+      expect(waiting.stdout).toMatch(/^Politburo: binding claim [0-9a-f]{32}, /u);
+
+      const cleared = await clear(home, "session-c");
+      now += BINDING_CLAIM_LIFETIME_MS + 1;
+      const later = await clear(home, "session-d");
+
+      expect(cleared.stdout).toContain("belongs to another session");
+      expect(cleared.stdout).not.toContain("join --again");
+      expect(later.stdout).toContain(offer(position));
+    });
+
     it("prints a stop it keeps and claims nothing, whatever the option", async () => {
       const { enrol } = await workspace();
       const home = join(root, "lead");
@@ -3822,8 +3872,12 @@ describe("telling a session its listener is gone (#255)", () => {
 
     it("is a usage error with the option and no --again", async () => {
       const ran = await cli(join(root, "lead"), ["join", "--take-from-session-at-work"]);
+      const withPosition = await cli(join(root, "lead"), ["join", "--take-from-session-at-work", "--position", "p1"]);
 
-      expect([ran.exit, ran.stdout, ran.calls]).toEqual([EXIT.usage, "", 0]);
+      for (const each of [ran, withPosition]) {
+        expect([each.exit, each.stdout, each.calls]).toEqual([EXIT.usage, "", 0]);
+        expect(each.stderr).toContain("--take-from-session-at-work goes with --again alone");
+      }
     });
 
     it("offers a cleared session of a home of three only the position no listener here holds", async () => {

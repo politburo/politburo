@@ -11,6 +11,7 @@ import {
   type BindOutcome,
   bindIfClaimed,
   claimedBy,
+  claimWaits,
   isSessionId,
   NOTE_TOLD_SESSION_START_LIMIT_MS,
   noteTold,
@@ -584,11 +585,14 @@ async function otherSessionLine(found: {
  * Whether a session that is not the position's may be offered it back with
  * `join --again` (25 Dec 2026, #380): no stop is kept for it, since a stop
  * wins, and no listener runs for it on this machine, so no session there is
- * seen at work as it. A session at work elsewhere, or one whose listener is
- * not armed, is not seen, which is why the offer waits for the person's word.
+ * seen at work as it, and no binding claim for it waits for its hook, which
+ * `join --again` leaves alone. A session at work elsewhere, or one whose
+ * listener is not armed, is not seen, which is why the offer waits for the
+ * person's word.
  */
 async function isFree(io: Pick<Io, "machine" | "now">, home: string, state: SessionState): Promise<boolean> {
   if ((await readStop(home, state)) !== undefined) return false;
+  if (await claimWaits(home, state, io.now())) return false;
   return !(await listenerRuns(io, home, state));
 }
 

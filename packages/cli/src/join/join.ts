@@ -236,7 +236,13 @@ function parseJoin(args: readonly string[]): Parsed {
     const take = values[TAKE] === true;
     return values.position === undefined ? { kind: "again", take } : { kind: "again", position: values.position, take };
   }
-  if (values.position !== undefined || values[TAKE] !== undefined) return { kind: "usage", message: GIVE_ONE };
+  if (values[TAKE] !== undefined) {
+    return {
+      kind: "usage",
+      message: `--${TAKE} goes with --again alone, which takes a position back from what this home keeps. ${GIVE_ONE}`,
+    };
+  }
+  if (values.position !== undefined) return { kind: "usage", message: GIVE_ONE };
   return invite === undefined || more.length > 0 ? { kind: "usage", message: GIVE_ONE } : { kind: "join", invite };
 }
 
@@ -277,10 +283,16 @@ function differs(name: string, what: string): string {
  * whose person cleared its context, or started another in the same folder,
  * takes its position back without a new invite (25 Dec 2026, #380). It takes
  * nothing from a session at work: a binding whose listener runs on this
- * machine is left as it is, unless the long option says to take it, and a
- * session bound already, after a compaction, is told it has nothing to do. A
- * stop kept for the state still wins, and nothing is claimed; so does a claim
- * that still waits for its hook, which is left as it is.
+ * machine is left as it is, unless the long option says to take it, whether
+ * the position is bound or not, since a session whose folder runs none of the
+ * kit's hooks is at work unbound, and a session bound already, after a
+ * compaction, is told it has nothing to do. A stop kept for the state still
+ * wins, and nothing is claimed; so does a claim that still waits for its hook,
+ * which is left as it is. Each case that binds nothing ends with 0, as a bind
+ * does: nothing failed, and its text says what to do. Two runs for one
+ * position at the same moment can both find no claim waiting, and the later
+ * claim is the one kept, so the earlier's hook binds nothing, which its claim
+ * line and `status` say; the look narrows the window and is no lock.
  */
 async function printAgain(
   io: PrintingIo,
@@ -291,11 +303,15 @@ async function printAgain(
   const { server, home, state } = session.value;
   const text = await joinedText(io.cli, { server, home, state, opening: { kind: "again" } });
   if ((await readStop(home, state)) !== undefined) return printAnswer(io, { text, json: false });
-  const bound = await readBinding(home, state);
-  if (bound !== undefined && !given.take && (await listenerRuns(io, home, state))) {
+  if (!given.take && (await listenerRuns(io, home, state))) {
+    const bound = await readBinding(home, state);
     const command = sessionCommand(io.cli, `join --again --${TAKE}`, state.position);
+    const held =
+      bound === undefined
+        ? `position ${state.position} is bound to no session, but a listener for it runs on this machine, so a session is at work as it, one whose folder runs none of the kit's hooks`
+        : `position ${state.position} is bound to session ${visibleLine(bound)}, whose listener runs on this machine`;
     return printAnswer(io, {
-      text: `Politburo: position ${state.position} is bound to session ${visibleLine(bound)}, whose listener runs on this machine, so this binds nothing. If that is this session, after a compaction, it holds the position already and has nothing to do. If it is another session at work, leave the position to it; only if your person says to take it from that session, run \`${command}\`.\n\n${text}`,
+      text: `Politburo: ${held}, so this binds nothing. If that is this session, after a compaction, it holds the position already and has nothing to do. If it is another session at work, leave the position to it; only if your person says to take it from that session, run \`${command}\`.\n\n${text}`,
       json: false,
     });
   }
