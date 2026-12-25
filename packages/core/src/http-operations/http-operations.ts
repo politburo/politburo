@@ -1108,11 +1108,13 @@ export const listSentRequest: z.ZodType<ListSentRequest> = z
   );
 
 /**
- * A recipient as its sender's list names it: a position by its id, a person
- * by the role the send named alone, as a charter names people (#348).
+ * A recipient as its sender's list names it: a position by its id, and by
+ * its key for a request that reads names, by `politburo-names: reads`, as a
+ * fetch gives a sender's; a person by the role the send named alone, as a
+ * charter names people (#348).
  */
 export type SentRecipientAnswer =
-  | { readonly kind: "position"; readonly position: string }
+  | { readonly kind: "position"; readonly position: string; readonly key?: string }
   | { readonly kind: "person"; readonly role: string };
 
 /** One delivery as its sender's list gives it, with the reason it came back when it did. */
@@ -1146,7 +1148,7 @@ export const listedSentAnswer: z.ZodType<ListedSentAnswer> = answerObject({
       cursor: z.int(),
       kind: z.string(),
       recipient: z.discriminatedUnion("kind", [
-        answerObject({ kind: z.literal("position"), position: z.string() }),
+        answerObject({ kind: z.literal("position"), position: z.string(), key: z.string().exactOptional() }),
         answerObject({ kind: z.literal("person"), role: z.string() }),
       ]),
       reference: z.string().exactOptional(),
@@ -1161,8 +1163,9 @@ export const listedSentAnswer: z.ZodType<ListedSentAnswer> = answerObject({
 const listSentRoute: Route<CallerRefusal | ListSentError> = route({
   caller: SESSION,
   input: listSentRequest,
-  run: (host, { caller, input }) =>
+  run: (host, { caller, input, readsNames }) =>
     listSent(host, {
+      names: readsNames ? "given" : "passed_over",
       request: {
         topology: input.topology,
         caller,
@@ -1184,7 +1187,11 @@ const listSentRoute: Route<CallerRefusal | ListSentError> = route({
       kind: entry.kind,
       recipient:
         entry.recipient.kind === "position"
-          ? { kind: "position", position: entry.recipient.position }
+          ? {
+              kind: "position",
+              position: entry.recipient.position,
+              ...(entry.recipientKey === undefined ? {} : { key: entry.recipientKey }),
+            }
           : { kind: "person", role: entry.recipient.role },
       ...(entry.reference === undefined ? {} : { reference: entry.reference }),
       state: entry.state,

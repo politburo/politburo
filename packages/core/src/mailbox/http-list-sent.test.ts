@@ -9,6 +9,7 @@ import {
   reportedInAnswer,
   sentAnswer,
 } from "../http-operations/http-operations.ts";
+import { NAMES_HEADER, NAMES_READS } from "../http-route/http-route.ts";
 import { SENT_PAGE_MAX } from "../inbox/inbox.ts";
 
 // Given sessions that sent mail, when one lists what it sent, then it is
@@ -77,11 +78,17 @@ async function inform(
   return delivery;
 }
 
-async function list(session: Session, request: object = {}): Promise<ListedSentAnswer> {
+async function list(
+  session: Session,
+  request: object = {},
+  headers: Readonly<Record<string, string>> = {},
+): Promise<ListedSentAnswer> {
   return listedSentAnswer.parse(
-    resultOf(await world.post("list_sent", { topology: "build", ...request }, as(session))),
+    resultOf(await world.post("list_sent", { topology: "build", ...request }, { ...as(session), headers })),
   );
 }
+
+const READS_NAMES = { [NAMES_HEADER]: NAMES_READS } as const;
 
 const deliveries = (answer: ListedSentAnswer) => answer.sent.map((each) => each.delivery);
 
@@ -284,6 +291,89 @@ describe("one delivery a session sent", () => {
     expect(earlierSession).toEqual(another);
     expect(noOne).toEqual(another);
   });
+});
+
+describe("the recipient's name in a list of sent mail", () => {
+  it("is the recipient position's key, on a page and for one delivery, for a request that reads names", async () => {
+    const toLead = await inform(earlier, "to-lead");
+    await inform(earlier, "to-owners", { kind: "person_role", role: "owner" });
+
+    const page = await list(earlier, {}, READS_NAMES);
+    const one = await list(earlier, { delivery: toLead }, READS_NAMES);
+
+    expect(page.sent.map((each) => each.recipient)).toEqual([
+      { kind: "person", role: "owner" },
+      { kind: "position", position: lead.position, key: "payments/lead" },
+    ]);
+    expect(one.sent.map((each) => each.recipient)).toEqual([
+      { kind: "position", position: lead.position, key: "payments/lead" },
+    ]);
+  });
+
+  it("is each position's own key on a page that went to several", async () => {
+    const added = { topology: "build", teams: { payments: { ...TEAMS.payments, helper: { role: "worker" } } } };
+    const applied = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          { commandId: "add-helper", topology: "build", baseVersion: 1, document: added },
+          ADA,
+        ),
+      ),
+    );
+    const helper = applied.positions.find((each) => each.key === "payments/helper");
+    if (helper === undefined) throw new Error("The apply made no helper");
+    for (const [id, position] of [
+      ["to-worker", earlier.position],
+      ["to-helper", helper.id],
+      ["to-worker-again", earlier.position],
+    ] as const) {
+      await inform(lead, id, { kind: "position", position });
+    }
+
+    const answer = await list(lead, {}, READS_NAMES);
+
+    expect(answer.sent.map((each) => each.recipient)).toEqual([
+      { kind: "position", position: earlier.position, key: "payments/worker" },
+      { kind: "position", position: helper.id, key: "payments/helper" },
+      { kind: "position", position: earlier.position, key: "payments/worker" },
+    ]);
+  });
+
+  it("is left out for a request that does not read names, or names another value", async () => {
+    const toLead = await inform(earlier, "to-lead");
+
+    const without = await list(earlier);
+    const other = await list(earlier, { delivery: toLead }, { [NAMES_HEADER]: "ignores" });
+
+    expect(without.sent.map((each) => each.recipient)).toEqual([{ kind: "position", position: lead.position }]);
+    expect(other.sent.map((each) => each.recipient)).toEqual([{ kind: "position", position: lead.position }]);
+  });
+
+  // Draining, the position no version holds; terminated, it is retired and the mail sent to it returned.
+  it.each([
+    ["drains", {}, "created"],
+    ["is retired", { terminate: "removed" }, "returned"],
+  ] as const)(
+    "is still the key once an apply has removed the recipient position and it %s",
+    async (_, ending, state) => {
+      await inform(earlier, "to-lead");
+      const removed = { topology: "build", teams: { payments: { worker: { role: "worker" } } } };
+      resultOf(
+        await world.post(
+          "apply_topology",
+          { commandId: "remove-lead", topology: "build", baseVersion: 1, document: removed, ...ending },
+          ADA,
+        ),
+      );
+
+      const answer = await list(earlier, {}, READS_NAMES);
+
+      expect(answer.sent.map((each) => [each.recipient, each.state])).toEqual([
+        [{ kind: "position", position: lead.position, key: "payments/lead" }, state],
+      ]);
+    },
+  );
 });
 
 describe("a list of sent mail", () => {

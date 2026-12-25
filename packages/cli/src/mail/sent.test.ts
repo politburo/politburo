@@ -166,7 +166,7 @@ async function sentJson(
 const sentCalls = (): number => server.seen.filter((seen) => seen.path === "/w/acme/v1/list_sent").length;
 
 describe("sent", () => {
-  it("lists what the session sent, newest first, one line each with its recipient and state", async () => {
+  it("lists what the session sent, newest first, one line each with its recipient's key and its state in words", async () => {
     const { lead, worker } = await enrolled();
     const first = await send(lead, [
       "--to",
@@ -184,11 +184,6 @@ describe("sent", () => {
 
     const ran = await cli(lead.home, ["sent"]);
 
-    const cursor = (delivery: string): number => {
-      const found = listed.sent.find((each) => each.delivery === delivery)?.cursor;
-      if (found === undefined) throw new Error(`Not listed: ${delivery}`);
-      return found;
-    };
     const message = (delivery: string): string => {
       const found = listed.sent.find((each) => each.delivery === delivery);
       if (found === undefined) throw new Error(`Not listed: ${delivery}`);
@@ -197,9 +192,9 @@ describe("sent", () => {
     expect(ran).toEqual({
       exit: EXIT.ok,
       stdout: [
-        `${third} ${message(third)} ${cursor(third)} inform to owners created`,
-        `${second} ${message(second)} ${cursor(second)} direct to position ${worker.position} done`,
-        `${first} ${message(first)} ${cursor(first)} direct to position ${worker.position} receipt_acked https://example.org/issues/7`,
+        `${third} ${message(third)} to the owners · not yet handed over`,
+        `${second} ${message(second)} to payments/worker · done with the message`,
+        `${first} ${message(first)} to payments/worker · receipt acked · https://example.org/issues/7`,
         "",
       ].join("\n"),
       stderr: "",
@@ -219,7 +214,7 @@ describe("sent", () => {
           message: expect.any(String),
           cursor: expect.any(Number),
           kind: "direct",
-          recipient: { kind: "position", position: worker.position },
+          recipient: { kind: "position", position: worker.position, key: "payments/worker" },
           state: "created",
         },
       ],
@@ -239,7 +234,9 @@ describe("sent", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toMatch(
-      new RegExp(`^${delivery} \\S+ \\d+ direct to position ${worker.position} returned hand_over\\n$`),
+      new RegExp(
+        `^${delivery} \\S+ to payments/worker · returned: its position handed over with its receipt not acked\\n$`,
+      ),
     );
     expect(await sentJson(lead, ["--not-acked"])).toEqual({ sent: [], more: false });
   });
@@ -412,6 +409,99 @@ describe("sent", () => {
     expect(ran.stderr).not.toContain("more follow");
   });
 
+  it("gives each state and each reason in words, and a state or reason it does not know as the server gave it", async () => {
+    const { lead } = await enrolled();
+    const listed = (rows: readonly (readonly [string, string | undefined])[]) => ({
+      sent: rows.map(([state, reason], index) => ({
+        delivery: `d-${index}`,
+        message: `m-${index}`,
+        cursor: index + 1,
+        kind: "direct",
+        recipient: { kind: "position", position: "p-1", key: "payments/worker" },
+        state,
+        ...(reason === undefined ? {} : { reason }),
+      })),
+      more: false,
+    });
+    intercept = (path) =>
+      path === "/w/acme/v1/list_sent"
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: listed([
+                ["created", undefined],
+                ["handed_over", undefined],
+                ["receipt_acked", undefined],
+                ["done", undefined],
+                ["returned", "hand_over"],
+                ["returned", "owner_ended"],
+                ["returned", "no_session"],
+                ["returned", "drain_expired"],
+                ["returned", "a_later_reason"],
+                ["a_later_state", undefined],
+                ["constructor", "toString"],
+              ]),
+            }),
+          }
+        : undefined;
+
+    const ran = await cli(lead.home, ["sent"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      stdout: [
+        "d-0 m-0 to payments/worker · not yet handed over",
+        "d-1 m-1 to payments/worker · handed over",
+        "d-2 m-2 to payments/worker · receipt acked",
+        "d-3 m-3 to payments/worker · done with the message",
+        "d-4 m-4 to payments/worker · returned: its position handed over with its receipt not acked",
+        "d-5 m-5 to payments/worker · returned: an owner ended its position's drain with its receipt not acked",
+        "d-6 m-6 to payments/worker · returned: an apply removed its position, which no session held",
+        "d-7 m-7 to payments/worker · returned: its position's drain ran out of time with its receipt not acked",
+        "d-8 m-8 to payments/worker · returned: a_later_reason",
+        "d-9 m-9 to payments/worker · a_later_state",
+        "d-10 m-10 to payments/worker · constructor: toString",
+        "",
+      ].join("\n"),
+      stderr: "",
+    });
+  });
+
+  it("asks for the recipient's name, and names a position by its id when the server gives no key", async () => {
+    const { lead, worker } = await enrolled();
+    await send(lead, ["--to", worker.position, "--body", "Take the bug."]);
+    const named = await cli(lead.home, ["sent"]);
+    intercept = (path) =>
+      path === "/w/acme/v1/list_sent"
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                sent: [
+                  {
+                    delivery: "d-1",
+                    message: "m-1",
+                    cursor: 3,
+                    kind: "direct",
+                    recipient: { kind: "position", position: worker.position },
+                    state: "created",
+                  },
+                ],
+                more: false,
+              },
+            }),
+          }
+        : undefined;
+
+    const unnamed = await cli(lead.home, ["sent"]);
+
+    expect(named.stdout).toMatch(/ to payments\/worker · not yet handed over\n$/);
+    expect(server.seen.find((seen) => seen.path === "/w/acme/v1/list_sent")?.headers["politburo-names"]).toBe("reads");
+    expect(unnamed.stdout).toBe(`d-1 m-1 to position ${worker.position} · not yet handed over\n`);
+  });
+
   it("shows every control character in the server's text as an escape, on a line and in JSON", async () => {
     const { lead, worker } = await enrolled();
     const listed = {
@@ -440,7 +530,7 @@ describe("sent", () => {
 
     expect(plain).toEqual({
       exit: EXIT.ok,
-      stdout: `d-1 m-1 7 direct to position ${worker.position} returned hand\\x1b[31mover https://example.org/\\u009b2J\\x7f\n`,
+      stdout: `d-1 m-1 to position ${worker.position} · returned: hand\\x1b[31mover · https://example.org/\\u009b2J\\x7f\n`,
       stderr: "",
     });
     expect(json.exit).toBe(EXIT.ok);
