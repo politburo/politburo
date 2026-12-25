@@ -40,9 +40,10 @@ export async function installedHere(cwd: string): Promise<{ readonly installedHe
  * run resolves to this copy's entry point, which is how a global install
  * links its bin (#354). Another tool's `politburo`, another install of this
  * one or a shim a package manager writes instead of a link is not this copy,
- * and the kit then prints `npx`; so does any folder the `PATH` names
- * relatively, an empty entry included, that comes before this copy, whose
- * meaning moves with the folder a command runs in, whatever it holds now.
+ * and the kit then prints `npx`. It prints `npx` too where a folder the `PATH`
+ * names relatively, an empty entry included, comes before this copy, since
+ * such a folder's meaning moves with the folder a command runs in, whatever
+ * it holds now.
  *
  * A package runner hands the process it starts a `PATH` the shell never sees:
  * npx puts npm's global bin first when it runs a global copy, then each
