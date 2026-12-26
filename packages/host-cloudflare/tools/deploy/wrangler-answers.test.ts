@@ -235,6 +235,34 @@ describe("the pinned Wrangler's own answers, read by the deploy command", () => 
   }
 
   it(
+    "registers an account's first workers.dev subdomain under the Worker's name, in a coding agent's shell",
+    async () => {
+      // Wrangler in an agent's shell registers a subdomain without asking, named after the folder it runs in,
+      // and the name is the whole account's.
+      const asked: string[] = [];
+      const base = platform({ worker: "none", secrets: [] });
+      const answer = (method: string, path: string): Reply | undefined => {
+        const at = `${method} ${path}`;
+        if (at === "GET /workers/subdomain")
+          return asked.length === 0 ? refused(404, 10007, "No subdomain.") : ok({ subdomain: asked[0] });
+        if (method === "GET" && path.startsWith("/workers/subdomains/")) {
+          asked.push(path.slice("/workers/subdomains/".length));
+          return refused(404, 10032, "Subdomain is available.");
+        }
+        if (at === "PUT /workers/subdomain") return ok({ subdomain: asked[0] });
+        return base(method, path);
+      };
+      const result = await deployAgainst(["deploy", "--name", "my-team"], answer, { CLAUDECODE: "1" });
+      expect(result.code, [...result.err, ...result.said].join("\n")).toBe(0);
+      expect(result.proxied).toEqual([]);
+      expect(asked).toEqual(["my-team"]);
+      expect(result.asked).toContain("PUT /workers/subdomain");
+      expect(result.out.join("\n")).toContain("at https://my-team.my-team.workers.dev.");
+    },
+    WRANGLER_TIMEOUT_MS,
+  );
+
+  it(
     "refuses an account the credential cannot read, deploying nothing",
     async () => {
       const result = await deployAgainst(["deploy", "--name", "my-team"], (method, path) =>

@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { HOLD_LIMIT_MAX, HOLD_LIMIT_MIN } from "../../src/receive-hold/receive-hold.ts";
@@ -258,6 +258,8 @@ describe("the deploy command's first run", () => {
     expect(rest.map((call) => call.args.at(-1))).toEqual(rest.map(() => join(folder, "wrangler.json")));
     expect(deploy?.cwd).not.toBe(folder);
     expect(deploy?.cwd).not.toBe(list?.cwd);
+    // Named after the Worker, since Wrangler names an account's first workers.dev subdomain after its folder.
+    expect(basename(deploy?.cwd ?? "")).toBe("my-team");
     expect(rest.map((call) => call.cwd)).toEqual(rest.map(() => deploy?.cwd));
     expect(existsSync(deploy?.cwd ?? folder)).toBe(false);
   });
@@ -509,7 +511,7 @@ describe("the deploy command's first run", () => {
     expect(again.kept.address).toBe("https://my-team.other-account.workers.dev");
     expect(again.out.join("\n")).toContain("at https://my-team.other-account.workers.dev.");
     expect(again.out.filter((said) => said.includes(line))).toEqual([
-      `A Worker named my-team was deployed from this home before, as ${again.at.home}/my-team/deployment.json records, and the account has none of that name now, so a new one is made. A login to another account than before is the likely cause, and the Worker before then still runs there. The new one starts with no workspaces and a new DEPLOYMENT_SECRET, so no session of the one before can use it.`,
+      `A Worker named my-team was deployed from this home before, as ${again.at.home}/my-team/deployment.json records, and is not on the account this login reaches, so a new one is made. It starts with no workspaces and a new DEPLOYMENT_SECRET, so no session of the one before can use it.`,
     ]);
     // The new Worker is deployed and given both secrets, as on a first run.
     expect(again.calls.map((call) => call.args.slice(0, 3).join(" "))).toEqual([
@@ -531,6 +533,31 @@ describe("the deploy command's first run", () => {
     });
     expect(listed.code, listed.err.join("\n")).toBe(0);
     expect(listed.out.join("\n")).not.toContain(line);
+  });
+
+  it("keeps nothing when the folder the steps run in cannot be made", async () => {
+    const at = folders();
+    const earlier = process.env.TMPDIR;
+    try {
+      // The list makes a folder of its own first; the steps' folder is made after it, so the place for
+      // temporary folders is taken away once the list has answered.
+      const ran = run({
+        args: ["deploy", "--name", "my-team"],
+        at,
+        answer: (args) => {
+          if (args[0] === "secret" && args[1] === "list") {
+            process.env.TMPDIR = join(at.home, "no-such-folder");
+            return NO_WORKER;
+          }
+          return args[0] === "deploy" ? DEPLOYED : SECRET_SET;
+        },
+      });
+      await expect(ran).rejects.toThrow(/ENOENT/);
+    } finally {
+      if (earlier === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = earlier;
+    }
+    expect(existsSync(join(at.home, "my-team", "deployment.json"))).toBe(false);
   });
 
   it("keeps no address for a Worker made again whose deploy fails, so the next run reads the new one's", async () => {
@@ -567,6 +594,25 @@ describe("the deploy command's first run", () => {
     expect(again.kept.address).toBe("https://my-team.other-account.workers.dev");
     expect(again.out.join("\n")).toContain("POLITBURO_URL=https://my-team.other-account.workers.dev ");
     expect(again.out.join("\n")).not.toContain("example-account");
+  });
+
+  it("keeps no workers.dev address for a Worker made again with a domain given for the first time, whose deploy fails", async () => {
+    const at = folders();
+    const first = await run({ args: ["deploy", "--name", "my-team"], at });
+    expect(first.kept.address).toBe("https://my-team.example-account.workers.dev");
+    const failed = await run({
+      args: ["deploy", "--name", "my-team", "--domain", "politburo.example.org"],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? NO_WORKER
+          : args[0] === "deploy"
+            ? { code: 1, out: "fault" }
+            : SECRET_SET,
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.kept.domain).toBe("politburo.example.org");
+    expect(Object.hasOwn(failed.kept ?? {}, "address")).toBe(false);
   });
 
   it("keeps a person's own domain for a Worker made again there", async () => {
