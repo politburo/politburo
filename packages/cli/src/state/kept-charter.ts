@@ -2,6 +2,7 @@ import { access, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { err, ok, type Result } from "@politburo/core";
 import { z } from "zod";
+import { visibleBody } from "../visible/visible.ts";
 import { isFileSystemError } from "./kept-heartbeat.ts";
 import { isAbsent, keepFile, type SessionState, workspaceFolder } from "./state.ts";
 
@@ -159,4 +160,14 @@ function parseKept(text: string): KeptCharters | undefined {
   }
   const parsed = keptSchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Each charter's text, as the control plane gave it, ending with a newline,
+ * with a blank line between two, through `visibleBody`, as all text a server
+ * gave is printed (#130): its tabs and newlines kept and the rest escaped. Every
+ * command and hook that prints a charter prints it through this.
+ */
+export function charterText(charters: readonly { readonly text: string }[]): string {
+  return charters.map((each) => visibleBody(each.text.endsWith("\n") ? each.text : `${each.text}\n`)).join("\n");
 }

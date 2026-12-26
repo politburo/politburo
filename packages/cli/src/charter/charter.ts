@@ -5,7 +5,7 @@ import { failUsage } from "../failure/failure.ts";
 import { charterAgain } from "../hook/standing-instructions.ts";
 import type { Io } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
-import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
+import { charterText, type KeptCharters, readCharters } from "../state/kept-charter.ts";
 import { visibleJson } from "../visible/visible.ts";
 
 const OPTIONS = SESSION_OPTIONS;
@@ -16,7 +16,8 @@ export const CHARTER_OPTIONS: Options = OPTIONS;
 // `politburo charter`: prints the charter kept for the session, by enrol or fetch-charter, without
 // a call, so a session can read its charter again after a restart. The text
 // is the control plane's own, generated from the applied topology, and is
-// printed as it is. A session enrolled before the CLI kept charters has none,
+// printed through `visibleBody`, as all text a server gave is (#130), so it
+// keeps its tabs and newlines and escapes the rest. A session enrolled before the CLI kept charters has none,
 // which is a usage error that says how to get it.
 
 export async function charter(io: Io, args: readonly string[]): Promise<ExitCode> {
@@ -29,7 +30,7 @@ export async function charter(io: Io, args: readonly string[]): Promise<ExitCode
 
   const kept = await readCharters(home, state);
   if (!kept.ok) return failUsage(io, { json, message: notKept(kept.error.code, charterAgain(io.cli, state.position)) });
-  io.stdout(json ? `${visibleJson(answerOf(kept.value))}\n` : textOf(kept.value));
+  io.stdout(json ? `${visibleJson(answerOf(kept.value))}\n` : charterText(kept.value.charters));
   return EXIT.ok;
 }
 
@@ -37,11 +38,6 @@ export async function charter(io: Io, args: readonly string[]): Promise<ExitCode
 function answerOf(kept: KeptCharters): object {
   const { format: _format, ...rest } = kept;
   return rest;
-}
-
-// Each charter's text, as the control plane gave it, ending with a newline, and a blank line between two.
-function textOf(kept: KeptCharters): string {
-  return kept.charters.map((each) => (each.text.endsWith("\n") ? each.text : `${each.text}\n`)).join("\n");
 }
 
 // The commands as the agent runs them, with the position, so they act as this session in a home that holds several.

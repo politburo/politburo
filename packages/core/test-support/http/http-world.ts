@@ -299,6 +299,100 @@ export function readsWhole(operation: string, answer: Answer): void {
   }
 }
 
+/** An answer with hostile text added to some of its strings, and how many took it. */
+export type HostileAnswer = { readonly body: unknown; readonly tainted: number };
+
+/**
+ * An answer with `text` added to the end of every string in it that the
+ * route's answer schema still reads with it there, one string at a time, so a
+ * client test can see what a command prints of a server's text (#130). A
+ * refusal takes it in every string of its error but the code, which a client
+ * reads only in the core's shape. Ids, tokens and times that a schema reads
+ * by their shape are left as they are, since a client would refuse the answer
+ * and print nothing of it; so is each string at a place `leave` names, by its
+ * keys joined with dots and its array indices left out (`charters.topology`),
+ * for a test whose client must keep what the answer names to print the rest.
+ */
+export function hostileAnswer(given: {
+  readonly operation: string;
+  readonly status: number;
+  readonly body: unknown;
+  readonly text: string;
+  readonly leave: readonly string[];
+}): HostileAnswer {
+  const { operation, status, body, text, leave } = given;
+  // A place is named by its keys joined with dots, its array indices left out, so
+  // `charters.topology` names every charter's topology and `mailboxToken.text`
+  // the mailbox token's text alone, not a charter's.
+  const left = (place: StringPlace): boolean =>
+    leave.includes(place.path.filter((part) => typeof part === "string").join("."));
+  if (typeof body !== "object" || body === null) return { body, tainted: 0 };
+  const copy: unknown = structuredClone(body);
+  if (typeof copy !== "object" || copy === null) return { body, tainted: 0 };
+  if (status !== 200) {
+    if (!("error" in copy)) return { body, tainted: 0 };
+    let tainted = 0;
+    for (const place of stringsIn(copy.error, [])) {
+      if ((place.path.length === 1 && place.path[0] === "code") || left(place)) continue;
+      place.set(`${place.value}${text}`);
+      tainted += 1;
+    }
+    return { body: copy, tainted };
+  }
+  if (!isOperation(operation) || !("result" in copy)) return { body, tainted: 0 };
+  const schema = ANSWERS[operation];
+  let tainted = 0;
+  for (const place of stringsIn(copy.result, [])) {
+    if (left(place)) continue;
+    place.set(`${place.value}${text}`);
+    if (schema.safeParse(copy.result).success) tainted += 1;
+    else place.set(place.value);
+  }
+  return { body: copy, tainted };
+}
+
+type StringPlace = {
+  readonly path: readonly (string | number)[];
+  readonly value: string;
+  readonly set: (value: string) => void;
+};
+
+// Every string in a parsed JSON value, by its place, with a way to change it there.
+function stringsIn(value: unknown, path: readonly (string | number)[]): readonly StringPlace[] {
+  if (Array.isArray(value)) {
+    const array: unknown[] = value;
+    return array.flatMap((item, index) =>
+      typeof item === "string"
+        ? [
+            {
+              path: [...path, index],
+              value: item,
+              set: (next: string) => {
+                array[index] = next;
+              },
+            },
+          ]
+        : stringsIn(item, [...path, index]),
+    );
+  }
+  if (typeof value !== "object" || value === null) return [];
+  const record: Record<string, unknown> = Object.fromEntries(Object.entries(value));
+  return Object.keys(record).flatMap((key) => {
+    const item = record[key];
+    return typeof item === "string"
+      ? [
+          {
+            path: [...path, key],
+            value: item,
+            set: (next: string) => {
+              Reflect.set(value, key, next);
+            },
+          },
+        ]
+      : stringsIn(item, [...path, key]);
+  });
+}
+
 function isOperation(name: string): name is OperationName {
   return Object.hasOwn(ANSWERS, name);
 }

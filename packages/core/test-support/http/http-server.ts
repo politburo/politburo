@@ -10,7 +10,7 @@ import {
 } from "../../src/http-route/http-route.ts";
 import { personAuthorization } from "../fake-identity.ts";
 import { holdReceive } from "../waiting-receive.ts";
-import { type Answer, type HttpWorld, httpWorld, ORIGIN } from "./http-world.ts";
+import { type Answer, type HostileAnswer, type HttpWorld, hostileAnswer, httpWorld, ORIGIN } from "./http-world.ts";
 
 // A real HTTP server on the loopback in front of the HTTP world, for a client
 // that is tested over the wire, as the CLI is. It takes the paths a deployed
@@ -80,7 +80,47 @@ export type LoopbackServerOptions = {
   };
   /** The time each call is served at, read as it is served; 10 000 when absent. */
   readonly now?: () => number;
+  /**
+   * Asked for the status and body each answer is written with, given the route's name
+   * and the answer the core gave, after the core has stored what the call
+   * did: a test that changes what a client reads, as `hostileAnswers` does.
+   * Absent, the core's answer is written as it is.
+   */
+  readonly tamper?: (operation: string, answer: Tampered) => Tampered;
 };
+
+/** The status and body an answer is written with, which `tamper` may change. */
+export type Tampered = { readonly status: number; readonly body: unknown };
+
+/**
+ * A `tamper` that adds `text` to every string an answer's schema still reads
+ * with it, but those at the places `leave` names, as `hostileAnswer` reads
+ * them, counting each string that took it.
+ */
+export function hostileAnswers(
+  text: string,
+  leave: readonly string[],
+): {
+  readonly tamper: (operation: string, answer: Tampered) => Tampered;
+  /** How many strings took the text, in all the answers so far. */
+  readonly tainted: () => number;
+} {
+  let tainted = 0;
+  return {
+    tamper: (operation, answer) => {
+      const changed: HostileAnswer = hostileAnswer({
+        operation,
+        status: answer.status,
+        body: answer.body,
+        text,
+        leave,
+      });
+      tainted += changed.tainted;
+      return { status: answer.status, body: changed.body };
+    },
+    tainted: () => tainted,
+  };
+}
 
 export interface LoopbackServer {
   /** The base a client is given: scheme, loopback address and port, no path. */
@@ -192,7 +232,8 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
       request.socket.destroy();
       return;
     }
-    write(response, answer);
+    const operation = core.slice("/v1/".length);
+    write(response, options.tamper === undefined ? answer : { ...answer, ...options.tamper(operation, answer) });
   }
 
   const handler = (request: IncomingMessage, response: ServerResponse): void => {

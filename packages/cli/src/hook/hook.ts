@@ -20,7 +20,7 @@ import {
   tidyBindingMoved,
   wasTold,
 } from "../state/kept-binding.ts";
-import { type KeptCharters, readCharters } from "../state/kept-charter.ts";
+import { charterText, readCharters } from "../state/kept-charter.ts";
 import {
   isFileSystemError,
   keepHeartbeatStarted,
@@ -129,23 +129,37 @@ const OPTIONS = { "hook-input": { type: "boolean" } } as const;
  */
 export const HOOK_OPTIONS: Options = OPTIONS;
 
+// Each hook the kit's lines name, by its name. A table, so the names are
+// read from it and a test that runs every hook (#130) meets a new one.
+const HOOKS: { readonly [name: string]: (io: Io, rest: readonly string[]) => Promise<ExitCode> } = {
+  "session-start": (io, rest) =>
+    neverFails({ io, which: "session-start", run: () => sessionStart(io, rest), bug: "told" }),
+  "tool-use": (io, rest) => neverFails({ io, which: "tool-use", run: () => toolUse(io, rest), bug: "told" }),
+  // Whatever a prompt's hook prints joins the conversation at every prompt, so its bug says nothing.
+  "prompt-submit": (io, rest) =>
+    neverFails({ io, which: "prompt-submit", run: () => promptSubmit(io, rest), bug: "silent" }),
+};
+
+/** The hooks' names, in the table's order. */
+export function hookNames(): readonly string[] {
+  return Object.keys(HOOKS);
+}
+
+// Each hook's command, from the table, as "a, b, or c".
+function hookList(cli: string): string {
+  const named = hookNames().map((name) => `${cli} hook ${name}`);
+  return named.length < 2 ? named.join("") : `${named.slice(0, -1).join(", ")}, or ${named.at(-1)}`;
+}
+
 export async function hook(io: Io, args: readonly string[]): Promise<ExitCode> {
   const [which, ...rest] = args;
-  switch (which) {
-    case "session-start":
-      return neverFails({ io, which, run: () => sessionStart(io, rest), bug: "told" });
-    case "tool-use":
-      return neverFails({ io, which, run: () => toolUse(io, rest), bug: "told" });
-    case "prompt-submit":
-      // Whatever a prompt's hook prints joins the conversation at every prompt, so its bug says nothing.
-      return neverFails({ io, which, run: () => promptSubmit(io, rest), bug: "silent" });
-    default:
-      // Not a hook's run, since the settings name one of the three: a person's mistake, told as one.
-      return failUsage(io, {
-        json: false,
-        message: `Name the hook: ${io.cli} hook session-start, ${io.cli} hook tool-use, or ${io.cli} hook prompt-submit.`,
-      });
-  }
+  const named = which !== undefined && Object.hasOwn(HOOKS, which) ? HOOKS[which] : undefined;
+  if (named !== undefined) return named(io, rest);
+  // Not a hook's run, since the settings name one of the three: a person's mistake, told as one.
+  return failUsage(io, {
+    json: false,
+    message: `Name the hook: ${hookList(io.cli)}.`,
+  });
 }
 
 // A hook that throws would show Claude Code a failed hook on every tool call;
@@ -701,17 +715,12 @@ async function keptText(
   if (!charters.ok) {
     return `${before}The charter kept for this session cannot be printed (${charters.error.code}): ${charterAgain(cli, position)}\n`;
   }
-  const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value)}`;
+  const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value.charters)}`;
   // Past the bound Claude Code shows the agent only a preview, which would cut the charter short. The lines
   // for lost positions are in it, so they count too (22 Dec 2026, #210).
   return whole.length <= HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE
     ? whole
     : `${before}Its role charter is too long to print here: read it whole with \`${sessionCommand(cli, "charter", position)}\`.\n`;
-}
-
-// Each charter's text as the control plane gave it, ending in a newline, a blank line between two.
-export function charterText(kept: KeptCharters): string {
-  return kept.charters.map((each) => (each.text.endsWith("\n") ? each.text : `${each.text}\n`)).join("\n");
 }
 
 /**

@@ -743,6 +743,16 @@ export function commandNames(): readonly string[] {
   return Object.keys(COMMANDS);
 }
 
+/** The commands that call the server, in the table's order: those a test of what is printed of a server's text walks (#130). */
+export function serverCommandNames(): readonly string[] {
+  return Object.entries(COMMANDS).flatMap(([name, command]) => (command.calls === "server" ? [name] : []));
+}
+
+/** Whether a command parses `option`, as its help says. */
+export function takesOption(command: string, option: string): boolean {
+  return Object.hasOwn(optionsOf(command), option);
+}
+
 /** The commands a session runs, in the table's order: those `init` writes an allow rule for. */
 export function sessionCommandNames(): readonly string[] {
   return Object.entries(COMMANDS).flatMap(([name, command]) => (command.caller === "session" ? [name] : []));
