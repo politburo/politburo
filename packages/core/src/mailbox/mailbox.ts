@@ -838,7 +838,8 @@ async function named(
   entry: SentEntry,
   naming: { readonly names: Names; readonly keys: Map<PositionId, PositionKey> },
 ): Promise<SentListed> {
-  if (naming.names === "passed_over" || entry.recipient.kind !== "position") return entry;
+  // A session's mail is its position's to name, as a position's mail is.
+  if (naming.names === "passed_over" || entry.recipient.kind === "person") return entry;
   const position = entry.recipient.position;
   const known = naming.keys.get(position);
   if (known !== undefined) return { ...entry, recipientKey: known };

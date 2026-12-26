@@ -14,10 +14,14 @@ import {
 } from "../message/message-world.ts";
 import { command, firstOwnerBound, made } from "../topology/topology-world.ts";
 
-// The stored DeliveryCreated v1, written by version 1 and reopened by every
-// later one. It is written as the code writes it: by the policy that follows
+// The stored DeliveryCreated of each released version. Version 1 was written
+// by that version and is only reopened now, read through its upcaster.
+// Version 2 is what the code writes: by the policy that follows
 // MessageStored, for an owner's directive to a position, with a reference, so
-// it records a person's sender and stamp and a position's mailbox.
+// it records a person's sender and stamp and a position's mailbox. Version 2
+// also lets the recipient be one session of a position (#360), which no send
+// names until #360's part 5, so the fixture holds a position's mailbox, as
+// version 1's does.
 
 const SENT_AT = 1_797_379_200_000;
 
@@ -48,15 +52,7 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
 }
 
 describe("the stored DeliveryCreated v1", () => {
-  // While v1 is the version the code writes. When v2 arrives, this test moves
-  // to the v2 fixture, and this one is only reopened.
-  it("is what the code writes now, field for field", async () => {
-    const written = await writtenByThisVersion();
-
-    expect(eventFixture(written)).toEqual(written);
-  });
-
-  it("reopens: it appends to a fresh log unchanged and loads into the state it records", async () => {
+  it("reopens: it appends to a fresh log unchanged and loads, through its upcaster, into the state it records", async () => {
     const fixture = readEventFixture("DeliveryCreated", 1);
     const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
 
@@ -66,6 +62,7 @@ describe("the stored DeliveryCreated v1", () => {
     expect(fixture.sequence).toBeGreaterThan(1);
     expect(await world.log()).toEqual([{ ...fixture, sequence: 1 }]);
     const { state } = (await world.loadDelivery(made(deliveryId(fixture.stream.id)))).model;
+    // Version 2 changed nothing a version 1 creation records, so its state is the payload as it stands.
     expect(state).toEqual({ status: "created", ...fixture.payload });
     expect(state).toMatchObject({
       message: "id-1",
@@ -73,5 +70,50 @@ describe("the stored DeliveryCreated v1", () => {
       sender: { kind: "person", person: "ada" },
       stamp: { actedAs: "person", person: "ada", role: "owner", grantKind: "direct" },
     });
+  });
+});
+
+describe("the stored DeliveryCreated v2", () => {
+  // While v2 is the version the code writes. When v3 arrives, this test moves
+  // to the v3 fixture, and this one is only reopened.
+  it("is what the code writes now, field for field", async () => {
+    const written = await writtenByThisVersion();
+
+    expect(written.v).toBe(2);
+    expect(eventFixture(written)).toEqual(written);
+  });
+
+  it("reopens: it appends to a fresh log unchanged and loads into the state it records", async () => {
+    const fixture = readEventFixture("DeliveryCreated", 2);
+    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+
+    await world.record([event], recordedAt);
+
+    expect(fixture.sequence).toBeGreaterThan(1);
+    expect(await world.log()).toEqual([{ ...fixture, sequence: 1 }]);
+    const { state } = (await world.loadDelivery(made(deliveryId(fixture.stream.id)))).model;
+    expect(state).toEqual({ status: "created", ...fixture.payload });
+    expect(state).toMatchObject({ recipient: { kind: "position", position: "position-2" } });
+  });
+
+  it("reads a recipient that is one session of a position, which version 1 could not name", async () => {
+    const fixture = readEventFixture("DeliveryCreated", 2);
+    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+    const recipient = { kind: "session", position: "position-2", generation: 3 };
+
+    await world.record([{ ...event, payload: { ...event.payload, recipient } }], recordedAt);
+
+    const { state } = (await world.loadDelivery(made(deliveryId(fixture.stream.id)))).model;
+    expect(state).toMatchObject({ status: "created", recipient });
+  });
+
+  it("refuses a session recipient under version 1, which had none", async () => {
+    const fixture = readEventFixture("DeliveryCreated", 1);
+    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+    const recipient = { kind: "session", position: "position-2", generation: 3 };
+
+    await world.record([{ ...event, payload: { ...event.payload, recipient } }], recordedAt);
+
+    await expect(world.loadDelivery(made(deliveryId(fixture.stream.id)))).rejects.toThrow();
   });
 });

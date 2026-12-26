@@ -19,7 +19,7 @@ import type { DeliveryEvent } from "../delivery/delivery.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { SendMessage } from "../message/message.ts";
-import type { MessageRecipient } from "../message-party/message-party.ts";
+import type { DeliveryRecipient, MessageRecipient } from "../message-party/message-party.ts";
 import type { EventBody } from "../model/model.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { Projector } from "../projection/projection.ts";
@@ -1049,9 +1049,9 @@ function recipientOf(event: StoredEvent): MessageRecipient {
   return recipient;
 }
 
-function sameMailbox(mailbox: Mailbox, recipient: MessageRecipient): boolean {
+function sameMailbox(mailbox: Mailbox, recipient: DeliveryRecipient): boolean {
   return mailbox.kind === "position"
-    ? recipient.kind === "position" && recipient.position === mailbox.position
+    ? recipient.kind !== "person" && recipient.position === mailbox.position
     : recipient.kind === "person" && recipient.person === mailbox.person;
 }
 

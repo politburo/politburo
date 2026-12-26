@@ -1,5 +1,5 @@
 import type { StreamRef } from "../event/event.ts";
-import type { MessageRecipient } from "../message-party/message-party.ts";
+import type { DeliveryRecipient } from "../message-party/message-party.ts";
 import { Position } from "../position/position.ts";
 import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
@@ -128,12 +128,24 @@ export function judgeCaller(judged: {
 
 /**
  * Whether a delivery to `recipient` is in `caller`'s mailbox: the same
- * position, whatever the generation, or the same person, under any role.
+ * position, whatever the generation, the same session, a position's in the
+ * generation of its binding, or the same person, under any role. A session's
+ * mail is no other session's, an earlier or a later one of its position
+ * included (#360).
  */
-export function isRecipient(caller: MailboxCaller, recipient: MessageRecipient): boolean {
+export function isRecipient(caller: MailboxCaller, recipient: DeliveryRecipient): boolean {
   switch (caller.kind) {
     case "position":
-      return recipient.kind === "position" && recipient.position === caller.position;
+      switch (recipient.kind) {
+        case "position":
+          return recipient.position === caller.position;
+        case "session":
+          return recipient.position === caller.position && recipient.generation === caller.generation;
+        case "person":
+          return false;
+        default:
+          return unreachable(recipient);
+      }
     case "person":
       return recipient.kind === "person" && recipient.person === caller.person;
     default:

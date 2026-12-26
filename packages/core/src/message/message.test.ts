@@ -122,7 +122,7 @@ describe("a send from a position to a position it may reach", () => {
     expect(events.map((event) => event.type)).toEqual(["MessageStored", "DeliveryCreated"]);
     expect(events[1]).toEqual({
       type: "DeliveryCreated",
-      v: 1,
+      v: 2,
       stream: { kind: "delivery", id: "id-2" },
       streamVersion: 1,
       sequence: GIVEN + 2,

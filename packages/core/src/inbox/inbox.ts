@@ -15,9 +15,9 @@ import { MESSAGE_BODY_MAX_BYTES } from "../message-body/message-body.ts";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
 import {
-  type MessageRecipient,
+  type DeliveryRecipient,
   type MessageSender,
-  storedMessageRecipient,
+  storedDeliveryRecipient,
   storedMessageSender,
   storedPositionId,
 } from "../message-party/message-party.ts";
@@ -69,7 +69,7 @@ export type InboxEntry = {
   readonly delivery: DeliveryId;
   readonly message: MessageId;
   /** The mailbox's owner, with the role a person received it under. */
-  readonly recipient: MessageRecipient;
+  readonly recipient: DeliveryRecipient;
   readonly sender: MessageSender;
   readonly kind: MessageKind;
   readonly bodyBytes: number;
@@ -483,7 +483,7 @@ export type SentEntry = {
   readonly cursor: number;
   readonly delivery: DeliveryId;
   readonly message: MessageId;
-  readonly recipient: MessageRecipient;
+  readonly recipient: DeliveryRecipient;
   readonly kind: MessageKind;
   readonly reference?: string;
 } & ({ readonly state: InboxState } | { readonly state: "returned"; readonly reason: ReturnReason });
@@ -639,10 +639,15 @@ function mailboxKey(mailbox: Mailbox): string {
   }
 }
 
-/** The mailbox of a party to a message: the recipient's, or the sender's, where its returns are listed. */
-function mailboxOf(party: MessageRecipient | MessageSender): Mailbox {
+/**
+ * The mailbox of a party to a message: the recipient's, or the sender's,
+ * where its returns are listed. One session's mail is in its position's
+ * mailbox, where only that session reads it (#360).
+ */
+function mailboxOf(party: DeliveryRecipient | MessageSender): Mailbox {
   switch (party.kind) {
     case "position":
+    case "session":
       return { kind: "position", position: party.position };
     case "person":
       return { kind: "person", person: party.person };
@@ -790,7 +795,7 @@ const inboxRow = z.object({
   delivery_id: branded(deliveryId),
   mailbox: z.string(),
   message_id: branded(messageId),
-  recipient: jsonText.pipe(storedMessageRecipient),
+  recipient: jsonText.pipe(storedDeliveryRecipient),
   sender: jsonText.pipe(storedMessageSender),
   kind: storedMessageKind,
   body_bytes: z.int().min(0).max(MESSAGE_BODY_MAX_BYTES),

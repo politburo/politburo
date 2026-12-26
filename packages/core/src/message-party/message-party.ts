@@ -33,6 +33,16 @@ export type MessageRecipient =
   | { readonly kind: "position"; readonly position: PositionId }
   | { readonly kind: "person"; readonly person: string; readonly role: PersonRole };
 
+/**
+ * One recipient of a delivery, whose mailbox it is in: a message's recipient,
+ * or one session of a position, named by the generation of its binding, whose
+ * mail no other session of the position is given (#360). A session's mail is
+ * in its position's mailbox, and only that session reads it there.
+ */
+export type DeliveryRecipient =
+  | MessageRecipient
+  | { readonly kind: "session"; readonly position: PositionId; readonly generation: number };
+
 /** A position's id as an event records it. */
 export const storedPositionId: z.ZodType<PositionId, string> = z.string().transform((input, context) => {
   const made = positionId(input);
@@ -56,6 +66,12 @@ export const storedAddressee: z.ZodType<Addressee> = z.discriminatedUnion("kind"
 export const storedMessageRecipient: z.ZodType<MessageRecipient> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("position"), position: storedPositionId }),
   z.strictObject({ kind: z.literal("person"), person: storedPerson, role: storedPersonRole }),
+]);
+
+export const storedDeliveryRecipient: z.ZodType<DeliveryRecipient> = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("position"), position: storedPositionId }),
+  z.strictObject({ kind: z.literal("person"), person: storedPerson, role: storedPersonRole }),
+  z.strictObject({ kind: z.literal("session"), position: storedPositionId, generation: z.int().min(1) }),
 ]);
 
 /** Whether two senders are the same party: the same position, whatever the generation, or the same person. */
