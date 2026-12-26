@@ -535,6 +535,26 @@ describe("the deploy command's first run", () => {
     expect(listed.out.join("\n")).not.toContain(line);
   });
 
+  it("says the earlier file is still kept when a later run cannot write it", async () => {
+    const at = folders();
+    expect((await run({ args: ["deploy", "--name", "my-team"], at, version: "1.0.0" })).code).toBe(0);
+    const kept = join(at.home, "my-team", "deployment.json");
+    const before = readFileSync(kept, "utf8");
+    // A folder where the write goes beside the file makes it fail, as a full disk would, and leaves the file whole.
+    mkdirSync(`${kept}.next`);
+    const listed = { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"},{"name":"OWNER_TOKEN"}]' };
+    const err: string[] = [];
+    const ran = run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      err,
+      answer: (args) => (args[1] === "list" ? listed : DEPLOYED),
+    });
+    await expect(ran).rejects.toThrow();
+    expect(readFileSync(kept, "utf8")).toBe(before);
+    expect(err.join("\n")).toContain(`The deployment's file is kept, at ${kept}.`);
+  });
+
   it("keeps nothing when the folder the steps run in cannot be made", async () => {
     const at = folders();
     const earlier = process.env.TMPDIR;

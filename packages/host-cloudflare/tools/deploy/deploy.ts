@@ -326,7 +326,8 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     }
 
     let progress: Progress = {
-      file: false,
+      // A later run's file is kept from the start: its write goes beside it, so a write that fails leaves it whole.
+      file: before !== undefined,
       worker: secrets.kind === "listed" ? "earlier" : "absent",
       deploymentSecret: set.has("DEPLOYMENT_SECRET"),
       ownerToken: set.has("OWNER_TOKEN"),
