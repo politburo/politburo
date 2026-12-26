@@ -47,7 +47,6 @@ async function cli(argv: readonly string[]): Promise<Ran> {
     stdout: (text) => {
       stdout += text;
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
     },
@@ -215,12 +214,19 @@ describe("help", () => {
     const listen = (await cli(["listen", "--help"])).stdout;
 
     expect(fetchReturn).toContain(
-      "Print a message this session sent that came back: kind,\n            recipient, reference, when it was sent and returned and why,\n            then the body.\n",
+      "Print a message this session sent that came back: kind,\n            recipient, reference, when it was sent and returned and why,\n            then the body,",
     );
     expect(listen).toContain(
       'A message this session sent that came back is a line that begins\n            "returned:"',
     );
     for (const help of [fetchReturn, listen]) expect(help).not.toContain("said it had");
+  });
+
+  it("says in read's and fetch-return's help, beside the body, that --json gives the text exactly (#425)", async () => {
+    for (const command of ["read", "fetch-return"]) {
+      const help = (await cli([command, "--help"])).stdout;
+      expect(help.replaceAll(/\s+/g, " ")).toMatch(/standard error[^.]*; --json gives the text exactly\./);
+    }
   });
 
   it("leaves the link's paragraph out of a command that does not report in", async () => {

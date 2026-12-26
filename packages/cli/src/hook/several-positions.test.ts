@@ -114,7 +114,6 @@ async function cli(home: string, argv: readonly string[], ...input: readonly [un
       io.stdout(text);
       return Promise.resolve("written");
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
     },

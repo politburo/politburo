@@ -58,7 +58,12 @@ afterEach(async () => {
 
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
 
-async function cli(home: string, argv: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<Ran> {
+async function cli(
+  home: string,
+  argv: readonly string[],
+  env: Readonly<Record<string, string>> = {},
+  output: "open" | "closed" = "open",
+): Promise<Ran> {
   let stdout = "";
   let stderr = "";
   const io: Io = {
@@ -76,10 +81,10 @@ async function cli(home: string, argv: readonly string[], env: Readonly<Record<s
       stdout += text;
     },
     print: (text) => {
+      if (output === "closed") return Promise.resolve({ unwritten: "EPIPE" });
       stdout += text;
       return Promise.resolve("written");
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
     },
@@ -473,6 +478,52 @@ describe("a return", () => {
       ].join("\n"),
       stderr: "",
     });
+  });
+
+  it("shows the body's hidden characters as escapes, says how many on standard error, and --json gives it exactly", async () => {
+    const body = "Take\u202e the\u200b bug\u001b[2J";
+    const { lead } = await returnedToLead(body);
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+    const json = await cli(lead.home, ["fetch-return", returned.delivery, "--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout.endsWith("\n\nTake\\u202e the\\u200b bug\\x1b[2J")).toBe(true);
+    // The body ends with no newline, so the line starts on one of its own where the two streams are shown together.
+    expect(ran.stderr).toBe(
+      "\npolitburo: the body holds 3 characters that do not show as sent, printed as escapes; fetch-return --json gives the text exactly.\n",
+    );
+    expect([json.exit, json.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(json.stdout).body).toBe(body);
+  });
+
+  it("says one escaped character in the singular, with no blank line after a body that ends with a newline", async () => {
+    const { lead } = await returnedToLead("Take\u00ad it.\n");
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+    expect(ran.stdout.endsWith("\n\nTake\\u00ad it.\n")).toBe(true);
+    expect(ran.stderr).toBe(
+      "politburo: the body holds 1 character that does not show as sent, printed as escapes; fetch-return --json gives the text exactly.\n",
+    );
+  });
+
+  it("says nothing of escapes when its output could not be written", async () => {
+    const { lead } = await returnedToLead("Take\u200b it.");
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery], {}, "closed");
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.fault,
+      "",
+      "politburo: the answer could not be written to standard output (EPIPE). Run the command again to print it.\n",
+    ]);
   });
 
   it("is printed whole as JSON by fetch-return --json", async () => {
@@ -1077,6 +1128,25 @@ describe("a return to a person", () => {
       reason: "hand_over",
       body: "From Ada.",
     });
+  });
+
+  it("names fetch-return --as-person --json in the line that says how many characters were escaped", async () => {
+    const { worker } = await enrolled();
+    const ada = join(root, "ada");
+    const asAda = (argv: readonly string[]): Promise<Ran> => cli(ada, argv, { POLITBURO_OWNER_TOKEN: ADA_TOKEN });
+    const body = "From\u200b Ada.\n";
+    expect((await asAda(["send", "--as-person", "--to", worker.position, "--body", body])).exit).toBe(EXIT.ok);
+    expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const listed = JSON.parse((await asAda(["inbox", "--as-person", "--json"])).stdout);
+    const [returned] = listed.returns;
+
+    const ran = await asAda(["fetch-return", "--as-person", returned.delivery]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout.endsWith("\n\nFrom\\u200b Ada.\n")).toBe(true);
+    expect(ran.stderr).toBe(
+      "politburo: the body holds 1 character that does not show as sent, printed as escapes; fetch-return --as-person --json gives the text exactly.\n",
+    );
   });
 });
 

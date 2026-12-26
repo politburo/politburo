@@ -219,7 +219,6 @@ async function cli(
       stdout += text;
       written.push(text);
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
       written.push(text);

@@ -1,11 +1,11 @@
 import { deliveryId, type FetchedReturnAnswer, fetchedReturnAnswer, unreachable } from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
-import type { ExitCode } from "../exit-code/exit-code.ts";
+import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
-import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
+import { escapedBodyNote, visibleBodyCounted, visibleJson, visibleLine } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
 const OPTIONS = MAIL_OPTIONS;
@@ -15,7 +15,8 @@ export const FETCH_RETURN_OPTIONS: Options = OPTIONS;
 
 // `politburo fetch-return <delivery>`: fetches a message this session's
 // position sent that came back to it, or with `--as-person` one the person
-// sent, and prints a short header, then the body as it was sent. A return
+// sent, and prints a short header, then the body with its hidden characters
+// escaped, as `read` prints one; `--json` gives the text as it was sent. A return
 // says what the control plane saw of its receipt and why it came back; it
 // says nothing of the work the message asked for. Fetching
 // stores nothing and acks nothing, and a return needs no ack.
@@ -77,18 +78,24 @@ export async function fetchReturn(io: PrintingIo, args: readonly string[]): Prom
       },
     });
   }
-  return printAnswer(io, {
-    text: json
-      ? `${visibleJson(result.value)}\n`
-      : describe(result.value, io.stdoutIsTerminal ? "terminal" : "pipe_or_file"),
-    json,
-  });
+  const described = json ? { text: `${visibleJson(result.value)}\n`, escaped: 0 } : describe(result.value);
+  const printed = await printAnswer(io, { text: described.text, json });
+  if (printed === EXIT.ok && described.escaped > 0) {
+    const apart = described.text.endsWith("\n") ? "" : "\n";
+    io.stderr(
+      `${apart}${escapedBodyNote(
+        mailbox.value.caller === "person" ? "fetch-return --as-person" : "fetch-return",
+        described.escaped,
+      )}\n`,
+    );
+  }
+  return printed;
 }
 
-// The header, a blank line, then the body exactly as stored, as `read` prints
-// a message: the header's values always made visible, the body only on a
-// terminal.
-function describe(returned: FetchedReturnAnswer, output: "terminal" | "pipe_or_file"): string {
+// The header, a blank line, then the body as stored, as `read` prints a
+// message: the header's values and the body made visible wherever they go
+// (#425), and `--json` the way to the text exactly.
+function describe(returned: FetchedReturnAnswer): { readonly text: string; readonly escaped: number } {
   const header = [
     `delivery: ${returned.delivery}`,
     `message: ${returned.message}`,
@@ -99,7 +106,8 @@ function describe(returned: FetchedReturnAnswer, output: "terminal" | "pipe_or_f
     `returned: ${utc(returned.returnedAt)}, ${returned.reason}: ${taken(returned)}`,
   ];
   const lines = header.map(visibleLine).join("\n");
-  return `${lines}\n\n${output === "terminal" ? visibleBody(returned.body) : returned.body}`;
+  const body = visibleBodyCounted(returned.body);
+  return { text: `${lines}\n\n${body.text}`, escaped: body.escaped };
 }
 
 // What the control plane saw of the message's receipt. A message sent to one

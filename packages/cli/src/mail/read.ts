@@ -7,7 +7,7 @@ import type { PrintingIo } from "../io/io.ts";
 import { drainDeadlineText } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import type { RefusalCode } from "../refusal/refusal.ts";
-import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
+import { escapedBodyNote, visibleBodyCounted, visibleJson, visibleLine } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
 const OPTIONS = { ...MAIL_OPTIONS, ack: { type: "boolean" } } as const;
@@ -16,8 +16,9 @@ const OPTIONS = { ...MAIL_OPTIONS, ack: { type: "boolean" } } as const;
 export const READ_OPTIONS: Options = OPTIONS;
 
 // `politburo read <delivery>`: fetches the message of one delivery in the
-// session's mailbox, or with `--as-person` the person's, and prints a short header, then the body as the sender
-// sent it. Fetching hands the delivery over; it acks nothing, but with `--ack`
+// session's mailbox, or with `--as-person` the person's, and prints a short header, then the body with its hidden
+// characters escaped, as `visibleBody` shows them, and their count on standard
+// error; `--json` gives the text as sent. Fetching hands the delivery over; it acks nothing, but with `--ack`
 // it then acks receipt, once the message is printed: a message whose printing
 // failed is not acked, so the next read prints it again, and one fetched while
 // the position drains is not acked either (25 Dec 2026, #348).
@@ -45,11 +46,17 @@ export async function read(io: PrintingIo, args: readonly string[]): Promise<Exi
     io.sleep,
   );
   if (result.kind !== "ok") return failMailCall(io, mailbox.value, { json, failure: result });
-  const text = json
-    ? `${visibleJson(result.value)}\n`
-    : describe(result.value, io.stdoutIsTerminal ? "terminal" : "pipe_or_file");
-  const printed = await printAnswer(io, { text, json });
-  if (printed !== EXIT.ok || options.value.values.ack !== true) return printed;
+  const described = json ? { text: `${visibleJson(result.value)}\n`, escaped: 0 } : describe(result.value);
+  const printed = await printAnswer(io, { text: described.text, json });
+  if (printed !== EXIT.ok) return printed;
+  // Said once, after the message, so a later line here starts on a line of its own.
+  if (described.escaped > 0)
+    io.stderr(
+      `${parted(described.text)}${escapedBodyNote(mailbox.value.caller === "person" ? "read --as-person" : "read", described.escaped)}\n`,
+    );
+  // What starts standard error's next line on a line of its own, where the two streams are shown together.
+  const apart = described.escaped > 0 ? "" : parted(described.text);
+  if (options.value.values.ack !== true) return EXIT.ok;
   // A draining position's mail that no session acked receipt of goes back to its sender at the hand-over, so
   // receipt is acked only of mail the session will deal with, which only it can tell. A drain that begins after
   // this fetch is not seen, as a plain ack after a read does not see it (25 Dec 2026, #348).
@@ -62,7 +69,7 @@ export async function read(io: PrintingIo, args: readonly string[]): Promise<Exi
             reason: "position_draining",
             ...(limit === undefined ? {} : { drainEndsBy: limit.endsBy, drainLeft: limit.left }),
           })}\n`
-        : `${parted(text)}politburo: ${drainingNotAcked(limit)}\n`,
+        : `${apart}politburo: ${drainingNotAcked(limit)}\n`,
     );
     return EXIT.ok;
   }
@@ -82,13 +89,13 @@ export async function read(io: PrintingIo, args: readonly string[]): Promise<Exi
   if (acked.kind === "refused" && acked.code === DONE_BEFORE) {
     // Nothing is left to ack, but a session that lost its context would take
     // an old directive as a new one: say it was dealt with.
-    if (!json) io.stderr(`${parted(text)}politburo: this message was already acked as done.\n`);
+    if (!json) io.stderr(`${apart}politburo: this message was already acked as done.\n`);
     return EXIT.ok;
   }
   if (acked.kind === "ok" || (acked.kind === "refused" && SETTLED.has(acked.code))) return EXIT.ok;
   // Where the two streams are shown together, a body with no newline at its
   // end would run on into this line, and the CLI's words would read as the sender's.
-  if (!json) io.stderr(`${parted(text)}politburo: the message was printed, but its receipt was not acked.\n`);
+  if (!json) io.stderr(`${apart}politburo: the message was printed, but its receipt was not acked.\n`);
   return failMailCall(io, mailbox.value, { json, failure: acked, printed: true });
 }
 
@@ -118,20 +125,22 @@ const DONE_BEFORE: RefusalCode = "delivery_processing_already_acked";
 // the build here instead of turning a settled ack into a refusal.
 const SETTLED: ReadonlySet<string> = new Set<RefusalCode>(["delivery_receipt_already_acked", DONE_BEFORE]);
 
-// The header, a blank line, then the body exactly as stored, with nothing
-// added after it: a body that ends without a newline ends the output so.
-// The header's values are always made visible, so none, such as a person's
-// id from the host's identity, can add a line that reads as a header's. The
-// body is made visible only on a terminal; a pipe or a file gets it exactly,
-// and `--json` gives it escaped as JSON.
-function describe(message: FetchedAnswer, output: "terminal" | "pipe_or_file"): string {
+// The header, a blank line, then the body as stored, with nothing added after
+// it: a body that ends without a newline ends the output so. The header's
+// values are made visible, so none, such as a person's id from the host's
+// identity, can add a line that reads as a header's, and so is the body,
+// wherever it goes: an agent's output is a pipe, and a body given to it as it
+// was sent would give it what the person watching cannot see (#425). `--json`
+// gives the text exactly, escaped as JSON, which parses to the same text.
+function describe(message: FetchedAnswer): { readonly text: string; readonly escaped: number } {
   const header = [
     `kind: ${message.kind}`,
     `from: ${senderOf(message.sender)}`,
     ...(message.reference === undefined ? [] : [`reference: ${message.reference}`]),
   ];
   const lines = header.map(visibleLine).join("\n");
-  return `${lines}\n\n${output === "terminal" ? visibleBody(message.body) : message.body}`;
+  const body = visibleBodyCounted(message.body);
+  return { text: `${lines}\n\n${body.text}`, escaped: body.escaped };
 }
 
 function senderOf(sender: FetchedAnswer["sender"]): string {

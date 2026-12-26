@@ -597,6 +597,145 @@ function certificate(): { readonly key: string; readonly cert: string; readonly 
   return { key: readFileSync(key, "utf8"), cert: readFileSync(file, "utf8"), file };
 }
 
+// A body an agent reads through `read` or `fetch-return` goes to a pipe, since
+// an agent's output is one, and #425 found the body given there as it was
+// sent, hidden characters and all, while a test whose stream was said to be a
+// terminal passed. So these run the CLI as its own process, with its output a
+// pipe, and answer its call with the body: the server's own fetch is tested
+// elsewhere, and what is under test here is what reaches the pipe.
+describe("a body printed to a pipe (#425)", () => {
+  // One of each kind #130's rule escapes: C0 controls, DEL, C1 controls (U+009B
+  // begins a terminal sequence), the line and paragraph separators, a bidi
+  // override, embedding and isolate, a tag character, the zero-width space, a
+  // variation selector, the soft hyphen and the BOM.
+  const HIDDEN = [
+    "\u0000",
+    "\u0007",
+    "\u001b",
+    "\r",
+    "\u007f",
+    "\u0085",
+    "\u009b",
+    "\u2028",
+    "\u2029",
+    "\u202a",
+    "\u202e",
+    "\u2066",
+    "\u2069",
+    "\u{e0041}",
+    "\u{e007f}",
+    "\u200b",
+    "\ufe00",
+    "\u{e0100}",
+    "\u00ad",
+    "\ufeff",
+  ] as const;
+  // Tabs, newlines, joined emoji, an emoji's presentation selector, the
+  // direction marks and right-to-left script: none of it is escaped.
+  const ORDINARY =
+    "Plain\ttext,\nthen a family 👩\u200d👩\u200d👧, a heart ❤\ufe0f, \u200fשלום עולם\u200e and مرحبا بالعالم.\n";
+
+  async function enrolled(answers: (operation: string) => unknown): Promise<Readonly<Record<string, string>>> {
+    let answering = false;
+    const server = await serve({
+      intercept: (seen) => {
+        const operation = seen.path.split("/").at(-1) ?? "";
+        const answer = answering ? answers(operation) : undefined;
+        return answer === undefined
+          ? undefined
+          : { kind: "answer", status: 200, body: JSON.stringify({ result: answer }) };
+      },
+    });
+    const code = await codeFor(server);
+    const env = {
+      POLITBURO_URL: server.url,
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: join(folder, "state"),
+      POLITBURO_SESSION_LINK: "none",
+    };
+    const enrol = await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code });
+    expect(enrol.exit).toBe(EXIT.ok);
+    answering = true;
+    return env;
+  }
+
+  const fetched = (body: string): object => ({
+    kind: "inform",
+    sender: { kind: "person", person: "ada" },
+    stamp: {
+      actedAs: "person",
+      topology: "build",
+      topologyVersion: 1,
+      person: "ada",
+      role: "owner",
+      grantKind: "message",
+    },
+    body,
+  });
+  const returned = (body: string): object => ({
+    delivery: "d-1",
+    message: "m-1",
+    recipient: "p-1",
+    kind: "direct",
+    sentAt: 0,
+    returnedAt: 0,
+    reason: "hand_over",
+    body,
+  });
+  const COMMANDS = [
+    { argv: ["read", "d-1"], operation: "fetch", answer: fetched },
+    { argv: ["fetch-return", "d-1"], operation: "fetch_return", answer: returned },
+  ] as const;
+
+  it.each(COMMANDS)(
+    "prints no hidden character raw from $argv.0, and says on standard error how many it escaped",
+    async (command) => {
+      const body = `Look${HIDDEN.join("|")} here.`;
+      const env = await enrolled((operation) => (operation === command.operation ? command.answer(body) : undefined));
+
+      const ran = await politburo(command.argv, env);
+
+      expect(ran.exit).toBe(EXIT.ok);
+      for (const character of HIDDEN) expect(ran.stdout).not.toContain(character);
+      expect(ran.stdout).toContain("Look\\x00|\\x07|\\x1b|\\x0d|\\x7f|\\u0085|\\u009b|\\u2028");
+      expect(ran.stderr).toBe(
+        `\npolitburo: the body holds ${HIDDEN.length} characters that do not show as sent, printed as escapes; ${command.argv[0]} --json gives the text exactly.\n`,
+      );
+    },
+    30_000,
+  );
+
+  it.each(COMMANDS)(
+    "gives an ordinary body to a pipe byte for byte from $argv.0, with nothing on standard error",
+    async (command) => {
+      const env = await enrolled((operation) =>
+        operation === command.operation ? command.answer(ORDINARY) : undefined,
+      );
+
+      const ran = await politburo(command.argv, env);
+
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+      expect(ran.stdout.endsWith(`\n\n${ORDINARY}`)).toBe(true);
+    },
+    30_000,
+  );
+
+  it.each(COMMANDS)(
+    "gives the body exactly with $argv.0 --json, saying nothing of escapes",
+    async (command) => {
+      const body = `Look${HIDDEN.join("|")} here.`;
+      const env = await enrolled((operation) => (operation === command.operation ? command.answer(body) : undefined));
+
+      const ran = await politburo([...command.argv, "--json"], env);
+
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+      for (const character of HIDDEN) expect(ran.stdout).not.toContain(character);
+      expect(JSON.parse(ran.stdout).body).toBe(body);
+    },
+    30_000,
+  );
+});
+
 describe("a proxy named in the environment", () => {
   // Its own timeout: it makes a key with openssl and spawns the CLI, which starts itself again for the proxy, two
   // Node starts and a key, about a second on a fast machine and past Vitest's five seconds on a loaded one (#268).

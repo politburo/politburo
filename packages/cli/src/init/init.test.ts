@@ -77,7 +77,6 @@ async function cli(argv: readonly string[], given: { readonly cwd?: string; read
       io.stdout(text);
       return Promise.resolve("written");
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
     },

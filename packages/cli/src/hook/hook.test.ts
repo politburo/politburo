@@ -210,7 +210,6 @@ async function cli(
       io.stdout(text);
       return Promise.resolve("written");
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
       written.push(text);

@@ -80,7 +80,6 @@ async function cli(home: string, argv: readonly string[], env: Readonly<Record<s
       stdout += text;
       return Promise.resolve("written");
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
     },

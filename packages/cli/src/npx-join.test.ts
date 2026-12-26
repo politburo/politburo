@@ -130,7 +130,6 @@ async function asOwner(server: LoopbackServer, argv: readonly string[]): Promise
     stdout: (text) => {
       stdout += text;
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
     },

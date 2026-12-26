@@ -78,7 +78,6 @@ type Given = {
   readonly cli?: string;
   readonly stdin?: string | Uint8Array;
   readonly stdinIsTerminal?: boolean;
-  readonly stdoutIsTerminal?: boolean;
   /** Standard output takes nothing written with `print`, its reader gone or its disk full. */
   readonly outputClosed?: true;
 };
@@ -103,7 +102,6 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
       stdout += text;
       written.push(text);
     },
-    stdoutIsTerminal: given.stdoutIsTerminal ?? false,
     stderr: (text) => {
       stderr += text;
       written.push(text);
@@ -994,11 +992,11 @@ describe("inbox", () => {
 });
 
 describe("read", () => {
-  it("prints the kind, the sender and the reference, then the body exactly, with nothing after it", async () => {
+  it("prints the kind, the sender and the reference, then the body, with nothing after it", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
-    const body = "First line.\r\n\u001b[2JNo newline at the end";
+    const body = "First line.\n\tSecond, with a tab, and no newline at the end";
     await sent(lead, ["--to", worker.position, "--reference", "https://example.org/pulls/7"], { stdin: body });
     const [delivery] = await inboxOf(worker);
 
@@ -1012,18 +1010,69 @@ describe("read", () => {
     expect(callsTo("fetch")[0]?.headers.authorization).toBe(`Bearer ${worker.token}`);
   });
 
-  it("shows control characters in the body as escapes on a terminal, keeping tabs and newlines", async () => {
+  it("shows control characters in the body as escapes, keeping tabs and newlines, and says how many on standard error", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
     await sent(lead, ["--to", worker.position], { stdin: "a\tb\nc\u001b[2J\r\u007f\u0085\u0000 é" });
     const [delivery] = await inboxOf(worker);
 
-    const ran = await worker.as(["read", delivery ?? ""], { stdoutIsTerminal: true });
+    const ran = await worker.as(["read", delivery ?? ""]);
 
     expect(ran.stdout).toBe(
       `kind: direct\nfrom: payments/lead (position ${lead.position}, generation 1)\n\na\tb\nc\\x1b[2J\\x0d\\x7f\\u0085\\x00 é`,
     );
+    // The body ends with no newline, so the line starts on one of its own where the two streams are shown together.
+    expect(ran.stderr).toBe(
+      "\npolitburo: the body holds 5 characters that do not show as sent, printed as escapes; read --json gives the text exactly.\n",
+    );
+  });
+
+  it("says one character was escaped in the singular, and starts no blank line after a body that ends with a newline", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position], { stdin: "Hidden\u200b space.\n" });
+    const [delivery] = await inboxOf(worker);
+
+    const ran = await worker.as(["read", delivery ?? "", "--ack"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toMatch(/\n\nHidden\\u200b space\.\n$/);
+    expect(ran.stderr).toBe(
+      "politburo: the body holds 1 character that does not show as sent, printed as escapes; read --json gives the text exactly.\n",
+    );
+  });
+
+  it("starts no blank line between the escapes' line and a later line on standard error", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position], { stdin: "Hidden\u200b, and no newline" });
+    const [delivery = ""] = await inboxOf(worker);
+    expect((await worker.as(["ack", delivery])).exit).toBe(EXIT.ok);
+    expect((await worker.as(["ack", delivery, "--done"])).exit).toBe(EXIT.ok);
+
+    const ran = await worker.as(["read", delivery, "--ack"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.ok,
+      "\npolitburo: the body holds 1 character that does not show as sent, printed as escapes; read --json gives the text exactly.\npolitburo: this message was already acked as done.\n",
+    ]);
+  });
+
+  it("gives the body exactly with --json, and says nothing of escapes", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const body = "a\u001b[2J\u202e\u{e0041}\u200b\u2028b";
+    await sent(lead, ["--to", worker.position], { stdin: body });
+    const [delivery] = await inboxOf(worker);
+
+    const ran = await worker.as(["read", delivery ?? "", "--json"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(fetchedAnswer.parse(JSON.parse(ran.stdout)).body).toBe(body);
   });
 
   it("names a person who sent the message, with no reference line when there is none", async () => {
