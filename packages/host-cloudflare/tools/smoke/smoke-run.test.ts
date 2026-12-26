@@ -44,7 +44,14 @@ type Change =
   /** Passes the request to the Worker and changes the answer's JSON body, keeping its status. */
   | { readonly kind: "rewrite"; readonly index: number; readonly body: (body: Body) => unknown }
   /** Passes a receive to the Worker with no wait, so it is answered at once, empty, whatever wait it asked. */
-  | { readonly kind: "unheld"; readonly index: number };
+  | { readonly kind: "unheld"; readonly index: number }
+  /**
+   * Passes the request to the Worker without the client's signal, as
+   * Wrangler's local dev server does, so the Worker's hold outlives the
+   * client: the run's request still ends at its abort, and the Worker's goes
+   * on unseen.
+   */
+  | { readonly kind: "no_disconnect"; readonly index: number };
 
 /**
  * The run's clock in every test: the real one, except that step 6 reads the
@@ -97,6 +104,7 @@ function through(answers: string[], change: Change | undefined): SmokeFetch {
     if (change?.kind === "fault" && change.index === index) {
       return Response.json({ error: { code: "fault" } }, { status: 500 });
     }
+    if (change?.kind === "no_disconnect" && change.index === index) return withoutDisconnect(url, init);
     const sent = change?.kind === "unheld" && change.index === index ? unheld(init) : init;
     const response = await exports.default.fetch(new Request(url, sent));
     const text = await response.text();
@@ -106,6 +114,15 @@ function through(answers: string[], change: Change | undefined): SmokeFetch {
     }
     return new Response(text, { status: response.status, headers: response.headers });
   };
+}
+
+function withoutDisconnect(url: string, init: RequestInit): Promise<Response> {
+  const { signal, ...rest } = init;
+  const served = exports.default.fetch(new Request(url, rest));
+  return new Promise((resolve, reject) => {
+    served.then(resolve, reject);
+    signal?.addEventListener("abort", () => reject(new DOMException("The client went away", "AbortError")));
+  });
 }
 
 function unheld(init: RequestInit): RequestInit {
@@ -305,6 +322,18 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
       expect([index, ran.out.includes("may, a while from now, tell a person")]).toEqual([index, left]);
     }
   }, 60_000);
+
+  it("fails at step 17 when the hold outlives its client, and warns of no telling, since the receipt it refused was acked", async () => {
+    const { outcome, out } = await smoke("smoke-no-disconnect", {
+      pauseMs: QUICK_PAUSE_MS,
+      change: { kind: "no_disconnect", index: 14 },
+    });
+
+    expect(outcome).toBe("failed");
+    expect(rows(out).at(-1)).toMatch(/^\| 17 \| .+ \| FAIL \| \d+ ms \| 200 \|$/);
+    expect(out).toContain("expected 409 delivery_not_handed_over, got 200");
+    expect(out).not.toContain("may, a while from now, tell a person");
+  }, 30_000);
 
   it("leaves no mail unread, so the due work after it records no lapse and tells no one", async () => {
     const { outcome } = await smoke("smoke-acks", { pauseMs: QUICK_PAUSE_MS });

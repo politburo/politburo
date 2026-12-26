@@ -393,6 +393,8 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
         operation: "ack_receipt",
         body: { commandId: `${run}-ack-early`, topology, delivery: second },
       });
+      // An ack that answered took the message out of unread, so no telling can come of it.
+      if (answer.status === 200) mailLeft = false;
       check(
         answer.status === 409 && errorCode(answer.body) === "delivery_not_handed_over",
         `expected 409 delivery_not_handed_over, got ${describe(answer)}`,
@@ -434,7 +436,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
     if (mailLeft) {
       print("");
       print(
-        `The run stopped with mail its worker had not acked as done, so a deployment with a webhook for telling people may, a while from now, tell a person that a position of the topology ${topology} has mail nobody asked for: that telling comes from this run.`,
+        `The run stopped with mail whose receipt its worker had not acked, so a deployment with a webhook for telling people may, a while from now, tell a person that a position of the topology ${topology} has mail nobody asked for: that telling comes from this run.`,
       );
     }
     if (passed > 0) {
