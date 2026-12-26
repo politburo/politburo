@@ -12,6 +12,7 @@ import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 
@@ -83,7 +84,24 @@ export type DrainEnded = { readonly position: PositionId; readonly retiredIn: nu
 // A refusal is stored with what it was judged for, which a retry is checked
 // against, as the events are. None of it is secret.
 type StoredHandOverRefusal = HandOverRefusal & { readonly position: PositionId; readonly generation: number };
-type StoredEndDrainRefusal = EndDrainRefusal & { readonly position: PositionId; readonly endedBy: string };
+
+/**
+ * The position an owner's end of a drain was judged for, as it is stored: its
+ * id, once the position was found of the topology named, and the digest of the
+ * id the request gave when the owner was refused first or no such position was
+ * found, since that id is the owner's own text and nothing checked it (#413).
+ * A refusal stored before #413 keeps the id whatever it named, and is checked
+ * against it as before.
+ */
+type JudgedPosition = { readonly position: PositionId } | { readonly positionDigest: string };
+
+type StoredEndDrainRefusal =
+  | { readonly code: EndDrainRefusal["code"]; readonly position: PositionId; readonly endedBy: string }
+  | {
+      readonly code: "drain_end_not_owner" | "position_unknown";
+      readonly positionDigest: string;
+      readonly endedBy: string;
+    };
 
 const handOverRefusal: z.ZodType<StoredHandOverRefusal> = z.strictObject({
   code: z.enum(["position_not_draining", "hand_over_session_not_current", "session_position_retired"]),
@@ -91,11 +109,31 @@ const handOverRefusal: z.ZodType<StoredHandOverRefusal> = z.strictObject({
   generation: z.int().min(1),
 });
 
-const endDrainRefusal: z.ZodType<StoredEndDrainRefusal> = z.strictObject({
-  code: z.enum(["drain_end_not_owner", "position_unknown", "position_not_draining", "position_retired"]),
-  position: storedPositionId,
-  endedBy: z.string(),
-});
+const END_DRAIN_CODES = [
+  "drain_end_not_owner",
+  "position_unknown",
+  "position_not_draining",
+  "position_retired",
+] as const;
+
+const endDrainRefusal: z.ZodType<StoredEndDrainRefusal> = z.union([
+  z.strictObject({ code: z.enum(END_DRAIN_CODES), position: storedPositionId, endedBy: z.string() }),
+  z.strictObject({
+    code: z.enum(["drain_end_not_owner", "position_unknown"]),
+    positionDigest: z.string().regex(/^[0-9a-f]{64}$/),
+    endedBy: z.string(),
+  }),
+]);
+
+/** The SHA-256 of a position id a request gave, in hex. */
+function positionDigestOf(id: PositionId): Promise<string> {
+  return sha256Hex(`position:${id}`);
+}
+
+/** Whether a stored refusal was judged for the position a retry names: see {@link JudgedPosition}. */
+async function judgedForPosition(stored: JudgedPosition, id: PositionId): Promise<boolean> {
+  return "position" in stored ? stored.position === id : stored.positionDigest === (await positionDigestOf(id));
+}
 
 // Thin: the position decides. A retired position is the stop the session's
 // token would have given, had the drain ended before its check: not current
@@ -142,15 +180,20 @@ const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
   async judgeRetry(models, command) {
     const { model: bindings } = await models.load(RoleBindings, command.topology);
     if (bindings.holds(command.endedBy.id, "owner")) return ok(undefined);
-    return err({ code: "drain_end_not_owner", position: command.position, endedBy: command.endedBy.id });
+    return err({
+      code: "drain_end_not_owner",
+      positionDigest: await positionDigestOf(command.position),
+      endedBy: command.endedBy.id,
+    });
   },
   async decide(models, command, context) {
+    const unchecked = { positionDigest: await positionDigestOf(command.position), endedBy: command.endedBy.id };
     const judged = { position: command.position, endedBy: command.endedBy.id };
     const { model: bindings } = await models.load(RoleBindings, command.topology);
-    if (!bindings.holds(command.endedBy.id, "owner")) return err({ code: "drain_end_not_owner", ...judged });
+    if (!bindings.holds(command.endedBy.id, "owner")) return err({ code: "drain_end_not_owner", ...unchecked });
     const { model: position } = await models.load(Position, command.position);
     if (position.state.status === "absent" || position.state.topology !== command.topology) {
-      return err({ code: "position_unknown", ...judged });
+      return err({ code: "position_unknown", ...unchecked });
     }
     const decided = position.endDrain(command, context);
     if (decided.ok) return decided;
@@ -214,12 +257,14 @@ export async function endDrain(
   await host.wake.callAt(returnsDueAt(context.now));
   const handled = await handle(host.storage, { handler: endDrainHandler, command, context });
   if (!handled.ok) {
-    const { position, endedBy, ...error } = handled.error;
-    if (position !== command.position || endedBy !== command.endedBy.id) throw handledForAnother(command);
+    const stored = handled.error;
+    if (!(await judgedForPosition(stored, command.position)) || stored.endedBy !== command.endedBy.id) {
+      throw handledForAnother(command);
+    }
     // A retired position's uncollected mail goes back however it retired, so an end refused as
     // already done finishes a run of returns cut off partway, an apply's included.
-    if (error.code === "position_retired") await returnUncollected(host, { position, context });
-    return err(error);
+    if (stored.code === "position_retired") await returnUncollected(host, { position: command.position, context });
+    return err({ code: stored.code });
   }
   const [retired, ...rest] = handled.value.map((stored) => parsedPositionEvent(stored));
   if (

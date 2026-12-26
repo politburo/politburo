@@ -13,8 +13,9 @@ import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
+import { type ApplyRefusal, answerOf, keptOf, type StoredApplyRefusal, storedApplyRefusal } from "./apply-refusal.ts";
 import { heldKeys, type PlanHash, planHash } from "./plan-hash.ts";
-import { type ApplyTopology, Topology, type TopologyError, topologyError } from "./topology.ts";
+import { type ApplyTopology, Topology, type TopologyError } from "./topology.ts";
 import { applyPositionVersions, bindFirstOwner, createPositions, retirePositions } from "./topology-policies.ts";
 
 // Thin: declare the topology's stream, its role bindings and the position of
@@ -27,9 +28,11 @@ import { applyPositionVersions, bindFirstOwner, createPositions, retirePositions
 // order. A command that
 // names a plan's hash is given the hash its document has on the current
 // version, taken here since a digest is asynchronous and the decision is not.
-const applyTopologyHandler: Handler<ApplyTopology, TopologyError> = {
+// What it keeps of a refusal is `keptOf`'s, and the operation answers it
+// through `answerOf` (#413).
+const applyTopologyHandler: Handler<ApplyTopology, StoredApplyRefusal> = {
   name: "ApplyTopology",
-  error: topologyError,
+  error: storedApplyRefusal,
   streams: (command) => ({
     reads: [
       Topology.stream(command.topology),
@@ -48,13 +51,14 @@ const applyTopologyHandler: Handler<ApplyTopology, TopologyError> = {
     const addingBack = new Map<PositionId, Position>();
     for (const id of command.addingBack) addingBack.set(id, (await models.load(Position, id)).model);
     const currentHash = await currentPlanHash(topology, command, removing);
-    return topology.apply(command, {
+    const decided = topology.apply(command, {
       bindings,
       context,
       removing,
       addingBack,
       ...(currentHash === undefined ? {} : { currentHash }),
     });
+    return decided.ok ? decided : err(await keptOf(decided.error));
   },
   // A topology never applied has no owner, so anyone may apply it first, as the decision judges.
   async judgeRetry(models, command, earlier) {
@@ -146,7 +150,7 @@ export async function applyTopology(
     readonly command: Omit<ApplyTopology, "removing" | "addingBack">;
     readonly context: CallContext;
   },
-): Promise<Result<AppliedTopology, TopologyError>> {
+): Promise<Result<AppliedTopology, ApplyRefusal>> {
   const { storage } = host;
   // A limit's drains are due at the call's time plus the limit, so wake is
   // asked before the command, as a drain's end asks for its returns: an apply
@@ -168,7 +172,7 @@ export async function applyTopology(
     command: { ...call.command, ...looked },
     context: call.context,
   });
-  if (!handled.ok) return handled;
+  if (!handled.ok) return err(await answerOf(handled.error, call.command));
   // Asked again for the earliest drain marked, after the commit, since wake
   // keeps one time and an earlier one waiting absorbed the first ask; a
   // replay, whose call time is not the apply's, asks for the stored time.

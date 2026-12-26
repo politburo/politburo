@@ -18,6 +18,8 @@ import {
   storedPositionKey,
   storedTopologyInvalid,
   type TopologyInvalid,
+  type TopologyIssueCode,
+  topologyIssueCode,
 } from "../topology-document/topology-document.ts";
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -426,6 +428,11 @@ export type TopologyChange =
   | PositionRemoved
   | { readonly change: "position_role_changed"; readonly key: PositionKey }
   | CharterSourceChange;
+
+/** One fault of a document by its code alone. */
+export type IssueCode = { readonly code: TopologyIssueCode };
+
+export const issueCode: z.ZodType<IssueCode> = z.strictObject({ code: topologyIssueCode });
 
 export const topologyError: z.ZodType<TopologyError> = z.union([
   storedTopologyInvalid,

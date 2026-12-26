@@ -488,6 +488,7 @@ export {
   type InstantError,
   instant,
 } from "./time/time.ts";
+export type { ApplyRefusal } from "./topology/apply-refusal.ts";
 export {
   type Applier,
   type ApplyTopology,

@@ -16,7 +16,8 @@ import type {
 } from "../../src/role-bindings/role-bindings.ts";
 import type { Storage } from "../../src/storage/storage.ts";
 import { type Instant, instant } from "../../src/time/time.ts";
-import type { ApplyTopology, Topology, TopologyError } from "../../src/topology/topology.ts";
+import type { ApplyRefusal } from "../../src/topology/apply-refusal.ts";
+import type { ApplyTopology, Topology } from "../../src/topology/topology.ts";
 import type { AppliedTopology } from "../../src/topology/topology-handlers.ts";
 import type { TopologyName } from "../../src/topology-document/topology-names.ts";
 import { createHarness } from "../harness.ts";
@@ -37,12 +38,12 @@ export interface TopologyWorld {
   when(
     command: Omit<ApplyTopology, "removing" | "addingBack">,
     context: CallContext,
-  ): Promise<Result<readonly StoredEvent[], TopologyError>>;
+  ): Promise<Result<readonly StoredEvent[], ApplyRefusal>>;
   /** Applies one `ApplyTopology` as `when` does, with what its returns left uncollected. */
   applied(
     command: Omit<ApplyTopology, "removing" | "addingBack">,
     context: CallContext,
-  ): Promise<Result<AppliedTopology, TopologyError>>;
+  ): Promise<Result<AppliedTopology, ApplyRefusal>>;
   /** Handles one `BindRole` through the core's own handler. */
   bind(command: BindRole, context: CallContext): Promise<Result<readonly StoredEvent[], RoleBindingsError>>;
   /** Handles one `UnbindRole` through the core's own handler. */

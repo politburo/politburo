@@ -220,8 +220,9 @@ describe("dropping a count over a running workspace, by what holds the key remov
     });
     expect(await world.log()).toEqual(before);
     expect(await world.outcomeIds()).toHaveLength(outcomesBefore.length + 1);
-    // Stored, so the same command id replays it whatever the second call names.
-    expect((await terminating("drop", "removed")).body).toEqual(answer.body);
+    // Stored, so the same command id replays it, and names the key only to a retry that names it too (#413).
+    expect((await terminating("drop", ["politburo/builders-3", "politburo/builders-2"])).body).toEqual(answer.body);
+    expect((await terminating("drop", "removed")).body).toEqual({ error: { code: "topology_terminate_not_removed" } });
   });
 
   it("answers terminated and unreturned only to a client that says it reads the charter", async () => {

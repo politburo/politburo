@@ -93,6 +93,7 @@ import type { RoleInviteIssueError } from "../role-invite/role-invite.ts";
 import { type IssuedRoleInvite, issueRoleInvite } from "../role-invite/role-invite-handlers.ts";
 import { Secret } from "../secret/secret.ts";
 import { type Duration, duration, type Instant } from "../time/time.ts";
+import type { ApplyRefusal } from "../topology/apply-refusal.ts";
 import { type PlanHash, storedPlanHash } from "../topology/plan-hash.ts";
 import { type Termination, Topology, type TopologyChange, type TopologyError } from "../topology/topology.ts";
 import { type AppliedTopology, applyTopology } from "../topology/topology-handlers.ts";
@@ -232,7 +233,7 @@ export const appliedTopologyAnswer: z.ZodType<AppliedTopologyAnswer> = answerObj
   unreturned: z.int().min(0).exactOptional(),
 });
 
-const applyTopologyRoute: Route<CallerRefusal | TopologyError> = route({
+const applyTopologyRoute: Route<CallerRefusal | ApplyRefusal> = route({
   caller: PERSON,
   input: applyTopologyRequest,
   run: async (host, { operation, caller, input, context, readsCharter }) => {
@@ -1824,7 +1825,7 @@ const endDrainRoute: Route<CallerRefusal | EndDrainRefusal> = route({
  * every refusal it can give, which the table of statuses must cover.
  */
 export type Operations = {
-  readonly apply_topology: Route<CallerRefusal | TopologyError>;
+  readonly apply_topology: Route<CallerRefusal | ApplyRefusal>;
   readonly plan_topology: Route<CallerRefusal | TopologyPlanError>;
   readonly issue_enrolment_code: Route<CallerRefusal | EnrolmentCodeError>;
   readonly issue_role_invite: Route<CallerRefusal | RoleInviteIssueError>;

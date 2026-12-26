@@ -15,7 +15,7 @@ import type { IssuedRoleInvite, RedeemedRoleInvite } from "../../src/role-invite
 import type { RoleInviteId } from "../../src/role-invite-id/role-invite-id.ts";
 import type { SqlValue } from "../../src/storage/storage.ts";
 import { instant } from "../../src/time/time.ts";
-import type { TopologyError } from "../../src/topology/topology.ts";
+import type { ApplyRefusal } from "../../src/topology/apply-refusal.ts";
 import { KEY } from "../enrolment-code/enrolment-code-world.ts";
 import { FakeSecrets } from "../fake-secrets.ts";
 import { createHarness } from "../harness.ts";
@@ -47,7 +47,7 @@ export const TEAM = {
 
 export interface RoleInviteWorld {
   /** Applies `document` as `ada`, who becomes its first owner; positions get the ids `position-1` on, in key order. */
-  apply(document?: object): Promise<Result<readonly StoredEvent[], TopologyError>>;
+  apply(document?: object): Promise<Result<readonly StoredEvent[], ApplyRefusal>>;
   /** Appends events to their streams, recorded at `GIVEN_AT`, as if earlier commands had decided them. */
   given(...events: readonly NewEvent[]): Promise<void>;
   /** Appends events to their streams, recorded at the time given. */
