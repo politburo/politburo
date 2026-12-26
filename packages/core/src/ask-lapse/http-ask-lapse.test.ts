@@ -181,7 +181,7 @@ function cutFrom(storage: Storage, index: number): Storage {
   };
 }
 
-/** The generations bound at `position`, in the log's order. */
+/** The payload of each `SessionBound` at `position`, in the log's order. */
 async function bindings(position: string): Promise<readonly unknown[]> {
   return (await world.log())
     .filter((event) => event.type === "SessionBound" && event.stream.id === position)
@@ -353,6 +353,12 @@ describe("marking a position's unread mail to be judged", () => {
       expect(await bindings(spare)).toHaveLength(1);
       expect(await heardRows(spare)).toEqual([]);
       expect(await unaskedRows()).toEqual([{ stream_id: spare, due_at: boundAt + TELL_AFTER }]);
+      // Nothing asked wake for it, as for a send cut off after its commit: the client's retry, under the
+      // command id it kept, replays the binding, and its contact finds the mark and asks for it.
+      const asked = world.host.wake.asked.length;
+      resultOf(await world.post("report_in", { commandId: "report-cut", code }, { now: boundAt + 1_000 }));
+      expect(world.host.wake.asked.slice(asked)).toEqual([boundAt + TELL_AFTER]);
+      expect(await bindings(spare)).toHaveLength(1);
     },
   );
 

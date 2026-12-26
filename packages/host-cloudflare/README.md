@@ -36,7 +36,7 @@ A deployment goes forward only: once a release that adds a schema step or a new 
 
 ### 3. Set the secrets
 
-Each secret is set with `wrangler secret put`, which reads the value from its input, so the value never appears in a command line, a shell history or a file in the repository. Wrangler trims the newline that `openssl` ends its output with. Setting a secret makes a new version of the deployed Worker, which takes effect within about five minutes: a workspace already running keeps the version it has until the platform starts it again, so a busy one may run with the old value until then.
+Each secret is set with `wrangler secret put`, which reads the value from its input, so the value never appears in a command line, a shell history or a file in the repository. Wrangler trims the newline that `openssl` ends its output with. Setting a secret makes a new version of the deployed Worker. A workspace already running keeps the version it has until the platform starts it again, which it does within about five minutes, as after a deploy, so for those minutes a busy workspace may still run with the old value.
 
 - **`DEPLOYMENT_SECRET`**: what each workspace's credential key is derived from. At least 32 bytes. Nobody needs to read it, so generate it straight into Wrangler:
 
@@ -44,7 +44,7 @@ Each secret is set with `wrangler secret put`, which reads the value from its in
   openssl rand -hex 32 | pnpm --dir packages/host-cloudflare exec wrangler secret put DEPLOYMENT_SECRET --config ~/politburo-deploy/politburo.jsonc
   ```
 
-  Changing it ends every enrolment code and session token the deployment has issued, in every workspace, which is how they are all revoked at once. **Never set it back to an earlier value:** the codes and tokens issued under that value would check again.
+  Changing it ends every enrolment code and session token the deployment has issued, in every workspace, which is how they are all revoked at once. A workspace already running still accepts them until the platform starts it again, as the paragraph above says. **Never set it back to an earlier value:** the codes and tokens issued under that value would check again.
 
 - **`OWNER_TOKEN`**: the owner's credential, sent as `Authorization: Owner <token>`. At least 32 bytes, with no whitespace in it. The owner needs to keep it, so generate it into your password manager, or into a file only you can read outside the repository, and pipe it from there. A secret cannot be read back from Cloudflare, so copy a token made into a file to your password manager before setting it, and delete the file only once the smoke run below no longer needs it:
 
