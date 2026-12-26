@@ -2,7 +2,7 @@
 
 Rules for anyone, person or agent, changing Politburo. The reasons behind them are in [docs/design.md](docs/design.md); the sections named below are the source, and this file is the short form. If the two disagree, the design document wins and this file needs fixing.
 
-A package's own traps are in its own `AGENTS.md`: [packages/core/AGENTS.md](packages/core/AGENTS.md), [packages/cli/AGENTS.md](packages/cli/AGENTS.md), [packages/host-cloudflare/AGENTS.md](packages/host-cloudflare/AGENTS.md), and [tools/check/AGENTS.md](tools/check/AGENTS.md) for the checks. Read the one for the package you change before changing it. An agent may load it on its own when it first opens a file there with its file tools, but a read through the shell loads nothing, so do not count on that.
+A package's own traps are in its own `AGENTS.md`: [packages/core/AGENTS.md](packages/core/AGENTS.md), [packages/cli/AGENTS.md](packages/cli/AGENTS.md), [packages/host-cloudflare/AGENTS.md](packages/host-cloudflare/AGENTS.md), and [tools/check/AGENTS.md](tools/check/AGENTS.md) for the checks: `biome.json`, `lint/`, `enola-intent.yaml` and `tools/ripgrep`. Read the one for the package you change before changing it. An agent may load it on its own when it first opens a file there with its file tools, but a read through the shell loads nothing, so do not count on that.
 
 When you learn something non-obvious while working here (a trap, a subtle contract, a check that works), record it in this file, the package's own `AGENTS.md` or the closest doc, as part of the same change. This file stays at 40 KB or less, which `tools/check/agents-size.test.ts` checks: what only one package needs goes in that package's file.
 
@@ -77,6 +77,8 @@ Each event says who asserts it: the control plane, a position, a person or a pro
 - **An exported `as const` object built with a spread fails `isolatedDeclarations` (TS9015),** and one built from another constant's members fails it too (TS9013). Write the options out, as the CLI's `SESSION_OPTIONS` does, or keep the spread in a constant that is not exported, as each command's `OPTIONS` is.
 - **ripgrep reads standard input when it is given no path and standard input is not a terminal,** which in an agent's shell waits for ever. Give `rg` a path, such as `.`.
 - **Classes are fine outside the domain where they fit,** such as the Durable Object and host adapters.
+- **The repository's `.claude/settings.json` hooks run in every Claude Code session in the checkout,** the one changing them included, and a change to them is picked up while a session runs. With `POLITBURO_URL` unset their first shell test ends them before Node starts. An agent changing this repository never sets it in its own shell, only in a test's own environment; a person who exports it for their own commands sees the report-in text at each start of a session here, which says to carry on when the first prompt carries no invite or code.
+- **Biome's `noControlCharactersInRegex` refuses `\u0000`-style ranges;** match control characters with the Unicode property `\p{Cc}` and the `u` flag, as `read` does (`[^\P{Cc}\t\n]` for all but a tab and a newline).
 
 ## Types and modules
 
@@ -94,8 +96,10 @@ Events are permanent, so these rules matter more than the rest.
 
 - **Event payloads are plain JSON.** No `Date`, `Map`, `Set`, `bigint`, `undefined` or class instances. The event envelope's type enforces it.
 - **A released event type is never edited.** A change is a new version plus an upcaster, a pure function from old to new. Each fixture is written by the version it claims to be, never by hand afterwards (a version is released as the next rule says), and every version bump ships a test that reopens the older fixtures.
+- **A version is released once a deployment has written it, staging included** (25 Dec 2026, the owners' ruling on PR #340). Until then no log that is kept holds an event of it, so the version may still change: its fixture is deleted and written again by the code, never by hand, and the change that does so says in its Decisions row that no deployment had written the version, which the lead who deploys confirms. It has two costs. Anyone may have deployed `main` in between, so the rule is used only within days of the version's change and only while the project is experimental; and once the project makes host releases, a release is the line, not a deploy.
 - **Times are branded integers in milliseconds, never `Date`:** `Instant`, milliseconds since the epoch, and `Duration`, zero or more. They are numbers, so they compare and index without parsing.
 - **Every command is safe to retry.** It carries an id, and handling it twice changes nothing. `handle` stores each outcome in `command_outcomes`, and a retry returns it without deciding again.
+- **SQL is always parameterised, and a `Secret` equals any other `Secret` under Vitest's `toEqual`:** [packages/core/AGENTS.md](packages/core/AGENTS.md) has both rules.
 
 ## Design habits
 
@@ -150,7 +154,7 @@ Events are permanent, so these rules matter more than the rest.
 
 ## Code review
 
-Pull requests are reviewed by CodeRabbit, which reads this file as its review standard.
+Pull requests are reviewed by CodeRabbit, which reads this file, and each folder's own `AGENTS.md` for the files under it, as its review standard.
 
 - **Review locally before pushing.** Run `coderabbit review --agent --base main` on the branch, in the background, since a review takes minutes. The pull request review is the gate, and its rate limit is small. The author reviews the whole change before marking it ready for review, and after a later push reads what that push changed; it reviews the whole again only when a push changes the approach, not the wording, and the ready line says which it did. Reading only a push's change is enough only where a second review reads every range: where none is due, the author reviews the final head whole, since nothing else does, as [docs/build-loop.md](docs/build-loop.md) says (24 Dec 2026, the owners' ruling on PR #318).
 - **Two rounds at most.** Fix critical and major findings, then push. Do not chase minor ones that were there before the change. A regression the pull request brings in is fixed before it merges, whatever the round and graded minor or not; the two rounds bound the chase after what was there before, as [docs/build-loop.md](docs/build-loop.md) says. From the third push after the first second review, push only for an important finding, a regression, or a sentence that is untrue; list any other finding on wording in one comment on the pull request, answering its thread with a pointer to that comment, to go with the next change to that file or be let go. The team's lead rules on what is untrue (24 Dec 2026, the owners' ruling on PR #318).
@@ -176,6 +180,11 @@ Pull requests are reviewed by CodeRabbit, which reads this file as its review st
 - **pnpm refuses versions younger than three days** (`minimumReleaseAge` in `pnpm-workspace.yaml`). If an add fails with a version "published too recently", pick an older version; do not add an exclusion. The same rule applies to the enola pin.
 - **A source file that other source imports sits in a concept folder, not beside `index.ts`.** enola treats the files directly in a folder as one module, so a file beside `index.ts` shares its module, and importing that file from a concept folder that `index.ts` imports is reported as a cycle. This is why `unreachable` has a folder of its own.
 - **Packages are published under the `@politburo` npm scope,** which the project owns. The unscoped npm package named `politburo` belongs to someone else and is unrelated: never install it or run it with `npx`.
+- **enola is a standalone binary, not an npm package.** Install it with its install script, or from PyPI as `enola-cli`. The npm package named `enola` is an unrelated tool that deletes files and directories. Never install it.
+- **The type-assertion lint plugin reads an aliased import, `import { a as b }`, as a type assertion.** Import the module's default (`import http from "node:http"`) instead of renaming a named import.
+- **Biome's `noTemplateCurlyInString` flags a plain string holding `${`,** such as a workflow's `${{ ... }}` or a shell's `${TAG#cli-v}` in a test. Write it as a template literal with the brace escaped (`` `$\{{ runner.temp }}` ``), which is the same text.
+- **`parseArgs` repeats a positional argument in its error message,** so a command line that may hold a secret never prints it: [packages/cli/AGENTS.md](packages/cli/AGENTS.md) has the rule.
+- **A workflow job that holds `id-token: write` installs nothing and runs no package's code,** in both publish workflows: [packages/cli/AGENTS.md](packages/cli/AGENTS.md) has the rule.
 
 ## Documentation
 
@@ -183,3 +192,4 @@ Pull requests are reviewed by CodeRabbit, which reads this file as its review st
 - **GitHub appears only as one example of a system of record.**
 - **A link between the repository's Markdown files is checked by `tools/check/links.test.ts`,** which fails when one names a file that is not there or a heading its file does not have, by GitHub's slug of the heading. A link to `https://github.com/politburo/politburo/blob/main/...` is read as a relative one, since a published readme names the design that way. Moving a section moves the links into it in the same change (#428).
 - **Diagrams in Markdown are Mermaid,** so they render on GitHub and stay editable as text.
+- **`docs/your-own.md` is run by a test,** so a change to what it shows fails until the page says the same: [packages/cli/AGENTS.md](packages/cli/AGENTS.md) has the rule.
