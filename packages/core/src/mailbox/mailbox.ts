@@ -1001,9 +1001,10 @@ async function named(
  * does not change, only what is written. A handover passed over is judged at
  * this read, so a session replaced after it is refused at its next call, as a
  * receive answered just before the replacement would leave it, unless the
- * same call has a handover to make, and that is refused. A handover
- * this read found adding a fact that another call records first decides
- * again under `handle` and appends nothing, storing an outcome with no events.
+ * first handover a receive or a fetch has to make is refused, which refuses
+ * that call. A handover this read found adding a fact that another call
+ * records first decides again under `handle` and appends nothing, storing an
+ * outcome with no events.
  */
 async function addingFact(
   models: ModelLoader,
