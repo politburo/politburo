@@ -5,6 +5,7 @@ import { DUE_RETRY } from "../due/due.ts";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
   reportedInAnswer,
   sentAnswer,
 } from "../http-operations/http-operations.ts";
@@ -167,6 +168,77 @@ function actingBefore(storage: Storage, index: number, step: (tx: StorageTransac
   };
 }
 
+/** A storage whose transactions from the one at `index`, counted from 0, throw before they run, as a call cut off there would end. */
+function cutFrom(storage: Storage, index: number): Storage {
+  let count = 0;
+  return {
+    transaction: async (work) => {
+      const at = count;
+      count += 1;
+      if (at >= index) throw new Error("cut off");
+      return storage.transaction(work);
+    },
+  };
+}
+
+/** The generations bound at `position`, in the log's order. */
+async function bindings(position: string): Promise<readonly unknown[]> {
+  return (await world.log())
+    .filter((event) => event.type === "SessionBound" && event.stream.id === position)
+    .map((event) => event.payload);
+}
+
+async function enrolmentCode(position: string, now: number): Promise<string> {
+  return issuedEnrolmentCodeAnswer.parse(
+    resultOf(
+      await world.post(
+        "issue_enrolment_code",
+        { commandId: "issue-cut", topology: "build", position },
+        { ...ADA, now },
+      ),
+    ),
+  ).code;
+}
+
+/** A role invite for the team's workers, which binds the first worker position no session holds: `spare`. */
+async function roleInvite(now: number): Promise<string> {
+  return issuedRoleInviteAnswer.parse(
+    resultOf(
+      await world.post(
+        "issue_role_invite",
+        { commandId: "invite-cut", topology: "build", team: "payments", role: "worker" },
+        { ...ADA, now },
+      ),
+    ),
+  ).code;
+}
+
+async function heardRows(position: string): Promise<readonly unknown[]> {
+  return world.core((_core, host) =>
+    host.storage.transaction((tx) => tx.query("SELECT position_id FROM last_heard WHERE position_id = ?", [position])),
+  );
+}
+
+/**
+ * A report-in over HTTP whose transactions after the binding's are cut off:
+ * the credential's read is the first, the binding the second.
+ */
+async function reportInCutAfterBinding(code: string, now: number): Promise<unknown> {
+  return world.core(
+    (core, host, context) =>
+      core.serveHttp({
+        request: new Request("https://politburo.test/v1/report_in", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ commandId: "report-cut", code }),
+        }),
+        host: { ...host, storage: cutFrom(host.storage, 2) },
+        context,
+      }),
+    now,
+  );
+}
+
 describe("marking a position's unread mail to be judged", () => {
   it("marks a session that never asked at the first instant its asks could lapse, and asks wake for it", async () => {
     const asked = world.host.wake.asked.length;
@@ -261,6 +333,28 @@ describe("marking a position's unread mail to be judged", () => {
     expect(await unaskedRows()).toEqual([{ stream_id: spare, due_at: boundAt + TELL_AFTER }]);
     expect(world.host.wake.asked.slice(asked)).toEqual([boundAt + TELL_AFTER]);
   });
+
+  // Report-in binds in one transaction and records the session's contact,
+  // which also marked its mail until the gap recorded on #14 was closed, in a
+  // later one. A call cut off between them leaves the binding committed and
+  // no contact recorded; the mark is there all the same.
+  it.each([
+    ["a code", "code"],
+    ["a role invite", "invite"],
+  ] as const)(
+    "marks the mail %s's binding holds in the binding's own transaction, so a call cut off after it still leaves the mark",
+    async (_name, by) => {
+      await send("mail", spare);
+      const boundAt = NOW + UNREAD_GAP + 1 + 1_000;
+      const code = by === "code" ? await enrolmentCode(spare, boundAt) : await roleInvite(boundAt);
+
+      await expect(reportInCutAfterBinding(code, boundAt)).rejects.toThrow("cut off");
+
+      expect(await bindings(spare)).toHaveLength(1);
+      expect(await heardRows(spare)).toEqual([]);
+      expect(await unaskedRows()).toEqual([{ stream_id: spare, due_at: boundAt + TELL_AFTER }]);
+    },
+  );
 
   it("marks nothing at a report-in whose binding holds no mail", async () => {
     const asked = world.host.wake.asked.length;

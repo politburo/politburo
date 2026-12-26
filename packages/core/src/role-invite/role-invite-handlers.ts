@@ -1,3 +1,4 @@
+import { markBoundMail } from "../ask-lapse/ask-lapse.ts";
 import { CredentialKey } from "../credential/credential.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
@@ -157,6 +158,8 @@ const redeemRoleInviteHandler: Handler<RedeemRoleInvite, RedeemRoleInviteRefusal
     return invite.redeem(command, positions, context);
   },
   policies: [bindInvitedSession],
+  // The mail the binding holds is marked in its own transaction, not only at the contact after it.
+  writeIndexes: (tx, { context, events }) => markBoundMail(tx, { events, now: context.now }),
 };
 
 /**
