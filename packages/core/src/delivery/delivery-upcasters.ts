@@ -1,5 +1,11 @@
 import type { NewEvent } from "../event/event.ts";
-import type { DeliveryReturnedPayload, ProcessingAckedPayload, ProcessingOutcome } from "./delivery.ts";
+import type { MessageRecipient } from "../message-party/message-party.ts";
+import type {
+  DeliveryCreatedPayload,
+  DeliveryReturnedPayload,
+  ProcessingAckedPayload,
+  ProcessingOutcome,
+} from "./delivery.ts";
 
 // The released versions of the Delivery model's events that the code no
 // longer writes, and a pure function from each to the next. The model's
@@ -7,6 +13,31 @@ import type { DeliveryReturnedPayload, ProcessingAckedPayload, ProcessingOutcome
 // the fold, the policies and every reader of a stored outcome see only the
 // current version of each event. An upcaster never invents a fact the older
 // event did not record: what it lacks stays absent.
+
+/** `DeliveryCreated` as version 1 recorded it: the same fields as version 2, to a position or a person. */
+export type DeliveryCreatedV1Payload = Omit<DeliveryCreatedPayload, "recipient"> & {
+  readonly recipient: MessageRecipient;
+};
+
+export type DeliveryCreatedV1 = NewEvent<"DeliveryCreated", 1, DeliveryCreatedV1Payload>;
+
+/**
+ * A version 1 creation as version 2. Version 2 only lets the recipient be one
+ * session of a position (#360), and every recipient version 1 names is one of
+ * version 2's, so each field is kept as it was, copied by name, and nothing
+ * is invented: a version 1 creation never reads as a session's mail.
+ */
+export function upcastDeliveryCreatedV1(payload: DeliveryCreatedV1Payload): DeliveryCreatedPayload {
+  return {
+    message: payload.message,
+    recipient: payload.recipient,
+    sender: payload.sender,
+    kind: payload.kind,
+    stamp: payload.stamp,
+    bodyBytes: payload.bodyBytes,
+    ...(payload.reference === undefined ? {} : { reference: payload.reference }),
+  };
+}
 
 /** `ProcessingAcked` as version 1 recorded it: an outcome of the work, and the session's generation. */
 export type ProcessingAckedV1Payload = {

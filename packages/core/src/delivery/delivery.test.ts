@@ -77,7 +77,7 @@ describe("creating a delivery", () => {
     expect(decided.value).toEqual([
       {
         type: "DeliveryCreated",
-        v: 1,
+        v: 2,
         stream: { kind: "delivery", id: "delivery-1" },
         assertedBy: { kind: "control_plane" },
         occurredAt: 5_000,
@@ -697,6 +697,94 @@ describe("the delivery's fold over processing acks", () => {
   });
 });
 
+/** A delivery for one session of the worker: generation 2, its current one, unless another is named (#360). */
+function toWorkerSession(generation = 2): CreateDelivery["recipient"] {
+  return { kind: "session", position: WORKER, generation };
+}
+
+describe("a delivery for one session of a position", () => {
+  it("is created with the session as its recipient, which a load reads back", () => {
+    const creation = createdEvent(toWorkerSession());
+
+    expect(creation.payload.recipient).toEqual({ kind: "session", position: "position-2", generation: 2 });
+    expect(deliveryOf(creation).state).toMatchObject({ status: "created", recipient: toWorkerSession() });
+  });
+
+  it("is handed over to that session, which is its position's current one", () => {
+    const decided = deliveryOf(createdEvent(toWorkerSession())).handOver(handOver(), WORKER_READING, CONTEXT);
+
+    expect(decided).toMatchObject({ ok: true, value: [{ type: "DeliveryHandedOver", payload: { generation: 2 } }] });
+  });
+
+  it("is refused to a later session of its position as delivery_unknown, as if there were none", () => {
+    expect(deliveryOf(createdEvent(toWorkerSession(1))).handOver(handOver(), WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_unknown" },
+    });
+  });
+
+  it.each([
+    ["a session of another position", { kind: "session", position: LEAD, generation: 2 } as const],
+    ["a later session than the caller", toWorkerSession(3)],
+  ])("is refused to the caller when it is for %s, as delivery_unknown", (_name, recipient) => {
+    expect(deliveryOf(createdEvent(recipient)).handOver(handOver(), WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_unknown" },
+    });
+  });
+
+  it("is refused to a person as delivery_unknown", () => {
+    expect(
+      deliveryOf(createdEvent(toWorkerSession())).handOver(handOver({ caller: ADA }), ADA_READING, CONTEXT),
+    ).toEqual({ ok: false, error: { code: "delivery_unknown" } });
+  });
+
+  it("takes that session's receipt and processing acks, each with its generation", () => {
+    const receipt = deliveryOf(createdEvent(toWorkerSession()), handedOverIn(2)).ackReceipt(
+      ackReceipt(),
+      WORKER_READING,
+      CONTEXT,
+    );
+    expect(receipt).toMatchObject({ ok: true, value: [{ type: "ReceiptAcked", payload: { generation: 2 } }] });
+
+    const processed = deliveryOf(createdEvent(toWorkerSession()), handedOverIn(2), workerReceipt(2)).ackProcessing(
+      ackProcessing(),
+      WORKER_READING,
+      CONTEXT,
+    );
+    expect(processed).toMatchObject({ ok: true, value: [{ type: "ProcessingAcked", payload: { generation: 2 } }] });
+  });
+
+  it("refuses an ack from a later session of its position as delivery_unknown", () => {
+    const creation = createdEvent(toWorkerSession(1));
+
+    expect(deliveryOf(creation, handedOverIn(1)).ackReceipt(ackReceipt(), WORKER_READING, CONTEXT)).toEqual({
+      ok: false,
+      error: { code: "delivery_unknown" },
+    });
+    expect(
+      deliveryOf(creation, handedOverIn(1), workerReceipt(1)).ackProcessing(ackProcessing(), WORKER_READING, CONTEXT),
+    ).toEqual({ ok: false, error: { code: "delivery_unknown" } });
+  });
+
+  it.each([
+    ["another session's generation", workerReceipt(1), "by another session than"],
+    ["no generation", ADA_RECEIPT, "by a session of another kind than"],
+  ])("throws, in the fold, on a receipt with %s", (_name, receipt, says) => {
+    expect(() => deliveryOf(createdEvent(toWorkerSession()), handedOverIn(2), receipt)).toThrow(
+      `ReceiptAcked ${says} its delivery's recipient, in delivery/delivery-1 at stream version 3`,
+    );
+  });
+
+  it("throws, in the fold, on a processing ack from another session than its own", () => {
+    expect(() =>
+      deliveryOf(createdEvent(toWorkerSession(1)), handedOverIn(1), workerReceipt(1), workerProcessed(2)),
+    ).toThrow(
+      "ProcessingAcked by another session than its delivery's recipient, in delivery/delivery-1 at stream version 4",
+    );
+  });
+});
+
 /** One thing that happens to a delivery: a handover, an ack, or, for a position, a later session bound. */
 type Step =
   | { readonly kind: "handover" }
@@ -945,6 +1033,12 @@ describe("the delivery's fold over returns", () => {
   it("throws on a return of a delivery in a person's mailbox", () => {
     expect(() => deliveryOf(createdEvent(), returned("owner_ended"))).toThrow(
       "DeliveryReturned of a delivery in a person's mailbox, in delivery/delivery-1 at stream version 2",
+    );
+  });
+
+  it("throws on a return of a delivery in one session's mailbox", () => {
+    expect(() => deliveryOf(createdEvent(toWorkerSession()), returned("owner_ended"))).toThrow(
+      "DeliveryReturned of a delivery in one session's mailbox, in delivery/delivery-1 at stream version 2",
     );
   });
 

@@ -168,6 +168,15 @@ async function run(
         passedOver: ({ position, error }) => passedOver({ kind: "tell", position, error }),
       });
       return;
+    case "session_returns":
+      // Known before any server writes one (#360, part 3): a binding will mark
+      // it once mail can be sent to one session, and a server rolled back from
+      // there to here must read it, or its page throws and no mark in the
+      // workspace runs. It keeps the mark, moved a retry on, since taking it
+      // away would lose the returns behind it until some later binding, which
+      // may never come; the server that knows its work runs it once back.
+      await postpone(host, { work, context });
+      return;
     default:
       unreachable(work.kind);
   }

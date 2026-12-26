@@ -15,8 +15,9 @@ import { MESSAGE_BODY_MAX_BYTES } from "../message-body/message-body.ts";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
 import {
-  type MessageRecipient,
+  type DeliveryRecipient,
   type MessageSender,
+  storedDeliveryRecipient,
   storedMessageRecipient,
   storedMessageSender,
   storedPositionId,
@@ -27,7 +28,12 @@ import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
-import { RETURN_REASONS_V1, upcastDeliveryReturnedV1, upcastProcessingAckedV1 } from "./delivery-upcasters.ts";
+import {
+  RETURN_REASONS_V1,
+  upcastDeliveryCreatedV1,
+  upcastDeliveryReturnedV1,
+  upcastProcessingAckedV1,
+} from "./delivery-upcasters.ts";
 
 // One message to one recipient, in a stream of its own whose id is the
 // delivery's id. The send that stores the message opens it, through a policy,
@@ -38,8 +44,8 @@ import { RETURN_REASONS_V1, upcastDeliveryReturnedV1, upcastProcessingAckedV1 } 
 
 export type DeliveryCreatedPayload = {
   readonly message: MessageId;
-  /** Whose mailbox the delivery is in. */
-  readonly recipient: MessageRecipient;
+  /** Whose mailbox the delivery is in: a position's or a person's, or one session's in its position's. */
+  readonly recipient: DeliveryRecipient;
   readonly sender: MessageSender;
   readonly kind: MessageKind;
   /** What the send relied on, as the authority check gave it. */
@@ -52,9 +58,11 @@ export type DeliveryCreatedPayload = {
 /**
  * Asserted by the control plane: creating a delivery is its own decision
  * about its own records. It claims only that the message is stored for the
- * recipient, not that anyone has it.
+ * recipient, not that anyone has it. Version 2 lets the recipient be one
+ * session of a position (#360); version 1, which named a position or a
+ * person, reads as version 2 unchanged.
  */
-export type DeliveryCreated = NewEvent<"DeliveryCreated", 1, DeliveryCreatedPayload>;
+export type DeliveryCreated = NewEvent<"DeliveryCreated", 2, DeliveryCreatedPayload>;
 
 /**
  * How a message was given to its recipient: by a receive, which gives
@@ -185,20 +193,30 @@ const storedMessageId: z.ZodType<MessageId, string> = z.string().transform((inpu
   return z.NEVER;
 });
 
+const createdFields = {
+  message: storedMessageId,
+  sender: storedMessageSender,
+  kind: storedMessageKind,
+  stamp: storedAuthorityStamp,
+  bodyBytes: z.int().min(0).max(MESSAGE_BODY_MAX_BYTES),
+  reference: storedMessageReference.exactOptional(),
+};
+
 const deliveryEvents = z.discriminatedUnion("type", [
-  z.strictObject({
-    type: z.literal("DeliveryCreated"),
-    v: z.literal(1),
-    payload: z.strictObject({
-      message: storedMessageId,
-      recipient: storedMessageRecipient,
-      sender: storedMessageSender,
-      kind: storedMessageKind,
-      stamp: storedAuthorityStamp,
-      bodyBytes: z.int().min(0).max(MESSAGE_BODY_MAX_BYTES),
-      reference: storedMessageReference.exactOptional(),
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({
+        type: z.literal("DeliveryCreated"),
+        v: z.literal(1),
+        payload: z.strictObject({ ...createdFields, recipient: storedMessageRecipient }),
+      })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastDeliveryCreatedV1(body.payload) })),
+    z.strictObject({
+      type: z.literal("DeliveryCreated"),
+      v: z.literal(2),
+      payload: z.strictObject({ ...createdFields, recipient: storedDeliveryRecipient }),
     }),
-  }),
+  ]),
   z.strictObject({
     type: z.literal("DeliveryHandedOver"),
     v: z.literal(1),
@@ -410,14 +428,14 @@ export class Delivery {
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Delivery.events.safeParse({ type: "DeliveryCreated", v: 1, payload });
+    const readBack = Delivery.events.safeParse({ type: "DeliveryCreated", v: 2, payload });
     if (!readBack.success) {
       throw new Error(`CreateDelivery decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "DeliveryCreated",
-        v: 1,
+        v: 2,
         stream: Delivery.stream(command.delivery),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,
@@ -671,7 +689,8 @@ export class Delivery {
         }
         const { payload } = event;
         if (state.recipient.kind !== "position") {
-          throw new Error(`DeliveryReturned of a delivery in a person's mailbox, ${where(event)}`);
+          const mailbox = state.recipient.kind === "person" ? "a person's mailbox" : "one session's mailbox";
+          throw new Error(`DeliveryReturned of a delivery in ${mailbox}, ${where(event)}`);
         }
         if (
           !senderAsRecorded(payload.sender, state.sender) ||
@@ -762,11 +781,30 @@ function senderAsRecorded(named: MessageSender, recorded: MessageSender): boolea
   }
 }
 
-/** An ack names a generation exactly when its delivery is a position's: a person's has none. */
-function checkSessionKind(event: StoredEvent<ReceiptAcked | ProcessingAcked>, recipient: MessageRecipient): void {
-  if ((event.payload.generation !== undefined) !== (recipient.kind === "position")) {
-    throw new Error(`${event.type} by a session of another kind than its delivery's recipient, ${where(event)}`);
+/**
+ * An ack names a generation exactly when its delivery is a position's or one
+ * session's: a person's has none. A session's delivery is acked by that
+ * session alone, since no other is its recipient (#360).
+ */
+function checkSessionKind(event: StoredEvent<ReceiptAcked | ProcessingAcked>, recipient: DeliveryRecipient): void {
+  const { generation } = event.payload;
+  switch (recipient.kind) {
+    case "position":
+      if (generation !== undefined) return;
+      break;
+    case "session":
+      if (generation === recipient.generation) return;
+      if (generation !== undefined) {
+        throw new Error(`${event.type} by another session than its delivery's recipient, ${where(event)}`);
+      }
+      break;
+    case "person":
+      if (generation === undefined) return;
+      break;
+    default:
+      unreachable(recipient);
   }
+  throw new Error(`${event.type} by a session of another kind than its delivery's recipient, ${where(event)}`);
 }
 
 function cannotFollow(event: StoredEvent<DeliveryEvent>, state: DeliveryState): Error {

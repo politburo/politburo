@@ -62,6 +62,7 @@ import {
   type ReturnsRead,
   receiveMail,
   type SentList,
+  type SentListed,
 } from "../mailbox/mailbox.ts";
 import type { MailboxCaller, ReceiveCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { type MailboxToken, mailboxTokenFor } from "../mailbox-token/mailbox-token.ts";
@@ -1159,6 +1160,28 @@ export type ListedSentAnswer = {
   readonly more: boolean;
 };
 
+/**
+ * A sent delivery's recipient as the list names it. Mail for one session is
+ * listed as its position's: no send names a session before #360's part 5,
+ * which gives the list the session's generation beside its position.
+ */
+function sentRecipient(entry: SentListed): SentRecipientAnswer {
+  const { recipient } = entry;
+  switch (recipient.kind) {
+    case "position":
+    case "session":
+      return {
+        kind: "position",
+        position: recipient.position,
+        ...(entry.recipientKey === undefined ? {} : { key: entry.recipientKey }),
+      };
+    case "person":
+      return { kind: "person", role: recipient.role };
+    default:
+      return unreachable(recipient);
+  }
+}
+
 export const listedSentAnswer: z.ZodType<ListedSentAnswer> = answerObject({
   sent: z.array(
     answerObject({
@@ -1204,14 +1227,7 @@ const listSentRoute: Route<CallerRefusal | ListSentError> = route({
       message: entry.message,
       cursor: entry.cursor,
       kind: entry.kind,
-      recipient:
-        entry.recipient.kind === "position"
-          ? {
-              kind: "position",
-              position: entry.recipient.position,
-              ...(entry.recipientKey === undefined ? {} : { key: entry.recipientKey }),
-            }
-          : { kind: "person", role: entry.recipient.role },
+      recipient: sentRecipient(entry),
       ...(entry.reference === undefined ? {} : { reference: entry.reference }),
       state: entry.state,
       ...(entry.state === "returned" ? { reason: entry.reason } : {}),

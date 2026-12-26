@@ -89,7 +89,8 @@ function recipientPositions(events: readonly StoredEvent[]): readonly PositionId
   for (const each of events) {
     if (each.stream.kind !== Delivery.streamKind) continue;
     const event = parseEvent(Delivery, each);
-    if (event.type === "DeliveryCreated" && event.payload.recipient.kind === "position")
+    // A session's mail waits in its position's mailbox, so its position is marked too.
+    if (event.type === "DeliveryCreated" && event.payload.recipient.kind !== "person")
       positions.add(event.payload.recipient.position);
   }
   return [...positions];

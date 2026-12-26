@@ -399,4 +399,19 @@ END`,
       "ALTER TABLE position_list ADD COLUMN lapse_asked_at INTEGER",
     ],
   },
+  {
+    step: 21,
+    name: "inbox_recipient_generation",
+    statements: [
+      // The generation of the one session each delivery is for, NULL for
+      // mail to a position or a person, and for every row written before the
+      // step, so a read of a position's mailbox gives a session's mail to
+      // that session alone (#360). It is set once, when the delivery is
+      // created. No index yet: every read today is by mailbox, which the
+      // inbox's indexes serve, and the read of one session's mail alone that
+      // its returns will make adds its own. The inbox's version 7 rebuilds the
+      // table on the open that runs this step.
+      "ALTER TABLE inbox ADD COLUMN recipient_generation INTEGER",
+    ],
+  },
 ];

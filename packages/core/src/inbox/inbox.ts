@@ -15,9 +15,9 @@ import { MESSAGE_BODY_MAX_BYTES } from "../message-body/message-body.ts";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
 import {
-  type MessageRecipient,
+  type DeliveryRecipient,
   type MessageSender,
-  storedMessageRecipient,
+  storedDeliveryRecipient,
   storedMessageSender,
   storedPositionId,
 } from "../message-party/message-party.ts";
@@ -40,9 +40,17 @@ import { unreachable } from "../unreachable/unreachable.ts";
 /** The most deliveries one read of the inbox returns. */
 export const INBOX_PAGE_MAX = 100;
 
-/** One recipient's mailbox: a position's, or a person's across every role they received mail under. */
+/**
+ * One recipient's mailbox: a position's, or a person's across every role
+ * they received mail under. A position's mailbox also holds the mail for one
+ * session of it (#360), which a read gives only when it names that session:
+ * with `session`, the generation of the session reading, a read gives the
+ * position's mail and that session's own; without it, the position's mail
+ * alone, so a read that names no session never gives one session's mail to
+ * another, or a session's mail to a count or a return that does not know of it.
+ */
 export type Mailbox =
-  | { readonly kind: "position"; readonly position: PositionId }
+  | { readonly kind: "position"; readonly position: PositionId; readonly session?: number }
   | { readonly kind: "person"; readonly person: string };
 
 /**
@@ -69,7 +77,7 @@ export type InboxEntry = {
   readonly delivery: DeliveryId;
   readonly message: MessageId;
   /** The mailbox's owner, with the role a person received it under. */
-  readonly recipient: MessageRecipient;
+  readonly recipient: DeliveryRecipient;
   readonly sender: MessageSender;
   readonly kind: MessageKind;
   readonly bodyBytes: number;
@@ -146,11 +154,16 @@ export type ReturnPage = { readonly entries: readonly ReturnEntry[]; readonly ne
  * Version 6 keeps the mailbox and the session generation of each delivery's
  * sender in columns of their own, which schema step 19 adds and indexes, so a
  * session can list the mail it sent (#348); a workspace written before it
- * rebuilds the table on the open that runs that step.
+ * rebuilds the table on the open that runs that step. Version 7 keeps, in a
+ * column of its own that schema step 21 adds, the generation of the one
+ * session a delivery is for, or NULL for mail to a position or a person, so a
+ * read of a position's mailbox gives a session's mail to that session alone
+ * (#360); a workspace written before it rebuilds the table on the open that
+ * runs that step.
  */
 export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
   name: "inbox",
-  version: 6,
+  version: 7,
   source: Delivery,
   tables: ["inbox", "inbox_returns"],
   async project(tx, event) {
@@ -235,6 +248,8 @@ export async function readOpenDirectives(
 ): Promise<readonly OpenDirective[]> {
   // The state and the kind are constants of the code written into the text,
   // as readOpenDeliveries writes the state, so the partial index serves the read.
+  // Every session's directives are read with the position's, whatever their
+  // generation, since each relies on a grant as the position's own do (#360).
   const rows = await tx.query(
     `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}'${NOT_RETURNED} AND kind = '${DIRECT}' ORDER BY sequence`,
     [mailboxKey({ kind: "position", position })],
@@ -260,9 +275,10 @@ const DIRECT = "direct" satisfies MessageKind;
  * Throws on a row that does not parse, as {@link readInbox} does.
  */
 export async function lastCursor(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
+  const session = sessionCondition(mailbox);
   const rows = await tx.query(
-    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ?${NOT_RETURNED} ORDER BY sequence DESC LIMIT 1`,
-    [mailboxKey(mailbox)],
+    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ?${session.sql}${NOT_RETURNED} ORDER BY sequence DESC LIMIT 1`,
+    [mailboxKey(mailbox), ...session.params],
   );
   return rows.map(parseRow).at(0)?.cursor ?? 0;
 }
@@ -275,9 +291,10 @@ export async function lastCursor(tx: StorageTransaction, mailbox: Mailbox): Prom
  */
 export async function countOpenDeliveries(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
   // The state is written into the text as readOpenDeliveries writes it, so the partial index serves the count.
+  const session = sessionCondition(mailbox);
   const rows = await tx.query(
-    `SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}'${NOT_RETURNED}`,
-    [mailboxKey(mailbox)],
+    `SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ?${session.sql} AND state <> '${INBOX_STATES.done}'${NOT_RETURNED}`,
+    [mailboxKey(mailbox), ...session.params],
   );
   return countRow.parse(rows[0]).open;
 }
@@ -340,8 +357,10 @@ export function readGoingBack(tx: StorageTransaction, read: InboxRead): Promise<
  * stays for the server that knows the state.
  */
 export async function countGoingBack(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
-  const rows = await tx.query(`SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ?${GOING_BACK}`, [
+  const session = sessionCondition(mailbox);
+  const rows = await tx.query(`SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ?${session.sql}${GOING_BACK}`, [
     mailboxKey(mailbox),
+    ...session.params,
   ]);
   return countRow.parse(rows[0]).open;
 }
@@ -377,9 +396,15 @@ export async function readUnread(
   // partial index's own condition, so the index serves the read. `IS NOT`
   // compares with NULL as with a number, so an unbound position's bound
   // NULL counts every receipt.
+  const mailbox: Mailbox = {
+    kind: "position",
+    position: read.position,
+    ...(read.generation === undefined ? {} : { session: read.generation }),
+  };
+  const session = sessionCondition(mailbox);
   const rows = await tx.query(
-    `SELECT COUNT(*) AS unread, MIN(created_at) AS oldest FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}' AND (state IN ('${INBOX_STATES.created}', '${INBOX_STATES.handed_over}') OR (state = '${INBOX_STATES.receipt_acked}' AND receipt_generation IS NOT ?))`,
-    [mailboxKey({ kind: "position", position: read.position }), read.generation ?? null],
+    `SELECT COUNT(*) AS unread, MIN(created_at) AS oldest FROM inbox WHERE mailbox = ?${session.sql} AND state <> '${INBOX_STATES.done}' AND (state IN ('${INBOX_STATES.created}', '${INBOX_STATES.handed_over}') OR (state = '${INBOX_STATES.receipt_acked}' AND receipt_generation IS NOT ?))`,
+    [mailboxKey(mailbox), ...session.params, read.generation ?? null],
   );
   return unreadRow.parse(rows[0]);
 }
@@ -483,7 +508,7 @@ export type SentEntry = {
   readonly cursor: number;
   readonly delivery: DeliveryId;
   readonly message: MessageId;
-  readonly recipient: MessageRecipient;
+  readonly recipient: DeliveryRecipient;
   readonly kind: MessageKind;
   readonly reference?: string;
 } & ({ readonly state: InboxState } | { readonly state: "returned"; readonly reason: ReturnReason });
@@ -587,9 +612,10 @@ async function readPage(
 ): Promise<InboxPage> {
   const { mailbox, after, limit } = page.read;
   checkPage(page.read);
+  const session = sessionCondition(mailbox);
   const rows = await tx.query(
-    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND sequence > ?${page.where} ORDER BY sequence LIMIT ?`,
-    [mailboxKey(mailbox), after, limit],
+    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ?${session.sql} AND sequence > ?${page.where} ORDER BY sequence LIMIT ?`,
+    [mailboxKey(mailbox), ...session.params, after, limit],
   );
   const entries = rows.map(parseRow);
   return { entries, next: entries.at(-1)?.cursor ?? after };
@@ -618,6 +644,7 @@ const COLUMNS = [
   "receipt_generation",
   "sender_mailbox",
   "sender_generation",
+  "recipient_generation",
 ] as const;
 
 type Column = (typeof COLUMNS)[number];
@@ -639,10 +666,47 @@ function mailboxKey(mailbox: Mailbox): string {
   }
 }
 
-/** The mailbox of a party to a message: the recipient's, or the sender's, where its returns are listed. */
-function mailboxOf(party: MessageRecipient | MessageSender): Mailbox {
+/**
+ * The condition a read of `mailbox` adds after `mailbox = ?`, with its bound
+ * values: for a position's mailbox read by a session, the position's mail
+ * and that session's own; read by no session, the position's mail alone. A
+ * person's mailbox holds no session's mail, so its reads add nothing.
+ */
+function sessionCondition(mailbox: Mailbox): { readonly sql: string; readonly params: readonly SqlValue[] } {
+  switch (mailbox.kind) {
+    case "position":
+      return mailbox.session === undefined
+        ? { sql: " AND recipient_generation IS NULL", params: [] }
+        : { sql: " AND (recipient_generation IS NULL OR recipient_generation = ?)", params: [mailbox.session] };
+    case "person":
+      return { sql: "", params: [] };
+    default:
+      return unreachable(mailbox);
+  }
+}
+
+/** The generation of the one session a delivery is for, or none for mail to a position or a person. */
+function recipientGeneration(recipient: DeliveryRecipient): number | null {
+  switch (recipient.kind) {
+    case "session":
+      return recipient.generation;
+    case "position":
+    case "person":
+      return null;
+    default:
+      return unreachable(recipient);
+  }
+}
+
+/**
+ * The mailbox of a party to a message: the recipient's, or the sender's,
+ * where its returns are listed. One session's mail is in its position's
+ * mailbox, where only that session reads it (#360).
+ */
+function mailboxOf(party: DeliveryRecipient | MessageSender): Mailbox {
   switch (party.kind) {
     case "position":
+    case "session":
       return { kind: "position", position: party.position };
     case "person":
       return { kind: "person", person: party.person };
@@ -681,6 +745,7 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
     receipt_generation: null,
     sender_mailbox: mailboxKey(mailboxOf(payload.sender)),
     sender_generation: senderGeneration(payload.sender),
+    recipient_generation: recipientGeneration(payload.recipient),
   };
   // Through the reader's parser first, so no row is written that could not be read.
   parseRow(row);
@@ -790,7 +855,7 @@ const inboxRow = z.object({
   delivery_id: branded(deliveryId),
   mailbox: z.string(),
   message_id: branded(messageId),
-  recipient: jsonText.pipe(storedMessageRecipient),
+  recipient: jsonText.pipe(storedDeliveryRecipient),
   sender: jsonText.pipe(storedMessageSender),
   kind: storedMessageKind,
   body_bytes: z.int().min(0).max(MESSAGE_BODY_MAX_BYTES),
@@ -801,6 +866,7 @@ const inboxRow = z.object({
   receipt_generation: storedReceiptGeneration,
   sender_mailbox: z.string(),
   sender_generation: z.union([z.null(), z.int().min(1)]),
+  recipient_generation: z.union([z.null(), z.int().min(1)]),
 });
 
 type InboxColumns = z.output<typeof inboxRow>;
@@ -825,6 +891,10 @@ function parseColumns(row: StorageRow): InboxColumns {
     columns.sender_generation !== senderGeneration(columns.sender)
   ) {
     throw new Error(`The inbox row of delivery ${columns.delivery_id} names another sender than its own`);
+  }
+  // The session's column is derived from the recipient too.
+  if (columns.recipient_generation !== recipientGeneration(columns.recipient)) {
+    throw new Error(`The inbox row of delivery ${columns.delivery_id} names another session than its recipient's`);
   }
   return columns;
 }

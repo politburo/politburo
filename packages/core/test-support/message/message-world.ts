@@ -25,7 +25,7 @@ import type { MailboxToken, MailboxTokenError } from "../../src/mailbox-token/ma
 import type { Message, SendError, SendMessage } from "../../src/message/message.ts";
 import type { SentMessage } from "../../src/message/message-handlers.ts";
 import { type MessageId, messageId } from "../../src/message-id/message-id.ts";
-import type { MessageRecipient } from "../../src/message-party/message-party.ts";
+import type { DeliveryRecipient } from "../../src/message-party/message-party.ts";
 import type { Loaded } from "../../src/model/model.ts";
 import type { PositionCreated, PositionRetired, SessionBound } from "../../src/position/position.ts";
 import type { SessionCaller, SessionTokenError } from "../../src/position/session-token.ts";
@@ -367,12 +367,12 @@ export function bound(position: string, generation: number): SessionBound {
  */
 export function deliveryCreated(
   delivery: string,
-  recipient: MessageRecipient,
+  recipient: DeliveryRecipient,
   message = `message-${delivery}`,
 ): DeliveryCreated {
   return {
     type: "DeliveryCreated",
-    v: 1,
+    v: 2,
     stream: { kind: "delivery", id: delivery },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(5_000)),
