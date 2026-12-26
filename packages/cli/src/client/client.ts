@@ -106,8 +106,10 @@ const HOST_UNAVAILABLE_SENTENCE = "which the server gives while it restarts; ask
 // cannot judge who may start one (#420): it stores nothing, so the same command asked again goes through once the
 // host can tell, and a new one is no second apply.
 const TOPOLOGY_START_UNKNOWN = "topology_start_unknown";
-const TOPOLOGY_START_UNKNOWN_SENTENCE =
-  "which the server gives while it cannot tell whether you may start a topology; this answer stored nothing, and asking again shortly is expected to work";
+const TOPOLOGY_START_UNKNOWN_SENTENCE = "which the server gives while it cannot tell whether you may start a topology";
+// Said only of a fault whose every try was so answered: after a try whose answer was lost, that try may have been
+// handled, and asking again may meet what it did.
+const STORED_NOTHING_SENTENCE = "this answer stored nothing, and asking again shortly is expected to work";
 
 /** POSTs one call, as JSON, to `{base}/w/{workspace}/v1/{operation}`, and reads its answer. */
 export async function call<T>(request: {
@@ -185,10 +187,14 @@ export async function call<T>(request: {
   }
   const { code, stop, ...fields } = refused.data.error;
   if (status >= 500) {
-    const reason = faultReason(status, code);
     return code === TOPOLOGY_START_UNKNOWN
-      ? { kind: "fault", status, reason, storedNothing: true }
-      : { kind: "fault", status, reason };
+      ? {
+          kind: "fault",
+          status,
+          reason: `${faultReason(status, code)}; ${STORED_NOTHING_SENTENCE}`,
+          storedNothing: true,
+        }
+      : { kind: "fault", status, reason: faultReason(status, code) };
   }
   if (stop === true) return { kind: "stop", code };
   return { kind: "refused", status, code, fields };
@@ -266,7 +272,7 @@ export async function callRetrying<T>(
     storedNothing = storedNothing && storedNothingIn(result);
   }
   return result.kind === "fault" && result.storedNothing === true && !storedNothing
-    ? { kind: "fault", status: result.status, reason: result.reason }
+    ? { kind: "fault", status: result.status, reason: faultReason(result.status, TOPOLOGY_START_UNKNOWN) }
     : result;
 }
 
