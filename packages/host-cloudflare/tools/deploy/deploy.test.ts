@@ -1110,6 +1110,26 @@ describe("Wrangler's warnings from a step that works", () => {
     expect(quiet.err).toEqual([]);
   });
 
+  it("from the list of secrets are printed too, and the list still read from standard output", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--take-over"],
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? {
+              code: 0,
+              out: `${WARNED}\n${JSON.stringify([{ name: "DEPLOYMENT_SECRET" }, { name: "OWNER_TOKEN" }])}`,
+              stdout: JSON.stringify([{ name: "DEPLOYMENT_SECRET" }, { name: "OWNER_TOKEN" }]),
+            }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "✨ Success! Uploaded secret" },
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.err).toEqual(["Wrangler warned while listing the Worker's secrets:", WARNED]);
+    // Both secrets were listed, so neither is set again.
+    expect(result.calls.filter((call) => call.args[1] === "put")).toEqual([]);
+  });
+
   it("from a dry run's build are printed too", async () => {
     const result = await run({
       args: ["deploy", "--name", "my-team", "--dry-run"],

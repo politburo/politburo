@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { runWrangler } from "./run-wrangler.ts";
 
 // The runner with a stand-in for Wrangler's bin: a script that reads its input and writes to both streams.
@@ -17,6 +17,7 @@ process.stdin.on("end", () => {
   process.stdout.write("to standard output, given " + input.length + " characters\\n");
   process.stderr.write("to standard error\\n");
   process.stderr.write("banner hidden: " + process.env.WRANGLER_HIDE_BANNER + "\\n");
+  process.stderr.write("log sanitised: " + process.env.WRANGLER_LOG_SANITIZE + "\\n");
   process.exitCode = 3;
 });
 `,
@@ -53,5 +54,15 @@ describe("running Wrangler", () => {
   it("runs Wrangler without its banner, whose advertisement in an agent's shell reads as a warning", async () => {
     const { result } = await ran(false);
     expect(result.out).toContain("banner hidden: true\n");
+  });
+
+  it("runs Wrangler with its log sanitised, though the shell turned sanitising off", async () => {
+    vi.stubEnv("WRANGLER_LOG_SANITIZE", "false");
+    try {
+      const { result } = await ran(false);
+      expect(result.out).toContain("log sanitised: true\n");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

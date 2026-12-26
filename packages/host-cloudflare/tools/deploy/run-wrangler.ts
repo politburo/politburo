@@ -23,10 +23,12 @@ export function runWrangler({
 }): Promise<WranglerRun> {
   return new Promise((resolve, reject) => {
     // Without its banner: in a coding agent's shell Wrangler gives with it a warning that advertises another
-    // command, which a step that worked would pass on as though the step had warned.
+    // command, which a step that worked would pass on as though the step had warned. And with its debug log
+    // sanitised whatever the person's shell says, since a secret is set through it, and a shell that asked for
+    // `WRANGLER_LOG=debug` with sanitising off would otherwise print what goes to the platform.
     const child = spawn(process.execPath, [bin, ...args], {
       cwd,
-      env: { ...process.env, WRANGLER_HIDE_BANNER: "true" },
+      env: { ...process.env, WRANGLER_HIDE_BANNER: "true", WRANGLER_LOG_SANITIZE: "true" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     // Kept as bytes and decoded once at the end, since a character of several bytes can fall across two chunks.

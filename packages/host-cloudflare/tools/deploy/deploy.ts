@@ -807,6 +807,7 @@ async function listSecrets({
       ? [String(Reflect.get(entry, "name"))]
       : [],
   );
+  passOnWarnings({ io, shown, step: "listing the Worker's secrets", run: listed });
   return { kind: "listed", names: new Set(names) };
 }
 
