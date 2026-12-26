@@ -1214,7 +1214,7 @@ Events are permanent, so these rules matter more than the rest.
 - **Small changes, one model or one operation each.** A new or changed event type goes in its own change. The owners may approve a split that puts one beside the code that needs it, as the maintainer did on 25 Dec 2026 for part 3 of #360, where `DeliveryCreated` version 2 comes with its due kind and the inbox's column; the pull request then cites that approval.
 - **Reviewing an event asks four questions.** Does the name claim only what the control plane did or witnessed? Does it record a fact about mail or topology, and not about work? Does the payload carry what its projections need? Is it versioned?
 - **Build in vertical slices.** Each change leaves something runnable end to end.
-- **A decision is recorded in the same change that acts on it,** dated, in the design document.
+- **A decision is recorded in the same change that acts on it,** dated, in the Decisions table, [docs/decisions.md](decisions.md).
 - **A step closes with the design and the plan brought up to date in the same pull request** (decided 16 Dec 2026). Every decision the step took is a dated row in the Decisions table, in [docs/decisions.md](decisions.md) since #428, at its top, the design sections it touched say what the code now does, and the plan's package table, graph and open questions show what it finished, changed or answered. Since 21 Dec 2026 (#155), when the step changes what a reader can use, the README's Status section says so too: what works today, what is in progress and what comes next, each linked to its plan package or issue.
 
 ## Runtime and deployment

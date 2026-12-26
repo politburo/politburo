@@ -72,6 +72,14 @@ describe("links", () => {
     ]);
   });
 
+  it("with a malformed escape in the path or the heading are named, not thrown on", () => {
+    const at = given({ "README.md": "[a](docs/100%.md)\n\n[b](README.md#100%)\n" });
+    expect(checkLinks(at, ["README.md"])).toEqual([
+      { file: "README.md", line: 1, target: "docs/100%.md", problem: "a malformed escape in docs/100%.md" },
+      { file: "README.md", line: 3, target: "README.md#100%", problem: "a malformed escape in #100%" },
+    ]);
+  });
+
   it("to this repository's own files on GitHub are read as relative ones", () => {
     const at = given({
       "packages/cli/README.md":

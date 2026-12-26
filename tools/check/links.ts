@@ -111,10 +111,13 @@ function problemOf(link: {
     const hash = link.target.indexOf("#");
     const written = hash === -1 ? link.target : link.target.slice(0, hash);
     anchor = hash === -1 ? undefined : link.target.slice(hash + 1);
-    path =
-      written === ""
-        ? link.file
-        : relative(".", normalize(join(dirname(link.file), decodeURI(written.split("?")[0] ?? ""))));
+    if (written === "") {
+      path = link.file;
+    } else {
+      const decoded = decodedBy(written.split("?")[0] ?? "", decodeURI);
+      if (decoded === undefined) return `a malformed escape in ${written}`;
+      path = relative(".", normalize(join(dirname(link.file), decoded)));
+    }
   }
   if (path.startsWith("..")) return "leaves the repository";
   if (!existsSync(join(link.root, path))) return `no file ${path}`;
@@ -122,7 +125,17 @@ function problemOf(link: {
     return undefined;
   }
   if (/^L\d+/.test(anchor)) return undefined;
-  return link.anchorsIn(path).has(decodeURIComponent(anchor).toLowerCase())
-    ? undefined
-    : `no heading #${anchor} in ${path}`;
+  const heading = decodedBy(anchor, decodeURIComponent);
+  if (heading === undefined) return `a malformed escape in #${anchor}`;
+  return link.anchorsIn(path).has(heading.toLowerCase()) ? undefined : `no heading #${anchor} in ${path}`;
+}
+
+/** A link's escapes decoded, or nothing when one is malformed, which `decodeURI` and `decodeURIComponent` throw on. */
+function decodedBy(text: string, decode: (text: string) => string): string | undefined {
+  try {
+    return decode(text);
+  } catch (error) {
+    if (error instanceof URIError) return undefined;
+    throw error;
+  }
 }
