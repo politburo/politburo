@@ -1,4 +1,4 @@
-import { deliveryId, type FetchedReturnAnswer, fetchedReturnAnswer } from "@politburo/core";
+import { deliveryId, type FetchedReturnAnswer, fetchedReturnAnswer, unreachable } from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import type { ExitCode } from "../exit-code/exit-code.ts";
@@ -104,12 +104,20 @@ function describe(returned: FetchedReturnAnswer, output: "terminal" | "pipe_or_f
 
 // What the control plane saw of the message's receipt. A message sent to one
 // session may come back once that session acked receipt of it but was not
-// done with it (#360), which only a server that gives `taken` can say; every
-// other return came back with no session of the position having said it had it.
+// done with it (#360), which only a server that gives `taken` can say, and
+// then says of that session alone; a return without it is of mail sent to the
+// position, which came back with no session of the position having said it had it.
 function taken(returned: FetchedReturnAnswer): string {
-  return returned.taken === true
-    ? "the session it was sent to had acked receipt of this message and was not done with it"
-    : "no session of the recipient's position said it had this message";
+  switch (returned.taken) {
+    case true:
+      return "the session it was sent to had acked receipt of this message and was not done with it";
+    case false:
+      return "the session it was sent to had not acked receipt of this message";
+    case undefined:
+      return "no session of the recipient's position said it had this message";
+    default:
+      return unreachable(returned.taken);
+  }
 }
 
 // ISO 8601 in UTC, as a time the server recorded; one past what a Date holds

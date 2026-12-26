@@ -556,7 +556,7 @@ describe("a return", () => {
     );
   });
 
-  it("prints a return to one session that had not acked receipt as no session having it (#360)", async () => {
+  it("prints a return to one session that had not acked receipt as of that session alone (#360)", async () => {
     const { lead, worker } = await returnedToLead();
     const [returned] = await returnsOf(lead);
     if (returned === undefined) throw new Error("Nothing came back");
@@ -577,8 +577,31 @@ describe("a return", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toContain(
-      ", session_replaced: no session of the recipient's position said it had this message\n",
+      ", session_replaced: the session it was sent to had not acked receipt of this message\n",
     );
+  });
+
+  it("refuses an answer that names a generation no session holds (#360)", async () => {
+    const { lead, worker } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+    proxy.answerOnce("fetch_return", {
+      delivery: returned.delivery,
+      message: returned.message,
+      recipient: worker.position,
+      generation: 0,
+      kind: "direct",
+      sentAt: NOW,
+      returnedAt: NOW,
+      reason: "session_replaced",
+      taken: true,
+      body: "x",
+    });
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+    expect(ran.exit).not.toBe(EXIT.ok);
+    expect(ran.stdout).toBe("");
   });
 
   it("sends that it reads mail to one session, which today's server passes over (#360)", async () => {

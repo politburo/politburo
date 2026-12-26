@@ -999,7 +999,7 @@ export const fetchReturnRequest: z.ZodType<FetchReturnRequest> = fetchRequest;
  *
  * `generation` and `taken` are for a message sent to one session of the
  * recipient's position (#360): the session's generation, and whether it had
- * acked receipt before the message came back. No server gives them yet; one
+ * acked receipt before the message came back, given together. No server gives them yet; one
  * that does gives them only to a request carrying `politburo-sessions: reads`,
  * and the CLI reads them from before then, so it is released first.
  */
@@ -1021,7 +1021,7 @@ export const fetchedReturnAnswer: z.ZodType<FetchedReturnAnswer> = answerObject(
   delivery: z.string(),
   message: z.string(),
   recipient: z.string(),
-  generation: z.int().exactOptional(),
+  generation: z.int().min(1).exactOptional(),
   kind: z.string(),
   reference: z.string().exactOptional(),
   sentAt: z.int(),

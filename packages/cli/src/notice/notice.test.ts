@@ -68,7 +68,7 @@ describe("the listener's returned: line and the standing instructions", () => {
 
     expect(bullet).toContain("or one `inbox` lists ending in `returned`");
     expect(bullet).toContain(
-      "read it once, which says why it came back, with `politburo fetch-return <delivery> --position p-1`, never ack it",
+      "read it once with `politburo fetch-return <delivery> --position p-1`, which says why it came back, never ack it",
     );
   });
 });

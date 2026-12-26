@@ -128,10 +128,11 @@ export const NAMES_READS = "reads";
  * The request header that says the client reads mail sent to one session of
  * a position, with the value {@link SESSIONS_READS} (#360). A fetch of a
  * return is to give the session it was sent to, and whether that session
- * had acked receipt, only to such a request, since a CLI up to 0.5.0 reads
- * every answer with a strict schema. No server reads it yet: the CLI sends
- * it before any server can give such mail, so a CLI released first reads
- * it once a server does, and a server before then passes it over.
+ * had acked receipt, only to such a request: a CLI that does not read them
+ * would print that no session of the position had a message that the
+ * session it was sent to acked. No server reads it yet: the CLI sends it
+ * before any server can give such mail, so a CLI released first reads it
+ * once a server does, and a server before then passes it over.
  */
 export const SESSIONS_HEADER = "politburo-sessions";
 
