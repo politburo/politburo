@@ -80,12 +80,17 @@ async function reportIn(position: string, now: number, prefix = "first"): Promis
   return { position, token: reported.token, mailboxToken: reported.mailboxToken.text };
 }
 
-async function send(id: string, to: string, now = NOW): Promise<string> {
+async function send(
+  id: string,
+  to: string,
+  now = NOW,
+  recipient: object = { kind: "position", position: to },
+): Promise<string> {
   const sent = sentAnswer.parse(
     resultOf(
       await world.post(
         "send",
-        { commandId: id, topology: "build", to: { kind: "position", position: to }, kind: "direct", body: id },
+        { commandId: id, topology: "build", to: recipient, kind: "direct", body: id },
         { authorization: `Bearer ${lead.token}`, now },
       ),
     ),
@@ -244,6 +249,15 @@ describe("marking a position's unread mail to be judged", () => {
     const asked = world.host.wake.asked.length;
 
     await send("mail", worker.position);
+
+    expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE }]);
+    expect(world.host.wake.asked.slice(asked)).toEqual([MAIL_DUE]);
+  });
+
+  it("marks the position of a session sent mail for it alone, and asks wake for it (#360)", async () => {
+    const asked = world.host.wake.asked.length;
+
+    await send("mail", worker.position, NOW, { kind: "session", position: worker.position, generation: 1 });
 
     expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE }]);
     expect(world.host.wake.asked.slice(asked)).toEqual([MAIL_DUE]);
