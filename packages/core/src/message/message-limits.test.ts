@@ -201,9 +201,43 @@ function playing<T>(play: (exchange: Exchange) => Promise<T>): Promise<T> {
   return world.core((core, host) => play(new Exchange(core, host)));
 }
 
-describe("two sessions that answer each other two minutes apart", () => {
-  it("end at the 301st message, refused for the pair's day, ten hours in", { timeout: 120_000 }, async () => {
-    // Two workers that may each message the other: neither directs, so the pair's day refuses either side.
+/** When a played stretch of the day starts: twenty hours in, after the minutes {@link staged} counts fill. */
+const LATER = START + 20 * HOUR;
+
+/**
+ * Stages messages that each row's sender sent its recipient earlier in the
+ * day, in the index the judge reads: ten to a minute from {@link START}, each
+ * row in minutes of its own, so they fall in the day and out of the hour of
+ * {@link LATER}. The open rebuilds the index only when its version changes,
+ * so the rows stand; sending as many would take thousands of calls of the core.
+ */
+async function staged(
+  rows: readonly { readonly sender: Session; readonly recipient: Session; readonly messages: number }[],
+): Promise<void> {
+  await world.core((_core, host) =>
+    host.storage.transaction(async (tx) => {
+      for (const [index, row] of rows.entries()) {
+        for (
+          let left = row.messages, minute = START / MINUTE + index;
+          left > 0;
+          left -= 10, minute += 2 * rows.length
+        ) {
+          const count = Math.min(left, 10);
+          await tx.exec(
+            `INSERT INTO send_counts (sender, recipient_kind, recipient, minute, messages, deliveries)
+VALUES (?, 'position', ?, ?, ?, ?)`,
+            [row.sender.position, row.recipient.position, minute, count, count],
+          );
+        }
+      }
+    }),
+  );
+}
+
+describe("two sessions that answer each other at once, a hop every 100 ms", () => {
+  it("end at the 61st message, the first sender's 31st of the minute, until the next minute's first instant", {
+    timeout: 60_000,
+  }, async () => {
     const [ada, bea] = await staffed(
       {
         roles: { peer: { grants: [{ may: "message", over: "team", to: ["peer"] }] } },
@@ -215,7 +249,7 @@ describe("two sessions that answer each other two minutes apart", () => {
 
     const ended = await playing(async (exchange) => {
       for (let turn = 1; turn <= ENOUGH; turn += 1) {
-        const at = START + (turn - 1) * 2 * MINUTE;
+        const at = START + (turn - 1) * 100;
         const [from, to] = turn % 2 === 1 ? [ada, bea] : [bea, ada];
         const sent = await exchange.send(from, { to: toPosition(to), kind: "inform", at });
         if (!sent.ok) return { turn, at, error: sent.error };
@@ -223,23 +257,43 @@ describe("two sessions that answer each other two minutes apart", () => {
       }
       throw new Error("No send was refused");
     });
+    const answer = await world.post(
+      "send",
+      {
+        commandId: "over-http",
+        topology: "build",
+        to: { kind: "position", position: bea.position },
+        kind: "inform",
+        body: "once more",
+      },
+      { authorization: `Bearer ${ada.token}`, now: ended.at + SECOND },
+    );
+    const [toOwners, lastMillisecond, nextMinute] = await playing(async (exchange) => [
+      await exchange.send(ada, { to: TO_OWNERS, kind: "inform", at: ended.at }),
+      await exchange.send(ada, { to: toPosition(bea), kind: "inform", at: START + MINUTE - 1 }),
+      await exchange.send(ada, { to: toPosition(bea), kind: "inform", at: START + MINUTE }),
+    ]);
 
-    expect(ended.turn).toBe(301);
-    expect(ended.at - START).toBe(600 * MINUTE);
-    expect(ended.error).toMatchObject({
+    expect(ended.turn).toBe(61);
+    expect(ended.at - START).toBe(6 * SECOND);
+    expect(ended.error).toEqual({
       code: "send_limit_reached",
-      limit: "pair_per_day",
-      bound: 300,
-      recipient: { kind: "position", position: bea.position },
+      limit: "sender_per_minute",
+      bound: 30,
+      nextAt: START + MINUTE,
     });
-    expect(ended.error).not.toHaveProperty("directivePasses");
+    expect(answer.status).toBe(429);
+    expect(answer.body).toEqual({
+      error: { code: "send_limit_reached", limit: "sender_per_minute", bound: 30, nextAt: START + MINUTE },
+    });
+    expect(toOwners?.ok).toBe(true);
+    expect(lastMillisecond).toMatchObject({ ok: false, error: { limit: "sender_per_minute" } });
+    expect(nextMinute?.ok).toBe(true);
   });
 });
 
 describe("two positions that may each direct the other, directing each other two minutes apart", () => {
-  it("have no exemption, and end at the 301st directive, refused for the pair's day", {
-    timeout: 120_000,
-  }, async () => {
+  it("have no exemption, and end at the directive past the pair's day of 2,500", { timeout: 60_000 }, async () => {
     const [ada, bea] = await staffed(
       {
         roles: { peer: { grants: [{ may: "direct", over: "team", to: ["peer"] }] } },
@@ -248,10 +302,15 @@ describe("two positions that may each direct the other, directing each other two
       ["pair/ada", "pair/bea"],
     );
     if (ada === undefined || bea === undefined) throw new Error("The pair was not staffed");
+    // 2,490 between them earlier in the day.
+    await staged([
+      { sender: ada, recipient: bea, messages: 1_250 },
+      { sender: bea, recipient: ada, messages: 1_240 },
+    ]);
 
     const ended = await playing(async (exchange) => {
       for (let turn = 1; turn <= ENOUGH; turn += 1) {
-        const at = START + (turn - 1) * 2 * MINUTE;
+        const at = LATER + (turn - 1) * 2 * MINUTE;
         const [from, to] = turn % 2 === 1 ? [ada, bea] : [bea, ada];
         const sent = await exchange.send(from, { to: toPosition(to), kind: "direct", at });
         if (!sent.ok) return { turn, error: sent.error };
@@ -260,16 +319,17 @@ describe("two positions that may each direct the other, directing each other two
       throw new Error("No send was refused");
     });
 
-    expect(ended.turn).toBe(301);
-    expect(ended.error).toMatchObject({ code: "send_limit_reached", limit: "pair_per_day", bound: 300 });
+    expect(ended.turn).toBe(11);
+    expect(ended.error).toMatchObject({ code: "send_limit_reached", limit: "pair_per_day", bound: 2_500 });
+    expect(ended.error).not.toHaveProperty("directivePasses");
   });
 });
 
 describe("a ring of three positions, each directing the next, a hop every 28 seconds", () => {
-  it("passes every bound of a pair, and ends at its first sender's 1,001st directive of the day", {
-    timeout: 300_000,
+  it("passes every bound of a pair, and ends at its first sender's 4,001st delivery of the day", {
+    timeout: 60_000,
   }, async () => {
-    // Each directs the next one way, so the pair's day never refuses the ring, though each pair passes 300.
+    // Each directs the next one way, so the pair's day never refuses the ring, though the first pair passes 2,500.
     const [a, b, c] = await staffed(
       {
         roles: {
@@ -283,31 +343,31 @@ describe("a ring of three positions, each directing the next, a hop every 28 sec
     );
     if (a === undefined || b === undefined || c === undefined) throw new Error("The ring was not staffed");
     const ring = [a, b, c] as const;
+    await staged([{ sender: a, recipient: b, messages: 3_990 }]);
 
     const ended = await playing(async (exchange) => {
       for (let hop = 1; hop <= ENOUGH; hop += 1) {
-        const at = START + (hop - 1) * 28 * SECOND;
+        const at = LATER + (hop - 1) * 28 * SECOND;
         const from = ring[(hop - 1) % 3];
         const to = ring[hop % 3];
         if (from === undefined || to === undefined) throw new Error("The ring has three positions");
         const sent = await exchange.send(from, { to: toPosition(to), kind: "direct", at });
-        if (!sent.ok) return { hop, at, from, error: sent.error };
+        if (!sent.ok) return { hop, from, error: sent.error };
         await exchange.take(to, at);
       }
       throw new Error("No send was refused");
     });
 
-    expect(ended.hop).toBe(3_001);
+    expect(ended.hop).toBe(31);
     expect(ended.from).toBe(a);
-    expect(ended.at - START).toBeLessThan(24 * HOUR);
-    expect(ended.error).toMatchObject({ code: "send_limit_reached", limit: "sender_per_day", bound: 1_000 });
+    expect(ended.error).toMatchObject({ code: "send_limit_reached", limit: "sender_per_day", bound: 4_000 });
   });
 });
 
 describe("a worker that has reached every bound of its pair with the lead", () => {
   let lead: Session;
   let worker: Session;
-  /** The time of the worker's last send, its 300th to the lead. */
+  /** The time of the worker's last send, its 120th to the lead in the hour and its 2,500th of the day. */
   let last: number;
   /** The 50 deliveries the lead was handed and has not acked. */
   let notTaken: readonly DeliveryId[];
@@ -320,17 +380,18 @@ describe("a worker that has reached every bound of its pair with the lead", () =
     if (first === undefined || second === undefined) throw new Error("The team was not staffed");
     lead = first;
     worker = second;
-    // 240 informs five minutes apart, then 60 a minute apart: 300 in the day and 60 in its last hour.
-    // The lead acks receipt of the first 250 only, so 50 are not taken.
+    // 2,380 informs earlier in the day, then 120 twenty seconds apart: 2,500 in the day and 120 in its last hour.
+    // The lead acks receipt of the first 70 of the 120 only, so 50 are not taken.
+    await staged([{ sender: worker, recipient: lead, messages: 2_380 }]);
     notTaken = [];
     last = await playing(async (exchange) => {
-      let at = START;
-      for (let sent = 1; sent <= 300; sent += 1) {
-        at = sent <= 240 ? START + (sent - 1) * 5 * MINUTE : START + 240 * 5 * MINUTE + (sent - 241) * MINUTE;
+      let at = LATER;
+      for (let sent = 1; sent <= 120; sent += 1) {
+        at = LATER + (sent - 1) * 20 * SECOND;
         const result = await exchange.send(worker, { to: toPosition(lead), kind: "inform", at });
         if (!result.ok) throw new Error(`Send ${sent} was refused: ${JSON.stringify(result.error)}`);
-        const handed = await exchange.take(lead, at, { ack: sent <= 250 ? "all" : "none" });
-        if (sent > 250) notTaken = [...notTaken, ...handed];
+        const handed = await exchange.take(lead, at, { ack: sent <= 70 ? "all" : "none" });
+        if (sent > 70) notTaken = [...notTaken, ...handed];
       }
       return at;
     });
@@ -379,7 +440,7 @@ describe("a worker that has reached every bound of its pair with the lead", () =
       error: {
         code: "send_limit_reached",
         limit: "pair_per_day",
-        bound: 300,
+        bound: 2_500,
         recipient: { kind: "position", position: worker.position },
         directivePasses: true,
       },
@@ -430,12 +491,12 @@ describe("a worker that has reached every bound of its pair with the lead", () =
     expect(first.status).toBe(429);
     expect(retried).toEqual(first);
     // A new command is judged afresh: the mail is taken, and the pair's day refuses it now.
-    expect(fresh.body).toMatchObject({ error: { code: "send_limit_reached", limit: "pair_per_day", bound: 300 } });
+    expect(fresh.body).toMatchObject({ error: { code: "send_limit_reached", limit: "pair_per_day", bound: 2_500 } });
   });
 });
 
 describe("a send past an hour's bound", () => {
-  it("to a position it has written to 60 times in the hour is refused for the pair's hour, with when it may send", {
+  it("to a position it has written to 120 times in the hour is refused for the pair's hour, with when it may send", {
     timeout: 60_000,
   }, async () => {
     const [ada, bea] = await staffed(
@@ -457,17 +518,17 @@ describe("a send past an hour's bound", () => {
       throw new Error("No send was refused");
     });
 
-    expect(ended.sent).toBe(61);
+    expect(ended.sent).toBe(121);
     expect(ended.error).toEqual({
       code: "send_limit_reached",
       limit: "pair_per_hour",
-      bound: 60,
+      bound: 120,
       recipient: { kind: "position", position: bea.position },
       nextAt: FIRST_MINUTE_LEAVES_HOUR,
     });
   });
 
-  it("to the owners, written to 60 times in the hour, is refused for the pair's hour, with the owners named", {
+  it("to the owners, written to 120 times in the hour, is refused for the pair's hour, with the owners named", {
     timeout: 60_000,
   }, async () => {
     const [worker] = await staffed({ teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } }, [
@@ -484,11 +545,11 @@ describe("a send past an hour's bound", () => {
       throw new Error("No send was refused");
     });
 
-    expect(ended.sent).toBe(61);
+    expect(ended.sent).toBe(121);
     expect(ended.error).toEqual({
       code: "send_limit_reached",
       limit: "pair_per_hour",
-      bound: 60,
+      bound: 120,
       recipient: { kind: "person_role", role: "owner" },
       nextAt: FIRST_MINUTE_LEAVES_HOUR,
     });
@@ -536,17 +597,22 @@ describe("a send past an hour's bound", () => {
 
 describe("a lead's directives played against a worker's informs, two minutes apart", () => {
   it("count both ways towards the pair's day, which ends the worker's informs and never the lead's directives", {
-    timeout: 120_000,
+    timeout: 60_000,
   }, async () => {
     const [lead, worker] = await staffed(
       { teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } },
       ["payments/lead", "payments/worker"],
     );
     if (lead === undefined || worker === undefined) throw new Error("The team was not staffed");
+    // 2,490 between them earlier in the day.
+    await staged([
+      { sender: worker, recipient: lead, messages: 1_250 },
+      { sender: lead, recipient: worker, messages: 1_240 },
+    ]);
 
     const ended = await playing(async (exchange) => {
       for (let turn = 1; turn <= ENOUGH; turn += 1) {
-        const at = START + (turn - 1) * 2 * MINUTE;
+        const at = LATER + (turn - 1) * 2 * MINUTE;
         const [from, to, kind] = turn % 2 === 1 ? [lead, worker, "direct" as const] : [worker, lead, "inform" as const];
         const result = await exchange.send(from, { to: toPosition(to), kind, at });
         if (!result.ok) return { turn, from, error: result.error };
@@ -555,16 +621,16 @@ describe("a lead's directives played against a worker's informs, two minutes apa
       throw new Error("No send was refused");
     });
 
-    // The 300th message is the worker's 150th inform; the lead's 151st directive passes, and the worker's next is refused.
-    expect(ended.turn).toBe(302);
+    // The 2,500th message is the worker's 5th inform; the lead's next directive passes, and the worker's next is refused.
+    expect(ended.turn).toBe(12);
     expect(ended.from).toBe(worker);
-    expect(ended.error).toMatchObject({ code: "send_limit_reached", limit: "pair_per_day", bound: 300 });
+    expect(ended.error).toMatchObject({ code: "send_limit_reached", limit: "pair_per_day", bound: 2_500 });
   });
 });
 
 describe("a position that writes to itself", () => {
-  it("is counted once for each message, so the pair's day ends it at the 301st, not the 151st", {
-    timeout: 120_000,
+  it("is counted once for each message, so the pair's day ends it at the 51st after 2,450, not at once", {
+    timeout: 60_000,
   }, async () => {
     const [worker] = await staffed(
       {
@@ -574,10 +640,11 @@ describe("a position that writes to itself", () => {
       ["payments/worker"],
     );
     if (worker === undefined) throw new Error("The worker was not staffed");
+    await staged([{ sender: worker, recipient: worker, messages: 2_450 }]);
 
     const ended = await playing(async (exchange) => {
       for (let sent = 1; sent <= ENOUGH; sent += 1) {
-        const at = START + (sent - 1) * 2 * MINUTE;
+        const at = LATER + (sent - 1) * 2 * MINUTE;
         const result = await exchange.send(worker, { to: toPosition(worker), kind: "inform", at });
         if (!result.ok) return { sent, error: result.error };
         await exchange.take(worker, at);
@@ -585,7 +652,7 @@ describe("a position that writes to itself", () => {
       throw new Error("No send was refused");
     });
 
-    expect(ended.sent).toBe(301);
-    expect(ended.error).toMatchObject({ code: "send_limit_reached", limit: "pair_per_day", bound: 300 });
+    expect(ended.sent).toBe(51);
+    expect(ended.error).toMatchObject({ code: "send_limit_reached", limit: "pair_per_day", bound: 2_500 });
   });
 });

@@ -207,7 +207,11 @@ function storedSendLimitReached() {
       nextAt: storedInstant,
       directivePasses: z.literal(true).exactOptional(),
     }),
-    z.strictObject({ ...base, limit: z.enum(["sender_per_hour", "sender_per_day"]), nextAt: storedInstant }),
+    z.strictObject({
+      ...base,
+      limit: z.enum(["sender_per_minute", "sender_per_hour", "sender_per_day"]),
+      nextAt: storedInstant,
+    }),
   ]);
 }
 
