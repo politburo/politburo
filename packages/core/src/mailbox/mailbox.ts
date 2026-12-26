@@ -53,6 +53,7 @@ import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
@@ -315,8 +316,7 @@ async function judgedDelivery(delivery: Delivery, id: DeliveryId): Promise<Judge
 
 /** The SHA-256 of a delivery id a request gave, in hex. */
 async function digestOf(id: DeliveryId): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`delivery:${id}`)));
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return sha256Hex(`delivery:${id}`);
 }
 
 /** Whether a stored refusal was judged for the ack a retry asks for: its caller, in its session, and its delivery. */

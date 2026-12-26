@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Brand } from "../brand/brand.ts";
 import type { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
+import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { Duration } from "../time/time.ts";
 import type { NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { PositionKey } from "../topology-document/topology-names.ts";
@@ -104,8 +105,6 @@ export async function planHash({
     ...(held.length === 0 ? {} : { held }),
     ...(drainLimit === undefined ? {} : { drainLimit }),
   });
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  // Two lowercase hex digits for each of the digest's 32 bytes: the form the parser checks.
   // The brand comes from the parser, so a digest's text meets the rule a request's does.
-  return storedPlanHash.parse([...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join(""));
+  return storedPlanHash.parse(await sha256Hex(text));
 }

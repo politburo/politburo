@@ -292,8 +292,11 @@ export const storedNormalisedTopology: z.ZodType<NormalisedTopology> = z.strictO
   roles: z.array(z.strictObject({ name: storedRoleName, grants: z.array(storedRoleGrant) })),
 });
 
+/** An issue's code, as a stored or answered refusal gives it. */
+export const topologyIssueCode: z.ZodType<TopologyIssueCode> = z.enum(ISSUE_CODES);
+
 const storedIssue: z.ZodType<TopologyIssue> = z.strictObject({
-  code: z.enum(ISSUE_CODES),
+  code: topologyIssueCode,
   path: z.array(z.union([z.string(), z.int().min(0)])),
 });
 

@@ -329,3 +329,140 @@ describe("an owner's end of a drain", () => {
     });
   });
 });
+
+// A position id the owner gave that nothing checked, refused before the position was found of the topology named, is
+// the owner's own text: a token pasted where a position's id goes is one, since an authentication code has an id's
+// shape (#413).
+const PASTED = "5d2f8a1c3e7b9d4f6a0c2e4b8d1f3a5c7e9b0d2f4a6c8e1b3d5f7a9c0e2b4d6f";
+
+/** Every 16 characters of `text`, which a search for it looks for, as the CLI's search for a token does. */
+function piecesOf(text: string): readonly string[] {
+  return Array.from({ length: text.length - 15 }, (_, start) => text.slice(start, start + 16));
+}
+
+async function holdsAnyPiece(text: string): Promise<boolean> {
+  const values = await world.everyValue();
+  return values.some((value) => typeof value === "string" && piecesOf(text).some((piece) => value.includes(piece)));
+}
+
+async function storedOutcome(id: string): Promise<unknown> {
+  const rows = await world.core((_core, host) =>
+    host.storage.transaction((tx) => tx.query("SELECT outcome FROM command_outcomes WHERE command_id = ?", [id])),
+  );
+  return JSON.parse(String(rows[0]?.outcome));
+}
+
+describe("an owner's end of a drain refused before the position was found", () => {
+  it.each([
+    ["a person who is not an owner", "bea", "drain_end_not_owner"],
+    ["an owner, for a position never created", "ada", "position_unknown"],
+  ])("by %s keeps no part of the id named, and answers as before", async (_name, person, code) => {
+    expect(await endDrainDirect(PASTED, person, "end")).toEqual({ ok: false, error: { code } });
+
+    // The search can find what it looks for: the code and the person the refusal was judged for are stored with it.
+    expect(await holdsAnyPiece(`"code":"${code}"`)).toBe(true);
+    expect(await holdsAnyPiece(`"endedBy":"${person}"}`)).toBe(true);
+    expect(await holdsAnyPiece(PASTED)).toBe(false);
+  });
+
+  it("keeps the digest of the text `position:<id>`, as a value written out", async () => {
+    await endDrainDirect(PASTED, "ada", "end");
+
+    // The SHA-256 of "position:" and PASTED, from `sha256sum`, not from the code under test: hashing
+    // other text would turn the retry of every refusal already stored into a throw.
+    expect(await storedOutcome("end")).toEqual({
+      kind: "error",
+      error: {
+        code: "position_unknown",
+        positionDigest: "a0e081773423119f67d14e32cc8604a405ad17201126942295eb28b4c15d1824",
+        endedBy: "ada",
+      },
+    });
+  });
+
+  it("by an owner who has since lost the role keeps the digest on the retry's refusal too", async () => {
+    // A refusal judged afresh on a retry is not stored, but is held to the same schema as one that is.
+    await endDrainDirect(PASTED, "ada", "end");
+    // An owner may unbind their own role only while another owner remains.
+    expect(
+      await world.post("bind_role", { commandId: "bind", topology: "build", person: "bea", role: "owner" }, ADA),
+    ).toMatchObject({ status: 200 });
+    expect(
+      await world.post("unbind_role", { commandId: "unbind", topology: "build", person: "ada", role: "owner" }, ADA),
+    ).toMatchObject({ status: 200 });
+
+    expect(await endDrainDirect(PASTED, "ada", "end")).toEqual({ ok: false, error: { code: "drain_end_not_owner" } });
+    expect(await holdsAnyPiece(PASTED)).toBe(false);
+  });
+
+  it("keeps the id of a position found of the topology, which the position checked", async () => {
+    await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
+    expect(await endDrainDirect(worker.position, "ada", "end")).toEqual({
+      ok: false,
+      error: { code: "position_retired" },
+    });
+
+    expect(await storedOutcome("end")).toEqual({
+      kind: "error",
+      error: { code: "position_retired", position: worker.position, endedBy: "ada" },
+    });
+  });
+
+  it("answers a retry as the first call was answered, and appends nothing", async () => {
+    await endDrainDirect(PASTED, "ada", "end-unknown");
+    await endDrainDirect(PASTED, "bea", "end-not-owner");
+    const log = await world.log();
+
+    expect(await endDrainDirect(PASTED, "ada", "end-unknown")).toEqual({
+      ok: false,
+      error: { code: "position_unknown" },
+    });
+    expect(await endDrainDirect(PASTED, "bea", "end-not-owner")).toEqual({
+      ok: false,
+      error: { code: "drain_end_not_owner" },
+    });
+    expect(await world.log()).toEqual(log);
+  });
+
+  it.each([
+    ["another position never created", "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d", "ada"],
+    ["a position that exists", "worker", "ada"],
+    ["another person", PASTED, "bea"],
+  ])("throws when its command id comes again for %s", async (_name, position, person) => {
+    await endDrainDirect(PASTED, "ada", "end");
+    // Both owners at the retry, so neither is refused as one who is not (#408) before the check of who it was for.
+    expect(
+      await world.post("bind_role", { commandId: "bind", topology: "build", person: "bea", role: "owner" }, ADA),
+    ).toMatchObject({ status: 200 });
+
+    await expect(endDrainDirect(position === "worker" ? worker.position : position, person, "end")).rejects.toThrow();
+  });
+
+  it.each([
+    ["drain_end_not_owner", "bea"],
+    ["position_unknown", "ada"],
+  ])("answers a retry of a %s refusal stored before #413, which keeps the id, as before", async (code, person) => {
+    // What a refused end of a drain stored before #413: the position as the request gave it.
+    const stored = "3d9f1b7a-0c4e-4b2a-9e6d-8f1a2c3b4d5e";
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec("INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at) VALUES (?, ?, ?, ?)", [
+          "end",
+          "EndDrain",
+          JSON.stringify({ kind: "error", error: { code, position: stored, endedBy: person } }),
+          7_000,
+        ]),
+      ),
+    );
+    const log = await world.log();
+
+    expect(await endDrainDirect(stored, person, "end")).toEqual({ ok: false, error: { code } });
+    expect(await world.log()).toEqual(log);
+    // One who is no owner is refused afresh before the check of what the refusal was for (#408); an owner meets it.
+    if (code === "drain_end_not_owner") {
+      expect(await endDrainDirect(PASTED, person, "end")).toEqual({ ok: false, error: { code } });
+    } else {
+      await expect(endDrainDirect(PASTED, person, "end")).rejects.toThrow();
+    }
+  });
+});

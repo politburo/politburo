@@ -18,6 +18,8 @@ import {
   storedPositionKey,
   storedTopologyInvalid,
   type TopologyInvalid,
+  type TopologyIssueCode,
+  topologyIssueCode,
 } from "../topology-document/topology-document.ts";
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -295,6 +297,13 @@ export type TopologyState =
 
 export type TopologyError =
   | TopologyInvalid
+  /**
+   * The document's faults by their codes alone: the answer to a retry whose
+   * document no longer gives the faults its command was refused for, since
+   * what is kept of their paths is a digest (26 Dec 2026, #413). The CLI's
+   * retry sends the same file under the same id, so it is given the paths.
+   */
+  | { readonly code: "topology_invalid"; readonly issues: readonly [IssueCode, ...IssueCode[]] }
   /** The topology exists, and the person applying it is not one of its owners. */
   | { readonly code: "topology_not_owner" }
   /** The base the command names is not the topology's current version, which this carries. */
@@ -316,6 +325,12 @@ export type TopologyError =
    * meets it before the apply.
    */
   | { readonly code: "topology_terminate_not_removed"; readonly key: PositionKey }
+  /**
+   * The same refusal answered to a retry whose keys to terminate hold none
+   * that matches what was kept, a digest of the key (26 Dec 2026, #413). The
+   * CLI's retry names the same keys under the same id, so it is given the key.
+   */
+  | { readonly code: "topology_terminate_not_removed" }
   /**
    * The apply gives a limit for its drains and drains no key: it removes
    * none whose position a session holds, or terminates every such key (25
@@ -427,8 +442,14 @@ export type TopologyChange =
   | { readonly change: "position_role_changed"; readonly key: PositionKey }
   | CharterSourceChange;
 
+/** One fault of a document by its code alone. */
+export type IssueCode = { readonly code: TopologyIssueCode };
+
+export const issueCode: z.ZodType<IssueCode> = z.strictObject({ code: topologyIssueCode });
+
 export const topologyError: z.ZodType<TopologyError> = z.union([
   storedTopologyInvalid,
+  z.strictObject({ code: z.literal("topology_invalid"), issues: z.tuple([issueCode], issueCode) }),
   z.strictObject({ code: z.literal("topology_not_owner") }),
   z.strictObject({ code: z.literal("topology_version_conflict"), current: z.int().min(0) }),
   z.strictObject({ code: z.literal("topology_version_moved") }),
@@ -455,6 +476,7 @@ export const topologyError: z.ZodType<TopologyError> = z.union([
   z.strictObject({ code: z.literal("topology_name_mismatch") }),
   z.strictObject({ code: z.literal("topology_plan_stale"), current: storedPlanHash }),
   z.strictObject({ code: z.literal("topology_terminate_not_removed"), key: storedPositionKey }),
+  z.strictObject({ code: z.literal("topology_terminate_not_removed") }),
   z.strictObject({ code: z.literal("topology_drain_limit_unused") }),
 ]);
 

@@ -20,6 +20,7 @@ import type { PositionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import { Secret } from "../secret/secret.ts";
 import { type SessionLink, sessionLinkOf } from "../session-link/session-link.ts";
+import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
@@ -452,8 +453,7 @@ export async function storedCommandId(stored: {
   const { operation, owner, given, about = [] } = stored;
   if (about.some((part) => part.includes(":"))) throw new Error("A part of what a command is about holds a colon");
   const text = `${operation}:${owner.kind}:${given}:${about.map((part) => `${part}:`).join("")}${owner.id}`;
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-  const made = commandId(Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(""));
+  const made = commandId(await sha256Hex(text));
   if (!made.ok) throw new Error(`A SHA-256 digest in hex did not parse as a command id: ${made.error.code}`);
   return made.value;
 }
