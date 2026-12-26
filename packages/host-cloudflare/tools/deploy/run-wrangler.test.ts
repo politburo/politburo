@@ -16,6 +16,7 @@ process.stdin.on("data", (chunk) => { input += chunk; });
 process.stdin.on("end", () => {
   process.stdout.write("to standard output, given " + input.length + " characters\\n");
   process.stderr.write("to standard error\\n");
+  process.stderr.write("banner hidden: " + process.env.WRANGLER_HIDE_BANNER + "\\n");
   process.exitCode = 3;
 });
 `,
@@ -47,5 +48,10 @@ describe("running Wrangler", () => {
       expect(result.out).toContain("to standard error\n");
       expect(result.stdout).toBe("to standard output, given 5 characters\n");
     }
+  });
+
+  it("runs Wrangler without its banner, whose advertisement in an agent's shell reads as a warning", async () => {
+    const { result } = await ran(false);
+    expect(result.out).toContain("banner hidden: true\n");
   });
 });

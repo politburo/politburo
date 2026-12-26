@@ -22,7 +22,13 @@ export function runWrangler({
   readonly write: (chunk: Buffer) => void;
 }): Promise<WranglerRun> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [bin, ...args], { cwd, stdio: ["pipe", "pipe", "pipe"] });
+    // Without its banner: in a coding agent's shell Wrangler gives with it a warning that advertises another
+    // command, which a step that worked would pass on as though the step had warned.
+    const child = spawn(process.execPath, [bin, ...args], {
+      cwd,
+      env: { ...process.env, WRANGLER_HIDE_BANNER: "true" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
     // Kept as bytes and decoded once at the end, since a character of several bytes can fall across two chunks.
     const out: Buffer[] = [];
     const stdout: Buffer[] = [];
