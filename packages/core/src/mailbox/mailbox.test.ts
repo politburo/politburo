@@ -619,6 +619,19 @@ describe("who may receive", () => {
     expect((await handovers()).map((each) => each.stream.id)).toEqual(["id-2"]);
   });
 
+  it("answers with what it gave, old mail first, when a later session is bound after one of its handovers", async () => {
+    received(await world.receive(receiving(THE_WORKER), sendingAt(5_500, "first")));
+    await sent(send({ commandId: command("b") }), "b");
+    await sent(send({ commandId: command("c") }), "c");
+
+    // The read, then b-2's handover; the later session comes before c-2's.
+    const mail = received(await receiveReplacedAt(3));
+
+    expect(deliveries(mail)).toEqual(["id-2", "b-2"]);
+    expect(mail.next).toBe(mail.notices[1]?.cursor);
+    expect((await handovers()).map((each) => each.stream.id)).toEqual(["id-2", "b-2"]);
+  });
+
   it("throws on a delivery the inbox lists in a mailbox its delivery does not name, a corrupt row", async () => {
     await world.exec("UPDATE inbox SET mailbox = ?, recipient = ?", [
       JSON.stringify(["position", LEAD]),

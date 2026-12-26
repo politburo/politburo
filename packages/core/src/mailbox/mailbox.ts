@@ -1000,7 +1000,8 @@ async function named(
  * is run and refused as it was before: what a caller is given and refused
  * does not change, only what is written. A handover passed over is judged at
  * this read, so a session replaced after it is refused at its next call, as a
- * receive answered just before the replacement would leave it. A handover
+ * receive answered just before the replacement would leave it, unless the
+ * same call has a handover to make, and that is refused. A handover
  * this read found adding a fact that another call records first decides
  * again under `handle` and appends nothing, storing an outcome with no events.
  */
