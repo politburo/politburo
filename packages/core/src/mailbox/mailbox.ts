@@ -492,11 +492,12 @@ export async function receiveMail(
   if (!Number.isSafeInteger(after) || after < 0) return err({ code: "receive_cursor_invalid" });
   const page = await host.storage.transaction(async (tx) => {
     const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
-    const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
+    const reading = await readCaller(models, { caller, topology });
+    const judged = judgeCaller({ caller, topology, reading });
     if (!judged.ok) return judged;
     const read = await readReceivePage(tx, { mailbox: mailboxOf(caller), after, returns });
     const deliveries = read.items.flatMap((item) => (item.kind === "delivery" ? [item.delivery] : []));
-    return ok({ ...read, adding: await addingFact(models, { ...request, deliveries }) });
+    return ok({ ...read, adding: await addingFact(models, { ...request, deliveries, reading }) });
   });
   if (!page.ok) return page;
   // One after another: each handover is a command, and a later one must not start before an earlier commits.
@@ -525,8 +526,10 @@ export async function receiveMail(
       }
       // The caller lost its standing since the read: a later session holds the
       // position, or the person holds no role now. What was handed over is
-      // given, as its handovers record.
-      if (notices.length === 0) return err(handed.error);
+      // given, as its handovers record; a page that handed nothing over is
+      // refused, though it gave mail the caller already had, since the stop
+      // is in hand and the caller is told it now.
+      if (!notices.some((each) => page.value.adding.has(each.delivery))) return err(handed.error);
       return ok({ notices, returns: given, next });
     }
     notices.push(notice);
@@ -617,7 +620,11 @@ export async function handOverWaiting(
     const deliveries = page.entries.map(({ delivery }) => delivery);
     return {
       page,
-      adding: await addingFact(models, { ...request, deliveries }),
+      adding: await addingFact(models, {
+        ...request,
+        deliveries,
+        reading: await readCaller(models, request),
+      }),
       more: beyond.entries.length > 0,
       last: await lastCursor(tx, mailbox),
       returned: await waitingReturns(tx, { mailbox, returns: call.returns }),
@@ -686,9 +693,11 @@ export async function fetchMessage(
   },
 ): Promise<Result<FetchedMessage, HandOverError>> {
   const { request, context, names = "passed_over", sessions = "passed_over" } = call;
-  const adding = await host.storage.transaction((tx) =>
-    addingFact({ load: (model, id) => load(tx, model, id) }, { ...request, deliveries: [request.delivery] }),
-  );
+  const adding = await host.storage.transaction(async (tx) => {
+    const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
+    const reading = await readCaller(models, request);
+    return addingFact(models, { ...request, deliveries: [request.delivery], reading });
+  });
   if (adding.has(request.delivery)) {
     const handed = await handOver(host, { request, delivery: request.delivery, route: "fetch", context });
     if (!handed.ok) return handed;
@@ -851,10 +860,11 @@ export type ReturnsPage = {
 /**
  * Lists the returns in the caller's mailbox after `after`: a read, which
  * stores nothing and takes no command id, since a return hands nothing over.
- * A receive gives returns too, but hands over every delivery it meets, those
- * acked as done long since included, so a session that reads its returns
+ * A receive gives returns too, but gives every delivery it meets, those
+ * acked as done long since included, so a session that read its returns
  * past report-in's first page by receiving left a `DeliveryHandedOver` in
- * the log for each at every report-in (24 Dec 2026, #259). The caller is
+ * the log for each at every report-in (24 Dec 2026, #259); since #417 such a
+ * giving records nothing, and this read still pages returns alone. The caller is
  * judged as a receive judges it. `next` is for the next page of returns, not
  * a mailbox cursor: a receive from it would pass over the deliveries before.
  */
@@ -1000,10 +1010,11 @@ async function addingFact(
     readonly caller: MailboxCaller;
     readonly topology: TopologyName;
     readonly deliveries: readonly DeliveryId[];
+    /** The caller's standing as the same transaction read it, so it is read once. */
+    readonly reading: CallerReading;
   },
 ): Promise<ReadonlySet<DeliveryId>> {
-  const { caller, topology } = read;
-  const reading = await readCaller(models, { caller, topology });
+  const { caller, topology, reading } = read;
   const adding = new Set<DeliveryId>();
   for (const id of read.deliveries) {
     const { model: delivery } = await models.load(Delivery, id);

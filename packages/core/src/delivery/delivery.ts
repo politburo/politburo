@@ -84,8 +84,10 @@ export type DeliveryHandedOverPayload = {
 /**
  * Asserted by the control plane: it gave the message, by the route named, to
  * a caller it judged to be the recipient. It claims only that something
- * asked, not that anyone read it. Each giving is one event, so a message
- * given twice is handed over twice.
+ * asked, not that anyone read it. Since #417 an event is recorded only for a
+ * giving that adds a fact (the first to a session, or the first after a
+ * receipt to a later one), so the events do not count how often a message
+ * was given; a log from before records one for every giving.
  */
 export type DeliveryHandedOver = NewEvent<"DeliveryHandedOver", 1, DeliveryHandedOverPayload>;
 

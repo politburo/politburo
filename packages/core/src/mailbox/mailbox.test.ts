@@ -608,6 +608,17 @@ describe("who may receive", () => {
     expect(await handovers()).toEqual([]);
   });
 
+  it("is refused when a later session is bound before its first handover, though its page begins with mail given before", async () => {
+    received(await world.receive(receiving(THE_WORKER), sendingAt(5_500, "first")));
+    await sent(send({ commandId: command("b") }), "b");
+
+    // The read is the first transaction; id-2 needs no handover, so b-2's is the second.
+    const answer = await receiveReplacedAt(2);
+
+    expect(answer).toEqual({ ok: false, error: { code: "mailbox_session_not_current" } });
+    expect((await handovers()).map((each) => each.stream.id)).toEqual(["id-2"]);
+  });
+
   it("throws on a delivery the inbox lists in a mailbox its delivery does not name, a corrupt row", async () => {
     await world.exec("UPDATE inbox SET mailbox = ?, recipient = ?", [
       JSON.stringify(["position", LEAD]),
